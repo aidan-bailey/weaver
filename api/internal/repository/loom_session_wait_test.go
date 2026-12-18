@@ -95,12 +95,17 @@ func TestSessionWaitsPredicate_SharedByFeedAndClaim(t *testing.T) {
 }
 
 // TestNeedsYouForUserQuery_TextUnchanged pins the Feed's statement byte for byte, so that
-// building it from loomSessionWaitsSQL changes nothing the database sees.
+// building it from loomSessionWaitsSQL changes nothing the database sees. Its second branch is
+// the one closing session the Feed lists, a close that waits on a question; the claim
+// (claimDueWaitsQuery) has no such branch and tells no closing session.
 func TestNeedsYouForUserQuery_TextUnchanged(t *testing.T) {
 	const tail = `
-	  AND ls.close_requested_at IS NULL
-	  AND (ls.session_group = 'needs_you' OR (ls.session_group = 'your_turn' AND ls.verdict = 'done'))
-	ORDER BY (ls.session_group = 'needs_you') DESC, ls.created_at DESC`
+	  AND (
+	    (ls.close_requested_at IS NULL AND (ls.session_group = 'needs_you' OR (ls.session_group = 'your_turn' AND ls.verdict = 'done')))
+	    OR (ls.close_requested_at IS NOT NULL AND ls.close_step = 'wrapping_up' AND NOT ls.close_skip_wrap_up
+	        AND ls.close_wrap_up_sent_at >= ls.close_requested_at AND ls.status = 'Prompting')
+	  )
+	ORDER BY (ls.session_group = 'needs_you' OR ls.close_requested_at IS NOT NULL) DESC, ls.created_at DESC`
 	if want := assignedActiveSessionsSelect + tail; needsYouForUserQuery != want {
 		t.Errorf("needsYouForUserQuery changed:\n got: %q\nwant: %q", needsYouForUserQuery, want)
 	}

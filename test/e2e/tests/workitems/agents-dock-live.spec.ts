@@ -58,7 +58,7 @@ test.describe('The open agent chat follows its session live', () => {
       // The pane shows this session: its title, and its status badge beside it.
       await expect(dock.getByText(title, { exact: true })).toBeVisible();
       const paneBadge = dock.getByTestId('agent-pane-status');
-      await expect(paneBadge).toHaveText('Your turn');
+      await expect(paneBadge).toHaveText('Idle');
 
       // your_turn -> working keeps the user waiting-on flag, so only the stream refreshes the list inside its 30 s poll.
       await setStubState(request, id, { status: 'Running', group: 'working' });
@@ -83,7 +83,7 @@ test.describe('The open agent chat follows its session live', () => {
       await expect(dock.getByText(QUESTION)).toBeVisible({ timeout: 15000 });
 
       // A reply never clears the stub's open ask, so clear it directly: the chat then drops the question.
-      await setStubState(request, id, { ask: false, status: 'Ready', group: 'your_turn', verdict: 'waiting' });
+      await setStubState(request, id, { ask: false, status: 'Ready', group: 'working', verdict: 'waiting' });
       await expect(dock.getByText(QUESTION)).toBeHidden({ timeout: 10000 });
 
       await setStubState(request, id, { ask: true, status: 'Prompting', group: 'needs_you', verdict: 'needs_you' });

@@ -1,7 +1,7 @@
 import type { APIRequestContext, Page } from '@playwright/test';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { driveAgent, setUpAgentItem, startAgentAndWait } from '../../lib/loom';
+import { driveAgent, loomSessionId, setStubState, setUpAgentItem, startAgentAndWait } from '../../lib/loom';
 import {
   hoverNode,
   layoutCount,
@@ -12,6 +12,8 @@ import {
   visibleNodeCount,
   waitReady,
 } from '../../lib/workItemGraph';
+
+const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
 // Agent marks on the work item graph (ADEVT-588): each session state draws its mark inside the dot,
 // a change restyles the node in place, and loom off or a failed session list draws none. Sessions
@@ -39,7 +41,19 @@ async function agentItems(request: APIRequestContext, testUser: TestUser, projec
   return { repo: first.repo, items };
 }
 
-const LEGEND_MARKS = ['Agent working', 'Agent waiting on you', 'Agent finished', 'Agent stalled'];
+/**
+ * Ends the item's agent's turn with nothing asked, as loom reports a session at rest (group `your_turn`, no
+ * verdict), and reads the session as testUser until the row shows it.
+ */
+async function idleAgent(request: APIRequestContext, testUser: TestUser, projectKey: string, itemNumber: number) {
+  await setStubState(request, await loomSessionId(request, testUser, projectKey, itemNumber), { ask: false, status: 'Ready', group: 'your_turn' });
+  const url = `${BASE_URL}/api/v1/default/projects/${projectKey}/items/${itemNumber}/agent-session`;
+  await expect
+    .poll(async () => (await (await request.get(url, { headers: { Authorization: `Bearer ${testUser.token}` } })).json()).data.session.session_group, { timeout: 15000 })
+    .toBe('your_turn');
+}
+
+const LEGEND_MARKS = ['Agent working', 'Agent waiting on you', 'Agent finished', 'Agent idle or stalled'];
 
 function agentMark(page: Page, displayId: string) {
   return nodeState(page, displayId).then((n) => n?.agentMark);
@@ -54,15 +68,16 @@ test.describe('Work item graph: agent marks', () => {
   test('each agent state draws its mark, at project and All level', async ({ page, request, testUser, testProject }) => {
     // Agent set-up and the 30 s session poll a test may wait on outrun Playwright's 30 s default.
     test.setTimeout(120_000);
-    const { repo, items } = await agentItems(request, testUser, testProject, 5);
-    const [working, waiting, finished, stalled, none] = items;
+    const { repo, items } = await agentItems(request, testUser, testProject, 6);
+    const [working, waiting, finished, stalled, idle, none] = items;
     try {
-      for (const item of [working, waiting, finished, stalled]) {
+      for (const item of [working, waiting, finished, stalled, idle]) {
         await startAgentAndWait(request, testUser, testProject.key, item.item_number);
       }
       await driveAgent(request, testUser, testProject.key, working.item_number, 'working');
       await driveAgent(request, testUser, testProject.key, finished.item_number, 'finished');
       await driveAgent(request, testUser, testProject.key, stalled.item_number, 'paused');
+      await idleAgent(request, testUser, testProject.key, idle.item_number);
 
       await page.goto(`/d/projects/${testProject.key}/graph`);
       await waitReady(page);
@@ -70,6 +85,8 @@ test.describe('Work item graph: agent marks', () => {
       await expect.poll(() => agentMark(page, waiting.display_id)).toBe('waiting');
       await expect.poll(() => agentMark(page, finished.display_id)).toBe('finished');
       await expect.poll(() => agentMark(page, stalled.display_id)).toBe('stalled');
+      // An agent whose turn ended with nothing asked is idle, not waiting on you: it draws the stalled mark.
+      await expect.poll(() => agentMark(page, idle.display_id)).toBe('stalled');
       expect(await agentMark(page, none.display_id)).toBeNull();
 
       // A marked node still takes the pointer (the mark's layer leaves Sigma's picking pass whole), and
@@ -84,6 +101,8 @@ test.describe('Work item graph: agent marks', () => {
       await expect(tooltip).toContainText(working.display_id);
       await expect(tooltipAgent).toContainText('Agent: Working');
       await expect(tooltipAgent).not.toContainText('Waiting:');
+      await hoverNode(page, idle.display_id);
+      await expect(tooltipAgent).toContainText('Agent: Idle');
 
       // A click selects it, and the card says the same.
       await selectNode(page, waiting.display_id);
@@ -104,6 +123,7 @@ test.describe('Work item graph: agent marks', () => {
       await waitReady(page);
       await expect.poll(() => agentMark(page, waiting.display_id), { timeout: 15000 }).toBe('waiting');
       await expect.poll(() => agentMark(page, working.display_id)).toBe('working');
+      await expect.poll(() => agentMark(page, idle.display_id)).toBe('stalled');
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }

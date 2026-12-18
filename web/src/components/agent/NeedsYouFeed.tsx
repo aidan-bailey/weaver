@@ -205,7 +205,7 @@ export function NeedsYouFeed(): ReactElement | null {
   const { data: finished, isLoading: finishedLoading, error: finishedError } = useFinishedChats(assistant)
   if (!enabled && !assistant) return null
 
-  // A closing session is in neither section.
+  // A closing session is in neither section, but for a close that waits on a question: that one is in the first.
   const sessionRows = enabled ? (rows ?? []) : []
   const answerRows = sessionRows.filter((r) => waitKind(r) === 'answer')
   const reviewRows = sessionRows.filter((r) => waitKind(r) === 'review')

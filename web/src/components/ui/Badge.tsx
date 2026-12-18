@@ -7,15 +7,15 @@ const colors = {
   indigo: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300',
 } as const
 
-interface BadgeProps {
+/** The span's own attributes (a `data-*` or `data-testid`) pass through to it. */
+interface BadgeProps extends Omit<React.ComponentProps<'span'>, 'color' | 'className'> {
   color?: keyof typeof colors
   children: React.ReactNode
-  testId?: string
 }
 
-export function Badge({ color = 'gray', children, testId }: BadgeProps) {
+export function Badge({ color = 'gray', children, ...rest }: BadgeProps) {
   return (
-    <span data-testid={testId} className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ${colors[color]}`}>
+    <span {...rest} className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ${colors[color]}`}>
       {children}
     </span>
   )

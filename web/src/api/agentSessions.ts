@@ -28,6 +28,8 @@ export interface AgentSession {
   wait_reason: string | null
   /** Loom's `since` for the status, as last synced; absent from an older API, null before loom sent one. */
   status_since?: string | null
+  /** Loom's own word for the status ("Asks you", "Working"), as last synced; absent from an older API, null from a loom that sends none. */
+  status_label?: string | null
   synced_at: string | null
   /** An error key (translate as `errors.<key>`) when loom could not be read. */
   sync_error: string | null

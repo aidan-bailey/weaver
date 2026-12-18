@@ -1,5 +1,6 @@
 import type { AgentSession } from '@/api/agentSessions'
 import { agentBadge, type AgentBadge } from './agentSession'
+import { sessionMeaning, type AgentMeaning } from './agentStatus'
 import type { GraphNode, WorkItemGraph } from './workItemGraph'
 
 /** What a node's agent mark says: its agent works, waits on the user, has finished, or is stalled. */
@@ -14,21 +15,28 @@ export const AGENT_MARKS: readonly AgentMark[] = ['working', 'waiting', 'finishe
  */
 export const AGENT_GLYPH: Readonly<Record<AgentMark, number>> = { working: 1, waiting: 2, finished: 3, stalled: 4 }
 
-const MARKS: Record<AgentBadge, AgentMark | null> = {
-  starting: 'working',
-  working: 'working',
-  closing: 'working',
-  needs_you: 'waiting',
-  your_turn: 'waiting',
-  done: 'finished',
-  paused: 'stalled',
-  sync_error: 'stalled',
-  ended: null,
-}
-
-/** The mark for a session's badge; an ended session has none. */
-export function agentMark(badge: AgentBadge): AgentMark | null {
-  return MARKS[badge]
+/**
+ * The mark for a meaning: working, waiting on a job and closing draw the working mark, an answer asked of
+ * the user the waiting mark, a finished agent the finished mark, and an idle, stalled or unreachable one
+ * the stalled mark; an ended session has none.
+ */
+export function agentMark(meaning: AgentMeaning): AgentMark | null {
+  switch (meaning) {
+    case 'working':
+    case 'waiting':
+    case 'closing':
+      return 'working'
+    case 'answer':
+      return 'waiting'
+    case 'finished':
+      return 'finished'
+    case 'idle':
+    case 'stalled':
+    case 'unreachable':
+      return 'stalled'
+    case 'ended':
+      return null
+  }
 }
 
 /** A node's agent session, its badge and its mark (null for an ended session). */
@@ -50,7 +58,7 @@ export function nodeAgents(graph: WorkItemGraph, sessions: ReadonlyMap<string, A
     const session = sessions.get(node.id)
     if (!session) continue
     const badge = agentBadge(session)
-    out.set(node.id, { session, badge, mark: agentMark(badge) })
+    out.set(node.id, { session, badge, mark: agentMark(sessionMeaning(session)) })
   }
   return out
 }

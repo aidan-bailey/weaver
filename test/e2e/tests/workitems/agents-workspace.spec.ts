@@ -234,12 +234,15 @@ test.describe('Agents workspace', () => {
         // The preferences were read before the click (the dock had shown), so its absence here is the page's doing.
         await expect(dock).toHaveCount(0);
         await expect(page.getByRole('button', { name: 'Agents panel', exact: true })).toHaveAttribute('aria-pressed', 'true');
+        await expect(page.getByTestId('agent-dock-expand')).toHaveCount(0);
 
         // Off the workspace the dock is back, on the page's last selection.
         await page.getByRole('link', { name: 'Inbox', exact: true }).click();
         await expect(page).toHaveURL(/\/user\/inbox$/);
         await expect(dock).toBeVisible();
         await expect(dock.getByTestId('dock-top-line')).toHaveText(namesB, { timeout: 15000 });
+        // The button is there again, off the workspace.
+        await expect(dock.getByTestId('agent-dock-expand')).toBeVisible();
       } finally {
         await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
       }

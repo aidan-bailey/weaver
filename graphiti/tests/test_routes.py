@@ -39,6 +39,11 @@ class FakeStore:
         self.ingested: list[tuple] = []
         self.removed: list[tuple] = []
         self.fail: Exception | None = None
+        self.warming_started = False
+        self.closed = False
+
+    def start_warming(self):
+        self.warming_started = True
 
     async def ingest(self, group, body):
         if self.fail:
@@ -62,7 +67,7 @@ class FakeStore:
         self.dropped.append(group)
 
     async def aclose(self):
-        pass
+        self.closed = True
 
 
 @pytest.fixture
@@ -75,6 +80,14 @@ async def client(settings, store):
     app = create_app(settings, store, None)
     async with httpx.AsyncClient(transport=ASGITransport(app), base_url='http://test') as c:
         yield c
+
+
+async def test_startup_warms_the_embedder_and_shutdown_closes_the_store(settings, store):
+    app = create_app(settings, store, None)
+    async with app.router.lifespan_context(app):
+        assert store.warming_started
+        assert not store.closed
+    assert store.closed
 
 
 async def test_health_needs_no_token(client):

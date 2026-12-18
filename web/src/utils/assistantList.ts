@@ -41,6 +41,8 @@ export interface ListRow {
   chats: RowChat[]
   /** The agent's status; null with no active agent. */
   badge: AgentBadge | null
+  /** The item's active session, whose word and meaning the row prints (sessionWord, sessionMeaning); null with no active agent. */
+  session: MyAgentSession | null
   /** The agent the item's active session runs as; null for a plain session and with no active session. */
   agent: AssistantAgentRef | null
   /** The dock shows this item. */
@@ -178,6 +180,7 @@ export function listModel(
       namespaceName: a.namespace_name,
       chats: rowChats(of),
       badge: agentBadge(a),
+      session: a,
       agent: a.agent ?? null,
       active: key === shown,
       wait: group === 'answer' || group === 'review' ? rowWait(group, a, of) : null,
@@ -198,6 +201,7 @@ export function listModel(
       namespaceName: null,
       chats: rowChats(of),
       badge: null,
+      session: null,
       agent: null,
       active: key === shown,
       wait: group === 'answer' || group === 'review' ? rowWait(group, null, of) : null,

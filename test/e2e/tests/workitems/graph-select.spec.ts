@@ -412,7 +412,7 @@ test.describe('Graph selection card', () => {
       await expect(dock).toBeVisible();
       await expect(dock.getByTestId('dock-top-line')).toHaveText(new RegExp(`^${displayId}( |$)`), { timeout: 15000 });
       // The session's badge replaces the button.
-      await expect(card.getByRole('button', { name: /Starting|Working|Needs you|Your turn/ })).toBeVisible({ timeout: 15000 });
+      await expect(card.getByRole('button', { name: /Starting|Working|Needs you|Idle/ })).toBeVisible({ timeout: 15000 });
       await expect(card.getByRole('button', { name: 'Start agent', exact: true })).toHaveCount(0);
 
       // An unassigned item offers Assign to me in place of the hint, and taking it offers Start agent.

@@ -1186,6 +1186,14 @@ holding its loom rows before its chats (`railEntries`, `railGroups` in
 `web/src/utils/agentWorkspace.ts`). A waiting row adds its reason and how long it has waited
 (`feed.needsYou.waiting`, or `agent.wait.finished` for a finished one) under its title, read
 against a 30-second clock (`useNow`, `web/src/hooks/useNow.ts`).
+A row of either Agents table, a loom session's or a chat's, links to the workspace on its item
+(`workspacePath`), the item's own namespace in the path, and a chat row also opens that chat in the
+dock (`showChat`); beside the title each row has an Open item link
+(`web/src/components/agent/AgentOpenItemLink.tsx`) to the item's page with no query, so the dock
+follows the page by its own rule. The workspace shows any item its URL names, another user's agent
+included: for a selection with no row of your own and a chat of yours on the item, the page reads that
+item's session itself (`useAgentSession`, in the item's namespace) and shows the loom pane when it is
+live, else the item's header (`workspaceMiddle`'s `session` argument).
 A live session can be closed from its row as well as from its pane: the dock list's rows (`ListRow.closable`),
 the rail's loom rows and both Agents tables carry a Close session control that asks first
 (`CloseAgentModal`, whose Skip the wrap-up tick, `SkipWrapUpOption`, sends `skip_wrap_up` with the close). Every close request goes through `useCloseAgents` (`web/src/hooks/useAgentSession.ts`), which refetches what a close changes and tells the dock (`noteAgentClose`) which session was asked to close. A table's row draws `CloseAgentButton` (through `AgentRowClose`, both in
@@ -1217,7 +1225,9 @@ outside the groups, so a group that empties never takes it), and `CloseFinishedB
 own dialog open whatever its agents become because a table's header does not unmount with the list. A finished agent (`agentBadge` `done`, body
 `reply`) is closed from its Feed entry and from the dock's pin, which both render `NeedsYouAnswer`: a text Close
 session button beside Approve, labelled Retry close with the pane's failure line above it after a failed close; an
-agent that asks shows none there (its pane has one), and a closing one leaves the Feed and the pin.
+agent that asks shows none there (its pane has one), and a closing one leaves the Feed and the pin, but for a close that
+waits on a question (`closeWaitsOnYou`, below), whose entry shows the step's text and a Skip wrap-up button (the pane's
+mutation, asking to confirm first as the pane does) in place of the reply, and only with `can_answer`.
 
 - `AgentSessionService` (`api/internal/service/agent_session.go`) owns the rules. A start
   inserts the `loom_sessions` row first (the partial unique index `loom_sessions_active` allows
@@ -1252,6 +1262,27 @@ agent that asks shows none there (its pane has one), and a closing one leaves th
   the workspace rail and the needs-you feed (`web/src/components/agent/AgentMark.tsx`), and in the status label
   `agentStatusLabel` words, "<name>: <status>" (`web/src/utils/agentSession.ts`); an API older than
   agents sends none, which reads as a plain session, drawn as before.
+- A session's status in the web app has one table, `web/src/utils/agentStatus.ts`, free of the API client.
+  `sessionMeaning` maps a session to a meaning (`answer`, `finished`, `working`, `waiting`, `idle`,
+  `stalled`, `unreachable`, `closing`, `ended`) in `agentBadge`'s order of checks, `MEANING_COLOR` gives each
+  meaning its one colour, and `sessionWord` gives the word: Weaver's own for an ended, closing, starting or
+  unreachable session (an ended row keeps the last label loom sent), else loom's `status_label` (`LOOM_LABEL_KEY`
+  translates its twelve known labels, an unknown one shows as sent), else the badge's word ("Waiting on a job"
+  for a verdict of `waiting`). The badge, the board and list pill, the dock list's row, the loom tab, the rail, the
+  pin, the feed and the tooltips read it, and carry `data-agent-meaning` where a spec compares one agent across
+  surfaces (`AgentStatusBadge`, `AgentIndicator`, the dock list's `dock-row-status`). `agentBadge` keeps the nine
+  states that the close rules and `data-agent-status` read. A closing session is `closing` (gray) with the word
+  "Closing", but for the one whose close waits on a question: `closeWaitsOnYou` (`web/src/utils/agentSession.ts`) holds
+  when the close is at `wrapping_up`, not skipped, its wrap-up sent at or after the close was requested, and the
+  row's loom `status` is `Prompting`. That one is `answer` (yellow), with the word still "Closing" and the step's
+  text `agent.close.step.wrapping_up_prompting`; `waitKind` calls it `answer`, so it joins "Needs your answer" in the
+  dock's list, the rail and the Feed, and `closeStepKey` reads the same facts. "Your turn" reads "Idle" in every locale.
+  The same module holds the chat half: `chatState` reads an agent chat (`approval`, `needs_you`, `working`,
+  `done`, `idle`, an approval tested first because `chatWaitsOnYou` holds for it too), `chatMeaning` maps it to the
+  same meanings (an approval and a question are `answer`) and `chatWord` words it. The Agents pages' chat status, the
+  workspace rail's chat rows and the dock's chat markers (`web/src/components/dock/chatMarkers.ts`: yellow for an
+  answer asked, blue and pulsing for a reply under way, indigo for the unread dot that is not a status) read them, so
+  an approval says "Waiting for your approval" on every surface.
 - The prompt gains a "Status" section when the item's workflow has `agent_moves_items` on
   (`ItemWorkflowResolver`, `api/internal/service/item_workflow.go`, finds the workflow: the type's
   mapping in the project, else the project's default; `agentPromptStatusFor`,
@@ -1373,7 +1404,9 @@ agent that asks shows none there (its pane has one), and a closing one leaves th
   non-negative one, is a 400 and loom isn't called.
 - The worker's `loom.sync` periodic task (30 s) stores each active session's status, group and
   verdict (and loom's `since` for the status, as loom wrote it, in `loom_sessions.status_since`;
-  every session row in the API answers it as `status_since`, null until loom sent one), ends a
+  every session row in the API answers it as `status_since`, null until loom sent one; likewise loom's
+  own word for the status, its `label` ("Asks you", "Working"), as loom wrote it, in
+  `loom_sessions.status_label`, answered as `status_label` and null from a loom that sends none), ends a
   session loom no longer has, gives up a start that never got loom's ID, and revokes the ended session's key. Every read of loom's session stores its usage block
   (`loom_sessions.usage`: cost at API list prices, tokens and the plan share) through `applyState`
   and `storeUsage`: `loom.sync`, the item view's live read, the prompt read and `loom.close` (so a
@@ -1500,16 +1533,19 @@ agent that asks shows none there (its pane has one), and a closing one leaves th
   admin qualifies. A system key, and anyone without a write role in such a project, get 403 whether
   or not loom is on; with loom off a qualifying caller gets an empty list and nothing is asked.
 - `GET /user/agent-sessions/needs-you` (`AgentSessionService.ListNeedsYou`) returns the active
-  sessions waiting on the user (`needs_you`, or `your_turn` with verdict `done`) on items assigned
+  sessions waiting on the user (`needs_you`, or `your_turn` with verdict `done`, and not closing; or a
+  closing one at `wrapping_up`, not skipped, its wrap-up sent at or after the close was requested and
+  `status = 'Prompting'`, ordered with the needs-you rows: `needsYouForUserQuery`) on items assigned
   to them, in projects where they hold a read role, across namespaces. It never calls loom. The
   Feed polls it every 30 s and the nav badge shares the query. The Feed lists them in two sections
   (`NeedsYouFeed`): "Needs your answer" (`feed-answer`: the `answer` rows, then the item chats that
   need an answer, `useWaitingChats`) and "Finished, to review" (`feed-review`: the `review` rows,
   then the chats judged done, `useFinishedChats`), each left out when empty; a closing row is in
-  neither, and each entry's time reads from the one 30 s clock `useNow`. The sidebar's Feed badge
+  neither, but for the close that waits on a question, which is in the first, and each entry's time reads from the one 30 s clock `useNow`. The sidebar's Feed badge
   and the top bar's Agents count (`useNeedsYouCount`, `useWaitingChatCount`) count only the agents
   and chats that need an answer (`needsYouBadge`), never a finished one. Each Feed entry reads its item's
-  session live (5 s) and refreshes the list once loom shows it no longer waiting, because `Send`
+  session live (5 s) and refreshes the list once loom shows it no longer waiting (for a closing
+  session: once its close no longer waits on a question, or loom says it is no longer `Prompting`), because `Send`
   and `Answer` don't store state. While namespaces are disabled, sessions in non-default
   namespaces are still listed (as the Inbox lists them) but their per-item reads 404 until
   namespaces are re-enabled.
@@ -1828,7 +1864,18 @@ a turn finds on the other value.
   chat on the item leaves it. The top line's last button only hides the panel: `PanelRightClose`,
   named "Hide the …" (`dock.hide`, `assistant.hide`, `agentDock.hide`), `data-testid` `dock-hide`, its
   tooltip the shortcut that hides the view shown (`Ctrl+.` on the assistant view, `Ctrl+;` on the
-  agent view); ✕ stays on the controls that close a chat or an agent.
+  agent view); ✕ stays on the controls that close a chat or an agent. Before it, on either view, an expand button
+  (`agent-dock-expand`, "Open in the agent workspace") opens the Agents workspace on the item the dock shows, or the
+  bare workspace for General or the agent view with no item; it is not drawn on the workspace itself. A click from
+  the assistant view first chooses that view (`chooseView('assistant')`, which saves `dock_view`), so a chat picked
+  from the list, which shows on a one-off override, is still open on the workspace, where the dock renders its
+  assistant view; from the agent view nothing is chosen and the dock hides there, as the workspace shows the agent.
+  Under the top line's row, inside the same `<header>`, one more line (`data-testid` `dock-who`, `dockWho` in
+  `web/src/utils/dock.ts`) says who the dock is with and what they are doing: on the assistant view the shown
+  chat's agent (or a draft's), on the agent view the item's active session (its agent, else the robot icon and
+  "Agent"), then the status as a word (`chatWord`, `sessionWord`) with a dot in the meaning's colour
+  (`data-agent-meaning`). The name truncates; the word never does and sits in an `aria-live="polite"` span that stays
+  mounted, so a change is announced; a chat at rest has no word, and the line is not drawn with no chat and no session.
 - One dock (`web/src/contexts/DockContext.tsx`, `web/src/components/dock/Dock.tsx`) holds the
   assistant and the agents. Under an item's top line a tab row (`DockTabs`,
   `web/src/components/dock/DockTabs.tsx`; its model is `dockTabs` in `web/src/utils/dockTabs.ts`)
@@ -1867,7 +1914,22 @@ never passes through a page with no item) beside the shown one, set in the same 
   page's item on the view the dock shows now. A page with no item (a list, the graph) marks the top
   line instead, except while the dock shows the item that page's own selection put there
   (`showItem`, remembered until the pathname changes); on the Agents workspace the shown item is
-  the page's subject, so it is never marked. The provider also keeps the closes asked in this tab
+  the page's subject, so it is never marked. A pin in the top line (`dock-keep`, `aria-pressed`, "Keep this chat while you
+  browse"; drawn while the dock shows an item or General, and whatever it shows while the pin is on, `keepToggleShown`, so a
+  pin can always be turned off) stops the dock following the page: the provider's `keep`
+  (in the frame, with `setKeep` in the actions and a ref beside the state, which the route effect and the ways in read)
+  makes the route effect record the page's item and skip its step and lookup, and `showItem` does nothing. The line then
+  reads "Kept on ADEVT-12. This page is ADEVT-40." with "Follow the page" for its button, and a page with no item draws
+  no mark. The dock's own controls (a list pick, a tab, General, a close and the move after it) still change what it
+  shows, and the pin stays on; `showAgent`, `showChat` and `openWithPrefill` (a `?tab=` link, a header button, a chat's row in the rail or an Agents
+  table, an "ask the assistant" button) turn it off before they act (a loom session's row only links to the workspace and leaves the pin on); "Follow the page" or pressing the pin again
+  turns it off and shows the page's item as "Show this page's chat" does (`followNeeded`). The kept chat is stored for the
+  tab in sessionStorage (`DOCK_KEEP_KEY`, `weaver.dock.keep`, `KeepRecord`: the item or General, and the view, stored with
+  the id of the user who kept it; `parseKeep` and `serializeKeep` in `web/src/utils/dock.ts`), rewritten as the shown chat
+  changes and removed when the pin turns off. A tab outlives a sign-out, so a record of another user, or with no user, is
+  ignored and removed on load; the provider mounts inside `ProtectedRoute`, so the user is known from its first render and every
+  sign-in meets a fresh provider. A load with the user's own record starts the dock on it, pinned, and a `?tab=` link on that load wins. A storage that fails
+  leaves the pin in memory. The provider also keeps the closes asked in this tab
   (`closeAsks`, item key to session id; `noteAgentClose`, called by `useCloseAgents`), only while
   the dock shows that item on the agent view (`closeAskKept`): an ask made while it shows anything
   else is never kept, and one is forgotten as soon as the dock shows anything else. The dock
@@ -2546,9 +2608,11 @@ of its own (`web/src/utils/workItemGraphShapes.ts`), each scaled to the circle's
 large graph spreads somewhat wider than its shapes need. The legend, the hover tooltip and the
 zoomed-in cards name the type.
 
-A node also shows its agent session's state as a mark inside the dot: working (starting, working,
-closing), waiting on you (needs you, your turn), finished (done) or stalled (paused, can't reach
-loom; drawn muted), and none for an ended session or a stand-in. Each page passes the sessions it
+A node also shows its agent session's state as a mark inside the dot, chosen by the session's meaning
+(`sessionMeaning`, `agentMark` in `web/src/utils/workItemGraphAgents.ts`): working (starting, working, waiting on a
+job, closing), waiting on you (needs you: the dock's "Needs your answer" group), finished (done) or stalled (idle,
+paused, can't reach loom; drawn muted, and the legend reads "Agent idle or stalled"), and none for an ended session
+or a stand-in. Each page passes the sessions it
 already polls: the project pages `useProjectAgentSessions` (`web/src/hooks/useAgentSession.ts`),
 the All level `useGlobalAgentSessionsByItem` (`web/src/hooks/useGlobal.ts`), which pages the global
 list to its end. With loom off neither asks and no mark or legend entry shows; a failed list draws

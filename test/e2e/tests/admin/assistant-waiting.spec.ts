@@ -1,8 +1,9 @@
 import { randomUUID } from 'crypto';
 import type { APIRequestContext, Page } from '@playwright/test';
-import { test as base, expect, getAdminToken } from '../../lib/fixtures';
+import { test as base, expect, getAdminToken, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { createAssistantAdmin, resetDock, setAssistantEnabled } from '../../lib/assistant';
+import { addAgentBot, createLoggedInUser, createWorkspaceRepo, startAgentAndWait } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 // The model stub (test/e2e/stubs/model) stands in for the model provider; the API reaches it by this name,
@@ -143,6 +144,13 @@ function agentTab(page: Page, name: string) {
   return page.getByTestId('dock').getByTestId('dock-tabs').getByRole('button', { name, exact: true });
 }
 
+/** Starts a Designer chat on the item the dock shows, from the tab row's + button, and waits for its tab. */
+async function startDesigner(page: Page, panel: Panel): Promise<void> {
+  await panel.getByTestId('dock-tabs').getByRole('button', { name: 'Chat with another agent', exact: true }).click();
+  await page.getByRole('menu', { name: 'Agents to chat with', exact: true }).getByRole('menuitem', { name: /^Designer/ }).click();
+  await expect(agentTab(page, 'Designer')).toHaveAttribute('aria-pressed', 'true');
+}
+
 /**
  * An item with a Designer chat whose last turn ends on a question the model stub's judge calls needs_you,
  * started from the tab row's + button. Returns once the judge has answered, so the chat waits on the user.
@@ -152,9 +160,7 @@ async function designerAsks(page: Page, request: APIRequestContext, title: strin
   const before = (await modelCalls(request)).length;
   await page.goto(item.url);
   const panel = await openPanel(page);
-  await panel.getByTestId('dock-tabs').getByRole('button', { name: 'Chat with another agent', exact: true }).click();
-  await page.getByRole('menu', { name: 'Agents to chat with', exact: true }).getByRole('menuitem', { name: /^Designer/ }).click();
-  await expect(agentTab(page, 'Designer')).toHaveAttribute('aria-pressed', 'true');
+  await startDesigner(page, panel);
   await send(panel, 'ask me');
   await expect(panel.getByText('Which do you want, A or B?', { exact: true })).toBeVisible({ timeout: 15000 });
   await expect(panel.getByTestId('assistant-input')).toBeEnabled({ timeout: 15000 });
@@ -300,7 +306,8 @@ test.describe('AI assistant: a chat waiting on you', () => {
     const group = list.getByRole('group', { name: 'Needs your answer', exact: true });
     const row = group.locator(`[data-row-key="default/${item.displayId}"]`);
     await expect(row).toHaveCount(1);
-    await expect(row.getByText('Needs your answer', { exact: true })).toHaveCount(1);
+    // The chat's marker says the word the Agents pages print for a chat that asks, "Needs you".
+    await expect(row.getByText('Needs you', { exact: true })).toHaveCount(1);
 
     // A page load that names the Designer, with no remembered choice, picks its chat over the Assistant's,
     // which is more recent.
@@ -362,6 +369,39 @@ test.describe('AI assistant: a chat waiting on you', () => {
     expect(await modelCalls(request)).toEqual([]);
   });
 
+  test("a Designer chat held at an approval reads \"Waiting for your approval\" on the Agents page and in the workspace's rail", async ({ page, request }) => {
+    test.setTimeout(240_000);
+    // An approval waits on you whatever the judge says; the judge is left off, as in the test above.
+    await api.setSystemSetting(request, getAdminToken(), 'feature_assistant_waiting', false);
+    await freshChats(request);
+    await resetModelStub(request);
+    const item = await newItem(request, 'Hold the Designer');
+
+    await page.goto(item.url);
+    const panel = await openPanel(page);
+    await startDesigner(page, panel);
+    await send(panel, 'close this');
+    await expect(panel.getByTestId('assistant-approval')).toBeVisible({ timeout: 15000 });
+
+    // The Agents page names the chat's state as the dock does: an approval, not "Needs you".
+    await page.goto(`/d/projects/${item.key}/agents`);
+    const row = page.getByTestId('agent-chat-row');
+    await reloadUntil(page, async () => {
+      await expect(row).toContainText('Waiting for your approval', { timeout: 5000 });
+    });
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText(item.displayId);
+    await expect(row).not.toContainText('Needs you');
+
+    await api.setPreference(request, specAdmin().token, 'dock_view', 'agent');
+    await page.goto('/user/agents');
+    const railRow = page.getByTestId('agent-workspace-chat-row').filter({ hasText: item.displayId });
+    await reloadUntil(page, async () => {
+      await expect(railRow).toContainText('Waiting for your approval', { timeout: 5000 });
+    });
+    expect(await modelCalls(request)).toEqual([]);
+  });
+
   test('a Designer chat shows on the project and global Agents pages and opens from there', async ({ page, request }) => {
     test.setTimeout(240_000);
     // The test before this one switches the judge off.
@@ -381,12 +421,28 @@ test.describe('AI assistant: a chat waiting on you', () => {
     await expect(row).toContainText("answer the stub's question");
     await expect(row.getByRole('cell').nth(1)).toHaveText('—');
     await expect(row.getByRole('cell').nth(4)).toHaveText('—');
-    await expect(row.getByRole('link')).toHaveAttribute('href', new RegExp(`/items/${item.displayId.split('-')[1]}\\?tab=assistant&agent=designer$`));
-    await row.getByRole('link').click();
+    // The main link opens the workspace on the item and shows the Designer's chat in the dock; Open item leads to the item.
+    const number = item.displayId.split('-')[1];
+    const main = row.locator('a:not([data-testid="agent-row-open-item"])');
+    const openItem = row.getByTestId('agent-row-open-item');
+    await expect(main).toHaveAttribute('href', new RegExp(`/user/agents/d/${item.displayId}$`));
+    await expect(openItem).toHaveAccessibleName(`Open ${item.displayId}`);
+    await expect(openItem).toHaveAttribute('href', new RegExp(`/d/projects/${item.key}/items/${number}$`));
+    await main.click();
+    await expect(page).toHaveURL(new RegExp(`/user/agents/d/${item.displayId}$`));
     await expect(agentTab(page, 'Designer')).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
+    await expect(page.getByTestId('dock-who').getByTestId('dock-who-name')).toHaveText('Designer');
+    await page.goBack();
+    await expect(row).toHaveCount(1);
+    await openItem.click();
+    await expect(page).toHaveURL(new RegExp(`/d/projects/${item.key}/items/${number}$`));
+    await expect(page.getByRole('heading', { level: 1, name: 'Agent pages' })).toBeVisible({ timeout: 15000 });
 
     await page.goto('/d/agents');
     await expect(page.getByTestId('agent-chat-row').filter({ hasText: item.displayId })).toHaveCount(1, { timeout: 15000 });
+    const globalRow = page.getByTestId('agent-chat-row').filter({ hasText: item.displayId });
+    await expect(globalRow.locator('a:not([data-testid="agent-row-open-item"])')).toHaveAttribute('href', new RegExp(`/user/agents/d/${item.displayId}$`));
+    await expect(globalRow.getByTestId('agent-row-open-item')).toHaveAttribute('href', new RegExp(`/d/projects/${item.key}/items/${number}$`));
 
     // A failing loom list leaves the chat rows, with the error above them.
     await page.route('**/projects/*/agent-sessions/active', (r) => r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"boom"}' }));
@@ -400,6 +456,40 @@ test.describe('AI assistant: a chat waiting on you', () => {
     await page.goto('/d/agents');
     await expect(page.getByText("Couldn't load the agents.")).toBeVisible({ timeout: 15000 });
     await expect(page.getByTestId('agent-chat-row').filter({ hasText: item.displayId })).toHaveCount(1);
+  });
+
+  test("an item with another user's agent and a chat of my own shows the agent in the workspace", async ({ page, request }) => {
+    test.setTimeout(240_000);
+    await api.setSystemSetting(request, getAdminToken(), 'feature_assistant_waiting', true);
+    await freshChats(request);
+    await resetModelStub(request);
+    const item = await designerAsks(page, request, 'Shared item');
+    const number = Number(item.displayId.split('-')[1]);
+
+    // Another member of the project owns the item's agent: the spec admin's own agent list has no row for it.
+    const email = `e2e-agent-owner-${randomUUID().slice(0, 8)}@test.local`;
+    const created = await createLoggedInUser(request, getAdminToken(), email, 'E2E Agent Owner');
+    const owner: TestUser = { id: created.id, token: created.token, email, displayName: 'E2E Agent Owner', password: 'TestPass123!' };
+    try {
+      await api.addMember(request, specAdmin().token, item.key, owner.id, 'admin');
+      await addAgentBot(request, owner, { key: item.key });
+      const repo = await createWorkspaceRepo(request, owner, { key: item.key });
+      try {
+        await api.updateWorkItem(request, owner.token, item.key, number, { assignee_id: owner.id });
+        await api.linkItemRepository(request, owner.token, item.key, number, repo.id);
+        await startAgentAndWait(request, owner, item.key, number);
+
+        // The workspace on that item shows the other user's agent, not the item's header alone, though a chat of mine is on it.
+        await page.goto(`/user/agents/d/${item.displayId}`);
+        await expect(page.getByText('I read the item and have a question before I start.')).toBeVisible({ timeout: 30000 });
+        await expect(page.getByText('No agent has worked on this item yet.')).toHaveCount(0);
+        await expect(page.getByRole('button', { name: 'Close session', exact: true })).toBeVisible();
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id).catch(() => {});
+      }
+    } finally {
+      await api.deactivateUser(request, getAdminToken(), owner.id).catch(() => {});
+    }
   });
 
   test('the workspace lists a Designer chat in its rail and opens it in the dock', async ({ page, request }) => {

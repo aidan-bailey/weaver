@@ -1,4 +1,4 @@
-import type { APIRequestContext } from '@playwright/test';
+import { expect, type APIRequestContext } from '@playwright/test';
 import * as api from './api';
 import { getAdminToken, type TestProject, type TestUser } from './fixtures';
 import { randomUUID } from 'crypto';
@@ -48,6 +48,8 @@ export interface StubSession {
   branch: string;
   status: string;
   group: string;
+  /** The `label` the stub sends for the session, as loom's groupOf or a test's override gives it; absent when it sends none. */
+  label?: string;
   created: {
     workspace: string;
     title: string;
@@ -416,12 +418,14 @@ export async function pushStubTurn(request: APIRequestContext, id: number, text:
 
 /**
  * Sets whichever of the stub session's status, group and verdict it is given; `ask: true` reopens its question and
- * `ask: false` clears its asks. A reply never clears an open ask, so a test that needs none clears it here.
+ * `ask: false` clears its asks. A reply never clears an open ask, so a test that needs none clears it here. The stub
+ * sends the `label` loom would for the status, group and verdict; `label` overrides it: a string is sent as is, and
+ * `null` makes the session send no label at all (a loom that has none).
  */
 export async function setStubState(
   request: APIRequestContext,
   id: number,
-  state: { status?: string; group?: string; verdict?: string; ask?: boolean },
+  state: { status?: string; group?: string; verdict?: string; ask?: boolean; label?: string | null },
 ): Promise<void> {
   const res = await request.put(`${LOOM_STUB_URL}/__stub/sessions/${id}/state`, { data: state });
   if (!res.ok()) throw new Error(`Stub state set failed (${res.status()}): ${await res.text()}`);
@@ -477,6 +481,50 @@ export async function answerAgentQuestion(
     data: { answers: { 'Which approach should I take?': { labels: ['Small fix'] } } },
   });
   if (!res.ok()) throw new Error(`Agent answer failed (${res.status()}): ${await res.text()}`);
+}
+
+/**
+ * Closes a started session (its first question still open) the way a person does without skipping the wrap-up, and
+ * holds the close where it waits on a question: the agent's question answered so its turn ends, the close asked, the
+ * worker's next tick sending the wrap-up (the stub records the message), then the stub's session set to `Prompting`
+ * before the tick after it can see the turn end and move the close on. Returns once Weaver's row shows the close at
+ * `wrapping_up` with the wrap-up sent and loom's status `Prompting`. The close stays there (the wrap-up's own
+ * timeout is ten minutes) until the wrap-up is skipped.
+ */
+export async function closeWaitingOnQuestion(
+  request: APIRequestContext,
+  testUser: TestUser,
+  projectKey: string,
+  itemNumber: number,
+): Promise<void> {
+  const url = `${BASE_URL}/api/v1/default/projects/${projectKey}/items/${itemNumber}/agent-session`;
+  const headers = { Authorization: `Bearer ${testUser.token}` };
+  const read = async () => (await (await request.get(url, { headers })).json()).data.session;
+  await answerAgentQuestion(request, testUser.token, projectKey, itemNumber);
+  const id = await loomSessionId(request, testUser, projectKey, itemNumber);
+  await expect.poll(async () => (await read()).session_group, { timeout: 15000 }).toBe('your_turn');
+
+  const closed = await request.post(`${url}/close`, { headers });
+  if (!closed.ok()) throw new Error(`Agent close failed (${closed.status()}): ${await closed.text()}`);
+
+  // The worker's loom.close task ticks every 30 s: one tick sends the wrap-up.
+  await expect
+    .poll(async () => (await stubSessions(request)).find((x) => x.id === id)?.replies.some((r) => r.includes('Rulings I made')) ?? false, {
+      timeout: 90000,
+      intervals: [500],
+    })
+    .toBe(true);
+  await setStubState(request, id, { status: 'Prompting', group: 'needs_you' });
+  // Each read stores loom's state on the row, as the worker's sync would.
+  await expect
+    .poll(
+      async () => {
+        const session = await read();
+        return { step: session.close_step, sent: !!session.close_wrap_up_sent_at, status: session.status };
+      },
+      { timeout: 15000 },
+    )
+    .toEqual({ step: 'wrapping_up', sent: true, status: 'Prompting' });
 }
 
 /** Makes the loom agent bot a member of the project, so an agent can be started on its items. */

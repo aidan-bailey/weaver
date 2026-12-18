@@ -7,20 +7,22 @@ import { AgentRail } from '@/components/agent/AgentRail'
 import { AgentSessionPane } from '@/components/agent/AgentSessionPane'
 import { AgentSidePanel } from '@/components/agent/AgentSidePanel'
 import { Spinner } from '@/components/ui/Spinner'
+import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useDockHalves } from '@/hooks/useDock'
 import { useAgentChats } from '@/hooks/useAssistant'
 import { useAgentLand } from '@/hooks/useAgentLand'
 import { useAgentPush } from '@/hooks/useAgentPush'
-import { useMyAgentSessions } from '@/hooks/useAgentSession'
+import { useAgentSession, useMyAgentSessions } from '@/hooks/useAgentSession'
 import { LG_MEDIA_QUERY, XL_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
 import { useRefreshStaleAgentRows } from '@/hooks/useRefreshStaleAgentRows'
 import { usePublicSettings } from '@/hooks/useSystemSettings'
 import { useWorkspacePanel } from '@/hooks/useWorkspacePanel'
 import { documentsOfKind } from '@/utils/agentDocuments'
-import { dockItemOfRow, resolveDockItem, sameDockItem, type DockItem } from '@/utils/agentDock'
+import { dockItemOfRow, paneNamespace, resolveDockItem, sameDockItem, type DockItem } from '@/utils/agentDock'
+import { isLive } from '@/utils/agentSession'
 import { jobsButton } from '@/utils/agentPanel'
 import { dockItemOf } from '@/utils/dock'
-import { AGENT_WORKSPACE_PATH, keptWorkspaceItem, workspaceItemFromPath, workspaceMiddle } from '@/utils/agentWorkspace'
+import { AGENT_WORKSPACE_PATH, keptWorkspaceItem, workspaceItemFromPath, workspaceMiddle, type SelectedSession } from '@/utils/agentWorkspace'
 
 /**
  * The Agents workspace: the user's agents in a rail, and the selected agent's item header and chat beside it.
@@ -30,11 +32,13 @@ import { AGENT_WORKSPACE_PATH, keptWorkspaceItem, workspaceItemFromPath, workspa
  * column from xl, widened over the conversation, or behind buttons in the item header. The rules for which are in
  * `utils/agentPanel`.
  * The rail also lists the user's agent chats (Designer, Planner, ...). An item with chats and no loom session shows its
- * header with the description open where the loom pane would be; the chat itself opens in the dock.
+ * header with the description open where the loom pane would be; the chat itself opens in the dock. An item that is not
+ * the user's (another user's agent, which a table row links to) shows the loom pane when its own session is live.
  */
 export function AgentWorkspacePage() {
   const { t } = useTranslation()
   const { pathname } = useLocation()
+  const { activeNamespace } = useNamespaceContext()
   const { agents: loom, assistant } = useDockHalves()
   const available = loom || assistant
   const { isPending: settingsPending } = usePublicSettings()
@@ -54,7 +58,19 @@ export function AgentWorkspacePage() {
   // takes the rail's place, so with nothing selected it isn't rendered at all: no hidden chat polls its session.
   const chatColumn = !!selection || (isLg && (!!shown || (loom && rows === undefined && !error)))
   // 'item' when the shown item has agent chats but no loom session: its header stands where the loom pane would.
-  const middle = shown ? workspaceMiddle(loom, shown, rows, chatList) : 'loom'
+  // A selection with no row of the user's own and a chat on it may be another user's agent: ask for that item's own
+  // session (the rows list only the user's), so a live one shows in the loom pane. Disabled for every other case.
+  const sessionAsked = !!shown && loom && !!rows && !!chatList && !rows.some((r) => sameDockItem(dockItemOfRow(r), shown)) &&
+    chatList.some((c) => c.item && sameDockItem(dockItemOf(c.item), shown))
+  const selectedSession = useAgentSession(shown?.projectKey ?? '', shown?.itemNumber ?? 0, {
+    enabled: sessionAsked,
+    tabOpen: true,
+    namespace: shown ? paneNamespace(shown.namespace, activeNamespace?.slug) : undefined,
+  })
+  // 'unknown' while it loads or if it fails: the header stands in, as for an item with no session.
+  const sessionKnown: SelectedSession =
+    !sessionAsked || !selectedSession.isSuccess ? 'unknown' : isLive(selectedSession.data?.session) ? 'live' : 'none'
+  const middle = shown ? workspaceMiddle(loom, shown, rows, chatList, sessionKnown) : 'loom'
   // The hook polls the shown agent's session, so it runs only while that chat shows: not while the page is off
   // (loom off, a customer-only user, settings still loading), nor below lg with nothing selected.
   // It returns that view, so the side panel below reads it from the same query as the pane: no second request.

@@ -103,6 +103,13 @@ describe('listModel: the merge', () => {
     expect(m.groups[0].rows.map((r) => r.agent)).toEqual([named, null, null])
   })
 
+  it('carries the item\'s active session beside its badge, null for a row with none', () => {
+    const m = listModel([general(), chat('c9', ref(9))], [agent('s1', ref(1), 'working', null, { status_label: 'Working' })], st(), NONE, LISTED)
+    const rows = m.groups.flatMap((g) => g.rows)
+    expect(rows.find((r) => r.displayId === 'PROJ-1')?.session).toMatchObject({ id: 's1', status_label: 'Working' })
+    expect(rows.find((r) => r.displayId === 'PROJ-9')?.session).toBeNull()
+  })
+
   it('makes one row of an item with both a chat and an agent, in the agent group', () => {
     const m = listModel([general(), chat('c1', ref(1), { turn_in_flight: true })], [agent('s1', ref(1), 'needs_you', 'needs_you')], st(), NONE, LISTED)
     expect(shape(m)).toEqual([['answer', ['PROJ-1']]])

@@ -112,6 +112,7 @@ func (f *asFakeSessions) UpdateState(_ context.Context, id uuid.UUID, st model.L
 	}
 	r.Status, r.SessionGroup, r.Verdict, r.WaitReason = st.Status, asNilIfEmpty(st.Group), asNilIfEmpty(st.Verdict), asNilIfEmpty(st.WaitReason)
 	r.StatusSince = asNilIfEmpty(st.Since)
+	r.StatusLabel = asNilIfEmpty(st.Label)
 	r.SyncedAt, r.SyncError = &at, nil
 	return nil
 }
@@ -2047,6 +2048,37 @@ func TestAgentGet(t *testing.T) {
 	calls := e.loom.sessionCalls
 	if _, err := e.svc.Get(ctx, viewer, "PROJ", 23); err != nil || e.loom.sessionCalls != calls {
 		t.Fatalf("an ended session must not be read from loom: %v, calls %d→%d", err, calls, e.loom.sessionCalls)
+	}
+}
+
+// A read of loom's session passes loom's label to the store and mirrors it on the returned row;
+// a later read with none clears both, so a word loom stops sending is not shown stale.
+func TestAgentGet_StoresLoomsLabel(t *testing.T) {
+	ctx := context.Background()
+	e := newASEnv(t)
+	viewer := e.user(model.ProjectRoleViewer)
+	row := e.start(t)
+	e.loom.raw[7001] = `{"id":7001,"status":"Ready"}`
+	e.loom.states[7001] = loom.SessionState{Status: "Ready", Group: "needs_you", Label: "Asks you"}
+
+	view, err := e.svc.Get(ctx, viewer, "PROJ", 23)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored := e.sessions.rows[row.ID].StatusLabel; stored == nil || *stored != "Asks you" {
+		t.Fatalf("Get must store loom's label: %v", stored)
+	}
+	if got := view.Session.StatusLabel; got == nil || *got != "Asks you" {
+		t.Fatalf("the returned row must carry loom's label: %v", got)
+	}
+
+	e.loom.states[7001] = loom.SessionState{Status: "Running", Group: "working"}
+	view, err = e.svc.Get(ctx, viewer, "PROJ", 23)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.sessions.rows[row.ID].StatusLabel != nil || view.Session.StatusLabel != nil {
+		t.Fatalf("a read with no label must clear it: stored %v, returned %v", e.sessions.rows[row.ID].StatusLabel, view.Session.StatusLabel)
 	}
 }
 

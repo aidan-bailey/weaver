@@ -30,7 +30,7 @@ const (
 )
 
 // LoomSession is a loom agent session Weaver started for a work item. Status,
-// SessionGroup, Verdict, WaitReason and StatusSince are loom's values as last seen.
+// SessionGroup, Verdict, WaitReason, StatusSince and StatusLabel are loom's values as last seen.
 // Handlers map it to a response DTO.
 type LoomSession struct {
 	ID                 uuid.UUID
@@ -55,6 +55,7 @@ type LoomSession struct {
 	Verdict          *string
 	WaitReason       *string
 	StatusSince      *string // loom's since for the status as last synced, as loom wrote it
+	StatusLabel      *string // loom's own word for the status as last synced, as loom wrote it; nil from a loom that sends none
 	SyncedAt         *time.Time
 	SyncError        *string // an error key: loom_unreachable or loom_unauthorized
 	EndedAt          *time.Time
@@ -248,6 +249,7 @@ type LoomSessionState struct {
 	Verdict    string
 	WaitReason string
 	Since      string // loom's since, as loom wrote it
+	Label      string // loom's word for the status, as loom wrote it
 }
 
 // ActiveLoomSession is an active session with the fields the Agents page shows

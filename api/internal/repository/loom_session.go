@@ -27,7 +27,7 @@ func NewLoomSessionRepository(db *sql.DB) *LoomSessionRepository {
 }
 
 const loomSessionColumns = `id, work_item_id, source_repository_id, loom_workspace, loom_session_id, title, model, effort,
-	started_by, api_key_id, status, session_group, verdict, wait_reason, status_since, synced_at, sync_error, ended_at,
+	started_by, api_key_id, status, session_group, verdict, wait_reason, status_since, status_label, synced_at, sync_error, ended_at,
 	close_requested_at, close_requested_by, close_step, close_error, close_skip_jobs,
 	close_wrap_up_sent_at, close_wrap_up_since, close_skip_wrap_up,
 	close_prompt, close_prompt_sent_at, close_prompt_since, archive_zip_key, archive_zip_bytes, archived_at,
@@ -66,7 +66,7 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 	var srcRepo, startedBy, keyID, closeBy, queuedStart uuid.NullUUID
 	var loomID, zipBytes sql.NullInt64
 	var branch, mergeCommit sql.NullString
-	var launchModel, launchEffort, group, verdict, wait, since, syncErr, closeStep, closeErr, wrapSince, promptText, promptSince, zipKey sql.NullString
+	var launchModel, launchEffort, group, verdict, wait, since, statusLabel, syncErr, closeStep, closeErr, wrapSince, promptText, promptSince, zipKey sql.NullString
 	var synced, ended, closeAt, wrapSent, promptSent, archived, mergedAt sql.NullTime
 	var pendingKeys []uuid.UUID
 	var usage []byte
@@ -75,7 +75,7 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 	var landedAt, pushedAt, loomPushAt, loomPushErrAt sql.NullTime
 	var agentID uuid.NullUUID
 	if err := s.Scan(&r.ID, &r.WorkItemID, &srcRepo, &r.LoomWorkspace, &loomID, &r.Title, &launchModel, &launchEffort,
-		&startedBy, &keyID, &r.Status, &group, &verdict, &wait, &since, &synced, &syncErr, &ended,
+		&startedBy, &keyID, &r.Status, &group, &verdict, &wait, &since, &statusLabel, &synced, &syncErr, &ended,
 		&closeAt, &closeBy, &closeStep, &closeErr, &r.CloseSkipJobs, &wrapSent, &wrapSince, &r.CloseSkipWrapUp,
 		&promptText, &promptSent, &promptSince, &zipKey, &zipBytes, &archived,
 		&queuedStart, pq.Array(&pendingKeys), &usage, &branch, &mergedAt, &mergeCommit,
@@ -122,6 +122,7 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 	r.Verdict = nullStringToPtr(verdict)
 	r.WaitReason = nullStringToPtr(wait)
 	r.StatusSince = nullStringToPtr(since)
+	r.StatusLabel = nullStringToPtr(statusLabel)
 	r.SyncError = nullStringToPtr(syncErr)
 	if synced.Valid {
 		t := synced.Time.UTC()
@@ -438,7 +439,8 @@ func (r *LoomSessionRepository) SetLoomSessionID(ctx context.Context, id uuid.UU
 
 // updateLoomSessionStateQuery stores loom's state and maintains the wait columns. `$6` is loom's
 // since as loom wrote it, stored as text in status_since; `$7` is when it was read; `$8` is the
-// same since parsed (NULL when none or unparseable, parseLoomSince). A session "waits" by the
+// same since parsed (NULL when none or unparseable, parseLoomSince); `$9` is loom's label, an
+// empty one stored as NULL so a loom that sends none leaves nothing stale. A session "waits" by the
 // Feed's predicate on group and verdict (needs_you, or your_turn with verdict done). Every
 // right-hand side reads the row as it was before the statement, under its row lock, so two
 // callers storing the same change agree: the first starts the wait, the second leaves it
@@ -452,7 +454,7 @@ func (r *LoomSessionRepository) SetLoomSessionID(ctx context.Context, id uuid.UU
 // carries a cast, for Postgres cannot infer its type there (TestUpdateLoomSessionStateQuery_Shape).
 const updateLoomSessionStateQuery = `UPDATE loom_sessions
 	SET status = $2, session_group = NULLIF($3, ''), verdict = NULLIF($4, ''), wait_reason = NULLIF($5, ''),
-	    status_since = NULLIF($6, ''), synced_at = $7, sync_error = NULL, updated_at = now(),
+	    status_since = NULLIF($6, ''), status_label = NULLIF($9, ''), synced_at = $7, sync_error = NULL, updated_at = now(),
 	    wait_since = CASE
 	        WHEN NOT ($3 = 'needs_you' OR ($3 = 'your_turn' AND $4 = 'done')) THEN NULL
 	        WHEN wait_since IS NULL
@@ -481,7 +483,7 @@ func parseLoomSince(s string) *time.Time {
 	return &t
 }
 
-// UpdateState stores loom's state as read at `at` (its since as loom wrote it), clears
+// UpdateState stores loom's state as read at `at` (its since and label as loom wrote them), clears
 // sync_error and records when the current wait began (loom's since is its own start of it). An
 // ended row is left alone.
 func (r *LoomSessionRepository) UpdateState(ctx context.Context, id uuid.UUID, st model.LoomSessionState, at time.Time) error {
@@ -490,7 +492,7 @@ func (r *LoomSessionRepository) UpdateState(ctx context.Context, id uuid.UUID, s
 		since = *t
 	}
 	return r.exec(ctx, "updating loom session state", updateLoomSessionStateQuery,
-		id, st.Status, st.Group, st.Verdict, st.WaitReason, st.Since, at.UTC(), since)
+		id, st.Status, st.Group, st.Verdict, st.WaitReason, st.Since, at.UTC(), since, st.Label)
 }
 
 // SetSyncError records why loom could not be read at `at`.
@@ -1107,12 +1109,18 @@ var assignedActiveSessionsSelect = `SELECT ` + qualifiedLoomSessionColumns + `, 
 
 // needsYouForUserQuery lists the active sessions waiting on the user across
 // their projects: the session is needs-you, or done and awaiting review, and
-// its item is assigned to the user (see assignedActiveSessionsSelect). Needs-you
-// sessions come first, then newest first. Sessions being closed are left out.
+// its item is assigned to the user (see assignedActiveSessionsSelect). A session
+// being closed is left out, but for the one close that waits on a person: at
+// wrapping_up, not skipped, its wrap-up sent by this close (at or after the close
+// was requested) and loom's status Prompting, a question the agent asks. Needs-you
+// sessions, that close among them, come first, then newest first.
 var needsYouForUserQuery = assignedActiveSessionsSelect + `
-	  AND ls.close_requested_at IS NULL
-	  AND ` + loomSessionWaitsSQL + `
-	ORDER BY (ls.session_group = 'needs_you') DESC, ls.created_at DESC`
+	  AND (
+	    (ls.close_requested_at IS NULL AND ` + loomSessionWaitsSQL + `)
+	    OR (ls.close_requested_at IS NOT NULL AND ls.close_step = 'wrapping_up' AND NOT ls.close_skip_wrap_up
+	        AND ls.close_wrap_up_sent_at >= ls.close_requested_at AND ls.status = 'Prompting')
+	  )
+	ORDER BY (ls.session_group = 'needs_you' OR ls.close_requested_at IS NOT NULL) DESC, ls.created_at DESC`
 
 // loomSessionWaitsSQL is the Feed's rule for which sessions wait on a person: needs-you, or
 // done and awaiting review. The Feed (needsYouForUserQuery) and the check's claim
@@ -1120,8 +1128,9 @@ var needsYouForUserQuery = assignedActiveSessionsSelect + `
 // the shape its CASE expressions need, and changes with it.
 const loomSessionWaitsSQL = `(ls.session_group = 'needs_you' OR (ls.session_group = 'your_turn' AND ls.verdict = 'done'))`
 
-// claimDueWaitsQuery is the Feed's own rule (needsYouForUserQuery) for every user at once, and
-// one UPDATE that marks what it finds: `$1` is the latest start of a wait that is due, `$2` is
+// claimDueWaitsQuery is the Feed's rule (needsYouForUserQuery) for every user at once, less the
+// one closing session the Feed lists (a close that waits on a question): a session being closed
+// is never told. It is one UPDATE that marks what it finds: `$1` is the latest start of a wait that is due, `$2` is
 // now. A wait is claimed whether or not its assignee has a device, so a device added later is
 // not buzzed about an old wait. The mark is what makes the check send each wait at most once; a
 // new wait clears it in updateLoomSessionStateQuery.

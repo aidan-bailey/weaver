@@ -3,7 +3,7 @@ import type { APIRequestContext, Page } from '@playwright/test';
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import {
-  STUB_HEAD, createLoggedInUser, driveAgent, loomSessionId, sendAgentReply, setStubWhereabouts, setUpAgentItem, startAgentAndWait, stubSessions,
+  STUB_HEAD, answerAgentQuestion, closeWaitingOnQuestion, createLoggedInUser, driveAgent, loomSessionId, sendAgentReply, setStubWhereabouts, setUpAgentItem, startAgentAndWait, stubSessions,
 } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
@@ -673,6 +673,45 @@ test.describe('Closing an agent session', () => {
       await expect(closeFinishedRows(page)).toHaveCount(2);
       await expect(closeFinishedRows(page).filter({ hasText: a.id })).toHaveCount(1);
       await expect(closeFinishedRows(page).filter({ hasText: b.id })).toHaveCount(1);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('a close that waits on a question is listed under Needs your answer', async ({ page, request, testUser, testProject }) => {
+    // The worker's loom.close ticks every 30 s: one tick sends the wrap-up, which the test then holds on a question.
+    test.setTimeout(180_000);
+    const { repo, item: waiting, displayId: idWaiting } = await setUpAgentItem(request, testUser, testProject);
+    try {
+      const busy = await api.createWorkItem(request, testUser.token, testProject.key, {
+        title: 'Busy closing agent item', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
+      });
+      const idBusy = `${testProject.key}-${busy.item_number}`;
+      const sessionUrl = (n: number) => `${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${n}/agent-session`;
+      const headers = { Authorization: `Bearer ${testUser.token}` };
+
+      // The second agent is mid-turn (loom Running) when its close starts, so no wrap-up is asked and none waits on a person.
+      await startAgentAndWait(request, testUser, testProject.key, busy.item_number);
+      await answerAgentQuestion(request, testUser.token, testProject.key, busy.item_number);
+      await driveAgent(request, testUser, testProject.key, busy.item_number, 'working');
+      const closedBusy = await request.post(`${sessionUrl(busy.item_number)}/close`, { headers });
+      expect(closedBusy.ok()).toBeTruthy();
+
+      await startAgentAndWait(request, testUser, testProject.key, waiting.item_number);
+      await closeWaitingOnQuestion(request, testUser, testProject.key, waiting.item_number);
+
+      const { list } = await openDockList(page, testProject.key, waiting.item_number);
+      const answer = list.getByRole('group', { name: 'Needs your answer', exact: true });
+      const others = list.getByRole('group', { name: 'Other agents', exact: true });
+      await expect(answer.getByTestId('dock-row')).toHaveCount(1, { timeout: 15000 });
+      const waitingStatus = answer.locator(`[data-row-key="default/${idWaiting}"]`).getByTestId('dock-row-status');
+      await expect(waitingStatus).toHaveText('Closing');
+      await expect(waitingStatus).toHaveAttribute('data-agent-meaning', 'answer');
+
+      await expect(others.getByTestId('dock-row')).toHaveCount(1);
+      const busyStatus = others.locator(`[data-row-key="default/${idBusy}"]`).getByTestId('dock-row-status');
+      await expect(busyStatus).toHaveText('Closing');
+      await expect(busyStatus).toHaveAttribute('data-agent-meaning', 'closing');
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }

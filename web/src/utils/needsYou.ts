@@ -1,6 +1,7 @@
 import type { AgentSessionView, NeedsYouSession } from '@/api/agentSessions'
 import type { AssistantTab } from '@/api/assistantTypes'
 import type { Session } from '@/api/loomTypes'
+import { closeWaitsOnYou, type CloseWaitFacts } from '@/utils/agentSession'
 import { formatDuration } from '@/utils/duration'
 import { toUrlSegment } from '@/utils/namespaceUrl'
 
@@ -10,26 +11,26 @@ export const APPROVE_TEXT = 'Approve'
 /** Why a session waits on the user: it needs an answer, or it finished and awaits review. */
 export type WaitKind = 'answer' | 'review'
 
-/** What every list needs of a session row to group it. */
-export interface WaitingSession {
+/** What every list needs of a session row to group it; the close columns are what tell a close that waits on a question. */
+export interface WaitingSession extends CloseWaitFacts {
   session_group: string | null
   verdict: string | null
-  ended_at?: string | null
-  close_requested_at?: string | null
 }
 
 /**
  * waitKind is how the session waits on the user: 'answer' when it needs you, 'review' when it finished
- * (`done`); null when it does not wait, once it ended, and while it is closing.
+ * (`done`); null when it does not wait, once it ended, and while it is closing, but for the close that
+ * waits on a question (closeWaitsOnYou), which is 'answer'.
  */
 export function waitKind(s: WaitingSession): WaitKind | null {
-  if (s.ended_at || s.close_requested_at) return null
+  if (s.ended_at) return null
+  if (s.close_requested_at) return closeWaitsOnYou(s) ? 'answer' : null
   if (s.session_group === 'needs_you') return 'answer'
   if (s.session_group === 'your_turn' && s.verdict === 'done') return 'review'
   return null
 }
 
-/** isWaitingOnUser: the session needs the user, or finished (`done`) and awaits review; never once it ended or while it closes. */
+/** isWaitingOnUser: the session needs the user, or finished (`done`) and awaits review; never once it ended, and while it closes only for the close that waits on a question. */
 export function isWaitingOnUser(s: WaitingSession): boolean {
   return waitKind(s) !== null
 }
@@ -80,11 +81,15 @@ export function waitedFor(since: string | null | undefined, now: number): string
  * stillWaiting: whether a Feed entry should stay listed given the live session view. Only a view that
  * shows the session ended, or loom saying it no longer waits, drops it; no view, an unreachable loom
  * and a missing loom session keep it. A view with no session (only a pending start) has nothing waiting.
+ * A closing session stays only while its close waits on a question (closeWaitsOnYou) and, with loom
+ * read, loom still says Prompting; every other closing session leaves.
  */
 export function stillWaiting(view: AgentSessionView | null | undefined): boolean {
   if (!view) return true
   if (!view.session || view.session.ended_at) return false
-  if (view.session.close_requested_at) return false
+  if (view.session.close_requested_at) {
+    return closeWaitsOnYou(view.session) && (!view.loom || view.loom.status === 'Prompting')
+  }
   if (view.loom) {
     return isWaitingOnUser({ session_group: view.loom.group, verdict: view.loom.verdict ?? null })
   }
@@ -92,11 +97,16 @@ export function stillWaiting(view: AgentSessionView | null | undefined): boolean
 }
 
 /** What an expanded Feed entry shows below its header. */
-export type EntryBody = 'loading' | 'unreachable' | 'readOnly' | 'asks' | 'reply'
+export type EntryBody = 'loading' | 'unreachable' | 'closing' | 'readOnly' | 'asks' | 'reply'
 
-/** entryBody picks what an entry shows: with no view yet, 'loading', or 'unreachable' once the read `failed`. */
+/**
+ * entryBody picks what an entry shows: with no view yet, 'loading', or 'unreachable' once the read `failed`.
+ * A close that waits on a question is 'closing' whatever loom asks, since a closing session takes no reply
+ * or answer: the entry shows the step's text and Skip wrap-up.
+ */
 export function entryBody(view: AgentSessionView | null | undefined, canAnswer: boolean, failed = false): EntryBody {
   if (!view) return failed ? 'unreachable' : 'loading'
+  if (view.session && closeWaitsOnYou(view.session)) return 'closing'
   if (!view.loom) return 'unreachable'
   if (!canAnswer) return 'readOnly'
   if ((view.loom.asks ?? []).length > 0) return 'asks'

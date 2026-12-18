@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import type { AssistantTab } from '@/api/assistantTypes'
 import type { MyAgentSession } from '@/api/agentSessions'
-import { agentChats, agentsInScope, agentChatStatus, chatsInProject, chatsInScope, isAgentChat, waitingAgentChatCount } from './agentChats'
+import { agentChats, agentsInScope, chatsInProject, chatsInScope, isAgentChat, waitingAgentChatCount } from './agentChats'
 import { ASSISTANT_AGENT } from './testFixtures/assistantAgent'
 
 const tab = (id: string, over: Partial<AssistantTab> = {}): AssistantTab => ({
@@ -23,16 +23,6 @@ describe('agentChats', () => {
     expect(isAgentChat(tab('a', { agent: { ...ASSISTANT_AGENT, name: 'Helper' } }))).toBe(false)
     expect(isAgentChat(tab('n', { agent: { key: 'designer', name: 'Assistant' } }))).toBe(true)
     expect(isAgentChat(tab('g', { kind: 'general', item: undefined }))).toBe(false)
-  })
-
-  it('reads the status', () => {
-    const asks = { verdict: 'needs_you', gist: 'g', at: '2026-12-15T12:40:00Z' } as const
-    expect(agentChatStatus(tab('1', { awaiting_approval: true, turn_in_flight: true }))).toBe('needs_you')
-    expect(agentChatStatus(tab('2', { attention: asks }))).toBe('needs_you')
-    expect(agentChatStatus(tab('3', { attention: asks, turn_in_flight: true }))).toBe('working')
-    expect(agentChatStatus(tab('4', { attention: { ...asks, verdict: 'done' } }))).toBe('done')
-    expect(agentChatStatus(tab('5', { attention: { ...asks, verdict: 'stopped' } }))).toBe('idle')
-    expect(agentChatStatus(tab('6'))).toBe('idle')
   })
 
   it('counts the agent chats that wait for an answer, not the Assistant\'s, finished ones or working ones', () => {

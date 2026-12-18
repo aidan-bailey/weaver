@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useLocation } from 'react-router-dom'
+import { Bot } from 'lucide-react'
 import { AgentSessionPane } from '@/components/agent/AgentSessionPane'
 import { CloseAgentModal } from '@/components/agent/CloseAgentModal'
 import { CloseFinishedModal } from '@/components/agent/CloseFinished'
@@ -19,13 +21,15 @@ import { usePageScrollLock } from '@/hooks/usePageScrollLock'
 import { useRefreshStaleAgentRows } from '@/hooks/useRefreshStaleAgentRows'
 import { useWorkItem } from '@/hooks/useWorkItems'
 import { paneNamespace } from '@/utils/agentDock'
-import { agentBadge, finishedAgents, isCloseFailed } from '@/utils/agentSession'
-import { workspacePath } from '@/utils/agentWorkspace'
+import { finishedAgents, isCloseFailed } from '@/utils/agentSession'
+import { agentIcon, agentLabel } from '@/utils/agentIcons'
+import { chatWord, sessionWord } from '@/utils/agentStatus'
+import { isWorkspacePath, workspacePath } from '@/utils/agentWorkspace'
 import { getLocalizedError } from '@/utils/apiError'
 import type { MyAgentSession } from '@/api/agentSessions'
 import type { AssistantScreen } from '@/api/assistantTypes'
 import { listModel, shownItem, type ListRow, type LiveTabState } from '@/utils/assistantList'
-import { activeAgentRow, agentsAnswered, dockItemOf, dockLabelKeys, DOCK_WIDTH_PREF, pinShown } from '@/utils/dock'
+import { activeAgentRow, agentsAnswered, dockItemOf, dockLabelKeys, dockWho, DOCK_WIDTH_PREF, pinShown } from '@/utils/dock'
 import { shownConversation } from '@/utils/assistantTabs'
 import { busyAgentNames, closeBusyCopy } from '@/utils/dockClose'
 import { dockTabs } from '@/utils/dockTabs'
@@ -36,7 +40,7 @@ import { DockList } from './DockList'
 import { DockPin } from './DockPin'
 import { DockTabs } from './DockTabs'
 import { ScreenPanel } from './ScreenPanel'
-import { DockTopLine, type DockTopLineShown } from './DockTopLine'
+import { DockTopLine, type DockTopLineShown, type DockTopLineWho } from './DockTopLine'
 
 const NO_SCREENS: AssistantScreen[] = []
 
@@ -62,10 +66,11 @@ type DockDialog =
 export function Dock(): ReactElement {
   const { t } = useTranslation()
   const halves = useDockHalves()
-  const { open, listOpen, savedWidth, assistantAgents } = useDockFrame()
+  const { open, listOpen, savedWidth, assistantAgents, keep } = useDockFrame()
   const { display, tabs, tabState, unread, agents, agentsError, generalId, mismatch, pagePullRequest } = useDockLists()
-  const { setOpen, chooseView, setListOpen, pickGeneral, pickRow, showPageItem, chooseChat, closeChats, agentCloseSeen } = useDockActions()
+  const { setOpen, chooseView, setListOpen, pickGeneral, pickRow, showPageItem, setKeep, chooseChat, closeChats, agentCloseSeen } = useDockActions()
   const { activeNamespace, namespaces } = useNamespaceContext()
+  const onWorkspace = isWorkspacePath(useLocation().pathname)
   const labels = dockLabelKeys(halves)
   const { width, onResize, onCommit, onReset } = useDockWidth(DOCK_WIDTH_PREF, savedWidth)
   // Below sm the dock covers the whole page, which must not scroll behind it.
@@ -179,6 +184,22 @@ export function Dock(): ReactElement {
         ? { kind: 'general' }
         : { kind: 'agents' }
 
+  // Who the dock is with and what they are doing, from what the tabs read: the shown chat (with the open
+  // transcript's busy state laid over it, as the tab markers have it) or a draft's agent, else the item's session.
+  const shownChat = tabs.find((x) => x.id === conv) ?? null
+  const chatNow = shownChat && liveBusy?.id === shownChat.id ? { ...shownChat, turn_in_flight: liveBusy.turnInFlight, awaiting_approval: liveBusy.awaitingApproval } : shownChat
+  const draft = tabState.draft
+  const draftAgent = draft ? (assistantAgents?.find((a) => a.key === draft.agent) ?? { key: draft.agent, name: draft.agent }) : null
+  const who = dockWho(display, chatNow, draftAgent, agentRow ?? null)
+  const topWho: DockTopLineWho | null = !who
+    ? null
+    : {
+        icon: who.agent ? agentIcon(who.agent.icon) : Bot,
+        name: who.agent ? agentLabel(who.agent, t('assistant.title')) : t('dock.tabs.agent'),
+        word: who.kind === 'chat' ? (chatNow && who.state !== 'idle' ? chatWord(chatNow, t) : null) : agentRow ? sessionWord(agentRow, t) : null,
+        meaning: who.meaning,
+      }
+
   const general = !halves.assistant ? 'none' : display.shown.kind === 'general' ? 'shown' : 'listed'
   const list = useMemo(
     () => listModel(tabs, agents, tabState, unread, { live: liveBusy, general, agents: assistantAgents }),
@@ -218,7 +239,18 @@ export function Dock(): ReactElement {
     closeList()
     setError(null)
     try {
-      await showPageItem()
+      // While the chat is kept the same button is "Follow the page": it turns the pin off, which shows the page's item.
+      await (keep ? setKeep(false) : showPageItem())
+    } catch (err) {
+      setError(getLocalizedError(err, t, 'assistant.loadFailed'))
+    }
+  }
+
+  // The pin: on keeps what shows; off shows the page's item, and a failed lookup shows under the top line as a pick's does.
+  const onKeepToggle = async () => {
+    setError(null)
+    try {
+      await setKeep(!keep)
     } catch (err) {
       setError(getLocalizedError(err, t, 'assistant.loadFailed'))
     }
@@ -308,13 +340,21 @@ export function Dock(): ReactElement {
       />
       <DockTopLine
         shown={topLine}
+        who={topWho}
         listId={listId}
         listOpen={listOpen}
         onToggleList={() => setListOpen(!listOpen)}
         hideLabel={t(labels.hide)}
         hideKeys={display.view === 'agent' ? 'Ctrl+;' : 'Ctrl+.'}
         onHide={() => setOpen(false)}
-        expandPath={display.view === 'agent' ? workspacePath(agentItem) : null}
+        expandPath={onWorkspace ? null : workspacePath(agentItem)}
+        onExpand={() => {
+          // A chat picked from the list shows on a one-off view; the workspace's route step would clear it and
+          // hide the dock with the chat, so the view the user is looking at becomes the saved one first.
+          if (display.view === 'assistant') chooseView('assistant')
+        }}
+        keep={keep}
+        onKeep={() => void onKeepToggle()}
         elsewhere={mismatch.kind === 'elsewhere'}
         buttonRef={topLineRef}
       />
@@ -326,7 +366,7 @@ export function Dock(): ReactElement {
           className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 dark:border-amber-800/60 dark:bg-amber-900/20 dark:text-amber-200"
         >
           <span className="min-w-0 break-words">
-            {t('dock.mismatch.line', {
+            {t(keep ? 'dock.keep.line' : 'dock.mismatch.line', {
               shown: topLine.kind === 'item' ? topLine.displayId : `${shownRef.project_key}-${shownRef.number}`,
               page: `${mismatch.page.project_key}-${mismatch.page.number}`,
             })}
@@ -337,14 +377,14 @@ export function Dock(): ReactElement {
             data-testid="dock-mismatch-back"
             className="rounded-md border border-amber-300 px-2 py-0.5 font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:text-amber-100 dark:hover:bg-amber-900/40"
           >
-            {t('dock.mismatch.back')}
+            {t(keep ? 'dock.keep.follow' : 'dock.mismatch.back')}
           </button>
         </div>
       )}
       {halves.assistant && tabsModel?.shown && (
         <DockTabs
           model={tabsModel}
-          badge={agentRow ? agentBadge(agentRow) : null}
+          session={agentRow ?? null}
           onChooseChat={(agent) => void onChooseChat(agent)}
           onChooseLoom={() => chooseView('agent')}
           onCloseChat={(id) => closeChatsById([id])}

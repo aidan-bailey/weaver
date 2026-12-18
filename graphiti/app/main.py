@@ -30,6 +30,8 @@ class ApiError(Exception):
 def create_app(settings: Settings, store: GraphStore, llm: LLMClient | None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        # Load the embedding model now rather than on the first health probe.
+        store.start_warming()
         yield
         await store.aclose()
 

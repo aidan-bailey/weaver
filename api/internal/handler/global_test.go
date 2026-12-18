@@ -885,6 +885,8 @@ func TestGlobalAgentSessions_Usage(t *testing.T) {
 	e := newGlobalTestEnv(t)
 	a := e.addActiveSession(e.adevt, 23)
 	a.Usage = &model.LoomSessionUsage{Account: "default", USD: 4.5}
+	label := "Asks you"
+	a.StatusLabel = &label
 	e.addActiveSession(e.tf, 7)
 
 	w := e.getAgentSessions(t, "")
@@ -899,6 +901,13 @@ func TestGlobalAgentSessions_Usage(t *testing.T) {
 		usage, ok := row["usage"]
 		if !ok {
 			t.Fatalf("row %v has no usage key", row)
+		}
+		wantLabel := any(nil)
+		if row["id"] == a.ID.String() {
+			wantLabel = "Asks you"
+		}
+		if v, ok := row["status_label"]; !ok || v != wantLabel {
+			t.Errorf("status_label = %v (present %v), want %v", v, ok, wantLabel)
 		}
 		if row["id"] == a.ID.String() {
 			u, _ := usage.(map[string]any)

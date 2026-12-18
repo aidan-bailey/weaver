@@ -44,6 +44,7 @@ const closedActions: DockActions = {
   setPinFolded: () => {},
   noteAgentClose: () => {},
   agentCloseSeen: () => {},
+  setKeep: () => Promise.resolve(),
 }
 
 const closedHalves: DockHalves = { assistant: false, agents: false }
@@ -56,6 +57,7 @@ const closedFrame: DockFrame = {
   listOpen: false,
   pinFolded: false,
   assistantAgents: undefined,
+  keep: false,
 }
 
 const closedLists: DockLists = {

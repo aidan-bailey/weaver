@@ -123,7 +123,7 @@ func TestNeedsYouForUserQuery_Shape(t *testing.T) {
 		"JOIN namespaces ns ON ns.id = p.namespace_id",
 		"LEFT JOIN source_repositories sr ON sr.id = ls.source_repository_id AND sr.deleted_at IS NULL",
 		"(ls.session_group = 'needs_you' OR (ls.session_group = 'your_turn' AND ls.verdict = 'done'))",
-		"ORDER BY (ls.session_group = 'needs_you') DESC, ls.created_at DESC",
+		"ORDER BY (ls.session_group = 'needs_you' OR ls.close_requested_at IS NOT NULL) DESC, ls.created_at DESC",
 	} {
 		if !strings.Contains(needsYouForUserQuery, want) {
 			t.Errorf("needsYouForUserQuery lacks %q", want)
@@ -190,10 +190,19 @@ func TestListBranchedForItemQuery_Shape(t *testing.T) {
 	}
 }
 
-// A session being closed is already on its way out, so the Feed leaves it out.
-func TestNeedsYouQuery_SkipsClosing(t *testing.T) {
-	if want := "ls.close_requested_at IS NULL"; !strings.Contains(needsYouForUserQuery, want) {
-		t.Errorf("needsYouForUserQuery lacks %q", want)
+// A session being closed is already on its way out, so the Feed leaves it out, but for the one
+// close that waits on a person: at wrapping_up, not skipped, its wrap-up sent by this close, and
+// loom's status Prompting. This pins both branches of the exclusion and the order.
+func TestNeedsYouQuery_ClosingTakenOnlyWhenWaitingOnAQuestion(t *testing.T) {
+	for _, want := range []string{
+		"(ls.close_requested_at IS NULL AND (ls.session_group = 'needs_you' OR (ls.session_group = 'your_turn' AND ls.verdict = 'done')))",
+		"(ls.close_requested_at IS NOT NULL AND ls.close_step = 'wrapping_up' AND NOT ls.close_skip_wrap_up",
+		"ls.close_wrap_up_sent_at >= ls.close_requested_at AND ls.status = 'Prompting')",
+		"ORDER BY (ls.session_group = 'needs_you' OR ls.close_requested_at IS NOT NULL) DESC, ls.created_at DESC",
+	} {
+		if !strings.Contains(needsYouForUserQuery, want) {
+			t.Errorf("needsYouForUserQuery lacks %q", want)
+		}
 	}
 }
 
@@ -217,8 +226,44 @@ func TestCreateLoomSessionQuery_WritesModelEffort(t *testing.T) {
 
 // status_since sits directly after wait_reason, where scanLoomSession reads it.
 func TestLoomSessionColumns_IncludeStatusSince(t *testing.T) {
-	if !strings.Contains(loomSessionColumns, "wait_reason, status_since, synced_at") {
+	if !strings.Contains(loomSessionColumns, "wait_reason, status_since, status_label") {
 		t.Errorf("loomSessionColumns lacks status_since directly after wait_reason: %s", loomSessionColumns)
+	}
+}
+
+// status_label sits directly after status_since, where scanLoomSession reads it, in the
+// plain and the alias-qualified list alike.
+func TestLoomSessionColumns_IncludeStatusLabel(t *testing.T) {
+	if !strings.Contains(loomSessionColumns, "status_since, status_label, synced_at") {
+		t.Errorf("loomSessionColumns lacks status_label directly after status_since: %s", loomSessionColumns)
+	}
+	if !strings.Contains(qualifiedLoomSessionColumns, "ls.status_since, ls.status_label, ls.synced_at") {
+		t.Errorf("qualifiedLoomSessionColumns lacks ls.status_label directly after ls.status_since: %s", qualifiedLoomSessionColumns)
+	}
+}
+
+// UpdateState writes loom's label in its one statement, empty as NULL, so a loom that sends
+// none leaves nothing stale. The statement runs only against Postgres, so this pins its shape:
+// the label is the statement's ninth parameter and UpdateState's last argument.
+func TestUpdateState_WritesStatusLabel(t *testing.T) {
+	if want := "status_label = NULLIF($9, '')"; !strings.Contains(updateLoomSessionStateQuery, want) {
+		t.Errorf("updateLoomSessionStateQuery lacks %q:\n%s", want, updateLoomSessionStateQuery)
+	}
+	src, err := os.ReadFile("loom_session.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(src)
+	start := strings.Index(text, "func (r *LoomSessionRepository) UpdateState(")
+	if start < 0 {
+		t.Fatal("UpdateState not found in loom_session.go")
+	}
+	body := text[start:]
+	if end := strings.Index(body, "\n}\n"); end >= 0 {
+		body = body[:end]
+	}
+	if want := "at.UTC(), since, st.Label)"; !strings.Contains(body, want) {
+		t.Errorf("UpdateState lacks %q:\n%s", want, body)
 	}
 }
 

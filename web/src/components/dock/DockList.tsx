@@ -7,7 +7,7 @@ import { agentIcon, agentLabel } from '@/utils/agentIcons'
 import { CloseAgentIcon } from '@/components/agent/CloseAgentButton'
 import { AGENT_DOT, CLOSE_FINISHED_TEXT_CLASS } from '@/components/agent/styles'
 import { useNow } from '@/hooks/useNow'
-import { AGENT_BADGE_COLOR } from '@/utils/agentSession'
+import { MEANING_COLOR, sessionMeaning, sessionWord } from '@/utils/agentStatus'
 import { filterList, type ListGroup, type ListModel, type ListRow, type RowChat } from '@/utils/assistantList'
 import { waitedFor, type Wait } from '@/utils/needsYou'
 import { MARKER_CLASS, MARKER_LABEL } from './chatMarkers'
@@ -225,7 +225,7 @@ export function DockList({ id, model, label, filterLabel, emptyText, namespaceNa
                       <span className="flex min-w-0 items-center gap-2">
                         <span
                           aria-hidden
-                          className={`h-2 w-2 shrink-0 rounded-full ${row.badge ? AGENT_DOT[AGENT_BADGE_COLOR[row.badge]] : ''}`}
+                          className={`h-2 w-2 shrink-0 rounded-full ${row.session ? AGENT_DOT[MEANING_COLOR[sessionMeaning(row.session)]] : ''}`}
                         />
                         <span className="shrink-0 font-medium">{row.displayId}</span>{' '}
                         <span className="min-w-0 flex-1 truncate">{row.title}</span>{' '}
@@ -236,10 +236,14 @@ export function DockList({ id, model, label, filterLabel, emptyText, namespaceNa
                             </span>{' '}
                           </>
                         )}
-                        {row.badge && (
+                        {row.session && (
                           <>
-                            <span data-testid="dock-row-status" className="shrink-0 text-xs text-gray-500 dark:text-gray-400">
-                              {t(`agent.status.${row.badge}`)}
+                            <span
+                              data-testid="dock-row-status"
+                              data-agent-meaning={sessionMeaning(row.session)}
+                              className="shrink-0 text-xs text-gray-500 dark:text-gray-400"
+                            >
+                              {sessionWord(row.session, t)}
                             </span>{' '}
                             {row.agent && (
                               <>

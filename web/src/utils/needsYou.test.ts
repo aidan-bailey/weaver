@@ -51,6 +51,12 @@ const needsYouRow = (over: Partial<NeedsYouSession> = {}): NeedsYouSession => ({
   ...over,
 })
 
+// The one closing session that waits on a person: its wrap-up sent by this close, loom prompting.
+const closeWaiting = (over: Partial<AgentSession> = {}): AgentSession => session({
+  status: 'Prompting', session_group: 'needs_you', close_requested_at: '2026-12-16T08:00:00Z', close_step: 'wrapping_up',
+  close_wrap_up_sent_at: '2026-12-16T08:01:00Z', ...over,
+})
+
 describe('isWaitingOnUser', () => {
   it('is true for needs_you and for a done your_turn', () => {
     expect(isWaitingOnUser({ session_group: 'needs_you', verdict: null })).toBe(true)
@@ -81,6 +87,19 @@ describe('waitKind', () => {
   })
   it('is null once ended', () => expect(waitKind({ session_group: 'needs_you', verdict: null, ended_at: '2026-12-16T08:00:00Z' })).toBeNull())
   it('is null while closing', () => expect(waitKind({ session_group: 'needs_you', verdict: null, close_requested_at: '2026-12-16T08:00:00Z' })).toBeNull())
+  it('is answer for a close that waits on a question', () => {
+    expect(waitKind(closeWaiting())).toBe('answer')
+    expect(isWaitingOnUser(closeWaiting())).toBe(true)
+  })
+  it.each<[string, Partial<AgentSession>]>([
+    ['at another step', { close_step: 'copying' }],
+    ['skipped', { close_skip_wrap_up: true }],
+    ['with no wrap-up sent', { close_wrap_up_sent_at: null }],
+    ['with loom running', { status: 'Running' }],
+    ['ended', { ended_at: '2026-12-16T08:05:00Z' }],
+  ])('is null for a close %s', (_name, over) => {
+    expect(waitKind(closeWaiting(over))).toBeNull()
+  })
   it('is null for a session that was closing and has ended', () => {
     expect(waitKind({ session_group: 'needs_you', verdict: null, close_requested_at: '2026-12-16T08:00:00Z', ended_at: '2026-12-16T08:05:00Z' })).toBeNull()
   })
@@ -106,6 +125,14 @@ describe('sessionWait', () => {
   })
 })
 
+describe('sessionWait for a close that waits on a question', () => {
+  it('is an answer with the row\'s wait_reason and time', () => {
+    expect(sessionWait({ ...closeWaiting(), wait_reason: 'Which port?', status_since: '2026-12-16T08:00:30Z' })).toEqual({
+      kind: 'answer', reason: 'Which port?', approval: false, since: '2026-12-16T08:00:30Z',
+    })
+  })
+})
+
 describe('stillWaiting', () => {
   it('is true with no view yet', () => {
     expect(stillWaiting(undefined)).toBe(true)
@@ -126,6 +153,20 @@ describe('stillWaiting', () => {
   it('is false when the row ended', () => {
     expect(stillWaiting(view({ session: session({ ended_at: '2026-12-03T00:00:00Z' }) }))).toBe(false)
   })
+  it('is true for a close that waits on a question while loom says Prompting', () => {
+    expect(stillWaiting(view({ session: closeWaiting(), loom: loomSession({ group: 'needs_you', status: 'Prompting' }) }))).toBe(true)
+  })
+  it('is true for such a close with no loom read yet, or an unreachable loom', () => {
+    expect(stillWaiting(view({ session: closeWaiting(), loom: null }))).toBe(true)
+  })
+  it('drops such a close once loom is Running', () => {
+    expect(stillWaiting(view({ session: closeWaiting(), loom: loomSession({ group: 'working', status: 'Running' }) }))).toBe(false)
+  })
+  it('drops a close whose row no longer waits, whatever loom says', () => {
+    const prompting = loomSession({ group: 'needs_you', status: 'Prompting' })
+    expect(stillWaiting(view({ session: closeWaiting({ close_skip_wrap_up: true }), loom: prompting }))).toBe(false)
+    expect(stillWaiting(view({ session: closeWaiting({ status: 'Running' }), loom: prompting }))).toBe(false)
+  })
   it('is false while the row is closing, whatever loom says', () => {
     expect(stillWaiting(view({ session: session({ close_requested_at: '2026-12-16T08:00:00Z' }) }))).toBe(false)
     expect(stillWaiting(view({ session: session({ close_requested_at: '2026-12-16T08:00:00Z' }), loom: null }))).toBe(false)
@@ -133,6 +174,18 @@ describe('stillWaiting', () => {
 })
 
 describe('entryBody', () => {
+  it('is closing for a close that waits on a question, whatever loom asks', () => {
+    const waiting = closeWaiting()
+    expect(entryBody(view({ session: waiting, loom: loomSession({ asks: [{ id: 'a' }] }) }), true)).toBe('closing')
+    expect(entryBody(view({ session: waiting, loom: loomSession({ asks: null }) }), true)).toBe('closing')
+    expect(entryBody(view({ session: waiting, loom: null }), true)).toBe('closing')
+    expect(entryBody(view({ session: waiting, loom: loomSession({ asks: null }) }), false)).toBe('closing')
+  })
+  it('is not closing for any other closing session', () => {
+    const other = closeWaiting({ close_step: 'copying' })
+    expect(entryBody(view({ session: other, loom: loomSession({ asks: [{ id: 'a' }] }) }), true)).toBe('asks')
+  })
+
   it('is loading without a view', () => {
     expect(entryBody(undefined, true)).toBe('loading')
   })
@@ -198,6 +251,11 @@ describe('needsYouBadge', () => {
     const closing = needsYouRow({ close_requested_at: '2026-12-16T10:00:00Z' })
     expect(needsYouBadge([asking, done, closing])).toBe(1)
     expect(needsYouBadge([asking, needsYouRow()])).toBe(2)
+  })
+  it('counts a close that waits on a question', () => {
+    const waiting = needsYouRow(closeWaiting())
+    const plain = needsYouRow({ close_requested_at: '2026-12-16T10:00:00Z', status: 'Running', session_group: 'working' })
+    expect(needsYouBadge([waiting, plain])).toBe(1)
   })
   it('is undefined when only finished rows wait', () => {
     expect(needsYouBadge([needsYouRow({ session_group: 'your_turn', verdict: 'done' })])).toBeUndefined()

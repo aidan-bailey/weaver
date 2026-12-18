@@ -115,7 +115,7 @@ test.describe('AI assistant: transition action runs a skill', () => {
       ],
     });
     workflow = await api.getWorkflow(request, getAdminToken(), created.id);
-    // A key is a letter and at most 4 more characters: A and 4 hex digits, a new draw on the rare key in use (as testProject does).
+    // The key is A and 4 hex digits; a key already in use gets a new draw (as testProject does).
     for (let attempt = 0; ; attempt++) {
       const key = `A${randomUUID().slice(0, 4).toUpperCase()}`;
       try {

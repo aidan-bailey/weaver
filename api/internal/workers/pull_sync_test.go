@@ -96,9 +96,10 @@ type fakePullSyncer struct {
 	started   chan struct{} // one value per SyncRepository, when set
 	fn        func(ctx context.Context, gh service.PullRequestGitHubSession)
 
-	repos   []uuid.UUID
-	etagsIn []string
-	noCred  []uuid.UUID
+	repos    []uuid.UUID
+	etagsIn  []string
+	noCred   []uuid.UUID
+	noCredBy []string // the key of each CredentialFailed call
 }
 
 func (s *fakePullSyncer) SyncRepository(ctx context.Context, repo *model.SourceRepo, gh service.PullRequestGitHubSession, etag string) (string, error) {
@@ -122,10 +123,11 @@ func (s *fakePullSyncer) SyncRepository(ctx context.Context, repo *model.SourceR
 	return s.etag, nil
 }
 
-func (s *fakePullSyncer) NoCredential(_ context.Context, repo *model.SourceRepo) error {
+func (s *fakePullSyncer) CredentialFailed(_ context.Context, repo *model.SourceRepo, key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.noCred = append(s.noCred, repo.ID)
+	s.noCredBy = append(s.noCredBy, key)
 	return s.noCredErr
 }
 
@@ -271,8 +273,8 @@ func TestPullSyncTask_NoCredentialSendsNothing(t *testing.T) {
 	syncer := &fakePullSyncer{}
 	runPullTask(t, newTestPullTask(store, client, fakeCreds{}, syncer, zerolog.Nop()))
 
-	if len(syncer.noCred) != 1 || syncer.noCred[0] != claim.Repo.ID {
-		t.Errorf("NoCredential calls = %v, want one for %v", syncer.noCred, claim.Repo.ID)
+	if len(syncer.noCred) != 1 || syncer.noCred[0] != claim.Repo.ID || syncer.noCredBy[0] != model.SendErrNoCredential {
+		t.Errorf("CredentialFailed calls = %v with %v, want one for %v with send_no_credential", syncer.noCred, syncer.noCredBy, claim.Repo.ID)
 	}
 	if repos, _ := syncer.synced(); len(repos) != 0 {
 		t.Errorf("SyncRepository calls = %v, want none without a credential", repos)
@@ -291,6 +293,91 @@ func TestPullSyncTask_NoCredentialSendsNothing(t *testing.T) {
 		rec := store.singleRecord(t)
 		if rec.res.Status != model.PullSyncError || rec.res.ErrorKey == nil || *rec.res.ErrorKey != model.SourceRepoErrFetchFailed {
 			t.Errorf("result = %+v, want error repo_fetch_failed", rec.res)
+		}
+	})
+}
+
+// pullCredStore is the service's store for a credential failure: the rows a
+// repository's list answers and the errors stored on them. Any other method
+// panics: a credential failure sends nothing and runs no step.
+type pullCredStore struct {
+	service.PullRequestGitHubStore
+	rows   []model.PullRequest
+	stored map[uuid.UUID]string
+}
+
+func (s *pullCredStore) ListForGitHubSync(context.Context, uuid.UUID, time.Time) ([]model.PullRequest, error) {
+	return s.rows, nil
+}
+
+func (s *pullCredStore) SetGitHubError(_ context.Context, id uuid.UUID, key, _ string, _ *string, _ *time.Time) error {
+	s.stored[id] = key
+	return nil
+}
+
+// A credential a person must cure (the App installation gone or suspended, a
+// token that no longer decrypts) is shown on the repository's open pull
+// requests with no GitHub number, as a missing one is; one time may cure is
+// not.
+func TestPullSyncTask_CredentialFailureShownOnPullRequests(t *testing.T) {
+	tests := []struct {
+		name  string
+		err   error
+		shown string // the key stored on the unnumbered open pull request, "" for none
+	}{
+		{"app unavailable", &CredentialError{Key: model.SourceRepoErrAppUnavailable, Err: vcs.ErrInstallationGone}, model.SourceRepoErrAppUnavailable},
+		{"auth failed", &CredentialError{Key: model.SourceRepoErrAuthFailed, Err: vcs.ErrAuth}, model.SourceRepoErrAuthFailed},
+		{"rate limited", &CredentialError{Key: model.SourceRepoErrRateLimited, Err: vcs.ErrRateLimited}, ""},
+		{"fetch failed", &CredentialError{Key: model.SourceRepoErrFetchFailed, Err: errors.New("boom")}, ""},
+		{"a transient lookup failure", errors.New("database down"), ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			claim := pullClaim()
+			head, seven, eight := "aaaa", 7, 8
+			unnumbered := model.PullRequest{ID: uuid.New(), RepositoryID: claim.Repo.ID, State: model.PullRequestOpen, HeadCommit: &head}
+			numbered := model.PullRequest{ID: uuid.New(), RepositoryID: claim.Repo.ID, State: model.PullRequestOpen, HeadCommit: &head, GitHubNumber: &seven}
+			closed := model.PullRequest{ID: uuid.New(), RepositoryID: claim.Repo.ID, State: model.PullRequestClosed, HeadCommit: &head, GitHubNumber: &eight}
+			prs := &pullCredStore{rows: []model.PullRequest{unnumbered, numbered, closed}, stored: map[uuid.UUID]string{}}
+			syncer := service.NewPullRequestGitHubService(service.PullRequestGitHubDeps{PullRequests: prs, Now: func() time.Time { return pullNow }})
+			store := &fakePullSyncStore{claims: []*model.PullSyncClaim{claim}}
+			client := &fakePullsClient{}
+			runPullTask(t, newTestPullTask(store, client, fakeCreds{token: "t", err: tt.err}, syncer, zerolog.Nop()))
+
+			if tt.shown == "" {
+				if len(prs.stored) != 0 {
+					t.Errorf("stored = %v, want nothing on the pull requests", prs.stored)
+				}
+			} else if len(prs.stored) != 1 || prs.stored[unnumbered.ID] != tt.shown {
+				t.Errorf("stored = %v, want %s on the open pull request with no number only", prs.stored, tt.shown)
+			}
+			if n := client.calls(); n != 0 {
+				t.Errorf("client calls = %d, want none", n)
+			}
+			// The sync still fails with the credential's key.
+			rec := store.singleRecord(t)
+			want := pullSyncErrorKey(tt.err)
+			if rec.res.Status != model.PullSyncError || rec.res.ErrorKey == nil || *rec.res.ErrorKey != want || rec.res.ETag != claim.ETag {
+				t.Errorf("result = %+v, want error %s with the claim's ETag", rec.res, want)
+			}
+		})
+	}
+
+	t.Run("a failure to store it keeps the credential's key", func(t *testing.T) {
+		claim := pullClaim()
+		store := &fakePullSyncStore{claims: []*model.PullSyncClaim{claim}}
+		syncer := &fakePullSyncer{noCredErr: errors.New("database down")}
+		credErr := &CredentialError{Key: model.SourceRepoErrAuthFailed, Err: vcs.ErrAuth}
+		var buf bytes.Buffer
+		runPullTask(t, newTestPullTask(store, &fakePullsClient{}, fakeCreds{err: credErr}, syncer, zerolog.New(&buf)))
+		if len(syncer.noCredBy) != 1 || syncer.noCredBy[0] != model.SourceRepoErrAuthFailed {
+			t.Errorf("CredentialFailed keys = %v, want repo_auth_failed", syncer.noCredBy)
+		}
+		if rec := store.singleRecord(t); rec.res.ErrorKey == nil || *rec.res.ErrorKey != model.SourceRepoErrAuthFailed {
+			t.Errorf("result = %+v, want repo_auth_failed", rec.res)
+		}
+		if !strings.Contains(buf.String(), "database down") {
+			t.Errorf("log = %s, want the store's failure", buf.String())
 		}
 	})
 }

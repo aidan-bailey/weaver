@@ -199,12 +199,14 @@ func (s *PullRequestGitHubService) SyncRepository(ctx context.Context, repo *mod
 	return newETag, errors.Join(stepErrs...)
 }
 
-// NoCredential stores send_no_credential on repo's open pull requests that
+// CredentialFailed stores key, the reason repo has no credential to send
+// with (send_no_credential for none, or a failure a person must cure such as
+// repo_app_unavailable or repo_auth_failed), on its open pull requests that
 // have no GitHub number, as the reason they are not on GitHub. A pull request
 // that already stores it at its head is left alone, so the row does not change
 // every run; Try again clears it, and the next run stores it again while the
-// repository still has no credential.
-func (s *PullRequestGitHubService) NoCredential(ctx context.Context, repo *model.SourceRepo) error {
+// credential still fails.
+func (s *PullRequestGitHubService) CredentialFailed(ctx context.Context, repo *model.SourceRepo, key string) error {
 	prs, err := s.prs.ListForGitHubSync(ctx, repo.ID, s.now().Add(-model.PullSyncClosedWindow))
 	if err != nil {
 		return fmt.Errorf("listing the repository's pull requests: %w", err)
@@ -214,7 +216,7 @@ func (s *PullRequestGitHubService) NoCredential(ctx context.Context, repo *model
 		if pr.State != model.PullRequestOpen || pr.GitHubNumber != nil {
 			continue
 		}
-		if err := s.fail(ctx, pr, model.SendErrNoCredential, ""); err != nil {
+		if err := s.fail(ctx, pr, key, ""); err != nil {
 			return err
 		}
 	}

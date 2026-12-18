@@ -1429,7 +1429,7 @@ func TestPullSync_StoreFailures(t *testing.T) {
 	})
 }
 
-func TestPullSync_NoCredential(t *testing.T) {
+func TestPullSync_CredentialFailed(t *testing.T) {
 	f := newPGSFixture()
 	withNumber := f.addPR("b2", pgsHash("b"))
 	n := 7
@@ -1441,7 +1441,7 @@ func TestPullSync_NoCredential(t *testing.T) {
 	closed := f.addPR("b5", pgsHash("d"))
 	closed.State = model.PullRequestClosed
 
-	if err := f.svc().NoCredential(context.Background(), f.repo); err != nil {
+	if err := f.svc().CredentialFailed(context.Background(), f.repo, model.SendErrNoCredential); err != nil {
 		t.Fatal(err)
 	}
 	byID := map[uuid.UUID]pgsError{}
@@ -1460,17 +1460,27 @@ func TestPullSync_NoCredential(t *testing.T) {
 	if got := f.stored(withNumber.ID); got.GitHubErrorKey != nil || got.GitHubNumber == nil || *got.GitHubNumber != 7 {
 		t.Errorf("pull request with a number: key %v, number %v", got.GitHubErrorKey, got.GitHubNumber)
 	}
+	t.Run("an App that is unavailable", func(t *testing.T) {
+		f := newPGSFixture()
+		f.storeError(f.pr.ID, model.SendErrNoCredential, pgsHash("a"), 1, nil)
+		if err := f.svc().CredentialFailed(context.Background(), f.repo, model.SourceRepoErrAppUnavailable); err != nil {
+			t.Fatal(err)
+		}
+		if e := f.wantError(t, f.pr.ID, model.SourceRepoErrAppUnavailable); e.next != nil {
+			t.Errorf("next attempt = %v, want none: a person must cure it", e.next)
+		}
+	})
 	t.Run("the list fails", func(t *testing.T) {
 		f := newPGSFixture()
 		f.store.listErr = errors.New("db down")
-		if err := f.svc().NoCredential(context.Background(), f.repo); !errors.Is(err, f.store.listErr) {
+		if err := f.svc().CredentialFailed(context.Background(), f.repo, model.SendErrNoCredential); !errors.Is(err, f.store.listErr) {
 			t.Errorf("err = %v", err)
 		}
 	})
 	t.Run("the store fails", func(t *testing.T) {
 		f := newPGSFixture()
 		f.store.setErr = errors.New("db down")
-		if err := f.svc().NoCredential(context.Background(), f.repo); !errors.Is(err, f.store.setErr) {
+		if err := f.svc().CredentialFailed(context.Background(), f.repo, model.SendErrNoCredential); !errors.Is(err, f.store.setErr) {
 			t.Errorf("err = %v", err)
 		}
 	})

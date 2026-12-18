@@ -52,7 +52,7 @@ type pullsClient interface {
 // pullSyncer holds the sync's rules (*service.PullRequestGitHubService).
 type pullSyncer interface {
 	SyncRepository(ctx context.Context, repo *model.SourceRepo, gh service.PullRequestGitHubSession, etag string) (string, error)
-	NoCredential(ctx context.Context, repo *model.SourceRepo) error
+	CredentialFailed(ctx context.Context, repo *model.SourceRepo, key string) error
 }
 
 // PullSyncConfig is what the environment fixes for the worker's lifetime
@@ -196,18 +196,33 @@ func (t *PullSyncTask) sync(claim *model.PullSyncClaim) {
 	}
 }
 
+// pullSyncShownCredentialKeys are the credential failures a person must cure
+// (the App installation removed or suspended, a token that no longer
+// decrypts): they are stored on the pull requests waiting for GitHub, as a
+// missing credential is. One time may cure (a rate limit) is not.
+var pullSyncShownCredentialKeys = map[string]bool{
+	model.SourceRepoErrAppUnavailable: true,
+	model.SourceRepoErrAuthFailed:     true,
+}
+
 // syncOne runs one repository's sync and returns the result to record. A
 // repository without a credential sends nothing to GitHub: its pull requests
 // store why they are not there, and the sync is ok. A credential that cannot
-// be resolved fails with its key, and keeps the claim's ETag.
+// be resolved fails with its key, and keeps the claim's ETag; a key a person
+// must cure is stored on the pull requests too.
 func (t *PullSyncTask) syncOne(ctx context.Context, claim *model.PullSyncClaim, log zerolog.Logger) model.PullSyncResult {
 	repo := &claim.Repo
 	etag := claim.ETag
 	token, err := t.creds.Resolve(ctx, repo)
+	var credErr *CredentialError
 	switch {
+	case errors.As(err, &credErr) && pullSyncShownCredentialKeys[credErr.Key]:
+		if serr := t.syncer.CredentialFailed(ctx, repo, credErr.Key); serr != nil {
+			err = errors.Join(err, fmt.Errorf("storing the credential failure: %w", serr))
+		}
 	case err != nil:
 	case token == "":
-		if err = t.syncer.NoCredential(ctx, repo); err != nil {
+		if err = t.syncer.CredentialFailed(ctx, repo, model.SendErrNoCredential); err != nil {
 			err = fmt.Errorf("storing the missing credential: %w", err)
 		}
 	default:

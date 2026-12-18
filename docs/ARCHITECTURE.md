@@ -605,8 +605,10 @@ loom's land through its session merged it (design:
     Merge, Close, Reopen and edit, a Weaver record that failed after GitHub took the change, and Try
     again all ask. A repository that is not GitHub's is never claimed. A repository without a
     credential sends nothing: its open pull requests with no number store `send_no_credential`
-    (`NoCredential`) and the sync is ok. A credential that cannot be resolved fails the sync with its
-    key and keeps the ETag.
+    (`CredentialFailed`) and the sync is ok. A credential that cannot be resolved fails the sync with its
+    key and keeps the ETag; when the key is one a person must cure (`repo_app_unavailable` for an App
+    installation removed or suspended, `repo_auth_failed` for a token that no longer decrypts) those
+    pull requests store it too, so the page shows why they are not on GitHub.
   - **Budget.** One sync sends at most 30 requests (`pullSyncRequestBudget`) and stops once a response
     shows the credential's quota below 500 (`pullSyncTokenReserve`), as the CI sync does. A step
     that finds the session spent waits for the next run and stores nothing.

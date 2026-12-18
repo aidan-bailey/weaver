@@ -32,9 +32,9 @@ Copy the query out of its Go constant, write each parameter as `$N` with an expl
 
 ## Rules to read a new query against
 
-`PREPARE` checks none of these two rules of `api/CLAUDE.md`; read the query against them before you run it.
+`PREPARE` checks neither of these two rules of `api/CLAUDE.md`; read the query against each before you run it.
 
-- **Soft-deleted rows.** Every query on a soft-deletable table filters `WHERE deleted_at IS NULL`, and on the right side of a `LEFT JOIN` the filter goes in the `ON` clause. `source_repositories` and `work_items` are such tables: deleting one only sets `deleted_at`, so a foreign key's `ON DELETE` action toward it never fires, and the filter in `WHERE` turns the outer join into an inner one.
+- **Soft-deleted rows.** Every query on a soft-deletable table filters `WHERE deleted_at IS NULL`, and on the right side of a `LEFT JOIN` the filter goes in the `ON` clause. `source_repositories` and `work_items` are such tables: deleting one only sets `deleted_at`, so a foreign key's `ON DELETE` action toward it never fires. On the right side of a `LEFT JOIN`, the filter in `WHERE` turns the outer join into an inner one.
 - **`FOR UPDATE` that may wait.** The statement selects only the locked row's own columns, and a joined value (a current version, a counter) is read in a second statement after the lock. Under read committed, a statement that waited re-checks only the locked row, so a check on the joined value (an unchanged-write skip, a limit) fails only under concurrent writes. Model: `lockFileQuery` (`api/internal/repository/memory.go`), pinned by `TestMemoryPut_HashReadAfterLock`.
 
 ## What the gates won't tell you

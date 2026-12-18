@@ -1929,7 +1929,7 @@ never passes through a page with no item) beside the shown one, set in the same 
   `portalElevatedInfo`, an assistant run's failure note, and anything written before the
   migration. Editing a comment keeps its mark.
 - **Screens** (migration `000106_create_assistant_screens`, design:
-  [`docs/superpowers/specs/2026-12-15-assistant-screens-design.md`](superpowers/specs/2026-12-15-assistant-screens-design.md)):
+  [the assistant screens design](superpowers/specs/2026-12-15-assistant-screens-design.md)):
   an agent whose tool set has `show_screen` (`author`) shows a page beside its chat. The MCP tool posts
   `{title, html}` to `POST /assistant/screens`, which finds the chat from the request's chat key alone
   (`AssistantService.ShowScreen`, `api/internal/service/assistant_screen.go`) and stores a row of
@@ -2061,7 +2061,8 @@ never passes through a page with no item) beside the shown one, set in the same 
   split it: a batch is never approved from its summary alone. See "Transition actions" for what
   the assistant does with them.
 - **Unattended runs** (`run_agent`; design:
-  [transition action that runs an assistant skill](superpowers/specs/2026-12-11-transition-action-assistant-skill-design.md)).
+  [transition action that runs an assistant
+  skill](superpowers/specs/2026-12-11-transition-action-assistant-skill-design.md)).
   A move across the action's transition queues a run of the action's agent: it sends `/<skill> <text>`,
   or the prompt alone when the action names no skill, into the mover's chat with that agent on the
   item. The agent's unattended rule says what the run may do without asking: `standard` applies a
@@ -2110,11 +2111,13 @@ never passes through a page with no item) beside the shown one, set in the same 
     user message carries a `run` object beside `text` and `skill`. The row turns `running` just before
     the turn is sent, so a second pass cannot send it too. A run with no skill sends its prompt as
     typed, never parsed for a skill. If the chat or runner cannot take the turn
-    (a turn in flight, a full live-chat cap, an unreachable runner) the row goes back to `queued`,
-    and an unreachable runner ends the pass there; any other start error ends the run as `failed`,
-    with the failure comment and event. When the turn ends the consumer calls `RunTurnEnded`: the
-    row is marked `done`, or `failed` with the turn's first error code, and the process is stopped
-    unless the mover is using the chat, even when the run had already ended. A chat reset, closed or
+    (a turn in flight, a full live-chat cap, an unreachable runner) the row goes back to `queued`
+    (`requeue`), unless a newer move queued the same action meanwhile (`Requeue` answers a conflict):
+    the run is then `cancelled` (`assistant_run_superseded`). An unreachable runner ends the pass
+    there; any other start error ends the run as `failed`, with the failure comment and event. When
+    the turn ends the consumer calls `RunTurnEnded`: the row is marked `done`, or `failed` with the
+    turn's first error code, and the process is stopped unless the mover is using the chat, even when
+    the run had already ended. A chat reset, closed or
     stopped mid-run, or taken over by a newer turn, ends the run with the code `chat_stopped`.
     The timeout and the turn-end hook both end a run with `WHERE state = 'running'`, so whichever
     writes first wins and the other leaves the row: the timeout marks the run `failed` before it stops
@@ -2780,13 +2783,14 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   is a `run_agent` naming another agent. That update is refused, as is any request that sends both the
   old type and `agent` (`transition_action_type_deprecated_conflict`). An update that sends no type is
   an ordinary partial update. Reads always say `run_agent`.
-- The trigger engine (`api/internal/service/transition_trigger.go`) only queues a `run_agent` action: a run takes minutes, and
-  the engine works inside the `PATCH` that moved the item. It renders the prompt's placeholders
-  inline, calls `AssistantRunService.Enqueue` and records `transition_action_run` with outcome
-  `queued` or `already_queued` and the `run_id`; it never calls `RecordRun`, as no output comment
-  follows. `Enqueue`'s refusals (`assistant_unavailable`, `transition_action_needs_admin`,
-  `assistant_skill_unknown`, the agent checks above, `transition_action_prompt_empty`, `transition_action_prompt_too_large`) become the move's warning like any
-  other action's, and the first failing action still stops the rest. The rule that runs a move's
+- The trigger engine (`api/internal/service/transition_trigger.go`) only queues a `run_agent` action: a
+  run takes minutes, and the engine works inside the `PATCH` that moved the item. It renders the
+  prompt's placeholders inline, calls `AssistantRunService.Enqueue` and records
+  `transition_action_run` with outcome `queued` or `already_queued` and the `run_id`; it never calls
+  `RecordRun`, as no output comment follows. `Enqueue`'s refusals (`assistant_unavailable`,
+  `transition_action_needs_admin`, `assistant_skill_unknown`, the agent checks above,
+  `transition_action_prompt_empty`, `transition_action_prompt_too_large`) become the move's warning like
+  any other action's, and the first failing action still stops the rest. The rule that runs a move's
   actions only for the item's assignee is unchanged.
 - A prompt is a template whose `{{placeholders}}` must name an entry of
   `model.TransitionActionPlaceholders`; `context_fields` must come from

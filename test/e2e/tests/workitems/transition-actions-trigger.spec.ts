@@ -3,7 +3,7 @@ import type { APIRequestContext, Locator, Page, Response } from '@playwright/tes
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import {
-  BASE_URL, createWorkspaceRepo, driveAgent, LOOM_WORKSPACE, loomSessionId, pauseStubSession, PULL_BRANCH, setStubBranch, setStubCreateFaults, setUpAgentItem,
+  addStubWorkspace, BASE_URL, createWorkspaceRepo, driveAgent, LOOM_WORKSPACE, loomSessionId, pauseStubSession, PULL_BRANCH, setStubBranch, setStubCreateFaults, setUpAgentItem,
   setUpPullRequestItem, startAgentAndWait, stubSessions,
 } from '../../lib/loom';
 import { openThroughApi } from '../../lib/pullRequests';
@@ -138,13 +138,13 @@ test.describe('Transition actions on a person\'s move', () => {
         await openBoard(page, testProject.key);
         await expect(card(page, 'Fix login redirect')).toBeVisible({ timeout: 10000 });
 
-        await moveCard(page, 'Fix login redirect', 'In Progress');
+        const moved = await moveAndAwaitPatch(page, item.item_number, 'Fix login redirect', 'In Progress');
         await expect(column(page, 'In Progress').locator('div[draggable]').filter({ hasText: 'Fix login redirect' })).toBeVisible({ timeout: 10000 });
 
         await expect.poll(async () => (await sessionsFor(request, displayId)).length, { timeout: 15000 }).toBe(1);
         const [session] = await sessionsFor(request, displayId);
         expect(session.created.prompt).toContain(`Plan the work on ${displayId}.`);
-        await expect(page.getByRole('alert').filter({ hasText: 'failed' })).toHaveCount(0);
+        await expectNoFailedAction(page, moved);
 
         await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
         await page.getByRole('button', { name: 'Activity', exact: true }).click();
@@ -153,23 +153,29 @@ test.describe('Transition actions on a person\'s move', () => {
     );
   });
 
-  /** The project's home repository, and an item linked to none and one linked to two repositories (the item setUpAgentItem made links one). */
+  /**
+   * The project's home repository, in a loom workspace of its own, and an item linked to none and one linked to two
+   * repositories (the item setUpAgentItem made links one). The linked repositories stay on LOOM_WORKSPACE, so a
+   * session's workspace tells which repository it runs in.
+   */
   async function setUpHomeItems(
     request: APIRequestContext,
     testUser: TestUser,
     testProject: TestProject,
     first: { id: string; name: string },
   ) {
-    const home = await createWorkspaceRepo(request, testUser, testProject);
+    const homeWorkspace = `e2e-home-${randomUUID().slice(0, 8)}`;
+    await addStubWorkspace(request, homeWorkspace, 'other');
+    const home = await createWorkspaceRepo(request, testUser, testProject, 'default', homeWorkspace);
     const second = await createWorkspaceRepo(request, testUser, testProject);
     expect((await api.setProjectHomeRepository(request, testUser.token, testProject.key, home.id)).status).toBe(200);
     const newItem = async (title: string, repository_ids: string[]) => {
       const item = await api.createWorkItem(request, testUser.token, testProject.key, { title, type: 'task', repository_ids, assignee_id: testUser.id });
-      return { title, displayId: `${testProject.key}-${item.item_number}` };
+      return { title, itemNumber: item.item_number, displayId: `${testProject.key}-${item.item_number}` };
     };
     const none = await newItem('No repository item', []);
     const two = await newItem('Two repositories item', [first.id, second.id]);
-    return { home, second, none, two };
+    return { home, homeWorkspace, second, none, two };
   }
 
   test('a start with the home-repository switch runs on items with none and two repositories', async ({ page, request, testUser, testProject }) => {
@@ -177,20 +183,22 @@ test.describe('Transition actions on a person\'s move', () => {
       request, testUser, testProject,
       [{ from: 'open', to: 'in_progress', input: { action_type: 'start_session', session_policy: 'new', prompt: 'Plan the work on {{display_id}}.', allow_home_repo: true } }],
       async ({ repo }) => {
-        const { home, second, none, two } = await setUpHomeItems(request, testUser, testProject, repo);
+        const { home, homeWorkspace, second, none, two } = await setUpHomeItems(request, testUser, testProject, repo);
         await openBoard(page, testProject.key);
         for (const item of [none, two]) {
           await expect(card(page, item.title)).toBeVisible({ timeout: 10000 });
-          await moveCard(page, item.title, 'In Progress');
+          const moved = await moveAndAwaitPatch(page, item.itemNumber, item.title, 'In Progress');
           await expect(column(page, 'In Progress').locator('div[draggable]').filter({ hasText: item.title })).toBeVisible({ timeout: 10000 });
           await expect.poll(async () => (await sessionsFor(request, item.displayId)).length, { timeout: 15000 }).toBe(1);
-          await expect(page.getByRole('alert').filter({ hasText: 'failed' })).toHaveCount(0);
+          await expectNoFailedAction(page, moved);
         }
 
         const [sentNone] = await sessionsFor(request, none.displayId);
         const [sentTwo] = await sessionsFor(request, two.displayId);
+        expect(homeWorkspace).not.toBe(LOOM_WORKSPACE);
         for (const sent of [sentNone, sentTwo]) {
-          expect(sent.created.workspace).toBe(LOOM_WORKSPACE);
+          // The home repository's workspace, not the linked repositories' LOOM_WORKSPACE.
+          expect(sent.created.workspace).toBe(homeWorkspace);
           expect(sent.created.prompt).toContain("the project's home repository");
           expect(sent.created.prompt).toContain(home.name);
         }

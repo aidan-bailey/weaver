@@ -65,6 +65,10 @@ export function useWorkspacePanel(itemKey: string | null, view: AgentSessionView
   const [widenedFor, setWidenedFor] = useState<string | null>(null)
   const [jobSelections, setJobSelections] = useState<Record<string, JobSelection>>({})
   const [openFiles, setOpenFiles] = useState<{ itemKey: string; open: Set<string> } | null>(null)
+  // Another item drops the last item's open files during this render, before any child effect runs: the new item's
+  // Changes body seeds its own set from its effect, which an effect here would run after and wipe. Coming back to an
+  // item finds its files seeded afresh, never the set it had before.
+  if (openFiles && openFiles.itemKey !== itemKey) setOpenFiles(null)
 
   // The held view of this render, and the choice the rules read with what an appearing mockup means for it (the
   // mockup takes the tab). The rules below read both at once, so the render that brings a view shows no stale

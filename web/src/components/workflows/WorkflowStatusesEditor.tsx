@@ -30,11 +30,15 @@ export function WorkflowStatusesEditor({
   statuses,
   transitions,
   pool,
+  opened,
   onChange,
 }: {
   statuses: StatusDraft[]
   transitions: TransitionDraft[]
-  pool: readonly WorkflowStatus[]
+  /** The statuses to pick from; undefined while they load or when loading failed. */
+  pool: readonly WorkflowStatus[] | undefined
+  /** The workflow's statuses when the editor opened. */
+  opened: readonly { name: string; category: StatusCategory }[]
   onChange: (next: WorkflowDraft) => void
 }) {
   const { t } = useTranslation()
@@ -61,7 +65,7 @@ export function WorkflowStatusesEditor({
 
   function add() {
     const input = { name: newName, display_name: newDisplayName, category: newCategory }
-    const error = checkNewStatus(input, statuses, pool)
+    const error = checkNewStatus(input, statuses, pool, opened)
     if (error) {
       setNewError(error)
       return
@@ -77,7 +81,7 @@ export function WorkflowStatusesEditor({
   return (
     <div>
       <div className="flex flex-wrap gap-2">
-        {pool.map((status) => {
+        {(pool ?? []).map((status) => {
           const isSelected = statuses.some((s) => s.name === status.name)
           return (
             <button

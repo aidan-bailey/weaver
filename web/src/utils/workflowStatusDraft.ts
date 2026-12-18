@@ -53,12 +53,16 @@ export function nameFromDisplayName(displayName: string): string {
 
 /**
  * Why a new status can't be added, or null. A name the pool already has is
- * refused: picking it keeps one category per name across workflows.
+ * refused: picking it keeps one category per name across workflows. A name
+ * the workflow had when the editor opened keeps its category, since the API
+ * checks no per-name category. An unloaded pool (undefined) refuses too, as
+ * the pool names can't be checked without it.
  */
 export function checkNewStatus(
   input: NewStatusInput,
   selected: readonly { name: string }[],
-  pool: readonly { name: string }[],
+  pool: readonly { name: string }[] | undefined,
+  opened: readonly { name: string; category: StatusCategory }[],
 ): DraftError | null {
   if (!input.display_name.trim()) return { key: 'workflows.newStatus.displayNameRequired' }
   if (input.name.length > MAX_STATUS_NAME_LENGTH || !STATUS_NAME_PATTERN.test(input.name)) {
@@ -67,8 +71,12 @@ export function checkNewStatus(
   if (selected.some((s) => s.name === input.name)) {
     return { key: 'workflows.newStatus.nameTaken', params: { name: input.name } }
   }
+  if (!pool) return { key: 'workflows.newStatus.poolNotLoaded' }
   if (pool.some((s) => s.name === input.name)) {
     return { key: 'workflows.newStatus.nameInPool', params: { name: input.name } }
+  }
+  if (opened.some((s) => s.name === input.name && s.category !== input.category)) {
+    return { key: 'workflows.newStatus.nameWasCategory', params: { name: input.name } }
   }
   return null
 }

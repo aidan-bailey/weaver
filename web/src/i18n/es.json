@@ -2518,6 +2518,8 @@
   "workflows.newStatus.nameInvalid": "Usa minúsculas, dígitos y _, empezando por una letra (50 caracteres como máximo).",
   "workflows.newStatus.nameTaken": "Este flujo ya tiene un estado llamado {{name}}.",
   "workflows.newStatus.nameInPool": "{{name}} ya existe; selecciónalo arriba.",
+  "workflows.newStatus.nameWasCategory": "Este flujo de trabajo tenía {{name}} con otra categoría; mantén esa categoría o elige otro nombre.",
+  "workflows.newStatus.poolNotLoaded": "Los estados existentes no se han cargado, así que aún no se puede comprobar un estado nuevo. Inténtalo de nuevo en un momento.",
   "workflows.statusRequired": "Se requiere al menos un estado.",
   "workflows.statuses": "Estados",
   "workflows.systemWorkflows": "Flujos del Sistema",

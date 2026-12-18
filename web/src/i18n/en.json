@@ -2390,6 +2390,8 @@
   "workflows.newStatus.nameInvalid": "Use lowercase letters, digits and _, starting with a letter (at most 50 characters).",
   "workflows.newStatus.nameTaken": "This workflow already has a status named {{name}}.",
   "workflows.newStatus.nameInPool": "{{name}} already exists; select it above.",
+  "workflows.newStatus.nameWasCategory": "This workflow had {{name}} with another category; keep that category or choose another name.",
+  "workflows.newStatus.poolNotLoaded": "The existing statuses haven't loaded, so a new status can't be checked yet. Try again in a moment.",
   "workflows.addTransition": "Add transition",
   "workflows.noTransitionsYet": "No transitions added yet. Add transitions to define valid status changes.",
   "workflows.transitionName": "Label",

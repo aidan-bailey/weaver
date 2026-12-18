@@ -386,8 +386,6 @@ function SystemWorkflowEditorModal({
     setInitialized(true)
   }
 
-  const statusPool = availableStatuses ?? []
-
   function addTransition() {
     if (statuses.length < 2) return
     setTransitions([...transitions, { from_status: statuses[0].name, to_status: statuses[1].name, name: '' }])
@@ -605,7 +603,8 @@ function SystemWorkflowEditorModal({
             <WorkflowStatusesEditor
               statuses={statuses}
               transitions={transitions}
-              pool={statusPool}
+              pool={availableStatuses}
+              opened={existingWorkflow?.statuses ?? []}
               onChange={(next) => {
                 setStatuses(next.statuses)
                 setMergedStatus((merged) => keptMergedStatus(merged, next.statuses.map((s) => s.name)))

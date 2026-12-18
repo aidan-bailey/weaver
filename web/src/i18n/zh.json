@@ -2518,6 +2518,8 @@
   "workflows.newStatus.nameInvalid": "仅使用小写字母、数字和 _，并以字母开头（最多 50 个字符）。",
   "workflows.newStatus.nameTaken": "此工作流已有名为 {{name}} 的状态。",
   "workflows.newStatus.nameInPool": "{{name}} 已存在；请在上方选择。",
+  "workflows.newStatus.nameWasCategory": "此工作流曾有类别不同的 {{name}}；请保留该类别，或选择其他名称。",
+  "workflows.newStatus.poolNotLoaded": "现有状态尚未加载，因此暂时无法检查新状态。请稍后再试。",
   "workflows.statusRequired": "至少需要一个状态。",
   "workflows.statuses": "状态",
   "workflows.systemWorkflows": "系统工作流",

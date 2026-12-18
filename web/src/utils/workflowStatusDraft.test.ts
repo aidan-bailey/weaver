@@ -60,23 +60,55 @@ describe('checkNewStatus', () => {
   const input = (name: string, display_name = 'Something') => ({ name, display_name, category: 'todo' as const })
 
   it('accepts a valid new status', () => {
-    expect(checkNewStatus(input('design', 'Design'), selected, pool)).toBeNull()
+    expect(checkNewStatus(input('design', 'Design'), selected, pool, [])).toBeNull()
   })
   it('refuses a blank display name first', () => {
-    expect(checkNewStatus(input('design', '   '), selected, pool)).toEqual({ key: 'workflows.newStatus.displayNameRequired' })
+    expect(checkNewStatus(input('design', '   '), selected, pool, [])).toEqual({ key: 'workflows.newStatus.displayNameRequired' })
   })
   it.each(['', 'Bad', '2nd_look', 'a-b', 'a'.repeat(51)])('refuses the name %j', (name) => {
-    expect(checkNewStatus(input(name), selected, pool)).toEqual({ key: 'workflows.newStatus.nameInvalid' })
+    expect(checkNewStatus(input(name), selected, pool, [])).toEqual({ key: 'workflows.newStatus.nameInvalid' })
   })
   it('accepts a name of exactly 50 characters', () => {
-    expect(checkNewStatus(input('a'.repeat(50)), selected, pool)).toBeNull()
+    expect(checkNewStatus(input('a'.repeat(50)), selected, pool, [])).toBeNull()
   })
   it('refuses a name already selected, even when the pool also has it', () => {
-    expect(checkNewStatus(input('open'), selected, pool)).toEqual({ key: 'workflows.newStatus.nameTaken', params: { name: 'open' } })
-    expect(checkNewStatus(input('triage'), selected, pool)).toEqual({ key: 'workflows.newStatus.nameTaken', params: { name: 'triage' } })
+    expect(checkNewStatus(input('open'), selected, pool, [])).toEqual({ key: 'workflows.newStatus.nameTaken', params: { name: 'open' } })
+    expect(checkNewStatus(input('triage'), selected, pool, [])).toEqual({ key: 'workflows.newStatus.nameTaken', params: { name: 'triage' } })
   })
   it('refuses a name only the pool has', () => {
-    expect(checkNewStatus(input('done'), selected, pool)).toEqual({ key: 'workflows.newStatus.nameInPool', params: { name: 'done' } })
+    expect(checkNewStatus(input('done'), selected, pool, [])).toEqual({ key: 'workflows.newStatus.nameInPool', params: { name: 'done' } })
+  })
+
+  describe('against the statuses the workflow had when the editor opened', () => {
+    const opened = [{ name: 'review', category: 'in_progress' as const }]
+    const review = (category: 'todo' | 'in_progress') => ({ name: 'review', display_name: 'Review', category })
+
+    it('refuses a removed status re-added with another category', () => {
+      expect(checkNewStatus(review('todo'), selected, pool, opened)).toEqual({
+        key: 'workflows.newStatus.nameWasCategory',
+        params: { name: 'review' },
+      })
+    })
+    it('accepts a removed status re-added with the same category', () => {
+      expect(checkNewStatus(review('in_progress'), selected, pool, opened)).toBeNull()
+    })
+    it('checks the selected statuses and the pool first', () => {
+      const wasOpen = [{ name: 'open', category: 'in_progress' as const }, { name: 'done', category: 'todo' as const }]
+      expect(checkNewStatus(input('open'), selected, pool, wasOpen)).toEqual({ key: 'workflows.newStatus.nameTaken', params: { name: 'open' } })
+      expect(checkNewStatus(input('done'), selected, pool, wasOpen)).toEqual({ key: 'workflows.newStatus.nameInPool', params: { name: 'done' } })
+    })
+  })
+
+  describe('while the pool is not loaded', () => {
+    it('refuses with a reason after the name checks', () => {
+      expect(checkNewStatus(input('design', 'Design'), selected, undefined, [])).toEqual({ key: 'workflows.newStatus.poolNotLoaded' })
+      expect(checkNewStatus(input('design', ' '), selected, undefined, [])).toEqual({ key: 'workflows.newStatus.displayNameRequired' })
+      expect(checkNewStatus(input('Bad'), selected, undefined, [])).toEqual({ key: 'workflows.newStatus.nameInvalid' })
+      expect(checkNewStatus(input('open'), selected, undefined, [])).toEqual({ key: 'workflows.newStatus.nameTaken', params: { name: 'open' } })
+    })
+    it('accepts a name against an empty pool', () => {
+      expect(checkNewStatus(input('design', 'Design'), selected, [], [])).toBeNull()
+    })
   })
 })
 

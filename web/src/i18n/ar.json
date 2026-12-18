@@ -2518,6 +2518,8 @@
   "workflows.newStatus.nameInvalid": "استخدم أحرفًا لاتينية صغيرة وأرقامًا و _، على أن يبدأ بحرف (50 حرفًا كحد أقصى).",
   "workflows.newStatus.nameTaken": "يحتوي سير العمل هذا بالفعل على حالة باسم {{name}}.",
   "workflows.newStatus.nameInPool": "{{name}} موجودة بالفعل؛ اخترها من الأعلى.",
+  "workflows.newStatus.nameWasCategory": "كان لدى سير العمل هذا {{name}} بفئة مختلفة؛ احتفظ بتلك الفئة أو اختر اسمًا آخر.",
+  "workflows.newStatus.poolNotLoaded": "لم يتم تحميل الحالات الموجودة، لذا لا يمكن التحقق من حالة جديدة بعد. حاول مرة أخرى بعد قليل.",
   "workflows.statusRequired": "مطلوب حالة واحدة على الأقل.",
   "workflows.statuses": "الحالات",
   "workflows.systemWorkflows": "سير العمل النظامي",

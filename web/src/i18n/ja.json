@@ -2518,6 +2518,8 @@
   "workflows.newStatus.nameInvalid": "英小文字、数字、_ を使い、英字で始めてください（50 文字以内）。",
   "workflows.newStatus.nameTaken": "このワークフローには既に {{name}} というステータスがあります。",
   "workflows.newStatus.nameInPool": "{{name}} は既に存在します。上から選択してください。",
+  "workflows.newStatus.nameWasCategory": "このワークフローには別のカテゴリの {{name}} がありました。そのカテゴリを維持するか、別の名前を選んでください。",
+  "workflows.newStatus.poolNotLoaded": "既存のステータスが読み込まれていないため、新しいステータスはまだ確認できません。しばらくしてからもう一度お試しください。",
   "workflows.statusRequired": "少なくとも1つのステータスが必要です。",
   "workflows.statuses": "ステータス",
   "workflows.systemWorkflows": "システムワークフロー",

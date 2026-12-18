@@ -583,19 +583,19 @@ func TestDB_LoomSession_UpdateState_StoresStatusLabel(t *testing.T) {
 		return s.StatusLabel
 	}
 	if got := read("fresh row"); got != nil {
-		t.Errorf("a row never synced has StatusLabel %s, want nil", str(got))
+		t.Errorf("a row never synced has StatusLabel %s, want nil", loomStrText(got))
 	}
 	if err := r.UpdateState(ctx, id, model.LoomSessionState{Status: "Ready", Group: "needs_you", Label: "Asks you"}, at); err != nil {
 		t.Fatalf("UpdateState with a label: %v", err)
 	}
-	if got := read("with a label"); !eqStr(got, strp("Asks you")) {
-		t.Errorf("StatusLabel = %s, want Asks you", str(got))
+	if got := read("with a label"); !eqStr(got, loomStrPtr("Asks you")) {
+		t.Errorf("StatusLabel = %s, want Asks you", loomStrText(got))
 	}
 	if err := r.UpdateState(ctx, id, model.LoomSessionState{Status: "Running"}, at); err != nil {
 		t.Fatalf("UpdateState without a label: %v", err)
 	}
 	if got := read("without a label"); got != nil {
-		t.Errorf("StatusLabel = %s after a read with no label, want nil", str(got))
+		t.Errorf("StatusLabel = %s after a read with no label, want nil", loomStrText(got))
 	}
 }
 

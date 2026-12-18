@@ -502,8 +502,10 @@ test.describe('Graph selection card', () => {
     await page.keyboard.press('Home');
     await expect(entries.first()).toBeFocused();
 
+    // Tab leaves the menu for the next control after it: the item is unassigned, so that is Assign to me.
     await page.keyboard.press('Tab');
     await expect(menu).toBeHidden();
+    await expect(card.getByRole('button', { name: 'Assign to me', exact: true })).toBeFocused();
 
     // Escape on the toggle closes the menu and leaves the selection.
     await toggle.click();

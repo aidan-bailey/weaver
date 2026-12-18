@@ -192,12 +192,92 @@ func (s *RepoSendService) Request(ctx context.Context, info *model.AuthInfo, rep
 		return nil, sendRefusal(model.ErrConflict, st.Blocked)
 	}
 
-	send := &model.RepoSend{
-		RepositoryID: repoID,
-		Branch:       in.Branch,
-		Commit:       st.Commit,
-		State:        model.RepoSendPending,
-		RequestedBy:  &info.UserID,
+	send, raced, err := s.record(ctx, repoID, in.Branch, st, &info.UserID, nil)
+	if err != nil {
+		return nil, err
+	}
+	if raced {
+		return nil, sendRefusal(model.ErrConflict, model.SendErrInProgress)
+	}
+	return send, nil
+}
+
+// Relation is the branch's relation to GitHub's (model.SendRelation*), "" when
+// Weaver has no such branch or the repository cannot be compared, and the first
+// block that stops a send (a model.SendErr* key), "" when none. It checks no
+// caller: the pull request path, which has none, reads it.
+func (s *RepoSendService) Relation(ctx context.Context, repo *model.SourceRepo, branch string) (relation, blocked string, err error) {
+	if s.reader == nil {
+		return "", "", errSendMirrorUnavailable()
+	}
+	if err := validateSendBranch(branch); err != nil {
+		return "", "", err
+	}
+	st, err := s.compute(ctx, repo, branch, false)
+	if err != nil {
+		return "", "", err
+	}
+	return st.Relation, st.Blocked, nil
+}
+
+// RequestForPullRequest requests a send of pr's head branch at pr's stored head,
+// for the pull request's author. It checks no caller and keeps every other
+// refusal of Request. A send already pending or sending for the branch is not an
+// error: it answers (nil, nil), as does a create that loses the race to one.
+func (s *RepoSendService) RequestForPullRequest(ctx context.Context, repo *model.SourceRepo, pr *model.PullRequest) (*model.RepoSend, error) {
+	if s.reader == nil {
+		return nil, errSendMirrorUnavailable()
+	}
+	if err := validateSendBranch(pr.HeadBranch); err != nil {
+		return nil, err
+	}
+	st, err := s.compute(ctx, repo, pr.HeadBranch, false)
+	if err != nil {
+		return nil, err
+	}
+	switch st.Blocked {
+	case model.SendErrProviderUnsupported, model.SendErrNotSynced, model.SendErrNoCredential:
+		return nil, sendRefusal(model.ErrConflict, st.Blocked)
+	case model.SendErrInProgress:
+		return nil, nil
+	}
+	if st.branchMissing || pr.HeadCommit == nil || st.Commit != *pr.HeadCommit {
+		return nil, sendRefusal(model.ErrConflict, model.SendErrBranchMoved)
+	}
+	if st.Blocked != "" {
+		return nil, sendRefusal(model.ErrConflict, st.Blocked)
+	}
+	send, raced, err := s.record(ctx, repo.ID, pr.HeadBranch, st, pr.AuthorID, &pr.ID)
+	if err != nil || raced {
+		return nil, err
+	}
+	return send, nil
+}
+
+// LatestSend is the branch's latest send, nil when it has none.
+func (s *RepoSendService) LatestSend(ctx context.Context, repoID uuid.UUID, branch string) (*model.RepoSend, error) {
+	latest, err := s.sends.Latest(ctx, repoID, branch)
+	if errors.Is(err, model.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("loading the branch's latest send: %w", err)
+	}
+	return latest, nil
+}
+
+// record stores a pending send of the commit st computed, expecting GitHub's tip
+// to be the one st read. raced is true when a send of the branch was requested
+// between the check and the insert (the index allows one active send a branch);
+// nothing is recorded then.
+func (s *RepoSendService) record(ctx context.Context, repoID uuid.UUID, branch string, st *RepoSendState, requestedBy, pullRequestID *uuid.UUID) (send *model.RepoSend, raced bool, err error) {
+	send = &model.RepoSend{
+		RepositoryID:  repoID,
+		Branch:        branch,
+		Commit:        st.Commit,
+		State:         model.RepoSendPending,
+		RequestedBy:   requestedBy,
+		PullRequestID: pullRequestID,
 	}
 	if st.UpstreamCommit != "" {
 		upstream := st.UpstreamCommit
@@ -205,24 +285,22 @@ func (s *RepoSendService) Request(ctx context.Context, info *model.AuthInfo, rep
 	}
 	if err := s.sends.Create(ctx, send); err != nil {
 		if errors.Is(err, model.ErrConflict) {
-			// A send was requested between the check and the insert; the
-			// index allows one active send a branch.
-			return nil, sendRefusal(model.ErrConflict, model.SendErrInProgress)
+			return nil, true, nil
 		}
-		return nil, fmt.Errorf("recording send: %w", err)
+		return nil, false, fmt.Errorf("recording send: %w", err)
 	}
 	// Create leaves the requester's display name unset; the answer shows it, so
 	// read the row back the way State does. The send is recorded either way:
 	// a failed read answers with the row as created.
-	latest, err := s.sends.Latest(ctx, repoID, in.Branch)
+	latest, err := s.sends.Latest(ctx, repoID, branch)
 	if err != nil {
 		log.Ctx(ctx).Warn().Err(err).Str("send_id", send.ID.String()).Msg("reading back the requested send failed; answering with the row as created")
-		return send, nil
+		return send, false, nil
 	}
 	if latest.ID == send.ID {
-		return latest, nil
+		return latest, false, nil
 	}
-	return send, nil
+	return send, false, nil
 }
 
 // maySend reports whether the caller may press Send: signed in with a browser

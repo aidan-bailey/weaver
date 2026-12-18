@@ -248,6 +248,24 @@ func TestPullsClient_ListQuery(t *testing.T) {
 	}
 }
 
+// A failed list still reports the rate GitHub sent with the failure, as Get
+// and Create do, so a caller keeping a reserve sees a quota run low.
+func TestPullsClient_ListFailureKeepsTheRate(t *testing.T) {
+	c := newTestPullsClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", "1790000000")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"message":"API rate limit exceeded"}`)
+	})
+	page, err := c.List(context.Background(), testRepoURL, "tok", PullListQuery{State: "all"})
+	if !errors.Is(err, vcs.ErrRateLimited) {
+		t.Fatalf("err = %v, want a rate limit", err)
+	}
+	if !page.Rate.Known || page.Rate.Remaining != 0 || len(page.Pulls) != 0 || page.ETag != "" {
+		t.Errorf("page = %+v, want only the rate", page)
+	}
+}
+
 func TestPullsClient_StatusMapping(t *testing.T) {
 	tests := []struct {
 		name    string

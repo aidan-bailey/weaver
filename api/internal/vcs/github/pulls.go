@@ -165,7 +165,8 @@ func (p pullJSON) model() model.GitHubPull {
 	return out
 }
 
-// List returns one page of the repository's pull requests.
+// List returns one page of the repository's pull requests. On a failure the
+// page holds only the rate GitHub reported.
 func (c *PullsClient) List(ctx context.Context, repoURL, token string, q PullListQuery) (PullPage, error) {
 	params := url.Values{}
 	for k, v := range map[string]string{"head": q.Head, "base": q.Base, "state": q.State} {
@@ -184,7 +185,9 @@ func (c *PullsClient) List(ctx context.Context, repoURL, token string, q PullLis
 	var rows []pullJSON
 	res, err := c.do(ctx, http.MethodGet, repoURL, token, "pulls", params, q.ETag, nil, &rows)
 	if err != nil {
-		return PullPage{}, err
+		// The rate still counts, as Get's and Create's do: a caller keeping a
+		// reserve sees the quota run low on a failed read too.
+		return PullPage{Rate: res.rate}, err
 	}
 	page := PullPage{Rate: res.rate, ETag: res.etag, NotModified: res.notModified}
 	for _, r := range rows {

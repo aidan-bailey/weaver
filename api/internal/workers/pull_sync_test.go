@@ -31,6 +31,7 @@ type fakePullSyncStore struct {
 	mu          sync.Mutex
 	claims      []*model.PullSyncClaim
 	claimErr    error
+	emptyErr    error // answered, instead of nothing due, once claims run out
 	recordErr   error
 	staleBefore []time.Time
 	closedSince []time.Time
@@ -48,7 +49,7 @@ func (s *fakePullSyncStore) ClaimDue(_ context.Context, staleBefore, closedSince
 		return nil, s.claimErr
 	}
 	if len(s.claims) == 0 {
-		return nil, nil
+		return nil, s.emptyErr
 	}
 	c := s.claims[0]
 	s.claims = s.claims[1:]
@@ -161,7 +162,7 @@ func (c *fakePullsClient) List(_ context.Context, repoURL, token string, q githu
 	c.note(repoURL, token)
 	c.lists = append(c.lists, q)
 	if c.listErr != nil {
-		return github.PullPage{}, c.listErr
+		return github.PullPage{Rate: c.page.Rate}, c.listErr // a failure still carries its rate
 	}
 	return c.page, nil
 }
@@ -385,6 +386,23 @@ func TestPullSyncTask_SessionBudget(t *testing.T) {
 			t.Error("Spent = false after a list below the reserve")
 		}
 	})
+	t.Run("a failed list below the reserve", func(t *testing.T) {
+		client := &fakePullsClient{page: github.PullPage{Rate: low}, listErr: vcs.ErrRateLimited}
+		s := newPullSession(client, repo, "t")
+		if _, _, _, err := s.ListUpdated(context.Background(), ""); !errors.Is(err, vcs.ErrRateLimited) {
+			t.Fatalf("ListUpdated = %v, want the client's error", err)
+		}
+		if !s.Spent() {
+			t.Error("Spent = false after a failed change feed read below the reserve")
+		}
+		s = newPullSession(client, repo, "t")
+		if _, err := s.ListOpenByHead(context.Background(), "feat", "main"); !errors.Is(err, vcs.ErrRateLimited) {
+			t.Fatalf("ListOpenByHead = %v, want the client's error", err)
+		}
+		if !s.Spent() {
+			t.Error("Spent = false after a failed list by head below the reserve")
+		}
+	})
 	t.Run("a 304 below the reserve", func(t *testing.T) {
 		s := newPullSession(&fakePullsClient{page: github.PullPage{Rate: low, NotModified: true}}, repo, "t")
 		if _, _, _, err := s.ListUpdated(context.Background(), `W/"e0"`); err != nil {
@@ -436,6 +454,24 @@ func TestPullSyncTask_SessionListByHeadNamesTheOwner(t *testing.T) {
 		}
 	})
 
+	t.Run("create", func(t *testing.T) {
+		client := &fakePullsClient{}
+		if _, err := newPullSession(client, repo, "t").Create(ctx, "Title", "feat/x", "main", "Body"); err != nil {
+			t.Fatal(err)
+		}
+		want := github.PullCreate{Title: "Title", Head: "feat/x", Base: "main", Body: "Body"}
+		if len(client.creates) != 1 || client.creates[0] != want {
+			t.Errorf("creates = %+v, want %+v", client.creates, want)
+		}
+	})
+}
+
+// The change feed reads page 1 only, sent with the stored ETag, so the ETag it
+// answers is that one page's, which is the whole read: it may be kept.
+func TestPullSyncTask_ETagOnlyFromTheSinglePageRead(t *testing.T) {
+	repo := &pullClaim().Repo
+	ctx := context.Background()
+
 	t.Run("the change feed", func(t *testing.T) {
 		client := &fakePullsClient{page: github.PullPage{Pulls: []model.GitHubPull{{Number: 4}}, ETag: `W/"e1"`}}
 		s := newPullSession(client, repo, "t")
@@ -468,16 +504,6 @@ func TestPullSyncTask_SessionListByHeadNamesTheOwner(t *testing.T) {
 		}
 	})
 
-	t.Run("create", func(t *testing.T) {
-		client := &fakePullsClient{}
-		if _, err := newPullSession(client, repo, "t").Create(ctx, "Title", "feat/x", "main", "Body"); err != nil {
-			t.Fatal(err)
-		}
-		want := github.PullCreate{Title: "Title", Head: "feat/x", Base: "main", Body: "Body"}
-		if len(client.creates) != 1 || client.creates[0] != want {
-			t.Errorf("creates = %+v, want %+v", client.creates, want)
-		}
-	})
 }
 
 func TestPullSyncTask_LostLeaseDropsTheResult(t *testing.T) {
@@ -536,6 +562,47 @@ func TestPullSyncTask_ShutdownRecordsNothing(t *testing.T) {
 	claims := store.claimCount()
 	if err := task.Run(context.Background()); err != nil || store.claimCount() != claims {
 		t.Errorf("Run after Shutdown: err=%v, claims %d -> %d, want none", err, claims, store.claimCount())
+	}
+}
+
+// A slot that finished a sync claims the next itself; a failure there is
+// logged, ends the slot's loop and records nothing more.
+func TestPullSyncTask_ClaimNextFailureIsLogged(t *testing.T) {
+	var buf bytes.Buffer
+	store := &fakePullSyncStore{claims: []*model.PullSyncClaim{pullClaim()}, emptyErr: errors.New("database down")}
+	release := make(chan struct{})
+	// The sync waits until Run has returned, so only the slot's own loop
+	// claims next. One slot: Run finds the pool full rather than claiming.
+	syncer := &fakePullSyncer{fn: func(context.Context, service.PullRequestGitHubSession) { <-release }}
+	cfg := testPullCfg()
+	cfg.Concurrency = 1
+	task := NewPullSyncTask(store, &fakePullsClient{}, fakeCreds{token: "t"}, syncer, cfg, zerolog.New(&buf))
+	if err := task.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	close(release)
+	task.wait()
+
+	if n := len(store.recorded()); n != 1 {
+		t.Errorf("records = %d, want the one claimed sync's", n)
+	}
+	if n := store.claimCount(); n != 2 {
+		t.Errorf("claims = %d, want the first and the failed next", n)
+	}
+	if out := buf.String(); !strings.Contains(out, `"level":"error"`) || !strings.Contains(out, "claiming next due pull request sync failed") ||
+		!strings.Contains(out, "database down") {
+		t.Errorf("log = %s, want the failed claim logged as an error", out)
+	}
+}
+
+func TestPullSyncTask_ConcurrencyAtLeastOne(t *testing.T) {
+	for _, n := range []int{0, -3} {
+		cfg := testPullCfg()
+		cfg.Concurrency = n
+		task := NewPullSyncTask(&fakePullSyncStore{}, &fakePullsClient{}, fakeCreds{}, &fakePullSyncer{}, cfg, zerolog.Nop())
+		if task.cfg.Concurrency != 1 || cap(task.slots) != 1 {
+			t.Errorf("Concurrency %d: got %d with %d slots, want 1 and 1", n, task.cfg.Concurrency, cap(task.slots))
+		}
 	}
 }
 

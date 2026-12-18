@@ -307,8 +307,12 @@ func main() {
 		log.Fatal().Err(err).Msg("invalid GitHub App configuration")
 	}
 	var ghAppService *service.GitHubAppService
+	// The pull sync's sends read a repository's installation as the API's
+	// Send to GitHub does: a nil interface, never a typed nil, without the App.
+	var sendInstallations service.RepoSendInstallations
 	if ghAppCfg != nil {
 		installationRepo := repository.NewGitHubInstallationRepository(db)
+		sendInstallations = installationRepo
 		appClient := ghapp.New(cfg.GitHubAPIURL, ghAppCfg.ClientID, ghAppCfg.Key, &http.Client{Timeout: 15 * time.Second})
 		repoSyncer.SetGitHubApp(installationRepo, appClient)
 		ghAppService = service.NewGitHubAppService(service.GitHubAppDeps{
@@ -416,14 +420,18 @@ func main() {
 	// transition's actions.
 	embedCache := service.NewFeatureFlagCache(model.SettingFeatureSemanticSearch, 60*time.Second, systemSettingRepo)
 	itemCheckCache := service.NewFeatureFlagCache(model.SettingFeatureItemChecks, 60*time.Second, systemSettingRepo)
+	// A status move needs the SLA tracking (WithSLA, whose repository the move
+	// writes unguarded) and the SLA notification clearing, as the API's does.
 	workItemService := service.NewWorkItemService(
 		service.WithWorkItemRepos(workItemRepo, repository.NewWorkItemEventRepository(db), commentRepo,
 			repository.NewWorkItemRelationRepository(db), attachmentRepo, repository.NewTimeEntryRepository(db), watcherRepo),
 		service.WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, queueRepo, milestoneRepo),
+		service.WithSLA(slaRepo, slaService),
 	)
 	workItemService.SetPublisher(eventPublisher)
 	workItemService.SetEmbedCache(embedCache)
 	workItemService.SetItemCheckCache(itemCheckCache)
+	workItemService.SetSLANotifications(slaNotificationRepo)
 	// One resolver answers which workflow an item runs on, for the agent
 	// sessions and for the pull request sync's merges.
 	itemWorkflows := service.NewItemWorkflowResolver(typeWorkflowRepo, workflowRepo)
@@ -475,8 +483,8 @@ func main() {
 		if pullCfg.Interval > 0 {
 			pullSyncRepo := repository.NewGitHubPullSyncRepository(db)
 			mirrorReader := gitmirror.NewReader(gitmirror.ReaderOptions{Root: mirrorCfg.Dir})
-			// The sync's sends are requested here, as the API's Send to GitHub
-			// does; the repository.sends task above pushes them.
+			// The sync's sends are requested here, with the same dependencies as
+			// the API's Send to GitHub; the repository.sends task above pushes them.
 			pullSends := service.NewRepoSendService(service.RepoSendDeps{
 				Repos:            sourceRepoRepo,
 				NamespaceMembers: repository.NewNamespaceMemberRepository(db),
@@ -484,6 +492,7 @@ func main() {
 				Mirrors:          repository.NewRepoMirrorRepository(db),
 				Reader:           mirrorReader,
 				Sends:            repository.NewRepoSendRepository(db),
+				Installations:    sendInstallations,
 			})
 			pullSyncer := service.NewPullRequestGitHubService(service.PullRequestGitHubDeps{
 				PullRequests:  repository.NewPullRequestRepository(db),

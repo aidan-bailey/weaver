@@ -292,10 +292,10 @@ func (s *pullSession) ListOpenByHead(ctx context.Context, branch, base string) (
 		return nil, err
 	}
 	pg, err := s.client.List(ctx, s.repoURL, s.token, github.PullListQuery{Head: owner + ":" + branch, Base: base, State: "open"})
+	s.noteRate(pg.Rate, pg.NotModified) // a failure carries its rate too
 	if err != nil {
 		return nil, fmt.Errorf("listing the open pull requests of %s: %w", branch, err)
 	}
-	s.noteRate(pg.Rate, pg.NotModified)
 	return pg.Pulls, nil
 }
 
@@ -309,10 +309,10 @@ func (s *pullSession) ListUpdated(ctx context.Context, etag string) ([]model.Git
 	pg, err := s.client.List(ctx, s.repoURL, s.token, github.PullListQuery{
 		State: "all", UpdatedDesc: true, PerPage: pullSyncFeedPerPage, ETag: etag,
 	})
+	s.noteRate(pg.Rate, pg.NotModified) // a failure carries its rate too
 	if err != nil {
 		return nil, "", false, fmt.Errorf("listing the recently updated pull requests: %w", err)
 	}
-	s.noteRate(pg.Rate, pg.NotModified)
 	return pg.Pulls, pg.ETag, pg.NotModified, nil
 }
 

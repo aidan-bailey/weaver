@@ -194,8 +194,8 @@ func (s *PullRequestService) Merge(ctx context.Context, info *model.AuthInfo, pr
 		return nil, fmt.Errorf("recording pull request merge: %w", err)
 	}
 	var moves []PullRequestItemMove
-	if recorded && s.itemMover != nil && s.itemWorkflows != nil {
-		moves = s.moveMergedItems(ctx, info, pr)
+	if recorded {
+		moves = s.moves.move(ctx, info, pr, true, model.ServerLogTriggerRequest)
 	}
 	s.requestMirrorSync(ctx, pr.RepositoryID)
 	d, err := s.get(ctx, repoID, number, true)
@@ -345,122 +345,6 @@ func (s *PullRequestService) requestMirrorSync(ctx context.Context, repoID uuid.
 		log.Ctx(ctx).Error().Err(err).Str("repository_id", repoID.String()).
 			Msg("requesting a mirror sync after a pull request merge")
 	}
-}
-
-// moveMergedItems moves each linked item to its workflow's merged status, as
-// info, running the transition's actions. It never returns an error: each
-// item's outcome is an entry. An item that is gone, has no workflow, whose
-// workflow has no merged status, or that is already there has no entry.
-func (s *PullRequestService) moveMergedItems(ctx context.Context, info *model.AuthInfo, pr *model.PullRequest) []PullRequestItemMove {
-	links, err := s.prs.Items(ctx, pr.ID)
-	if err != nil {
-		log.Ctx(ctx).Warn().Err(err).Str("pull_request_id", pr.ID.String()).
-			Msg("merge: could not list the pull request's items to move")
-		return nil
-	}
-	var moves []PullRequestItemMove
-	for _, link := range links {
-		if m, ok := s.moveMergedItem(ctx, info, pr, link); ok {
-			moves = append(moves, m)
-		}
-	}
-	return moves
-}
-
-// moveMergedItem moves one linked item. It answers false when the item needs
-// no move and no entry.
-func (s *PullRequestService) moveMergedItem(ctx context.Context, info *model.AuthInfo, pr *model.PullRequest, link model.PullRequestItem) (PullRequestItemMove, bool) {
-	// Status stays "" until the item's workflow names the target: an item that
-	// can't be read has no workflow to ask.
-	move := PullRequestItemMove{DisplayID: link.DisplayID}
-	item, err := s.items.GetByID(ctx, link.WorkItemID)
-	if err != nil {
-		if errors.Is(err, model.ErrNotFound) {
-			return move, false
-		}
-		return s.itemMoveFailed(ctx, info, pr, link, nil, move, err), true
-	}
-	project, err := s.projects.GetByID(ctx, item.ProjectID)
-	if err != nil {
-		return s.itemMoveFailed(ctx, info, pr, link, item, move, err), true
-	}
-	wf, err := s.itemWorkflows.For(ctx, project, item.Type)
-	if err != nil {
-		if errors.Is(err, model.ErrNotFound) {
-			return move, false
-		}
-		return s.itemMoveFailed(ctx, info, pr, link, item, move, err), true
-	}
-	if wf.MergedStatus == nil || *wf.MergedStatus == "" || item.Status == *wf.MergedStatus {
-		return move, false
-	}
-	merged := *wf.MergedStatus
-	move.Status, move.StatusName = merged, statusDisplayName(wf, merged)
-	_, warnings, err := s.itemMover.UpdateWithWarnings(ctx, info, project.Key, item.ItemNumber,
-		UpdateWorkItemInput{Status: &merged, RunTransitionActions: true})
-	if err != nil {
-		return s.itemMoveFailed(ctx, info, pr, link, item, move, err), true
-	}
-	move.Moved, move.Warnings = true, warnings
-	s.recordItemMove(ctx, info, pr, link, item, move, "")
-	return move, true
-}
-
-// statusDisplayName is the display name of the status called name in wf: its
-// name when it has no display name, and "" when wf lacks the status.
-func statusDisplayName(wf *model.Workflow, name string) string {
-	for _, st := range wf.Statuses {
-		if st.Name == name {
-			if st.DisplayName != "" {
-				return st.DisplayName
-			}
-			return st.Name
-		}
-	}
-	return ""
-}
-
-// itemMoveFailed finishes move as a failure of err: its reason, a log line, and
-// the server log entry.
-func (s *PullRequestService) itemMoveFailed(ctx context.Context, info *model.AuthInfo, pr *model.PullRequest, link model.PullRequestItem, item *model.WorkItem, move PullRequestItemMove, err error) PullRequestItemMove {
-	key, _ := model.ErrorKey(err)
-	switch {
-	case errors.Is(err, model.ErrInvalidTransition):
-		move.Reason = itemMoveNoTransition
-	case key != "":
-		move.Reason = key
-	default:
-		move.Reason = itemMoveFailed
-	}
-	log.Ctx(ctx).Warn().Err(err).Str("pull_request_id", pr.ID.String()).
-		Str("work_item_id", link.WorkItemID.String()).Str("reason", move.Reason).
-		Msg("merge: could not move a linked item")
-	s.recordItemMove(ctx, info, pr, link, item, move, move.Reason)
-	return move
-}
-
-// recordItemMove files one server log entry for an item's move: errorKey ""
-// for a move that was made. item is nil when the item could not be read, and
-// the entry then takes its project from the pull request.
-func (s *PullRequestService) recordItemMove(ctx context.Context, info *model.AuthInfo, pr *model.PullRequest, link model.PullRequestItem, item *model.WorkItem, move PullRequestItemMove, errorKey string) {
-	e := actorFromInfo(actionEntry("pull_request.item_move", model.ServerLogTriggerRequest), info)
-	e.Metadata = map[string]any{"pull_request_id": pr.ID.String()}
-	if move.Status != "" {
-		e.Metadata["to"] = move.Status
-	}
-	id := link.WorkItemID
-	e.WorkItemID = &id
-	projectID := pr.ProjectID
-	if item != nil {
-		projectID = item.ProjectID
-	}
-	if projectID != uuid.Nil {
-		e.ProjectID = &projectID
-	}
-	if errorKey != "" {
-		e = withErrorKey(e, errorKey)
-	}
-	recordActivity(ctx, s.log, e)
 }
 
 // RetryGitHub is a writer's Try again: it forgets the pull request's stored

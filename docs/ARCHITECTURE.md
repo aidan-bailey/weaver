@@ -432,9 +432,12 @@ its session's land (design: `docs/superpowers/specs/2026-12-15-merge-pull-reques
   `head`) and `merged_at` and records one `merged` event (metadata `commit`, `base`, `already`). The
   answer is `{"data": <pull request + "land": loom's answer>}`, where `land` is `null` when it was
   already merged. Merge lands on the owner's local base and pushes nothing.
-- **The merge moves the linked items** (`PullRequestService.moveMergedItems`), only in the call whose
-  `SetMerged` recorded the merge, so an already merged pull request, a lost race and a failed land move
-  nothing. Each linked item (the session's and any hand-linked one) runs on a workflow
+- **The merge moves the linked items** (`mergedItemMover.move` in
+  `api/internal/service/pull_request_item_moves.go`), only in the call whose `SetMerged` recorded the
+  merge, so an already merged pull request, a lost race and a failed land move nothing. The worker's
+  pull sync moves a merge it reads from GitHub through the same mover, as the system key
+  `github-pull-requests` (`systemMergeActor`), without `RunTransitionActions`, its entries under the
+  `schedule` trigger. Each linked item (the session's and any hand-linked one) runs on a workflow
   (`ItemWorkflowResolver`); when that workflow's `merged_status` is set and the item is not in it
   already, the merge moves the item there through `WorkItemService.UpdateWithWarnings`, as the merging
   user, with `RunTransitionActions` set. The transition's actions then run under the trigger engine's

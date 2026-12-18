@@ -783,8 +783,8 @@ func moveFixture(t *testing.T) (*prFixture, *model.PullRequest, *prItemMover) {
 	fx, pr, _, _ := mergeFixture(t)
 	fx.item.Type, fx.item.Status, fx.item.DisplayID = "task", "review", "PROJ-7"
 	mover := &prItemMover{}
-	fx.svc.itemMover = mover
-	fx.svc.itemWorkflows = &prItemWorkflows{byType: map[string]*model.Workflow{
+	fx.svc.moves.mover = mover
+	fx.svc.moves.workflows = &prItemWorkflows{byType: map[string]*model.Workflow{
 		"task": {Name: "Task flow", MergedStatus: strPtr("done")},
 	}}
 	return fx, pr, mover
@@ -842,7 +842,7 @@ func TestPullRequestService_Merge_MovesEveryLinkedItem(t *testing.T) {
 
 func TestPullRequestService_Merge_SkipsItemsWithNothingToDo(t *testing.T) {
 	fx, pr, mover := moveFixture(t)
-	fx.svc.itemWorkflows.(*prItemWorkflows).byType["plain"] = &model.Workflow{Name: "No merged status"}
+	fx.svc.moves.workflows.(*prItemWorkflows).byType["plain"] = &model.Workflow{Name: "No merged status"}
 	linkItem(fx, 8, "plain", "review")   // a workflow with no merged status
 	linkItem(fx, 9, "task", "done")      // already in the merged status
 	linkItem(fx, 10, "orphan", "review") // no workflow for its type
@@ -948,13 +948,13 @@ func TestPullRequestService_Merge_MovesAfterTheRequestIsCancelled(t *testing.T) 
 
 func TestPullRequestService_Merge_NoMoverNoMoves(t *testing.T) {
 	fx, pr, _ := moveFixture(t)
-	fx.svc.itemMover = nil
+	fx.svc.moves.mover = nil
 	res, err := fx.svc.Merge(context.Background(), fx.member, "PROJ", fx.repo.ID, pr.Number, cmpHead)
 	if err != nil || len(res.ItemMoves) != 0 {
 		t.Fatalf("err = %v, ItemMoves = %+v; want a merge with no moves", err, res.ItemMoves)
 	}
 	fx, pr, mover := moveFixture(t)
-	fx.svc.itemWorkflows = nil
+	fx.svc.moves.workflows = nil
 	res, err = fx.svc.Merge(context.Background(), fx.member, "PROJ", fx.repo.ID, pr.Number, cmpHead)
 	if err != nil || len(res.ItemMoves) != 0 || len(mover.calls) != 0 {
 		t.Fatalf("err = %v, ItemMoves = %+v, calls = %d; want a merge with no moves", err, res.ItemMoves, len(mover.calls))
@@ -965,7 +965,7 @@ func TestPullRequestService_Merge_NoMoverNoMoves(t *testing.T) {
 // entry for an item that is gone and a "failed" one otherwise.
 func TestPullRequestService_Merge_UnreadableItemNeverFailsTheMerge(t *testing.T) {
 	fx, pr, mover := moveFixture(t)
-	fx.svc.itemWorkflows = &prFailingWorkflows{}
+	fx.svc.moves.workflows = &prFailingWorkflows{}
 	res, err := fx.svc.Merge(context.Background(), fx.member, "PROJ", fx.repo.ID, pr.Number, cmpHead)
 	if err != nil {
 		t.Fatalf("Merge: %v", err)
@@ -997,7 +997,7 @@ func TestPullRequestService_Merge_RecordsEachItemMove(t *testing.T) {
 	const secret = "SECRET-text-never-logged"
 	fx, pr, mover := moveFixture(t)
 	act := &fakeActivity{}
-	fx.svc.log = act
+	fx.svc.moves.log = act
 	fx.store.items[0].Title = secret
 	second := linkItem(fx, 8, "task", "review")
 	mover.errs = map[int]error{8: model.NewKeyedError(model.ErrConflict, "sub_items_incomplete", secret, map[string]string{"reason": secret})}
@@ -1042,7 +1042,7 @@ func TestPullRequestService_Merge_RecordsMoveFailureKeys(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fx, pr, mover := moveFixture(t)
 			act := &fakeActivity{}
-			fx.svc.log = act
+			fx.svc.moves.log = act
 			mover.errs = map[int]error{7: tc.err}
 			if _, err := fx.svc.Merge(context.Background(), fx.member, "PROJ", fx.repo.ID, pr.Number, cmpHead); err != nil {
 				t.Fatalf("Merge: %v", err)
@@ -1059,7 +1059,7 @@ func TestPullRequestService_Merge_RecordsMoveFailureKeys(t *testing.T) {
 func TestPullRequestService_Merge_MoveLogIsOptionalAndQuietWhenIdle(t *testing.T) {
 	fx, pr, _ := moveFixture(t)
 	act := &fakeActivity{}
-	fx.svc.log = act
+	fx.svc.moves.log = act
 	fx.item.Status = "done"
 	if _, err := fx.svc.Merge(context.Background(), fx.member, "PROJ", fx.repo.ID, pr.Number, cmpHead); err != nil {
 		t.Fatalf("Merge: %v", err)
@@ -1127,7 +1127,7 @@ func TestPullRequestService_Merge_FailedRereadAfterAnUnrecordedMergeFails(t *tes
 func TestPullRequestService_Merge_UnreadableItemLogEntryNamesTheProject(t *testing.T) {
 	fx, pr, _ := moveFixture(t)
 	act := &fakeActivity{}
-	fx.svc.log = act
+	fx.svc.moves.log = act
 	// The read fails once GitHub has merged, so the merge's own checks pass.
 	fx.svc.github.(*prGitHub).afterMerge = func() { fx.items.getErr = errors.New("items store down") }
 
@@ -1152,7 +1152,7 @@ func TestPullRequestService_Merge_UnreadableItemLogEntryNamesTheProject(t *testi
 // in the item's workflow, and "" when the workflow lacks the status.
 func TestPullRequestService_Merge_ItemMoveCarriesTheStatusDisplayName(t *testing.T) {
 	fx, pr, _ := moveFixture(t)
-	fx.svc.itemWorkflows = &prItemWorkflows{byType: map[string]*model.Workflow{
+	fx.svc.moves.workflows = &prItemWorkflows{byType: map[string]*model.Workflow{
 		"task": {Name: "Task flow", MergedStatus: strPtr("done"), Statuses: []model.WorkflowStatus{
 			{Name: "review", DisplayName: "In review"}, {Name: "done", DisplayName: "Shipped"},
 		}},
@@ -1164,5 +1164,79 @@ func TestPullRequestService_Merge_ItemMoveCarriesTheStatusDisplayName(t *testing
 	want := []PullRequestItemMove{{DisplayID: "PROJ-7", Status: "done", StatusName: "Shipped", Moved: true}}
 	if !reflect.DeepEqual(res.ItemMoves, want) {
 		t.Errorf("ItemMoves = %+v, want %+v", res.ItemMoves, want)
+	}
+}
+
+// Merge moves its items through the service's mergedItemMover, as the
+// merging user, running the transition's actions, logged as the request's.
+func TestPullRequestService_Merge_MovesThroughTheSharedMover(t *testing.T) {
+	fx, pr, unused := moveFixture(t)
+	shared := &prItemMover{}
+	act := &fakeActivity{}
+	fx.svc.moves = &mergedItemMover{
+		links: fx.store, items: fx.items, projects: fx.projects,
+		workflows: fx.svc.moves.workflows, mover: shared, log: act,
+	}
+	res, err := fx.svc.Merge(context.Background(), fx.member, "PROJ", fx.repo.ID, pr.Number, cmpHead)
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if len(unused.calls) != 0 || len(shared.calls) != 1 {
+		t.Fatalf("calls: fixture mover %d, shared mover %d; want 0 and 1", len(unused.calls), len(shared.calls))
+	}
+	c := shared.calls[0]
+	if c.info != fx.member || !c.input.RunTransitionActions {
+		t.Errorf("call = %+v, want the merging user with the transition's actions", c)
+	}
+	if len(res.ItemMoves) != 1 || !res.ItemMoves[0].Moved {
+		t.Errorf("ItemMoves = %+v", res.ItemMoves)
+	}
+	if e := act.only(t, "pull_request.item_move"); e.Trigger != model.ServerLogTriggerRequest {
+		t.Errorf("trigger = %q, want request", e.Trigger)
+	}
+}
+
+// The mover moves as whoever it is given, runs the actions only when asked,
+// and logs each move under the trigger it is given.
+func TestMergedItemMover_AsTheSystemWithoutActions(t *testing.T) {
+	fx, pr, mover := moveFixture(t)
+	act := &fakeActivity{}
+	fx.svc.moves.log = act
+	moves := fx.svc.moves.move(context.Background(), systemMergeActor(), pr, false, model.ServerLogTriggerSchedule)
+	if len(mover.calls) != 1 {
+		t.Fatalf("mover calls = %d, want 1", len(mover.calls))
+	}
+	c := mover.calls[0]
+	if !reflect.DeepEqual(c.info, systemMergeActor()) {
+		t.Errorf("info = %+v, want the system merge actor", c.info)
+	}
+	want := UpdateWorkItemInput{Status: strPtr("done")}
+	if !reflect.DeepEqual(c.input, want) {
+		t.Errorf("input = %+v, want only the status", c.input)
+	}
+	if len(moves) != 1 || !moves[0].Moved || moves[0].Status != "done" {
+		t.Errorf("moves = %+v", moves)
+	}
+	e := act.only(t, "pull_request.item_move")
+	if e.Trigger != model.ServerLogTriggerSchedule || e.ActorType != model.ServerLogActorSystemKey ||
+		e.KeyType != model.KeyTypeSystem || e.KeyName != "github-pull-requests" || e.UserID != nil {
+		t.Errorf("entry = %+v, want a schedule entry by the system key", e)
+	}
+	t.Run("a nil mover moves nothing", func(t *testing.T) {
+		var m *mergedItemMover
+		if got := m.move(context.Background(), systemMergeActor(), pr, false, model.ServerLogTriggerSchedule); got != nil {
+			t.Errorf("moves = %+v", got)
+		}
+	})
+}
+
+func TestSystemMergeActor(t *testing.T) {
+	got := systemMergeActor()
+	want := &model.AuthInfo{KeyType: model.KeyTypeSystem, KeyName: "github-pull-requests"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("systemMergeActor() = %+v, want %+v", got, want)
+	}
+	if got == systemMergeActor() {
+		t.Error("systemMergeActor answers one shared value; a caller could change it for every other")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -37,6 +38,24 @@ type pgsStore struct {
 	errorsSet []pgsError
 	setErr    error
 	cleared   []uuid.UUID
+
+	states    []pgsState
+	stateErr  error // SetState answers it, when set
+	records   []pgsRecord
+	recordErr error // RecordGitHubState answers it, when set
+	links     map[uuid.UUID][]model.PullRequestItem
+}
+
+type pgsState struct {
+	id       uuid.UUID
+	from, to string
+	by       *uuid.UUID
+	ev       *model.PullRequestEvent
+}
+
+type pgsRecord struct {
+	id uuid.UUID
+	u  model.PullRequestGitHubUpdate
 }
 
 type pgsMerged struct {
@@ -128,6 +147,63 @@ func (s *pgsStore) SetGitHubError(_ context.Context, id uuid.UUID, key, detail s
 	return nil
 }
 
+// SetState moves the row as the repository's query does: only from from.
+func (s *pgsStore) SetState(_ context.Context, id uuid.UUID, from, to string, by *uuid.UUID, ev *model.PullRequestEvent) (bool, error) {
+	if s.stateErr != nil {
+		return false, s.stateErr
+	}
+	r := s.row(id)
+	if r.State != from {
+		return false, nil
+	}
+	s.states = append(s.states, pgsState{id, from, to, by, ev})
+	r.State = to
+	if to == model.PullRequestClosed {
+		at := time.Now().UTC()
+		r.ClosedAt, r.ClosedBy = &at, by
+	} else {
+		r.ClosedAt, r.ClosedBy = nil, nil
+	}
+	return true, nil
+}
+
+// RecordGitHubState writes u as the repository's query does, and stamps the
+// row's synced time.
+func (s *pgsStore) RecordGitHubState(_ context.Context, id uuid.UUID, u model.PullRequestGitHubUpdate) error {
+	if s.recordErr != nil {
+		return s.recordErr
+	}
+	s.records = append(s.records, pgsRecord{id, u})
+	r := s.row(id)
+	if u.Head != nil {
+		r.GitHubHead = u.Head
+	}
+	if u.UpdatedAt != nil {
+		r.GitHubUpdatedAt = u.UpdatedAt
+	}
+	if u.MergeableRead {
+		r.GitHubMergeable, r.GitHubMergeableState, r.GitHubCheckedBase = u.Mergeable, u.MergeableState, u.CheckedBase
+	}
+	now := time.Now().UTC()
+	r.GitHubSyncedAt = &now
+	return nil
+}
+
+func (s *pgsStore) Items(_ context.Context, prID uuid.UUID) ([]model.PullRequestItem, error) {
+	return s.links[prID], nil
+}
+
+// recordsOf answers the RecordGitHubState calls for id, oldest first.
+func (s *pgsStore) recordsOf(id uuid.UUID) []model.PullRequestGitHubUpdate {
+	var out []model.PullRequestGitHubUpdate
+	for _, r := range s.records {
+		if r.id == id {
+			out = append(out, r.u)
+		}
+	}
+	return out
+}
+
 func (s *pgsStore) ClearGitHubError(_ context.Context, id uuid.UUID) error {
 	s.cleared = append(s.cleared, id)
 	r := s.row(id)
@@ -215,11 +291,25 @@ type pgsSession struct {
 	created    []pgsCreate
 	spent      func(requests int) bool
 	nextNumber int
+
+	feed      []model.GitHubPull // the change feed's rows
+	feedETag  string             // the feed's ETag; "" answers not modified
+	feedErr   error
+	feedETags []string // the ETag each feed read sent
+
+	pulls  map[int]model.GitHubPull // what Get answers, by number; vcs.ErrNotFound for one missing
+	getErr map[int]error
+	got    []int       // the numbers Get was asked for
+	onGet  func(n int) // called at each Get, before it answers
 }
 
 type pgsCreate struct{ title, head, base, body string }
 
-func (g *pgsSession) requests() int { return len(g.listed) + len(g.created) }
+// requests counts every request the session was sent; openRequests only
+// the open step's.
+func (g *pgsSession) requests() int { return g.openRequests() + len(g.feedETags) + len(g.got) }
+
+func (g *pgsSession) openRequests() int { return len(g.listed) + len(g.created) }
 
 func (g *pgsSession) ListOpenByHead(_ context.Context, branch, base string) ([]model.GitHubPull, error) {
 	g.listed = append(g.listed, [2]string{branch, base})
@@ -234,12 +324,36 @@ func (g *pgsSession) ListOpenByHead(_ context.Context, branch, base string) ([]m
 	return g.open[branch], nil
 }
 
-func (g *pgsSession) ListUpdated(context.Context, string) ([]model.GitHubPull, string, bool, error) {
-	return nil, "", false, errors.New("the mirror step is not built yet")
+func (g *pgsSession) ListUpdated(ctx context.Context, etag string) ([]model.GitHubPull, string, bool, error) {
+	g.feedETags = append(g.feedETags, etag)
+	if err := ctx.Err(); err != nil {
+		return nil, "", false, err
+	}
+	if g.feedErr != nil {
+		return nil, "", false, g.feedErr
+	}
+	if g.feedETag == "" {
+		return nil, etag, true, nil
+	}
+	return g.feed, g.feedETag, false, nil
 }
 
-func (g *pgsSession) Get(context.Context, int) (model.GitHubPull, error) {
-	return model.GitHubPull{}, errors.New("the mirror step is not built yet")
+func (g *pgsSession) Get(ctx context.Context, n int) (model.GitHubPull, error) {
+	g.got = append(g.got, n)
+	if g.onGet != nil {
+		g.onGet(n)
+	}
+	if err := ctx.Err(); err != nil {
+		return model.GitHubPull{}, err
+	}
+	if err := g.getErr[n]; err != nil {
+		return model.GitHubPull{}, err
+	}
+	p, ok := g.pulls[n]
+	if !ok {
+		return model.GitHubPull{}, fmt.Errorf("get #%d: %w", n, vcs.ErrNotFound)
+	}
+	return p, nil
 }
 
 func (g *pgsSession) Create(_ context.Context, title, head, base, body string) (model.GitHubPull, error) {
@@ -281,6 +395,11 @@ type pgsFixture struct {
 	act        *fakeActivity
 	now        time.Time
 	pr         *model.PullRequest
+
+	project   *model.Project
+	items     *prItems
+	mover     *prItemMover
+	workflows *prItemWorkflows
 }
 
 func newPGSFixture() *pgsFixture {
@@ -293,9 +412,29 @@ func newPGSFixture() *pgsFixture {
 		mirrorSync: &prMirrorSync{},
 		act:        &fakeActivity{},
 		now:        time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC),
+		project:    &model.Project{ID: uuid.New(), Key: "PROJ"},
+		items:      &prItems{items: map[uuid.UUID]*model.WorkItem{}},
+		mover:      &prItemMover{},
+		workflows: &prItemWorkflows{byType: map[string]*model.Workflow{
+			"task": {Name: "Task flow", MergedStatus: strPtr("done")},
+		}},
 	}
 	f.pr = f.addPR("feature", pgsHash("a"))
 	return f
+}
+
+// linkItem stores PROJ-<number>, a task in status, linked to pr.
+func (f *pgsFixture) linkItem(pr *model.PullRequest, number int, status string) *model.WorkItem {
+	it := &model.WorkItem{
+		ID: uuid.New(), ProjectID: f.project.ID, ItemNumber: number, DisplayID: fmt.Sprintf("PROJ-%d", number),
+		Type: "task", Status: status,
+	}
+	f.items.items[it.ID] = it
+	if f.store.links == nil {
+		f.store.links = map[uuid.UUID][]model.PullRequestItem{}
+	}
+	f.store.links[pr.ID] = append(f.store.links[pr.ID], model.PullRequestItem{WorkItemID: it.ID, ItemNumber: number, DisplayID: it.DisplayID})
+	return it
 }
 
 // addPR adds an open pull request of the repository from branch into main at
@@ -317,6 +456,7 @@ func (f *pgsFixture) stored(id uuid.UUID) *model.PullRequest { return f.store.ro
 func (f *pgsFixture) svc() *PullRequestGitHubService {
 	return NewPullRequestGitHubService(PullRequestGitHubDeps{
 		PullRequests: f.store, Sends: f.sends, Mirror: f.mirror, MirrorSync: f.mirrorSync,
+		Items: f.items, Projects: &prProjects{project: f.project}, ItemMover: f.mover, ItemWorkflows: f.workflows,
 		Log: f.act, Now: func() time.Time { return f.now },
 	})
 }
@@ -342,7 +482,7 @@ func (f *pgsFixture) storeError(id uuid.UUID, key, head string, attempts int, ne
 // wantNoGitHub fails when the session was sent a request.
 func (f *pgsFixture) wantNoGitHub(t *testing.T) {
 	t.Helper()
-	if n := f.gh.requests(); n != 0 {
+	if n := f.gh.openRequests(); n != 0 {
 		t.Errorf("GitHub requests = %d (lists %v, creates %+v), want none", n, f.gh.listed, f.gh.created)
 	}
 }
@@ -1200,6 +1340,555 @@ func TestPullSync_NoCredential(t *testing.T) {
 		f.store.setErr = errors.New("db down")
 		if err := f.svc().NoCredential(context.Background(), f.repo); !errors.Is(err, f.store.setErr) {
 			t.Errorf("err = %v", err)
+		}
+	})
+}
+
+// onGitHub gives pr GitHub pull request number, last read an hour ago at its
+// head, with its mergeability read against GitHub's main (pgsHash("c")).
+func (f *pgsFixture) onGitHub(pr *model.PullRequest, number int) {
+	n, url, head := number, fmt.Sprintf("https://github.com/acme/api/pull/%d", number), *pr.HeadCommit
+	mergeable, state, base := true, "clean", pgsHash("c")
+	updated, synced := f.now.Add(-time.Hour), f.now.Add(-time.Hour)
+	pr.GitHubNumber, pr.GitHubURL, pr.GitHubHead = &n, &url, &head
+	pr.GitHubMergeable, pr.GitHubMergeableState, pr.GitHubCheckedBase = &mergeable, &state, &base
+	pr.GitHubUpdatedAt, pr.GitHubSyncedAt = &updated, &synced
+}
+
+// closeInWeaver closes pr ten minutes ago.
+func (f *pgsFixture) closeInWeaver(pr *model.PullRequest) {
+	at := f.now.Add(-10 * time.Minute)
+	pr.State, pr.ClosedAt = model.PullRequestClosed, &at
+}
+
+// feedRow is GitHub's row of pr in state, changed a minute ago at pr's GitHub
+// head.
+func (f *pgsFixture) feedRow(pr *model.PullRequest, state string) model.GitHubPull {
+	return model.GitHubPull{
+		Number: *pr.GitHubNumber, State: state, HeadSHA: *pr.GitHubHead,
+		MergeableState: "unknown", UpdatedAt: f.now.Add(-time.Minute),
+	}
+}
+
+// mergedRow is GitHub's row of pr merged two minutes ago at pgsHash("m").
+func (f *pgsFixture) mergedRow(pr *model.PullRequest) model.GitHubPull {
+	p := f.feedRow(pr, "closed")
+	at := f.now.Add(-2 * time.Minute)
+	p.Merged, p.MergedAt, p.MergeCommitSHA = true, &at, pgsHash("m")
+	return p
+}
+
+// feedOf makes the change feed answer rows, fresh under etag-2.
+func (f *pgsFixture) feedOf(rows ...model.GitHubPull) {
+	f.gh.feed, f.gh.feedETag = rows, "etag-2"
+}
+
+// syncETag runs one sync from etag-1 and answers the ETag it gives back.
+func (f *pgsFixture) syncETag(t *testing.T) string {
+	t.Helper()
+	etag, err := f.svc().SyncRepository(context.Background(), f.repo, f.gh, "etag-1")
+	if err != nil {
+		t.Fatalf("SyncRepository: %v", err)
+	}
+	return etag
+}
+
+// wantSystemMove fails unless the mover was called once, for item number, as
+// the system merge actor without the transition's actions, with one
+// schedule entry by the system key for item.
+func (f *pgsFixture) wantSystemMove(t *testing.T, item *model.WorkItem) {
+	t.Helper()
+	if len(f.mover.calls) != 1 {
+		t.Fatalf("mover calls = %+v, want one", f.mover.calls)
+	}
+	c := f.mover.calls[0]
+	if !reflect.DeepEqual(c.info, systemMergeActor()) || c.projectKey != "PROJ" || c.number != item.ItemNumber {
+		t.Errorf("call = info %+v key %q number %d; want the system merge actor, PROJ, %d", c.info, c.projectKey, c.number, item.ItemNumber)
+	}
+	if want := (UpdateWorkItemInput{Status: strPtr("done")}); !reflect.DeepEqual(c.input, want) {
+		t.Errorf("input = %+v, want only the status, without the transition's actions", c.input)
+	}
+	e := f.act.only(t, "pull_request.item_move")
+	if e.Trigger != model.ServerLogTriggerSchedule || e.ActorType != model.ServerLogActorSystemKey ||
+		e.KeyName != "github-pull-requests" || e.Outcome != model.ServerLogOutcomeOK ||
+		e.WorkItemID == nil || *e.WorkItemID != item.ID {
+		t.Errorf("entry = %+v, want a schedule entry by the system key for the item", e)
+	}
+}
+
+// wantEvent fails unless ev is eventType with metadata want and no actor.
+func wantEvent(t *testing.T, ev *model.PullRequestEvent, eventType string, want map[string]any) {
+	t.Helper()
+	if ev == nil || ev.EventType != eventType || ev.ActorID != nil || fmt.Sprint(ev.Metadata) != fmt.Sprint(want) {
+		t.Errorf("event = %+v, want %s %v with no actor", ev, eventType, want)
+	}
+}
+
+func TestPullSync_Open_HeadAlreadyOnGitHubsBaseMovesItems(t *testing.T) {
+	f := newPGSFixture()
+	f.landed()
+	item := f.linkItem(f.pr, 7, "review")
+	f.sync(t)
+	f.wantSystemMove(t, item)
+	t.Run("a lost race moves nothing", func(t *testing.T) {
+		f := newPGSFixture()
+		f.landed()
+		f.linkItem(f.pr, 7, "review")
+		f.store.mergedLost = true
+		f.sync(t)
+		if len(f.mover.calls) != 0 || len(f.act.named("pull_request.item_move")) != 0 {
+			t.Errorf("mover calls %+v, entries %+v; want none", f.mover.calls, f.act.all())
+		}
+	})
+}
+
+func TestPullSync_Mirror_MergedOnGitHub(t *testing.T) {
+	f := newPGSFixture()
+	f.onGitHub(f.pr, 41)
+	item := f.linkItem(f.pr, 7, "review")
+	row := f.mergedRow(f.pr)
+	f.feedOf(row)
+	if etag := f.syncETag(t); etag != "etag-2" {
+		t.Errorf("etag = %q, want the feed's", etag)
+	}
+	if len(f.store.merged) != 1 {
+		t.Fatalf("merged = %+v, want one", f.store.merged)
+	}
+	m := f.store.merged[0]
+	if m.id != f.pr.ID || m.landed != pgsHash("m") || !m.at.Equal(*row.MergedAt) {
+		t.Errorf("merged = %+v, want GitHub's merge commit and time", m)
+	}
+	wantEvent(t, m.ev, model.PullRequestEventMerged,
+		map[string]any{"commit": pgsHash("m"), "head": pgsHash("a"), "base": "main", "via": "github"})
+	if len(f.mirrorSync.ids) != 1 || f.mirrorSync.ids[0] != f.repo.ID {
+		t.Errorf("mirror syncs = %v, want the repository", f.mirrorSync.ids)
+	}
+	f.wantSystemMove(t, item)
+	recs := f.store.recordsOf(f.pr.ID)
+	if len(recs) != 1 || recs[0].UpdatedAt == nil || !recs[0].UpdatedAt.Equal(row.UpdatedAt) ||
+		recs[0].Head == nil || *recs[0].Head != pgsHash("a") || recs[0].MergeableRead {
+		t.Errorf("records = %+v, want GitHub's head and updated_at, mergeability untouched", recs)
+	}
+	if len(f.gh.got) != 0 {
+		t.Errorf("single reads = %v, want none for a merged pull request", f.gh.got)
+	}
+
+	t.Run("without merged_at the merge is stamped now", func(t *testing.T) {
+		f := newPGSFixture()
+		f.onGitHub(f.pr, 41)
+		row := f.mergedRow(f.pr)
+		row.MergedAt = nil
+		f.feedOf(row)
+		f.syncETag(t)
+		if len(f.store.merged) != 1 || !f.store.merged[0].at.IsZero() {
+			t.Errorf("merged = %+v, want one at the zero time", f.store.merged)
+		}
+	})
+	t.Run("without a merge commit it waits for a later run", func(t *testing.T) {
+		f := newPGSFixture()
+		f.onGitHub(f.pr, 41)
+		f.linkItem(f.pr, 7, "review")
+		row := f.mergedRow(f.pr)
+		row.MergeCommitSHA = ""
+		f.feedOf(row)
+		f.syncETag(t)
+		if len(f.store.merged) != 0 || len(f.store.records) != 0 || len(f.mover.calls) != 0 {
+			t.Fatalf("merged %+v, records %+v, moves %+v; want nothing stored", f.store.merged, f.store.records, f.mover.calls)
+		}
+		row.MergeCommitSHA = pgsHash("m")
+		f.feedOf(row)
+		f.syncETag(t)
+		if len(f.store.merged) != 1 || f.store.merged[0].landed != pgsHash("m") || len(f.mover.calls) != 1 {
+			t.Errorf("merged %+v, moves %d; want the merge on the next run", f.store.merged, len(f.mover.calls))
+		}
+	})
+}
+
+func TestPullSync_Mirror_LostRaceMovesNothing(t *testing.T) {
+	f := newPGSFixture()
+	f.onGitHub(f.pr, 41)
+	f.linkItem(f.pr, 7, "review")
+	f.store.mergedLost = true
+	f.feedOf(f.mergedRow(f.pr))
+	f.syncETag(t)
+	if len(f.store.merged) != 1 {
+		t.Fatalf("merged = %+v, want the one attempt", f.store.merged)
+	}
+	if len(f.mover.calls) != 0 || len(f.act.named("pull_request.item_move")) != 0 {
+		t.Errorf("mover calls %+v, entries %+v; want none", f.mover.calls, f.act.all())
+	}
+	if len(f.mirrorSync.ids) != 1 {
+		t.Errorf("mirror syncs = %v, want one still", f.mirrorSync.ids)
+	}
+}
+
+func TestPullSync_Mirror_MergedWhileClosedInWeaver(t *testing.T) {
+	f := newPGSFixture()
+	f.onGitHub(f.pr, 41)
+	f.closeInWeaver(f.pr)
+	item := f.linkItem(f.pr, 7, "review")
+	f.feedOf(f.mergedRow(f.pr))
+	f.syncETag(t)
+	if len(f.store.merged) != 1 || f.stored(f.pr.ID).State != model.PullRequestMerged {
+		t.Fatalf("merged = %+v, state %q; want the closed pull request merged", f.store.merged, f.stored(f.pr.ID).State)
+	}
+	if len(f.store.states) != 0 {
+		t.Errorf("state changes = %+v, want none", f.store.states)
+	}
+	f.wantSystemMove(t, item)
+}
+
+func TestPullSync_Mirror_ClosedOnGitHub(t *testing.T) {
+	f := newPGSFixture()
+	f.onGitHub(f.pr, 41)
+	f.linkItem(f.pr, 7, "review")
+	row := f.feedRow(f.pr, "closed")
+	f.feedOf(row)
+	f.syncETag(t)
+	if len(f.store.states) != 1 {
+		t.Fatalf("state changes = %+v, want one", f.store.states)
+	}
+	st := f.store.states[0]
+	if st.id != f.pr.ID || st.from != model.PullRequestOpen || st.to != model.PullRequestClosed || st.by != nil {
+		t.Errorf("state change = %+v, want open to closed by no one", st)
+	}
+	wantEvent(t, st.ev, model.PullRequestEventClosed, map[string]any{"via": "github"})
+	if len(f.store.merged) != 0 || len(f.mover.calls) != 0 || len(f.gh.got) != 0 {
+		t.Errorf("merged %+v, moves %+v, single reads %v; want none", f.store.merged, f.mover.calls, f.gh.got)
+	}
+	if recs := f.store.recordsOf(f.pr.ID); len(recs) != 1 || !recs[0].UpdatedAt.Equal(row.UpdatedAt) {
+		t.Errorf("records = %+v, want GitHub's updated_at", recs)
+	}
+	t.Run("a pull request closed in both changes nothing but the read", func(t *testing.T) {
+		f := newPGSFixture()
+		f.onGitHub(f.pr, 41)
+		f.closeInWeaver(f.pr)
+		f.feedOf(f.feedRow(f.pr, "closed"))
+		f.syncETag(t)
+		if len(f.store.states) != 0 || len(f.store.recordsOf(f.pr.ID)) != 1 {
+			t.Errorf("states %+v, records %+v; want only the read", f.store.states, f.store.records)
+		}
+	})
+}
+
+func TestPullSync_Mirror_ReopenedOnGitHub(t *testing.T) {
+	f := newPGSFixture()
+	f.onGitHub(f.pr, 41)
+	f.closeInWeaver(f.pr)
+	f.feedOf(f.feedRow(f.pr, "open"))
+	f.syncETag(t)
+	if len(f.store.states) != 1 {
+		t.Fatalf("state changes = %+v, want one", f.store.states)
+	}
+	st := f.store.states[0]
+	if st.from != model.PullRequestClosed || st.to != model.PullRequestOpen || st.by != nil {
+		t.Errorf("state change = %+v, want closed to open by no one", st)
+	}
+	wantEvent(t, st.ev, model.PullRequestEventReopened, map[string]any{"via": "github"})
+	if f.stored(f.pr.ID).State != model.PullRequestOpen || len(f.store.errorsSet) != 0 {
+		t.Errorf("state %q, errors %+v; want open with none", f.stored(f.pr.ID).State, f.store.errorsSet)
+	}
+
+	t.Run("the session has another open pull request", func(t *testing.T) {
+		f := newPGSFixture()
+		f.onGitHub(f.pr, 41)
+		f.closeInWeaver(f.pr)
+		row := f.feedRow(f.pr, "open")
+		f.feedOf(row)
+		f.store.stateErr = fmt.Errorf("setting pull request state: %w", model.ErrAlreadyExists)
+		f.syncETag(t)
+		if f.stored(f.pr.ID).State != model.PullRequestClosed {
+			t.Errorf("state = %q, want closed", f.stored(f.pr.ID).State)
+		}
+		f.wantError(t, f.pr.ID, "pull_request_reopen_blocked")
+		if recs := f.store.recordsOf(f.pr.ID); len(recs) != 1 || !recs[0].UpdatedAt.Equal(row.UpdatedAt) {
+			t.Errorf("records = %+v, want the read stored, so the row is not applied again", recs)
+		}
+	})
+	t.Run("the branch has another open pull request", func(t *testing.T) {
+		f := newPGSFixture()
+		f.onGitHub(f.pr, 41)
+		f.closeInWeaver(f.pr)
+		other := f.addPR("feature", pgsHash("b"))
+		f.onGitHub(other, 42)
+		f.feedOf(f.feedRow(f.pr, "open"))
+		f.syncETag(t)
+		if len(f.store.states) != 0 || f.stored(f.pr.ID).State != model.PullRequestClosed {
+			t.Errorf("state changes %+v, state %q; want it left closed", f.store.states, f.stored(f.pr.ID).State)
+		}
+		f.wantError(t, f.pr.ID, "pull_request_reopen_blocked")
+	})
+	t.Run("a reopen forgets an earlier block", func(t *testing.T) {
+		f := newPGSFixture()
+		f.onGitHub(f.pr, 41)
+		f.closeInWeaver(f.pr)
+		f.storeError(f.pr.ID, "pull_request_reopen_blocked", pgsHash("a"), 1, nil)
+		f.feedOf(f.feedRow(f.pr, "open"))
+		f.syncETag(t)
+		if got := f.stored(f.pr.ID); got.State != model.PullRequestOpen || got.GitHubErrorKey != nil {
+			t.Errorf("state %q, key %v; want open with the block forgotten", got.State, got.GitHubErrorKey)
+		}
+	})
+	t.Run("a failed reopen is returned", func(t *testing.T) {
+		f := newPGSFixture()
+		f.onGitHub(f.pr, 41)
+		f.closeInWeaver(f.pr)
+		f.feedOf(f.feedRow(f.pr, "open"))
+		f.store.stateErr = errors.New("db down")
+		etag, err := f.svc().SyncRepository(context.Background(), f.repo, f.gh, "etag-1")
+		if !errors.Is(err, f.store.stateErr) || etag != "etag-1" {
+			t.Errorf("etag %q, err %v; want the stored ETag and the error", etag, err)
+		}
+	})
+}
+
+func TestPullSync_Mirror_OlderRowsAreSkipped(t *testing.T) {
+	for name, ago := range map[string]time.Duration{"as old": time.Hour, "older": 2 * time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			f := newPGSFixture()
+			f.onGitHub(f.pr, 41)
+			row := f.feedRow(f.pr, "closed")
+			row.UpdatedAt = f.now.Add(-ago)
+			unknown := model.GitHubPull{Number: 99, State: "closed", UpdatedAt: f.now}
+			f.feedOf(row, unknown)
+			f.syncETag(t)
+			if len(f.store.states) != 0 || len(f.store.records) != 0 || f.stored(f.pr.ID).State != model.PullRequestOpen {
+				t.Errorf("states %+v, records %+v; want nothing applied", f.store.states, f.store.records)
+			}
+		})
+	}
+	t.Run("a pull request never read is applied", func(t *testing.T) {
+		f := newPGSFixture()
+		f.onGitHub(f.pr, 41)
+		f.pr.GitHubUpdatedAt = nil
+		f.feedOf(f.feedRow(f.pr, "closed"))
+		f.syncETag(t)
+		if len(f.store.states) != 1 {
+			t.Errorf("states = %+v, want the close", f.store.states)
+		}
+	})
+}
+
+func TestPullSync_Mirror_ETag(t *testing.T) {
+	f := newPGSFixture()
+	f.onGitHub(f.pr, 41)
+	f.gh.feed = []model.GitHubPull{f.feedRow(f.pr, "closed")} // not modified: never read
+	f.sync(t)
+	if len(f.gh.feedETags) != 1 || f.gh.feedETags[0] != "etag-1" {
+		t.Errorf("ETags sent = %v, want the stored one", f.gh.feedETags)
+	}
+	if len(f.store.states) != 0 || len(f.store.records) != 0 {
+		t.Errorf("states %+v, records %+v; want nothing applied while not modified", f.store.states, f.store.records)
+	}
+	f.gh.feedETag = "etag-2"
+	if etag := f.syncETag(t); etag != "etag-2" || len(f.store.states) != 1 {
+		t.Errorf("etag %q, states %+v; want the new ETag and the close", etag, f.store.states)
+	}
+
+	t.Run("a failed store keeps the stored ETag", func(t *testing.T) {
+		f := newPGSFixture()
+		f.onGitHub(f.pr, 41)
+		f.feedOf(f.feedRow(f.pr, "open"))
+		f.store.recordErr = errors.New("db down")
+		etag, err := f.svc().SyncRepository(context.Background(), f.repo, f.gh, "etag-1")
+		if !errors.Is(err, f.store.recordErr) || etag != "etag-1" {
+			t.Errorf("etag %q, err %v; want the stored ETag and the error", etag, err)
+		}
+	})
+	t.Run("a failed feed keeps the stored ETag and reads nothing more", func(t *testing.T) {
+		f := newPGSFixture()
+		f.onGitHub(f.pr, 41)
+		f.pr.GitHubMergeable = nil
+		f.gh.feedErr = fmt.Errorf("list: %w", vcs.ErrAuth)
+		etag, err := f.svc().SyncRepository(context.Background(), f.repo, f.gh, "etag-1")
+		if !errors.Is(err, vcs.ErrAuth) || etag != "etag-1" {
+			t.Errorf("etag %q, err %v; want the stored ETag and the feed's error", etag, err)
+		}
+		if len(f.gh.got) != 0 || len(f.store.errorsSet) != 0 {
+			t.Errorf("single reads %v, errors %+v; want none", f.gh.got, f.store.errorsSet)
+		}
+	})
+	t.Run("a spent session reads nothing", func(t *testing.T) {
+		f := newPGSFixture()
+		f.onGitHub(f.pr, 41)
+		f.pr.GitHubMergeable = nil
+		f.gh.spent = func(int) bool { return true }
+		f.sync(t)
+		if len(f.gh.feedETags) != 0 || len(f.gh.got) != 0 {
+			t.Errorf("feed reads %v, single reads %v; want none", f.gh.feedETags, f.gh.got)
+		}
+	})
+	t.Run("a cancelled run stores nothing", func(t *testing.T) {
+		f := newPGSFixture()
+		f.onGitHub(f.pr, 41)
+		f.feedOf(f.feedRow(f.pr, "closed"))
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		etag, err := f.svc().SyncRepository(ctx, f.repo, f.gh, "etag-1")
+		if !errors.Is(err, context.Canceled) || etag != "etag-1" {
+			t.Errorf("etag %q, err %v; want the stored ETag and context.Canceled", etag, err)
+		}
+		if len(f.store.states) != 0 || len(f.store.records) != 0 {
+			t.Errorf("states %+v, records %+v; want nothing stored", f.store.states, f.store.records)
+		}
+	})
+}
+
+func TestPullSync_Mirror_StaleMergeabilityIsReadAgain(t *testing.T) {
+	// answer makes GitHub's single read of 41 answer it open at head, not
+	// mergeable.
+	answer := func(f *pgsFixture, head string, mergeable *bool) {
+		f.gh.pulls = map[int]model.GitHubPull{41: {
+			Number: 41, State: "open", HeadSHA: head, Mergeable: mergeable, MergeableState: "dirty",
+			UpdatedAt: f.now.Add(-time.Minute),
+		}}
+	}
+	no := false
+	t.Run("a new head on GitHub", func(t *testing.T) {
+		f := newPGSFixture()
+		f.onGitHub(f.pr, 41)
+		row := f.feedRow(f.pr, "open")
+		row.HeadSHA = pgsHash("e")
+		f.feedOf(row)
+		answer(f, pgsHash("e"), &no)
+		f.syncETag(t)
+		if len(f.gh.got) != 1 || f.gh.got[0] != 41 {
+			t.Fatalf("single reads = %v, want 41 once", f.gh.got)
+		}
+		recs := f.store.recordsOf(f.pr.ID)
+		last := recs[len(recs)-1]
+		if !last.MergeableRead || last.Mergeable == nil || *last.Mergeable || last.MergeableState == nil ||
+			*last.MergeableState != "dirty" || last.CheckedBase == nil || *last.CheckedBase != pgsHash("c") ||
+			last.Head == nil || *last.Head != pgsHash("e") {
+			t.Errorf("last record = %+v, want the read's mergeability, its state, GitHub's base tip and the head", last)
+		}
+	})
+	t.Run("GitHub's base moved", func(t *testing.T) {
+		f := newPGSFixture()
+		f.onGitHub(f.pr, 41)
+		old := pgsHash("9")
+		f.pr.GitHubCheckedBase = &old
+		answer(f, pgsHash("a"), &no)
+		f.sync(t)
+		if len(f.gh.got) != 1 {
+			t.Errorf("single reads = %v, want one", f.gh.got)
+		}
+	})
+	t.Run("never read", func(t *testing.T) {
+		f := newPGSFixture()
+		f.onGitHub(f.pr, 41)
+		f.pr.GitHubMergeable = nil
+		answer(f, pgsHash("a"), &no)
+		f.sync(t)
+		if len(f.gh.got) != 1 {
+			t.Errorf("single reads = %v, want one", f.gh.got)
+		}
+	})
+	t.Run("fresh", func(t *testing.T) {
+		f := newPGSFixture()
+		f.onGitHub(f.pr, 41)
+		f.sync(t)
+		if len(f.gh.got) != 0 {
+			t.Errorf("single reads = %v, want none", f.gh.got)
+		}
+	})
+	t.Run("a null answer is stored and read again next run", func(t *testing.T) {
+		f := newPGSFixture()
+		f.onGitHub(f.pr, 41)
+		f.pr.GitHubMergeable = nil
+		answer(f, pgsHash("a"), nil)
+		f.sync(t)
+		got := f.stored(f.pr.ID)
+		if got.GitHubMergeable != nil || got.GitHubCheckedBase == nil || *got.GitHubCheckedBase != pgsHash("c") {
+			t.Errorf("stored mergeable %v, checked base %v; want null at GitHub's base tip", got.GitHubMergeable, got.GitHubCheckedBase)
+		}
+		f.sync(t)
+		if len(f.gh.got) != 2 {
+			t.Errorf("single reads = %v, want one per run", f.gh.got)
+		}
+	})
+	t.Run("a merge read singly is recorded", func(t *testing.T) {
+		f := newPGSFixture()
+		f.onGitHub(f.pr, 41)
+		f.pr.GitHubMergeable = nil
+		item := f.linkItem(f.pr, 7, "review")
+		f.gh.pulls = map[int]model.GitHubPull{41: f.mergedRow(f.pr)}
+		f.sync(t)
+		if len(f.store.merged) != 1 || f.store.merged[0].landed != pgsHash("m") {
+			t.Fatalf("merged = %+v, want GitHub's merge", f.store.merged)
+		}
+		f.wantSystemMove(t, item)
+	})
+	t.Run("a close read singly is recorded", func(t *testing.T) {
+		f := newPGSFixture()
+		f.onGitHub(f.pr, 41)
+		f.pr.GitHubMergeable = nil
+		f.gh.pulls = map[int]model.GitHubPull{41: f.feedRow(f.pr, "closed")}
+		f.sync(t)
+		if len(f.store.states) != 1 || f.store.states[0].to != model.PullRequestClosed {
+			t.Errorf("states = %+v, want the close", f.store.states)
+		}
+	})
+	t.Run("a failed read is skipped", func(t *testing.T) {
+		f := newPGSFixture()
+		f.onGitHub(f.pr, 41)
+		f.pr.GitHubMergeable = nil
+		other := f.addPR("b2", pgsHash("b"))
+		f.onGitHub(other, 42)
+		other.GitHubMergeable = nil
+		f.gh.getErr = map[int]error{41: errors.New("boom")}
+		f.gh.pulls = map[int]model.GitHubPull{42: {Number: 42, State: "open", HeadSHA: pgsHash("b"), Mergeable: &no}}
+		f.sync(t)
+		if len(f.gh.got) != 2 {
+			t.Errorf("single reads = %v, want both", f.gh.got)
+		}
+		if len(f.store.recordsOf(f.pr.ID)) != 0 || len(f.store.recordsOf(other.ID)) != 1 {
+			t.Errorf("records = %+v, want only the second's", f.store.records)
+		}
+	})
+	t.Run("a cancelled read stores nothing", func(t *testing.T) {
+		f := newPGSFixture()
+		f.onGitHub(f.pr, 41)
+		f.pr.GitHubMergeable = nil
+		answer(f, pgsHash("a"), &no)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		f.gh.onGet = func(int) { cancel() }
+		_, err := f.svc().SyncRepository(ctx, f.repo, f.gh, "etag-1")
+		if !errors.Is(err, context.Canceled) || len(f.store.records) != 0 {
+			t.Errorf("err %v, records %+v; want context.Canceled and nothing stored", err, f.store.records)
+		}
+	})
+}
+
+func TestPullSync_Mirror_MergeabilityReadsAreCapped(t *testing.T) {
+	f := newPGSFixture()
+	f.onGitHub(f.pr, 41) // fresh: not read
+	for i := 0; i < 15; i++ {
+		pr := f.addPR(fmt.Sprintf("b%d", i), pgsHash("a"))
+		f.onGitHub(pr, 100+i)
+		pr.GitHubMergeable = nil
+		// Minutes ago, a permutation of 1..15.
+		at := f.now.Add(-time.Duration((i*7)%15+1) * time.Minute)
+		pr.GitHubSyncedAt = &at
+	}
+	f.stored(f.store.rows[4].ID).GitHubSyncedAt = nil // b3, number 103: never read
+	f.sync(t)
+	want := []int{103, 102, 104, 106, 108, 110, 112, 114, 101, 105}
+	if !reflect.DeepEqual(f.gh.got, want) {
+		t.Errorf("single reads = %v, want %v (never read, then least recently read)", f.gh.got, want)
+	}
+	t.Run("they stop when the session is spent", func(t *testing.T) {
+		f := newPGSFixture()
+		f.onGitHub(f.pr, 41)
+		f.pr.GitHubMergeable = nil
+		other := f.addPR("b2", pgsHash("b"))
+		f.onGitHub(other, 42)
+		other.GitHubMergeable = nil
+		f.gh.spent = func(n int) bool { return n >= 2 } // the feed and one read
+		f.sync(t)
+		if len(f.gh.got) != 1 {
+			t.Errorf("single reads = %v, want one", f.gh.got)
 		}
 	})
 }

@@ -187,9 +187,9 @@ type PullRequestService struct {
 	code         PullRequestCode
 	baseURL      string
 
-	itemMover     PullRequestItemMover
-	itemWorkflows PullRequestItemWorkflows
-	log           ActivityRecorder
+	// moves moves a merge's linked items, as the merging user with the
+	// transition's actions.
+	moves *mergedItemMover
 }
 
 // NewPullRequestService creates a PullRequestService.
@@ -212,9 +212,10 @@ func NewPullRequestService(d PullRequestDeps) *PullRequestService {
 		code:         d.Code,
 		baseURL:      d.BaseURL,
 
-		itemMover:     d.ItemMover,
-		itemWorkflows: d.ItemWorkflows,
-		log:           d.Log,
+		moves: &mergedItemMover{
+			links: d.PullRequests, items: d.Items, projects: d.Projects,
+			workflows: d.ItemWorkflows, mover: d.ItemMover, log: d.Log,
+		},
 	}
 }
 

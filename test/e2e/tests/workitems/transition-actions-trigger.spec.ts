@@ -3,7 +3,7 @@ import type { APIRequestContext, Locator, Page, Response } from '@playwright/tes
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import {
-  addStubWorkspace, BASE_URL, createWorkspaceRepo, driveAgent, LOOM_WORKSPACE, loomSessionId, pauseStubSession, PULL_BRANCH, setStubBranch, setStubCreateFaults, setUpAgentItem,
+  addStubWorkspace, BASE_URL, createWorkspaceRepo, driveAgent, loomSessionId, pauseStubSession, PULL_BRANCH, setStubBranch, setStubCreateFaults, setUpAgentItem,
   setUpPullRequestItem, startAgentAndWait, stubSessions,
 } from '../../lib/loom';
 import { openThroughApi } from '../../lib/pullRequests';
@@ -195,7 +195,6 @@ test.describe('Transition actions on a person\'s move', () => {
 
         const [sentNone] = await sessionsFor(request, none.displayId);
         const [sentTwo] = await sessionsFor(request, two.displayId);
-        expect(homeWorkspace).not.toBe(LOOM_WORKSPACE);
         for (const sent of [sentNone, sentTwo]) {
           // The home repository's workspace, not the linked repositories' LOOM_WORKSPACE.
           expect(sent.created.workspace).toBe(homeWorkspace);

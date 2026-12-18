@@ -1,7 +1,8 @@
 package handler
 
 import (
-	"encoding/json"
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,8 +13,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/aidan-bailey/weaver/internal/loom"
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/service"
+	"github.com/aidan-bailey/weaver/internal/vcs"
+	vcsgithub "github.com/aidan-bailey/weaver/internal/vcs/github"
 )
 
 // mergedEvents is the store's merged events.
@@ -40,62 +43,79 @@ func (e *prhEnv) doRaw(path, raw string, info *model.AuthInfo) *httptest.Respons
 
 func mergeBody(head string) map[string]any { return map[string]any{"head": head} }
 
-func TestPullRequestHandler_Merge_LandsAndMarksMerged(t *testing.T) {
-	e := newPRHEnv(t)
+// onGitHubPullRequest opens the pull request and stores it as GitHub pull
+// request #348 at the same head, as the worker's open step leaves it, and
+// returns its path.
+func (e *prhEnv) onGitHubPullRequest(t *testing.T) string {
+	t.Helper()
 	path := e.openedPullRequest(t)
-	e.loom.landRaw = `{"base":"main","head":"` + prhHead + `","already":false,"notices":[{"text":"landed\nfast-forward","error":false,"at":"2026-12-15T10:00:00Z"}]}`
+	number, head := 348, prhHead
+	e.store.prs[0].GitHubNumber, e.store.prs[0].GitHubHead = &number, &head
+	return path
+}
+
+func TestPullRequestHandler_Merge_MergesOnGitHub(t *testing.T) {
+	e := newPRHEnv(t)
+	path := e.onGitHubPullRequest(t)
 
 	w := e.do(http.MethodPost, path+"/merge", mergeBody(prhHead), e.user(model.ProjectRoleMember))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", w.Code, w.Body.String())
 	}
 	data := decodeMap(t, w)["data"].(map[string]any)
-	if data["state"] != "merged" || data["landed_commit"] != prhHead || data["merged_at"] == nil {
+	if data["state"] != "merged" || data["landed_commit"] != prhMergeCommit || data["merged_at"] == nil {
 		t.Errorf("data = %v", data)
 	}
-	var want any
-	if err := json.Unmarshal([]byte(e.loom.landRaw), &want); err != nil {
-		t.Fatal(err)
+	if land, ok := data["land"]; !ok || land != nil {
+		t.Errorf("land = %v (present %v), want null", land, ok)
 	}
-	if !reflect.DeepEqual(data["land"], want) {
-		t.Errorf("land = %v, want loom's answer unchanged: %v", data["land"], want)
+	if _, ok := data["item_moves"].([]any); !ok {
+		t.Errorf("item_moves = %v, want an array", data["item_moves"])
 	}
-	if got := e.loom.landHeads; len(got) != 1 || got[0] != prhHead {
-		t.Errorf("landHeads = %q", got)
+	if !reflect.DeepEqual(e.github.merges, []string{"[TEST-7] Merge branch 'weaver/feature'"}) {
+		t.Errorf("merges = %q, want one titled for the session item and the branch", e.github.merges)
 	}
 	evs := mergedEvents(e)
 	if len(evs) != 1 {
 		t.Fatalf("merged events = %d", len(evs))
 	}
-	if m := evs[0].Metadata; m["commit"] != prhHead || m["base"] != "main" || m["already"] != false {
+	if m := evs[0].Metadata; m["commit"] != prhMergeCommit || m["head"] != prhHead || m["base"] != "main" || m["via"] != "weaver" {
 		t.Errorf("metadata = %v", m)
-	}
-	if e.session.LandedHead == nil || *e.session.LandedHead != prhHead {
-		t.Errorf("the pull request's own session did not record the land: %v", e.session.LandedHead)
 	}
 }
 
 func TestPullRequestHandler_Merge_Roles(t *testing.T) {
 	e := newPRHEnv(t)
-	path := e.openedPullRequest(t)
+	path := e.onGitHubPullRequest(t)
 	body := mergeBody(prhHead)
+	memberKey := e.user(model.ProjectRoleMember)
+	memberKey.KeyType, memberKey.KeyID = model.KeyTypeUser, uuid.New()
 	for _, tt := range []struct {
-		name string
-		info *model.AuthInfo
-		want int
+		name    string
+		info    *model.AuthInfo
+		want    int
+		wantKey string
 	}{
-		{"viewer", e.user(model.ProjectRoleViewer), http.StatusForbidden},
-		{"customer", e.user(model.ProjectRoleCustomer), http.StatusNotFound},
-		{"non-member", e.user(""), http.StatusNotFound},
-		{"system key", &model.AuthInfo{KeyType: model.KeyTypeSystem, KeyID: uuid.New(), GlobalRole: model.RoleAdmin}, http.StatusForbidden},
+		{"viewer", e.user(model.ProjectRoleViewer), http.StatusForbidden, ""},
+		{"customer", e.user(model.ProjectRoleCustomer), http.StatusNotFound, ""},
+		{"non-member", e.user(""), http.StatusNotFound, ""},
+		{"a member's user key", memberKey, http.StatusForbidden, "pull_request_merge_requires_sign_in"},
+		{"system key", &model.AuthInfo{KeyType: model.KeyTypeSystem, KeyID: uuid.New(), GlobalRole: model.RoleAdmin}, http.StatusForbidden, "pull_request_merge_requires_sign_in"},
 	} {
-		if w := e.do(http.MethodPost, path+"/merge", body, tt.info); w.Code != tt.want {
-			t.Errorf("%s: status %d, want %d: %s", tt.name, w.Code, tt.want, w.Body.String())
+		w := e.do(http.MethodPost, path+"/merge", body, tt.info)
+		if w.Code != tt.want || ashErrorKey(t, w) != tt.wantKey {
+			t.Errorf("%s: status %d key %q, want %d %q: %s", tt.name, w.Code, ashErrorKey(t, w), tt.want, tt.wantKey, w.Body.String())
 		}
 	}
-	if len(e.loom.landHeads) != 0 {
-		t.Fatalf("a refused merge reached loom: %q", e.loom.landHeads)
+	if e.github.gets != 0 || len(e.github.merges) != 0 {
+		t.Fatalf("a refused merge reached GitHub: %d gets, %q", e.github.gets, e.github.merges)
 	}
+	if w := e.do(http.MethodPost, path+"/merge", body, e.user(model.ProjectRoleMember)); w.Code != http.StatusOK {
+		t.Errorf("member's session: status %d, want 200: %s", w.Code, w.Body.String())
+	}
+
+	e = newPRHEnv(t)
+	path = e.onGitHubPullRequest(t)
 	admin := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin}
 	if w := e.do(http.MethodPost, path+"/merge", body, admin); w.Code != http.StatusOK {
 		t.Errorf("global admin: status %d, want 200: %s", w.Code, w.Body.String())
@@ -104,7 +124,7 @@ func TestPullRequestHandler_Merge_Roles(t *testing.T) {
 
 func TestPullRequestHandler_Merge_BadBody(t *testing.T) {
 	e := newPRHEnv(t)
-	path := e.openedPullRequest(t)
+	path := e.onGitHubPullRequest(t)
 	member := e.user(model.ProjectRoleMember)
 	for _, raw := range []string{
 		"",
@@ -120,13 +140,12 @@ func TestPullRequestHandler_Merge_BadBody(t *testing.T) {
 			t.Errorf("body %q: status %d, want 400: %s", raw, w.Code, w.Body.String())
 		}
 	}
-	if len(e.loom.landHeads) != 0 {
-		t.Fatalf("a refused body reached loom: %q", e.loom.landHeads)
+	if e.github.gets != 0 || len(e.github.merges) != 0 {
+		t.Fatalf("a refused body reached GitHub: %d gets, %q", e.github.gets, e.github.merges)
 	}
 }
 
 func TestPullRequestHandler_Merge_Refusals(t *testing.T) {
-	now := time.Now().UTC()
 	for _, tt := range []struct {
 		name    string
 		setup   func(e *prhEnv, t *testing.T, path string)
@@ -143,15 +162,14 @@ func TestPullRequestHandler_Merge_Refusals(t *testing.T) {
 		}, prhHead, "pull_request_closed", 409, model.PullRequestClosed},
 		{"no stored head", func(e *prhEnv, _ *testing.T, _ string) { e.store.prs[0].HeadCommit = nil }, prhHead, "pull_request_not_in_mirror", 409, model.PullRequestOpen},
 		{"head moved", nil, prhBase, "pull_request_head_moved", 409, model.PullRequestOpen},
-		{"session ended", func(e *prhEnv, _ *testing.T, _ string) { e.session.EndedAt = &now }, prhHead, "pull_request_session_ended", 409, model.PullRequestOpen},
-		{"row gone", func(e *prhEnv, _ *testing.T, _ string) { delete(e.sessions.rows, e.session.ID) }, prhHead, "pull_request_session_ended", 409, model.PullRequestOpen},
-		{"no session", func(e *prhEnv, _ *testing.T, _ string) { e.store.prs[0].SessionID = nil }, prhHead, "pull_request_session_ended", 409, model.PullRequestOpen},
-		{"never reached loom", func(e *prhEnv, _ *testing.T, _ string) { e.session.LoomSessionID = nil }, prhHead, "pull_request_session_ended", 409, model.PullRequestOpen},
-		{"closing", func(e *prhEnv, _ *testing.T, _ string) { e.session.CloseRequestedAt = &now }, prhHead, "agent_session_closing", 409, model.PullRequestOpen},
+		{"not on GitHub", func(e *prhEnv, _ *testing.T, _ string) { e.store.prs[0].GitHubNumber = nil }, prhHead, "pull_request_not_on_github", 409, model.PullRequestOpen},
+		{"base ahead", func(e *prhEnv, _ *testing.T, _ string) { e.branches.relation = model.SendRelationAhead }, prhHead, "pull_request_base_ahead", 409, model.PullRequestOpen},
+		{"closed on GitHub", func(e *prhEnv, _ *testing.T, _ string) { e.github.pull.State = "closed" }, prhHead, "pull_request_closed", 409, model.PullRequestOpen},
+		{"GitHub's head moved", func(e *prhEnv, _ *testing.T, _ string) { e.github.pull.HeadSHA = prhBase }, prhHead, "pull_request_head_moved", 409, model.PullRequestOpen},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			e := newPRHEnv(t)
-			path := e.openedPullRequest(t)
+			path := e.onGitHubPullRequest(t)
 			if tt.setup != nil {
 				tt.setup(e, t, path)
 			}
@@ -159,8 +177,8 @@ func TestPullRequestHandler_Merge_Refusals(t *testing.T) {
 			if w.Code != tt.want || ashErrorKey(t, w) != tt.wantKey {
 				t.Fatalf("status %d key %q, want %d %q: %s", w.Code, ashErrorKey(t, w), tt.want, tt.wantKey, w.Body.String())
 			}
-			if len(e.loom.landHeads) != 0 {
-				t.Errorf("a refused merge reached loom: %q", e.loom.landHeads)
+			if len(e.github.merges) != 0 {
+				t.Errorf("a refused merge reached GitHub's merge: %q", e.github.merges)
 			}
 			if got := e.store.prs[0].State; got != tt.wantState {
 				t.Errorf("state = %q, want %q", got, tt.wantState)
@@ -172,9 +190,94 @@ func TestPullRequestHandler_Merge_Refusals(t *testing.T) {
 	}
 }
 
+func TestPullRequestHandler_Merge_GitHubRefusals(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		err     error
+		want    int
+		wantKey string
+		wantMsg string
+	}{
+		{"not mergeable", &vcsgithub.PullError{Kind: vcs.ErrPullNotMergeable, Message: "Pull Request is not mergeable"}, 409, "pull_request_not_mergeable", "Pull Request is not mergeable"},
+		{"unknown outcome", fmt.Errorf("calling github: %w", errors.New("context deadline exceeded")), 503, "pull_request_merge_unconfirmed", ""},
+		{"rate limited", vcs.ErrRateLimited, 503, "repo_rate_limited", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newPRHEnv(t)
+			path := e.onGitHubPullRequest(t)
+			e.github.mergeErr = tt.err
+			w := e.do(http.MethodPost, path+"/merge", mergeBody(prhHead), e.user(model.ProjectRoleMember))
+			if w.Code != tt.want || ashErrorKey(t, w) != tt.wantKey {
+				t.Fatalf("status %d key %q, want %d %q: %s", w.Code, ashErrorKey(t, w), tt.want, tt.wantKey, w.Body.String())
+			}
+			if tt.wantMsg != "" && !strings.Contains(w.Body.String(), tt.wantMsg) {
+				t.Errorf("body lacks GitHub's message %q: %s", tt.wantMsg, w.Body.String())
+			}
+			pr := e.store.prs[0]
+			if pr.State != model.PullRequestOpen || pr.LandedCommit != nil || len(mergedEvents(e)) != 0 {
+				t.Errorf("state %q, landed_commit %v: a refused merge recorded a merge", pr.State, pr.LandedCommit)
+			}
+			if e.pullSync.n != 1 {
+				t.Errorf("pull syncs = %d, want 1", e.pullSync.n)
+			}
+		})
+	}
+}
+
+// prhTokens is a credential resolver that fails as the worker's does when
+// the repository's credential cannot be had.
+type prhTokens struct{ err error }
+
+func (r prhTokens) Resolve(context.Context, *model.SourceRepo) (string, error) { return "", r.err }
+
+// A credential that cannot be resolved (the App installation gone or
+// suspended, the App's own credentials refused, a token that no longer
+// decrypts) sends nothing to GitHub, so it is a 409 with the credential's key,
+// never the unconfirmed 503 that says the outcome is unknown. Merge, Close and
+// Update alike.
+func TestPullRequestHandler_CredentialFailureIsNotUnconfirmed(t *testing.T) {
+	for _, tt := range []struct {
+		name, method, route string
+		body                any
+		err                 error
+		wantKey             string
+	}{
+		{"merge, installation gone", http.MethodPost, "/merge", mergeBody(prhHead), vcs.ErrInstallationGone, model.SourceRepoErrAppUnavailable},
+		{"merge, installation suspended", http.MethodPost, "/merge", mergeBody(prhHead), vcs.ErrInstallationSuspended, model.SourceRepoErrAppUnavailable},
+		{"merge, App credentials refused", http.MethodPost, "/merge", mergeBody(prhHead), vcs.ErrAppAuth, model.SourceRepoErrAppUnavailable},
+		{"merge, token does not decrypt", http.MethodPost, "/merge", mergeBody(prhHead), vcs.ErrAuth, model.SourceRepoErrAuthFailed},
+		{"close, installation gone", http.MethodPost, "/close", nil, vcs.ErrInstallationGone, model.SourceRepoErrAppUnavailable},
+		{"update, installation gone", http.MethodPatch, "", map[string]any{"title": "New"}, vcs.ErrInstallationGone, model.SourceRepoErrAppUnavailable},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			requests := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests++
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			defer srv.Close()
+			credErr := fmt.Errorf("minting installation token: %w", tt.err)
+			e := newPRHEnvWith(t, func(d *service.PullRequestDeps) {
+				d.GitHub = vcsgithub.NewRepoPulls(vcsgithub.NewPullsClient(srv.URL, srv.Client()), prhTokens{err: credErr})
+			})
+			path := e.onGitHubPullRequest(t)
+			w := e.do(tt.method, path+tt.route, tt.body, e.user(model.ProjectRoleMember))
+			if w.Code != http.StatusConflict || ashErrorKey(t, w) != tt.wantKey {
+				t.Fatalf("status %d key %q, want 409 %q: %s", w.Code, ashErrorKey(t, w), tt.wantKey, w.Body.String())
+			}
+			if requests != 0 {
+				t.Errorf("GitHub was sent %d requests, want none", requests)
+			}
+			if pr := e.store.prs[0]; pr.State != model.PullRequestOpen || len(e.store.events) != 0 {
+				t.Errorf("state %s, events %d; want nothing changed", pr.State, len(e.store.events))
+			}
+		})
+	}
+}
+
 func TestPullRequestHandler_Merge_AlreadyMergedAnswersUnchanged(t *testing.T) {
 	e := newPRHEnv(t)
-	path := e.openedPullRequest(t)
+	path := e.onGitHubPullRequest(t)
 	member := e.user(model.ProjectRoleMember)
 	if w := e.do(http.MethodPost, path+"/merge", mergeBody(prhHead), member); w.Code != http.StatusOK {
 		t.Fatalf("merge: %d %s", w.Code, w.Body.String())
@@ -187,97 +290,44 @@ func TestPullRequestHandler_Merge_AlreadyMergedAnswersUnchanged(t *testing.T) {
 	if data["land"] != nil || data["state"] != "merged" {
 		t.Errorf("data = %v, want state merged and land null", data)
 	}
-	if len(e.loom.landHeads) != 1 {
-		t.Errorf("landHeads = %q, want one land", e.loom.landHeads)
+	if len(e.github.merges) != 1 || e.github.gets != 1 {
+		t.Errorf("GitHub saw %d gets and merges %q, want one of each", e.github.gets, e.github.merges)
 	}
 	if got := mergedEvents(e); len(got) != 1 {
 		t.Errorf("merged events = %d, want 1", len(got))
 	}
 }
 
-func TestPullRequestHandler_Merge_LoomErrors(t *testing.T) {
-	for _, tt := range []struct {
-		name    string
-		err     error
-		want    int
-		wantKey string
-		wantMsg string
-	}{
-		{"behind main", &loom.RejectedError{Status: 409, Message: "land x: the branch is behind main: merge main into the session first"}, 409, "loom_rejected", "the branch is behind main"},
-		{"invalid body", &loom.RejectedError{Status: 400, Message: `invalid body: unknown field "head"`}, 400, "loom_rejected", `unknown field`},
-		{"unreachable", loom.ErrUnreachable, 503, "agent_land_unconfirmed", ""},
-		{"unreadable answer", fmt.Errorf("%w: POST /sessions/42/land", loom.ErrInvalidBody), 503, "agent_land_unconfirmed", ""},
-		{"not sent", loom.ErrNotSent, 503, "loom_unreachable", ""},
-		{"unauthorized", loom.ErrUnauthorized, 503, "loom_unauthorized", ""},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			e := newPRHEnv(t)
-			path := e.openedPullRequest(t)
-			e.loom.landErr = tt.err
-			w := e.do(http.MethodPost, path+"/merge", mergeBody(prhHead), e.user(model.ProjectRoleMember))
-			if w.Code != tt.want || ashErrorKey(t, w) != tt.wantKey {
-				t.Fatalf("status %d key %q, want %d %q: %s", w.Code, ashErrorKey(t, w), tt.want, tt.wantKey, w.Body.String())
-			}
-			if tt.wantMsg != "" && !strings.Contains(w.Body.String(), tt.wantMsg) {
-				t.Errorf("body lacks %q: %s", tt.wantMsg, w.Body.String())
-			}
-			pr := e.store.prs[0]
-			if pr.State != model.PullRequestOpen || pr.LandedCommit != nil {
-				t.Errorf("state %q, landed_commit %v: a failed land recorded a merge", pr.State, pr.LandedCommit)
-			}
-			if got := mergedEvents(e); len(got) != 0 {
-				t.Errorf("merged events = %d, want none", len(got))
-			}
-		})
-	}
-}
-
+// A press whose merge went through on GitHub without an answer reaching
+// Weaver is safe to repeat: the repeat finds it merged there and records it.
 func TestPullRequestHandler_Merge_RetryAfterUnconfirmed(t *testing.T) {
 	e := newPRHEnv(t)
-	path := e.openedPullRequest(t)
+	path := e.onGitHubPullRequest(t)
 	member := e.user(model.ProjectRoleMember)
-	e.loom.landErr = loom.ErrUnreachable
+	e.github.mergeErr = errors.New("calling github: EOF")
 	w := e.do(http.MethodPost, path+"/merge", mergeBody(prhHead), member)
-	if w.Code != http.StatusServiceUnavailable || ashErrorKey(t, w) != "agent_land_unconfirmed" {
+	if w.Code != http.StatusServiceUnavailable || ashErrorKey(t, w) != "pull_request_merge_unconfirmed" {
 		t.Fatalf("first: status %d key %q: %s", w.Code, ashErrorKey(t, w), w.Body.String())
 	}
 	if got := mergedEvents(e); len(got) != 0 {
-		t.Fatalf("an unconfirmed land recorded %d merged events", len(got))
+		t.Fatalf("an unconfirmed merge recorded %d merged events", len(got))
 	}
 
-	// The land had gone through: loom answers the repeat already, with its own head.
-	e.loom.landErr = nil
-	e.loom.landRaw = `{"base":"main","head":"` + prhBase + `","already":true,"notices":null}`
+	mergedAt := time.Date(2026, 12, 18, 9, 30, 0, 0, time.UTC)
+	e.github.pull.State, e.github.pull.Merged, e.github.pull.MergeCommitSHA, e.github.pull.MergedAt = "closed", true, prhMergeCommit, &mergedAt
 	w = e.do(http.MethodPost, path+"/merge", mergeBody(prhHead), member)
 	if w.Code != http.StatusOK {
 		t.Fatalf("retry: status %d: %s", w.Code, w.Body.String())
 	}
 	data := decodeMap(t, w)["data"].(map[string]any)
-	if data["landed_commit"] != prhHead {
-		t.Errorf("landed_commit = %v, want the sent head %s, not loom's", data["landed_commit"], prhHead)
+	if data["state"] != "merged" || data["landed_commit"] != prhMergeCommit {
+		t.Errorf("data = %v, want merged at GitHub's merge commit", data)
 	}
-	evs := mergedEvents(e)
-	if len(evs) != 1 || evs[0].Metadata["already"] != true {
-		t.Fatalf("merged events = %+v, want one with already true", evs)
+	if got := mergedEvents(e); len(got) != 1 {
+		t.Fatalf("merged events = %d, want 1", len(got))
 	}
-	if got := e.loom.landHeads; len(got) != 2 || got[0] != prhHead || got[1] != prhHead {
-		t.Errorf("landHeads = %q, want the sent head twice", got)
-	}
-}
-
-func TestPullRequestHandler_Merge_Loom404LeavesTheSessionLive(t *testing.T) {
-	e := newPRHEnv(t)
-	path := e.openedPullRequest(t)
-	e.loom.landErr = loom.ErrNotFound
-	w := e.do(http.MethodPost, path+"/merge", mergeBody(prhHead), e.user(model.ProjectRoleMember))
-	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_land_unavailable" {
-		t.Fatalf("status %d key %q: %s", w.Code, ashErrorKey(t, w), w.Body.String())
-	}
-	if e.session.EndedAt != nil {
-		t.Error("a loom 404 on the land ended the session row")
-	}
-	if e.store.prs[0].State != model.PullRequestOpen {
-		t.Errorf("state = %q, want open", e.store.prs[0].State)
+	if len(e.github.merges) != 1 {
+		t.Errorf("merges = %q, want only the first press's", e.github.merges)
 	}
 }
 
@@ -304,7 +354,7 @@ func TestPullRequestHandler_Merge_ItemMoves(t *testing.T) {
 		e := newPRHEnv(t)
 		e.item.Status = "review"
 		e.workflow.wf = withMergedStatus
-		path := e.openedPullRequest(t)
+		path := e.onGitHubPullRequest(t)
 		moves := mergeItemMoves(t, e, path)
 		want := []any{map[string]any{"item": "TEST-7", "status": "done", "moved": true, "reason": "", "warnings": []any{}}}
 		if !reflect.DeepEqual(moves, want) {
@@ -321,7 +371,7 @@ func TestPullRequestHandler_Merge_ItemMoves(t *testing.T) {
 		e.workflow.wf = &model.Workflow{Name: "Superpowers", MergedStatus: &done, Statuses: []model.WorkflowStatus{
 			{Name: "review", DisplayName: "In review"}, {Name: "done", DisplayName: "Shipped"},
 		}}
-		path := e.openedPullRequest(t)
+		path := e.onGitHubPullRequest(t)
 		moves := mergeItemMoves(t, e, path)
 		want := []any{map[string]any{"item": "TEST-7", "status": "done", "status_name": "Shipped", "moved": true, "reason": "", "warnings": []any{}}}
 		if !reflect.DeepEqual(moves, want) {
@@ -331,7 +381,7 @@ func TestPullRequestHandler_Merge_ItemMoves(t *testing.T) {
 
 	t.Run("nothing to move", func(t *testing.T) {
 		e := newPRHEnv(t)
-		path := e.openedPullRequest(t) // no workflow for the item
+		path := e.onGitHubPullRequest(t) // no workflow for the item
 		if moves := mergeItemMoves(t, e, path); len(moves) != 0 {
 			t.Errorf("item_moves = %v, want []", moves)
 		}
@@ -344,7 +394,7 @@ func TestPullRequestHandler_Merge_ItemMoves(t *testing.T) {
 		e := newPRHEnv(t)
 		e.item.Status = "review"
 		e.workflow.wf = withMergedStatus
-		path := e.openedPullRequest(t)
+		path := e.onGitHubPullRequest(t)
 		mergeItemMoves(t, e, path)
 		w := e.do(http.MethodPost, path+"/merge", mergeBody(prhBase), e.user(model.ProjectRoleMember))
 		data := decodeMap(t, w)["data"].(map[string]any)
@@ -370,7 +420,7 @@ func TestPullRequestHandler_Merge_ItemMoves(t *testing.T) {
 				e.item.Status = "review"
 				e.workflow.wf = withMergedStatus
 				e.mover.err = tt.err
-				path := e.openedPullRequest(t)
+				path := e.onGitHubPullRequest(t)
 				moves := mergeItemMoves(t, e, path)
 				want := []any{map[string]any{"item": "TEST-7", "status": "done", "moved": false, "reason": tt.reason, "warnings": []any{}}}
 				if !reflect.DeepEqual(moves, want) {
@@ -388,7 +438,7 @@ func TestPullRequestHandler_Merge_ItemMoves(t *testing.T) {
 		e.item.Status = "review"
 		e.workflow.wf = withMergedStatus
 		e.mover.warns = []model.WorkItemWarning{{Code: "transition_action_not_assignee"}}
-		path := e.openedPullRequest(t)
+		path := e.onGitHubPullRequest(t)
 		moves := mergeItemMoves(t, e, path)
 		warns := moves[0].(map[string]any)["warnings"].([]any)
 		if len(warns) != 1 || warns[0].(map[string]any)["code"] != "transition_action_not_assignee" {

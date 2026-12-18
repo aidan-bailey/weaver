@@ -8,15 +8,14 @@ import {
   createLoggedInUser,
   killStubSession,
   loomSessionId,
-  setStubDiff,
-  setStubLand,
   setStubWhereabouts,
   STUB_HEAD,
   setUpPullRequestItem,
+  setUpSendPullRequestItem,
   startAgentAndWait,
-  stubLandCalls,
 } from '../../lib/loom';
-import { openThroughApi, pullsUrl } from '../../lib/pullRequests';
+import { openThroughApi, pullsUrl, readPull, waitForGitHub, withMergedStatusWorkflow } from '../../lib/pullRequests';
+import { isStubMerge, setStubPull, stubPulls } from '../../lib/githubStub';
 import { withCleanup } from '../../lib/cleanup';
 
 // A pull request over a session's branch, read from the git mirror. The repository mirrors pulls.git
@@ -24,94 +23,53 @@ import { withCleanup } from '../../lib/cleanup';
 // src/pull.go) ahead of main; the loom stub gives the session that branch (setUpPullRequestItem). The pull
 // request records the branch's tip when it is opened, so each test waits for the mirror to have the branch
 // (head_commit set) before it looks at Commits or Files.
+//
+// Merge merges on GitHub, so the merge tests run on a `send-pulls-*` repository (setUpSendPullRequestItem), which has
+// a token and whose GitHub is the stub (test/e2e/stubs/github/server.mjs): the worker's pull sync creates the GitHub
+// pull request, and waitForGitHub waits for it before Merge is pressed. The other tests stay on a `pulls-*` repository,
+// which has no credential, so Weaver alone holds its pull requests.
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
 type Item = Awaited<ReturnType<typeof setUpPullRequestItem>>['item'];
+type OpenedPull = { repoId: string; number: number; path: string };
 
 const tabOf = (page: Page, name: string) => page.getByRole('button', { name, exact: false });
 
-/** The item with a started agent, its repository `pulls-<suffix>`, and the pull request's reference `pulls-<suffix>!1`. */
-async function setUpStartedItem(request: APIRequestContext, testUser: TestUser, testProject: TestProject) {
-  const set = await setUpPullRequestItem(request, testUser, testProject);
+/**
+ * The item with a started agent, its repository (`pulls-<suffix>`, or `send-pulls-<suffix>` with a token when `github`
+ * is set), the repository's name and the pull request's reference `<name>!1`.
+ */
+async function setUpStartedItem(request: APIRequestContext, testUser: TestUser, testProject: TestProject, { github = false }: { github?: boolean } = {}) {
+  const set = github ? await setUpSendPullRequestItem(request, testUser, testProject) : await setUpPullRequestItem(request, testUser, testProject);
   await startAgentAndWait(request, testUser, testProject.key, set.item.item_number);
-  return { ...set, ref: `pulls-${set.suffix}!1` };
+  const name = `${github ? 'send-pulls' : 'pulls'}-${set.suffix}`;
+  return { ...set, name, ref: `${name}!1` };
+}
+
+/** openThroughApi, then waits until the worker has made the GitHub pull request at the stored head, so Merge is on. */
+async function openOnGitHub(request: APIRequestContext, testUser: TestUser, testProject: TestProject, item: Item, title: string): Promise<OpenedPull> {
+  const pr = await openThroughApi(request, testUser, testProject, item, title);
+  await waitForGitHub(request, testUser, testProject.key, pr.repoId, pr.number);
+  return pr;
 }
 
 /** The head commit the pull request records, which a merge names. */
 async function pullHead(request: APIRequestContext, testUser: TestUser, projectKey: string, repoId: string, number: number): Promise<string> {
-  const res = await request.get(`${pullsUrl(projectKey)}/${repoId}/${number}`, { headers: { Authorization: `Bearer ${testUser.token}` } });
-  if (!res.ok()) throw new Error(`Get pull request failed (${res.status()}): ${await res.text()}`);
-  return (await res.json()).data.head_commit;
+  const pr = await readPull(request, testUser, projectKey, repoId, number);
+  if (!pr?.head_commit) throw new Error(`Pull request ${repoId}/${number} has no head`);
+  return pr.head_commit;
 }
 
 /**
- * A system workflow whose merged status is Done, set as the project's Task and default workflow, with a Merge move
- * (Review -> Done) that ends the session, and none from Open to Done. Afterwards the project gets its own Task and
- * default workflows back and the workflow is removed. A failed clean-up fails the test, unless the body failed first:
- * then it is logged, and the body's error is the one reported.
+ * Presses Merge on the pull request's page once it is on, and confirms. The dialog's tick for closing the session is
+ * left as it starts (on), or with `closeSession: false` checked to be on and turned off.
  */
-async function withMergedStatusWorkflow(request: APIRequestContext, testUser: TestUser, testProject: TestProject, body: () => Promise<void>) {
-  const adminToken = getAdminToken();
-  const taskWorkflow = (await api.listProjectTypeWorkflows(request, testUser.token, testProject.key)).find((m) => m.work_item_type === 'task')?.workflow_id;
-  const defaultWorkflow = await api.getProjectDefaultWorkflow(request, testUser.token, testProject.key);
-  const created = await api.createWorkflow(request, adminToken, {
-    name: `E2E Merge Moves ${randomUUID().slice(0, 8)}`,
-    statuses: [
-      { name: 'open', display_name: 'Open', category: 'todo', position: 0 },
-      { name: 'review', display_name: 'Review', category: 'in_progress', position: 1 },
-      { name: 'done', display_name: 'Done', category: 'done', position: 2 },
-    ],
-    transitions: [
-      { from_status: 'open', to_status: 'review', name: 'Submit' },
-      { from_status: 'review', to_status: 'done', name: 'Merge' },
-    ],
-    merged_status: 'done',
-  });
-  let bodyFailed = false;
-  try {
-    const wf = await api.getWorkflow(request, adminToken, created.id);
-    expect(wf.merged_status).toBe('done');
-    const merge = wf.transitions.find((t) => t.from_status === 'review' && t.to_status === 'done')!;
-    await api.createTransitionAction(request, adminToken, wf.id, merge.id, { action_type: 'end_session' });
-    await api.setProjectTypeWorkflow(request, testUser.token, testProject.key, 'task', wf.id);
-    await api.setProjectDefaultWorkflow(request, testUser.token, testProject.key, wf.id);
-    await body();
-  } catch (err) {
-    bodyFailed = true;
-    throw err;
-  } finally {
-    try {
-      // The API refuses to delete a workflow any project still maps a type to or has as its default, and a
-      // deleted project keeps its type mappings: map the project back first.
-      if (taskWorkflow) await api.setProjectTypeWorkflow(request, testUser.token, testProject.key, 'task', taskWorkflow);
-      if (defaultWorkflow) await api.setProjectDefaultWorkflow(request, testUser.token, testProject.key, defaultWorkflow);
-      await api.deleteWorkflow(request, adminToken, created.id);
-    } catch (cleanupErr) {
-      if (!bodyFailed) throw cleanupErr;
-      console.error(`withMergedStatusWorkflow: clean-up failed after the test had failed: ${cleanupErr}`);
-    }
-  }
-}
-
-/**
- * Presses Merge on the pull request's page and confirms, with the stub's session given the head the page names. The
- * dialog's tick for closing the session is left as it starts (on), or with `closeSession: false` checked to be on and
- * turned off.
- */
-async function mergeThroughPage(
-  page: Page,
-  request: APIRequestContext,
-  testUser: TestUser,
-  testProject: TestProject,
-  item: Item,
-  pr: { repoId: string; number: number; path: string },
-  { closeSession = true }: { closeSession?: boolean } = {},
-) {
-  const head = await pullHead(request, testUser, testProject.key, pr.repoId, pr.number);
-  await setStubDiff(request, await loomSessionId(request, testUser, testProject.key, item.item_number), { head });
+async function mergeThroughPage(page: Page, pr: OpenedPull, { closeSession = true }: { closeSession?: boolean } = {}) {
   await page.goto(pr.path);
-  await page.getByTestId('pull-request-merge').click();
+  const merge = page.getByTestId('pull-request-merge');
+  await expect(merge).toBeEnabled();
+  await merge.click();
   const dialog = page.getByRole('dialog');
   if (!closeSession) {
     const tick = dialog.getByTestId('merge-close-session');
@@ -137,7 +95,8 @@ async function sessionOf(request: APIRequestContext, testUser: TestUser, key: st
   return (await res.json()).data.session as { close_requested_at: string | null; ended_at: string | null; head: string | null } | null;
 }
 
-const REFUSAL = 'land e2e: the branch is behind main: merge main into the session first';
+/** What the stub answers a merge with while `refuse_merge` is set: GitHub's words for a required check. */
+const REFUSAL = 'Required status check "ci" is expected.';
 
 test.describe('Pull requests', () => {
   test('open one from the item, over the session branch', async ({ page, request, testUser, testProject }) => {
@@ -390,58 +349,50 @@ test.describe('Pull requests', () => {
     );
   });
 
-  test('commits and files outlast the session', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(120_000);
-    const { item } = await setUpStartedItem(request, testUser, testProject);
-    const { path } = await openThroughApi(request, testUser, testProject, item, 'Outlives the session');
+  test('commits and files outlast the session, and Merge stays on', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(360_000);
+    const { item } = await setUpStartedItem(request, testUser, testProject, { github: true });
+    const { path } = await openOnGitHub(request, testUser, testProject, item, 'Outlives the session');
 
     // Loom reports the session gone, and the item's session view (the read that sees loom's 404) ends the row.
     await killStubSession(request, await loomSessionId(request, testUser, testProject.key, item.item_number));
-    await expect
-      .poll(
-        async () => {
-          const res = await request.get(
-            `${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${item.item_number}/agent-session`,
-            { headers: { Authorization: `Bearer ${testUser.token}` } },
-          );
-          return res.ok() ? (await res.json()).data.session.ended_at !== null : false;
-        },
-        { timeout: 30_000 },
-      )
-      .toBe(true);
+    await expect.poll(async () => (await sessionOf(request, testUser, testProject.key, item.item_number))?.ended_at ?? null, { timeout: 30_000 }).not.toBeNull();
 
+    // GitHub merges the head whether or not the session lives, so Merge is on with no tooltip.
     await page.goto(`${path}?tab=commits`);
-    await expect(page.getByTestId('pull-request-merge')).toBeDisabled();
-    await expect(page.getByTestId('pull-request-merge')).toHaveAccessibleDescription("This pull request's session has ended. Merge needs a live session.");
+    await expect(page.getByTestId('pull-request-merge')).toBeEnabled();
+    await expect(page.getByTestId('pull-request-merge')).not.toHaveAttribute('aria-describedby');
     await expect(page.getByText('pull work', { exact: true })).toBeVisible({ timeout: 15_000 });
     await page.goto(`${path}?tab=files`);
     await expect(page.getByRole('button', { name: /pull\.go/ })).toBeVisible();
     await expect(page.getByText('func pull() {}')).toBeVisible();
   });
 
-  test('merge: a refusal in loom\'s words, then the page\'s head lands', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(120_000);
-    const { item, ref } = await setUpStartedItem(request, testUser, testProject);
-    const { repoId, number, path } = await openThroughApi(request, testUser, testProject, item, 'Merge me');
+  test("merge: GitHub's refusal in its words, then the page's head merges", async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(360_000);
+    const { item, ref, repo, name } = await setUpStartedItem(request, testUser, testProject, { github: true });
+    const { repoId, number, path } = await openOnGitHub(request, testUser, testProject, item, 'Merge me');
     const head = await pullHead(request, testUser, testProject.key, repoId, number);
-    const loomId = await loomSessionId(request, testUser, testProject.key, item.item_number);
-    // The stub refuses a land that names a head unless its diff carries one, and checks the head against it.
-    await setStubDiff(request, loomId, { head });
-    await setStubLand(request, loomId, { refuse: REFUSAL });
+    await setStubPull(request, name, 101, { refuse_merge: REFUSAL });
     await page.goto(path);
     const merge = page.getByTestId('pull-request-merge');
     const dialog = page.getByRole('dialog');
 
+    await expect(merge).toBeEnabled();
     await merge.click();
     await expect(dialog.getByRole('heading', { name: `Merge ${ref}?`, exact: true })).toBeVisible();
-    await expect(dialog).toContainText(`Fast-forwards your local main to ${head.slice(0, 7)}`);
+    await expect(dialog).toContainText(`Merges ${head.slice(0, 7)}, the commit this page shows, into main on GitHub as a merge commit.`);
     await dialog.getByRole('button', { name: 'Merge', exact: true }).click();
-    await expect(page.getByText(`Loom refused the request: ${REFUSAL}`)).toBeVisible();
+    await expect(page.getByRole('alert').filter({ hasText: 'GitHub cannot merge' })).toHaveText(`GitHub cannot merge this pull request: ${REFUSAL}`);
     await expect(dialog).toHaveCount(0);
     await expect(page.getByText('Open', { exact: true }).first()).toBeVisible();
+    // GitHub was asked once, at the head the page showed.
+    const refused = (await stubPulls(request, name)).calls.filter(isStubMerge);
+    expect(refused).toHaveLength(1);
+    expect(refused[0].body).toMatchObject({ sha: head, merge_method: 'merge' });
 
     // The dialog can be dismissed while the merge runs; the merge carries on and the page shows its outcome.
-    await setStubLand(request, loomId, {});
+    await setStubPull(request, name, 101, { refuse_merge: null });
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
     await page.route(`**/pull-requests/${repoId}/${number}/merge`, async (route) => {
@@ -457,19 +408,36 @@ test.describe('Pull requests', () => {
     release();
 
     await expect(page.getByText('Merged', { exact: true })).toBeVisible();
-    await expect(page.getByText(`merged ${head.slice(0, 7)} into main`, { exact: true })).toBeVisible();
-    await expect(page.getByText(/Merged into your local main only/)).toBeVisible();
     await expect(merge).toHaveCount(0);
-    expect(await stubLandCalls(request, loomId)).toEqual([{ head }, { head }]);
+    const merged = await readPull(request, testUser, testProject.key, repoId, number);
+    expect(merged?.state).toBe('merged');
+    const landed = merged!.landed_commit!;
+    expect(landed).toMatch(/^[0-9a-f]{40}$/);
+    expect(landed).not.toBe(head);
+    await expect(page.getByText(`merged ${landed.slice(0, 7)} into main`, { exact: true })).toBeVisible();
+
+    // GitHub merged it with a merge commit, the one Weaver recorded, and moved its main there.
+    const onGitHub = await stubPulls(request, name);
+    expect(onGitHub.pulls).toHaveLength(1);
+    expect(onGitHub.pulls[0]).toMatchObject({ state: 'closed', merged: true, merge_commit_sha: landed });
+    expect(onGitHub.calls.filter(isStubMerge)).toHaveLength(2);
+    expect((await api.getGitHubStubRefs(request, name))['refs/heads/main']).toBe(landed);
+    // Weaver's main follows GitHub's once the mirror has synced.
+    await expect
+      .poll(
+        async () => {
+          const res = await request.get(`${BASE_URL}/api/v1/repositories/${repo.id}/branches`, { headers: { Authorization: `Bearer ${getAdminToken()}` } });
+          return res.ok() ? (await res.json()).data.branches.find((b: { name: string }) => b.name === 'main')?.commit : null;
+        },
+        { timeout: 60_000, message: "Weaver's main never reached GitHub's merge commit" },
+      )
+      .toBe(landed);
   });
 
   test('cancel in the Merge dialog sends no merge and leaves the pull request open', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(120_000);
-    const { item, ref } = await setUpStartedItem(request, testUser, testProject);
-    const { repoId, number, path } = await openThroughApi(request, testUser, testProject, item, 'Not this time');
-    const head = await pullHead(request, testUser, testProject.key, repoId, number);
-    const loomId = await loomSessionId(request, testUser, testProject.key, item.item_number);
-    await setStubDiff(request, loomId, { head });
+    test.setTimeout(360_000);
+    const { item, ref, name } = await setUpStartedItem(request, testUser, testProject, { github: true });
+    const { repoId, number, path } = await openOnGitHub(request, testUser, testProject, item, 'Not this time');
     const merges: string[] = [];
     page.on('request', (req) => {
       if (req.method() === 'POST' && new URL(req.url()).pathname.endsWith(`/pull-requests/${repoId}/${number}/merge`)) merges.push(req.url());
@@ -478,6 +446,7 @@ test.describe('Pull requests', () => {
     const merge = page.getByTestId('pull-request-merge');
     const dialog = page.getByRole('dialog');
 
+    await expect(merge).toBeEnabled();
     await merge.click();
     await expect(dialog.getByRole('heading', { name: `Merge ${ref}?`, exact: true })).toBeVisible();
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -487,18 +456,16 @@ test.describe('Pull requests', () => {
     await page.waitForTimeout(2000);
 
     expect(merges).toEqual([]);
-    expect(await stubLandCalls(request, loomId)).toEqual([]);
-    const res = await request.get(`${pullsUrl(testProject.key)}/${repoId}/${number}`, { headers: { Authorization: `Bearer ${testUser.token}` } });
-    expect(res.ok()).toBe(true);
-    expect((await res.json()).data.state).toBe('open');
+    expect((await stubPulls(request, name)).calls.filter(isStubMerge)).toEqual([]);
+    expect((await readPull(request, testUser, testProject.key, repoId, number))?.state).toBe('open');
     await expect(page.getByText('Merged', { exact: true })).toHaveCount(0);
   });
 
   test('merge moves the item to the workflow\'s merged status and ends its session', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(120_000);
+    test.setTimeout(360_000);
     await withMergedStatusWorkflow(request, testUser, testProject, async () => {
-      const { item } = await setUpStartedItem(request, testUser, testProject);
-      const pr = await openThroughApi(request, testUser, testProject, item, 'Merge moves the item');
+      const { item } = await setUpStartedItem(request, testUser, testProject, { github: true });
+      const pr = await openOnGitHub(request, testUser, testProject, item, 'Merge moves the item');
       // The item is assigned to testUser, who presses Merge: the move runs the Review -> Done action as a person.
       await api.updateWorkItem(request, testUser.token, testProject.key, item.item_number, { status: 'review' });
       expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).status).toBe('review');
@@ -507,7 +474,7 @@ test.describe('Pull requests', () => {
       // action got there first, so loom's answer is that the session is closing (or gone), and the page says nothing
       // of it as an error.
       const closeAsked = page.waitForResponse((r) => isCloseOf(testProject.key, item.item_number)(r.request()));
-      await mergeThroughPage(page, request, testUser, testProject, item, pr);
+      await mergeThroughPage(page, pr);
       await closeAsked;
       await expect(page.getByText("Couldn't close the agent session", { exact: false })).toHaveCount(0);
       // Nothing is left to say about a move that worked.
@@ -518,10 +485,7 @@ test.describe('Pull requests', () => {
       await expect
         .poll(
           async () => {
-            const res = await request.get(`${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${item.item_number}/agent-session`, {
-              headers: { Authorization: `Bearer ${testUser.token}` },
-            });
-            const session = res.ok() ? (await res.json()).data.session : null;
+            const session = await sessionOf(request, testUser, testProject.key, item.item_number);
             return session !== null && (session.close_requested_at !== null || session.ended_at !== null);
           },
           { timeout: 30_000, message: "the merge's move did not end the session" },
@@ -531,10 +495,10 @@ test.describe('Pull requests', () => {
   });
 
   test('merge by someone other than the assignee moves the item and runs none of its actions', async ({ page, browser, request, testUser, testProject }) => {
-    test.setTimeout(120_000);
+    test.setTimeout(360_000);
     await withMergedStatusWorkflow(request, testUser, testProject, async () => {
-      const { item, displayId } = await setUpStartedItem(request, testUser, testProject);
-      const pr = await openThroughApi(request, testUser, testProject, item, 'Merged by a teammate');
+      const { item, displayId } = await setUpStartedItem(request, testUser, testProject, { github: true });
+      const pr = await openOnGitHub(request, testUser, testProject, item, 'Merged by a teammate');
       await api.updateWorkItem(request, testUser.token, testProject.key, item.item_number, { status: 'review' });
       expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).status).toBe('review');
 
@@ -554,7 +518,7 @@ test.describe('Pull requests', () => {
           // the refused End session action did not run.
           const closes: string[] = [];
           teammatePage.on('request', (r) => isCloseOf(testProject.key, item.item_number)(r) && closes.push(r.url()));
-          await mergeThroughPage(teammatePage, request, testUser, testProject, item, pr, { closeSession: false });
+          await mergeThroughPage(teammatePage, pr, { closeSession: false });
           // The move is made, and its Review -> Done action is refused for want of the assignee.
           await expect(teammatePage.getByTestId('pull-request-item-move-notices')).toContainText(
             `${displayId}: Moved from Review to Done, but action 1 of 1 (End session) failed: Assign the item to yourself to run its transition actions.`,
@@ -580,25 +544,21 @@ test.describe('Pull requests', () => {
 
       expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).status).toBe('done');
       // The end_session action would have asked for the close within the merge's request; the session is still live.
-      const res = await request.get(`${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${item.item_number}/agent-session`, {
-        headers: { Authorization: `Bearer ${testUser.token}` },
-      });
-      expect(res.ok(), `GET agent-session: ${res.status()}`).toBe(true);
-      const session = (await res.json()).data.session;
+      const session = await sessionOf(request, testUser, testProject.key, item.item_number);
       expect(session).not.toBeNull();
-      expect({ close_requested_at: session.close_requested_at, ended_at: session.ended_at }).toEqual({ close_requested_at: null, ended_at: null });
+      expect({ close_requested_at: session!.close_requested_at, ended_at: session!.ended_at }).toEqual({ close_requested_at: null, ended_at: null });
     });
   });
 
   test('merge succeeds and says so when the workflow has no move to the merged status', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(120_000);
+    test.setTimeout(360_000);
     await withMergedStatusWorkflow(request, testUser, testProject, async () => {
-      const { item, displayId } = await setUpStartedItem(request, testUser, testProject);
-      const pr = await openThroughApi(request, testUser, testProject, item, 'Merge cannot move the item');
+      const { item, displayId } = await setUpStartedItem(request, testUser, testProject, { github: true });
+      const pr = await openOnGitHub(request, testUser, testProject, item, 'Merge cannot move the item');
       // The item sits in Open, which has no move to Done.
       expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).status).toBe('open');
 
-      await mergeThroughPage(page, request, testUser, testProject, item, pr);
+      await mergeThroughPage(page, pr);
       await expect(page.getByTestId('pull-request-item-move-notices')).toContainText(
         `${displayId} was not moved to Done: its workflow has no move there from its current status.`,
       );
@@ -607,12 +567,11 @@ test.describe('Pull requests', () => {
   });
 
   test('merge closes the agent session when asked', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(120_000);
-    const { item } = await setUpStartedItem(request, testUser, testProject);
-    const pr = await openThroughApi(request, testUser, testProject, item, 'Merge and close');
-    const head = await pullHead(request, testUser, testProject.key, pr.repoId, pr.number);
-    await setStubDiff(request, await loomSessionId(request, testUser, testProject.key, item.item_number), { head });
+    test.setTimeout(360_000);
+    const { item } = await setUpStartedItem(request, testUser, testProject, { github: true });
+    const pr = await openOnGitHub(request, testUser, testProject, item, 'Merge and close');
     await page.goto(pr.path);
+    await expect(page.getByTestId('pull-request-merge')).toBeEnabled();
     await page.getByTestId('pull-request-merge').click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByTestId('merge-close-session')).toBeChecked();
@@ -634,14 +593,13 @@ test.describe('Pull requests', () => {
   });
 
   test('merge with the tick off leaves the session', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(120_000);
-    const { item } = await setUpStartedItem(request, testUser, testProject);
-    const pr = await openThroughApi(request, testUser, testProject, item, 'Merge and keep');
-    const head = await pullHead(request, testUser, testProject.key, pr.repoId, pr.number);
-    await setStubDiff(request, await loomSessionId(request, testUser, testProject.key, item.item_number), { head });
+    test.setTimeout(360_000);
+    const { item } = await setUpStartedItem(request, testUser, testProject, { github: true });
+    const pr = await openOnGitHub(request, testUser, testProject, item, 'Merge and keep');
     const closes: string[] = [];
     page.on('request', (r) => isCloseOf(testProject.key, item.item_number)(r) && closes.push(r.url()));
     await page.goto(pr.path);
+    await expect(page.getByTestId('pull-request-merge')).toBeEnabled();
     await page.getByTestId('pull-request-merge').click();
     const dialog = page.getByRole('dialog');
     await dialog.getByTestId('merge-close-session').uncheck();
@@ -659,33 +617,45 @@ test.describe('Pull requests', () => {
   });
 
   test('no tick once the session has ended', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(120_000);
-    const { item } = await setUpStartedItem(request, testUser, testProject);
-    const pr = await openThroughApi(request, testUser, testProject, item, 'Merge after the session ended');
+    test.setTimeout(360_000);
+    const { item } = await setUpStartedItem(request, testUser, testProject, { github: true });
+    const pr = await openOnGitHub(request, testUser, testProject, item, 'Merge after the session ended');
     await page.goto(pr.path);
+    await expect(page.getByTestId('pull-request-merge')).toBeEnabled();
     await page.getByTestId('pull-request-merge').click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByTestId('merge-close-session')).toBeChecked();
 
-    // The session ends while the dialog is open (a merge is blocked for an ended session, so the dialog cannot open for one).
+    // The session ends while the dialog is open.
     await killStubSession(request, await loomSessionId(request, testUser, testProject.key, item.item_number));
     await expect.poll(async () => (await sessionOf(request, testUser, testProject.key, item.item_number))?.ended_at ?? null, { timeout: 30_000 }).not.toBeNull();
-    // A focus refetches the pull request, which now carries the ended session.
+    // A focus refetches the pull request, which now carries the ended session: the tick goes, and Merge stays on,
+    // since GitHub merges without a session.
     const refetched = page.waitForResponse(
       (r) => r.request().method() === 'GET' && r.url().endsWith(`/pull-requests/${pr.repoId}/${pr.number}`),
     );
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
     await refetched;
-    await expect(page.getByTestId('pull-request-merge')).toBeDisabled();
+    await expect(dialog.getByTestId('merge-close-session')).toHaveCount(0);
+    await expect(page.getByTestId('pull-request-merge')).toBeEnabled();
+
+    // Opened afresh for the ended session, the dialog offers no tick either.
+    const read = page.waitForResponse((r) => r.request().method() === 'GET' && r.url().endsWith(`/pull-requests/${pr.repoId}/${pr.number}`));
+    await page.goto(pr.path);
+    await read;
+    await expect(page.getByTestId('pull-request-merge')).toBeEnabled();
+    await page.getByTestId('pull-request-merge').click();
+    await expect(dialog.getByRole('button', { name: 'Merge', exact: true })).toBeVisible();
     await expect(dialog.getByTestId('merge-close-session')).toHaveCount(0);
   });
 
   test('the tick turns off when the session turns out to be ahead while the dialog is open', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(120_000);
-    const { item } = await setUpStartedItem(request, testUser, testProject);
-    const pr = await openThroughApi(request, testUser, testProject, item, 'Merge, then ahead');
+    test.setTimeout(360_000);
+    const { item } = await setUpStartedItem(request, testUser, testProject, { github: true });
+    const pr = await openOnGitHub(request, testUser, testProject, item, 'Merge, then ahead');
     const loomId = await loomSessionId(request, testUser, testProject.key, item.item_number);
     await page.goto(pr.path);
+    await expect(page.getByTestId('pull-request-merge')).toBeEnabled();
     await page.getByTestId('pull-request-merge').click();
     const dialog = page.getByRole('dialog');
     // Loom reports no head for the session yet, so the tick starts on and nothing is said about newer commits.
@@ -706,31 +676,34 @@ test.describe('Pull requests', () => {
   });
 
   test('a merge that fails closes nothing', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(120_000);
-    const { item } = await setUpStartedItem(request, testUser, testProject);
-    const pr = await openThroughApi(request, testUser, testProject, item, 'Merge refused');
-    const head = await pullHead(request, testUser, testProject.key, pr.repoId, pr.number);
-    const loomId = await loomSessionId(request, testUser, testProject.key, item.item_number);
-    await setStubDiff(request, loomId, { head });
-    await setStubLand(request, loomId, { refuse: REFUSAL });
+    test.setTimeout(360_000);
+    const { item, name } = await setUpStartedItem(request, testUser, testProject, { github: true });
+    const pr = await openOnGitHub(request, testUser, testProject, item, 'Merge refused');
+    await setStubPull(request, name, 101, { refuse_merge: REFUSAL });
     const closes: string[] = [];
     page.on('request', (r) => isCloseOf(testProject.key, item.item_number)(r) && closes.push(r.url()));
     await page.goto(pr.path);
+    await expect(page.getByTestId('pull-request-merge')).toBeEnabled();
     await page.getByTestId('pull-request-merge').click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByTestId('merge-close-session')).toBeChecked();
+    const answered = page.waitForResponse((r) => isMergeOf(pr.repoId, pr.number)(r.request()));
     await dialog.getByRole('button', { name: 'Merge', exact: true }).click();
-    await expect(page.getByText(`Loom refused the request: ${REFUSAL}`)).toBeVisible();
+    expect((await answered).status()).toBe(409);
+    await expect(page.getByRole('alert').filter({ hasText: 'GitHub cannot merge' })).toHaveText(`GitHub cannot merge this pull request: ${REFUSAL}`);
     await expect(dialog).toHaveCount(0);
+    // The page would ask for its close as soon as the merge answered; 2 s more lets one already started show.
+    await page.waitForTimeout(2000);
     expect(closes).toEqual([]);
     await expect(page.getByText('The agent session is closing.')).toHaveCount(0);
     expect((await sessionOf(request, testUser, testProject.key, item.item_number))?.close_requested_at).toBeNull();
+    expect((await stubPulls(request, name)).pulls[0]).toMatchObject({ state: 'open', merged: false });
   });
 
   test('a viewer reads the page and changes nothing', async ({ page, browser, request, testUser, testProject }) => {
-    test.setTimeout(120_000);
-    const { item } = await setUpStartedItem(request, testUser, testProject);
-    const { path } = await openThroughApi(request, testUser, testProject, item, 'Read only');
+    test.setTimeout(360_000);
+    const { item } = await setUpStartedItem(request, testUser, testProject, { github: true });
+    const { path } = await openOnGitHub(request, testUser, testProject, item, 'Read only');
     const viewer = await createLoggedInUser(request, getAdminToken(), `e2e-viewer-${randomUUID().slice(0, 8)}@test.local`, 'E2E Viewer');
     try {
       await api.addMember(request, testUser.token, testProject.key, viewer.id, 'viewer');
@@ -756,7 +729,7 @@ test.describe('Pull requests', () => {
     } finally {
       await api.deactivateUser(request, getAdminToken(), viewer.id).catch(() => {});
     }
-    // Control: the owner's page of the same pull request offers them.
+    // Control: the owner's page of the same pull request offers them, Merge on once the pull request is on GitHub.
     await page.goto(path);
     await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
     await expect(page.getByTestId('pull-request-merge')).toBeEnabled();

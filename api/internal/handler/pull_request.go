@@ -62,6 +62,46 @@ type pullRequestBase struct {
 	MergedAt        *time.Time                 `json:"merged_at"`
 	CreatedAt       time.Time                  `json:"created_at"`
 	UpdatedAt       time.Time                  `json:"updated_at"`
+	// GitHub is null for a repository that is not GitHub's and while pull
+	// requests do not reach GitHub.
+	GitHub *pullRequestGitHubResponse `json:"github"`
+}
+
+// pullRequestGitHubResponse is a pull request's state on GitHub. Number and
+// URL are null until GitHub's pull request exists. Error is the key of the
+// failure that last stopped a step. Detail is GitHub's own words about it,
+// which only a caller who may write the pull request is sent, and a list row
+// never carries.
+type pullRequestGitHubResponse struct {
+	Number         *int       `json:"number"`
+	URL            *string    `json:"url"`
+	Head           *string    `json:"head"`
+	Mergeable      *bool      `json:"mergeable"`
+	MergeableState *string    `json:"mergeable_state"`
+	Error          *string    `json:"error"`
+	Detail         *string    `json:"detail"`
+	SyncedAt       *time.Time `json:"synced_at"`
+}
+
+// toPullRequestGitHub is the github block of p, nil when githubOn is false or
+// the repository is not GitHub's. A detail of "" is left null.
+func toPullRequestGitHub(p *model.PullRequest, githubOn, withDetail bool) *pullRequestGitHubResponse {
+	if !githubOn || p.RepositoryProvider != model.SourceRepoProviderGitHub {
+		return nil
+	}
+	g := &pullRequestGitHubResponse{
+		Number:         p.GitHubNumber,
+		URL:            p.GitHubURL,
+		Head:           p.GitHubHead,
+		Mergeable:      p.GitHubMergeable,
+		MergeableState: p.GitHubMergeableState,
+		Error:          p.GitHubErrorKey,
+		SyncedAt:       utcPtr(p.GitHubSyncedAt),
+	}
+	if withDetail && p.GitHubErrorDetail != "" {
+		g.Detail = &p.GitHubErrorDetail
+	}
+	return g
 }
 
 // pullRequestRowResponse is a list row: no description, items or session.
@@ -117,7 +157,7 @@ type openableSessionResponse struct {
 	OpenPullRequest *openablePullRequestRef     `json:"open_pull_request"`
 }
 
-func toPullRequestBase(p *model.PullRequest) pullRequestBase {
+func toPullRequestBase(p *model.PullRequest, githubOn bool) pullRequestBase {
 	b := pullRequestBase{
 		ID:              p.ID,
 		Repository:      pullRequestRepoResponse{ID: p.RepositoryID, Name: p.RepositoryName, FullName: p.RepositoryFullName},
@@ -136,6 +176,7 @@ func toPullRequestBase(p *model.PullRequest) pullRequestBase {
 		MergedAt:        utcPtr(p.MergedAt),
 		CreatedAt:       p.CreatedAt.UTC(),
 		UpdatedAt:       p.UpdatedAt.UTC(),
+		GitHub:          toPullRequestGitHub(p, githubOn, false),
 	}
 	if p.AuthorID != nil {
 		a := &pullRequestAuthorResponse{ID: *p.AuthorID, AvatarURL: avatarURL(p.AuthorAvatarURL, *p.AuthorID, 0)}
@@ -147,11 +188,11 @@ func toPullRequestBase(p *model.PullRequest) pullRequestBase {
 	return b
 }
 
-func toPullRequestRowResponse(p *model.PullRequest) pullRequestRowResponse {
-	return pullRequestRowResponse{pullRequestBase: toPullRequestBase(p), CommentCount: p.CommentCount}
+func toPullRequestRowResponse(p *model.PullRequest, githubOn bool) pullRequestRowResponse {
+	return pullRequestRowResponse{pullRequestBase: toPullRequestBase(p, githubOn), CommentCount: p.CommentCount}
 }
 
-func toPullRequestResponse(d *service.PullRequestDetail) pullRequestResponse {
+func toPullRequestResponse(d *service.PullRequestDetail, githubOn bool) pullRequestResponse {
 	items := make([]pullRequestItemResponse, len(d.Items))
 	for i, it := range d.Items {
 		items[i] = pullRequestItemResponse{
@@ -159,10 +200,11 @@ func toPullRequestResponse(d *service.PullRequestDetail) pullRequestResponse {
 		}
 	}
 	resp := pullRequestResponse{
-		pullRequestBase: toPullRequestBase(&d.PullRequest),
+		pullRequestBase: toPullRequestBase(&d.PullRequest, githubOn),
 		Description:     d.Description,
 		Items:           items,
 	}
+	resp.GitHub = toPullRequestGitHub(&d.PullRequest, githubOn, d.MayWrite)
 	if s := d.Session; s != nil {
 		resp.Session = &pullRequestSessionResponse{
 			ID: s.ID, Title: s.Title, Status: s.Status, EndedAt: utcPtr(s.EndedAt), Head: s.HeadCommit,
@@ -220,6 +262,11 @@ func handlePullRequestError(w http.ResponseWriter, r *http.Request, err error, l
 		}
 		writeError(w, http.StatusNotFound, CodeNotFound, "not found")
 	case errors.Is(err, model.ErrForbidden):
+		if key, _ := model.ErrorKey(err); key != "" {
+			// A key says why (an API key may not merge); a bare forbidden stays generic.
+			writeErrorFromService(w, http.StatusForbidden, CodeForbidden, err)
+			return
+		}
 		writeError(w, http.StatusForbidden, CodeForbidden, "insufficient permissions")
 	case errors.Is(err, model.ErrValidation):
 		writeErrorFromService(w, http.StatusBadRequest, CodeValidationError, err)
@@ -269,7 +316,7 @@ func (h *PullRequestHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	rows := make([]pullRequestRowResponse, len(page.PullRequests))
 	for i := range page.PullRequests {
-		rows[i] = toPullRequestRowResponse(&page.PullRequests[i])
+		rows[i] = toPullRequestRowResponse(&page.PullRequests[i], h.svc.GitHubEnabled())
 	}
 	cursor := "" // the last row's ID, only when more rows follow
 	if page.HasMore && len(page.PullRequests) > 0 {
@@ -311,7 +358,7 @@ func (h *PullRequestHandler) Open(w http.ResponseWriter, r *http.Request) {
 		handlePullRequestError(w, r, err, "failed to open pull request")
 		return
 	}
-	writeData(w, http.StatusCreated, toPullRequestResponse(detail))
+	writeData(w, http.StatusCreated, toPullRequestResponse(detail, h.svc.GitHubEnabled()))
 }
 
 // agentPullRequestResponse is a pull request plus whether it was already open
@@ -320,6 +367,8 @@ type agentPullRequestResponse struct {
 	pullRequestResponse
 	AlreadyOpen bool   `json:"already_open"`
 	URL         string `json:"url"`
+	// GitHubURL is the link of the GitHub pull request, null until it exists.
+	GitHubURL *string `json:"github_url"`
 }
 
 type openAgentPullRequestRequest struct {
@@ -359,7 +408,7 @@ func (h *PullRequestHandler) OpenForAgentSession(w http.ResponseWriter, r *http.
 		status = http.StatusOK
 	}
 	writeData(w, status, agentPullRequestResponse{
-		pullRequestResponse: toPullRequestResponse(res.Detail), AlreadyOpen: res.AlreadyOpen, URL: res.URL,
+		pullRequestResponse: toPullRequestResponse(res.Detail, h.svc.GitHubEnabled()), AlreadyOpen: res.AlreadyOpen, URL: res.URL, GitHubURL: res.Detail.GitHubURL,
 	})
 }
 
@@ -379,7 +428,7 @@ func (h *PullRequestHandler) Get(w http.ResponseWriter, r *http.Request) {
 		handlePullRequestError(w, r, err, "failed to get pull request")
 		return
 	}
-	writeData(w, http.StatusOK, toPullRequestResponse(detail))
+	writeData(w, http.StatusOK, toPullRequestResponse(detail, h.svc.GitHubEnabled()))
 }
 
 // pullRequestCompareResponse is a pull request's compare: the repository
@@ -433,7 +482,7 @@ func (h *PullRequestHandler) ListForItem(w http.ResponseWriter, r *http.Request)
 	}
 	rows := make([]pullRequestRowResponse, len(prs))
 	for i := range prs {
-		rows[i] = toPullRequestRowResponse(&prs[i])
+		rows[i] = toPullRequestRowResponse(&prs[i], h.svc.GitHubEnabled())
 	}
 	writeData(w, http.StatusOK, rows)
 }
@@ -488,7 +537,7 @@ func (h *PullRequestHandler) Update(w http.ResponseWriter, r *http.Request) {
 		handlePullRequestError(w, r, err, "failed to update pull request")
 		return
 	}
-	writeData(w, http.StatusOK, toPullRequestResponse(detail))
+	writeData(w, http.StatusOK, toPullRequestResponse(detail, h.svc.GitHubEnabled()))
 }
 
 // Close handles POST /api/v1/{namespace}/projects/{projectKey}/pull-requests/{repoId}/{number}/close
@@ -496,14 +545,35 @@ func (h *PullRequestHandler) Close(w http.ResponseWriter, r *http.Request) {
 	h.changeState(w, r, h.svc.Close, "failed to close pull request")
 }
 
+// RetryGitHub handles POST /api/v1/{namespace}/projects/{projectKey}/pull-requests/{repoId}/{number}/github/retry.
+// It clears the pull request's stored GitHub error and asks for a sync, and
+// answers 202 with the pull request: the retry itself is the worker's.
+func (h *PullRequestHandler) RetryGitHub(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	repoID, number, ok := parsePullRequestRoute(w, r)
+	if !ok {
+		return
+	}
+	detail, err := h.svc.RetryGitHub(r.Context(), info, chi.URLParam(r, "projectKey"), repoID, number)
+	if err != nil {
+		handlePullRequestError(w, r, err, "failed to retry a pull request's GitHub step")
+		return
+	}
+	writeData(w, http.StatusAccepted, toPullRequestResponse(detail, h.svc.GitHubEnabled()))
+}
+
 // Reopen handles POST /api/v1/{namespace}/projects/{projectKey}/pull-requests/{repoId}/{number}/reopen
 func (h *PullRequestHandler) Reopen(w http.ResponseWriter, r *http.Request) {
 	h.changeState(w, r, h.svc.Reopen, "failed to reopen pull request")
 }
 
-// mergePullRequestResponse is the pull request after a merge, with loom's
-// answer to the land unchanged. Land is null when the pull request was already
-// merged, so nothing was landed. ItemMoves is what the merge did with the
+// mergePullRequestResponse is the pull request after a merge. Land is always
+// null: the key stays, from when loom landed merges, so no client breaks on
+// its absence. ItemMoves is what the merge did with the
 // linked items whose workflow names a merged status; it is an empty array,
 // never null, when there were none.
 type mergePullRequestResponse struct {
@@ -525,7 +595,7 @@ type itemMoveResponse struct {
 	Warnings   []model.WorkItemWarning `json:"warnings"`
 }
 
-func toMergePullRequestResponse(res *service.PullRequestMerge) mergePullRequestResponse {
+func toMergePullRequestResponse(res *service.PullRequestMerge, githubOn bool) mergePullRequestResponse {
 	moves := make([]itemMoveResponse, 0, len(res.ItemMoves))
 	for _, m := range res.ItemMoves {
 		warnings := m.Warnings
@@ -534,11 +604,12 @@ func toMergePullRequestResponse(res *service.PullRequestMerge) mergePullRequestR
 		}
 		moves = append(moves, itemMoveResponse{Item: m.DisplayID, Status: m.Status, StatusName: m.StatusName, Moved: m.Moved, Reason: m.Reason, Warnings: warnings})
 	}
-	return mergePullRequestResponse{pullRequestResponse: toPullRequestResponse(res.Detail), Land: res.Land, ItemMoves: moves}
+	return mergePullRequestResponse{pullRequestResponse: toPullRequestResponse(res.Detail, githubOn), Land: res.Land, ItemMoves: moves}
 }
 
 // Merge handles POST /api/v1/{namespace}/projects/{projectKey}/pull-requests/{repoId}/{number}/merge.
-// The body is {"head": "<commit>"}, the head the caller reviewed; it is required.
+// The body is {"head": "<commit>"}, the head the caller reviewed; it is
+// required. The merge is GitHub's, and only a signed-in person may ask for it.
 func (h *PullRequestHandler) Merge(w http.ResponseWriter, r *http.Request) {
 	info := model.AuthInfoFromContext(r.Context())
 	if info == nil {
@@ -562,7 +633,7 @@ func (h *PullRequestHandler) Merge(w http.ResponseWriter, r *http.Request) {
 		handlePullRequestError(w, r, err, "failed to merge pull request")
 		return
 	}
-	writeData(w, http.StatusOK, toMergePullRequestResponse(res))
+	writeData(w, http.StatusOK, toMergePullRequestResponse(res, h.svc.GitHubEnabled()))
 }
 
 func (h *PullRequestHandler) changeState(
@@ -584,7 +655,7 @@ func (h *PullRequestHandler) changeState(
 		handlePullRequestError(w, r, err, logMsg)
 		return
 	}
-	writeData(w, http.StatusOK, toPullRequestResponse(detail))
+	writeData(w, http.StatusOK, toPullRequestResponse(detail, h.svc.GitHubEnabled()))
 }
 
 type linkPullRequestItemRequest struct {
@@ -623,13 +694,13 @@ func (h *PullRequestHandler) LinkItem(w http.ResponseWriter, r *http.Request) {
 		// the read that fills them is the one that failed.
 		log.Ctx(r.Context()).Warn().Err(err).Str("pull_request_id", pr.ID.String()).
 			Msg("link item: could not re-read the pull request after linking")
-		detail = &service.PullRequestDetail{PullRequest: *pr}
+		detail = &service.PullRequestDetail{PullRequest: *pr, MayWrite: true}
 	}
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
 	}
-	writeData(w, status, toPullRequestResponse(detail))
+	writeData(w, status, toPullRequestResponse(detail, h.svc.GitHubEnabled()))
 }
 
 // UnlinkItem handles DELETE /api/v1/{namespace}/projects/{projectKey}/pull-requests/{repoId}/{number}/items/{itemNumber}

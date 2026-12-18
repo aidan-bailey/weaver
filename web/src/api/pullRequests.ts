@@ -1,5 +1,5 @@
 import { api, nsPrefix } from './client'
-import type { Landed, PatchFile } from './loomTypes'
+import type { PatchFile } from './loomTypes'
 import type { WorkItemWarning } from '@/utils/dependencies'
 
 interface DataResponse<T> {
@@ -19,6 +19,25 @@ export interface PullRequestRepo {
   id: string
   name: string
   full_name: string | null
+}
+
+/**
+ * The pull request's counterpart on GitHub, or null (on `PullRequestBase.github`) when the repository is not a GitHub
+ * one or the mirror is off. Every field is null until it is known. `error` is a stored error key (an `errors.<key>`
+ * text) and `detail` GitHub's own words about it, sent only to callers who may write the pull request and never on a
+ * list row; both are text from GitHub, so draw them as plain text.
+ */
+export interface PullRequestGitHub {
+  number: number | null
+  url: string | null
+  /** The commit GitHub's pull request holds. */
+  head: string | null
+  mergeable: boolean | null
+  /** GitHub's `mergeable_state`: clean, dirty, blocked, unstable, ... */
+  mergeable_state: string | null
+  error: string | null
+  detail: string | null
+  synced_at: string | null
 }
 
 /** What a list row and the detail share. Commits are full hashes; times are UTC. */
@@ -41,6 +60,7 @@ export interface PullRequestBase {
   merged_at: string | null
   created_at: string
   updated_at: string
+  github: PullRequestGitHub | null
 }
 
 /** A list row: the base and the number of comments. The detail has no `comment_count`. */
@@ -86,15 +106,19 @@ export interface ItemMove {
   warnings: WorkItemWarning[]
 }
 
-/** The merge's answer: the pull request as the detail has it, loom's Land (null when it was already merged) and the items' moves (empty when no workflow moves items on merge). */
+/** The merge's answer: the pull request as the detail has it, `land` (always null: GitHub merges, loom does not land) and the items' moves (empty when no workflow moves items on merge). */
 export interface MergedPullRequest extends PullRequestDetail {
-  land: Landed | null
+  land: null
   item_moves: ItemMove[]
 }
 
 export interface PullRequestEvent {
   id: string
-  /** opened, edited, closed, reopened, item_linked, item_unlinked, pushed, branch_deleted or merged (metadata `commit`, `base`, `already`). */
+  /**
+   * opened, edited, closed, reopened, item_linked, item_unlinked, pushed, branch_deleted, github_opened (metadata
+   * `number`, `adopted`) or merged (metadata `commit`, `base`, `already`). A merged, closed or reopened event's
+   * metadata `via` is `weaver` or `github`; the worker records events with no actor.
+   */
   event_type: string
   actor: PullRequestAuthor | null
   metadata: Record<string, unknown>
@@ -211,9 +235,15 @@ export async function reopenPullRequest(projectKey: string, repoId: string, numb
   return res.data.data
 }
 
-/** Merges the pull request's session into its base through loom; `head` is the full commit the page reviewed. */
+/** Merges the pull request on GitHub; `head` is the full commit the page reviewed. */
 export async function mergePullRequest(projectKey: string, repoId: string, number: number, head: string) {
   const res = await api.post<DataResponse<MergedPullRequest>>(`${pullPath(projectKey, repoId, number)}/merge`, { head })
+  return res.data.data
+}
+
+/** Clears the stored GitHub error and asks for the branch to be sent and the pull request synced again; answers 202 with the pull request. */
+export async function retryPullRequestGitHub(projectKey: string, repoId: string, number: number) {
+  const res = await api.post<DataResponse<PullRequestDetail>>(`${pullPath(projectKey, repoId, number)}/github/retry`)
   return res.data.data
 }
 

@@ -74,6 +74,11 @@ export function PullRequestList({ projectKey, repositoryId }: { projectKey: stri
           >
             {pr.title}
           </Link>
+          {pr.github?.number != null && (
+            <span data-testid="pull-request-github-number" className="shrink-0 text-xs text-gray-500 dark:text-gray-400">
+              {t('pullRequests.github.number', { number: pr.github.number })}
+            </span>
+          )}
         </div>
       ),
     },

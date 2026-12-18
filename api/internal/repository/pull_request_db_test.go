@@ -12,6 +12,7 @@ import (
 	"sort"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -735,17 +736,19 @@ func TestDB_PullRequest_SetMerged(t *testing.T) {
 		return eventOf(id, model.PullRequestEventMerged, map[string]any{"commit": commit, "base": "main", "already": false})
 	}
 
+	// An open one merges, stamping now for a zero merge time.
 	pr := createPR(t, ctx, db, r, w, w.R1)
-	if moved, err := r.SetMerged(ctx, pr.ID, commit, merged(pr.ID)); err != nil || !moved {
+	before := time.Now().UTC().Add(-time.Minute)
+	if moved, err := r.SetMerged(ctx, pr.ID, commit, time.Time{}, merged(pr.ID)); err != nil || !moved {
 		t.Fatalf("SetMerged = %v, %v; want true", moved, err)
 	}
 	got, err := r.GetByNumber(ctx, w.R1, pr.Number)
 	if err != nil || got.State != model.PullRequestMerged || got.LandedCommit == nil || *got.LandedCommit != commit ||
-		got.MergedAt == nil || got.ClosedAt != nil {
-		t.Fatalf("merged pull request = %+v, %v; want merged with landed_commit and merged_at", got, err)
+		got.MergedAt == nil || got.MergedAt.Before(before) || got.ClosedAt != nil {
+		t.Fatalf("merged pull request = %+v, %v; want merged with landed_commit and merged_at near now", got, err)
 	}
 	// A second call moves nothing and records nothing.
-	if moved, err := r.SetMerged(ctx, pr.ID, commit, merged(pr.ID)); err != nil || moved {
+	if moved, err := r.SetMerged(ctx, pr.ID, commit, time.Time{}, merged(pr.ID)); err != nil || moved {
 		t.Errorf("SetMerged again = %v, %v; want false", moved, err)
 	}
 	evs, err := r.Events(ctx, pr.ID)
@@ -753,20 +756,328 @@ func TestDB_PullRequest_SetMerged(t *testing.T) {
 		t.Errorf("events = %+v, %v; want opened and one merged", evs, err)
 	}
 
-	// A closed pull request is never merged.
+	// A closed one merges too, clearing closed_at and closed_by, and keeps the
+	// merge time it is given, in UTC.
 	closed := createPR(t, ctx, db, r, w, w.R1)
 	by := w.User
 	if _, err := r.SetState(ctx, closed.ID, model.PullRequestOpen, model.PullRequestClosed, &by, nil); err != nil {
 		t.Fatal(err)
 	}
-	if moved, err := r.SetMerged(ctx, closed.ID, commit, merged(closed.ID)); err != nil || moved {
-		t.Errorf("SetMerged of a closed one = %v, %v; want false", moved, err)
+	if c, err := r.GetByNumber(ctx, w.R1, closed.Number); err != nil || c.ClosedAt == nil || c.ClosedBy == nil {
+		t.Fatalf("closed pull request = %+v, %v; want closed_at and closed_by set", c, err)
+	}
+	at := time.Date(2026, 12, 1, 9, 30, 0, 0, time.FixedZone("UTC+2", 2*60*60))
+	if moved, err := r.SetMerged(ctx, closed.ID, commit, at, merged(closed.ID)); err != nil || !moved {
+		t.Fatalf("SetMerged of a closed one = %v, %v; want true", moved, err)
 	}
 	got, err = r.GetByNumber(ctx, w.R1, closed.Number)
 	if err != nil {
-		t.Fatalf("reading the closed pull request back: %v", err)
+		t.Fatalf("reading the merged pull request back: %v", err)
 	}
-	if got.State != model.PullRequestClosed || got.LandedCommit != nil || got.MergedAt != nil {
-		t.Errorf("closed pull request = %+v; want it untouched", got)
+	if got.State != model.PullRequestMerged || got.ClosedAt != nil || got.ClosedBy != nil ||
+		got.MergedAt == nil || !got.MergedAt.Equal(at) || got.MergedAt.Location() != time.UTC {
+		t.Errorf("merged-from-closed pull request = %+v; want merged at %v (UTC) with closed_at and closed_by cleared", got, at)
+	}
+	evs, err = r.Events(ctx, closed.ID)
+	if err != nil || len(evs) != 2 || evs[1].EventType != model.PullRequestEventMerged {
+		t.Errorf("events = %+v, %v; want opened and one merged", evs, err)
+	}
+}
+
+func TestDB_PullRequest_GitHubOpenedOnce(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewPullRequestRepository(db)
+	ctx := context.Background()
+	const head = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const url = "https://github.com/o/r/pull/7"
+	opened := func(id uuid.UUID) *model.PullRequestEvent {
+		return eventOf(id, model.PullRequestEventGitHubOpened, map[string]any{"number": 7, "adopted": false})
+	}
+
+	pr := createPR(t, ctx, db, r, w, w.R1)
+	if err := r.SetGitHubError(ctx, pr.ID, "github_no_credential", "no token", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if moved, err := r.SetGitHubOpened(ctx, pr.ID, 7, url, head, opened(pr.ID)); err != nil || !moved {
+		t.Fatalf("SetGitHubOpened = %v, %v; want true", moved, err)
+	}
+	got, err := r.GetByNumber(ctx, w.R1, pr.Number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.GitHubNumber == nil || *got.GitHubNumber != 7 || got.GitHubURL == nil || *got.GitHubURL != url ||
+		got.GitHubHead == nil || *got.GitHubHead != head {
+		t.Errorf("GitHub fields = number %v, url %v, head %v; want 7, %s, %s", got.GitHubNumber, got.GitHubURL, got.GitHubHead, url, head)
+	}
+	if got.GitHubErrorKey != nil || got.GitHubErrorDetail != "" || got.GitHubErrorHead != nil ||
+		got.GitHubAttempts != 0 || got.GitHubNextAttemptAt != nil {
+		t.Errorf("error columns = %v, %q, %v, %d, %v; want them cleared", got.GitHubErrorKey, got.GitHubErrorDetail,
+			got.GitHubErrorHead, got.GitHubAttempts, got.GitHubNextAttemptAt)
+	}
+	if got.RepositoryProvider != "generic" {
+		t.Errorf("RepositoryProvider = %q; want generic", got.RepositoryProvider)
+	}
+
+	// A second call answers false and records nothing.
+	if moved, err := r.SetGitHubOpened(ctx, pr.ID, 8, "other", "cccc", opened(pr.ID)); err != nil || moved {
+		t.Errorf("SetGitHubOpened again = %v, %v; want false", moved, err)
+	}
+	if got, _ = r.GetByNumber(ctx, w.R1, pr.Number); got.GitHubNumber == nil || *got.GitHubNumber != 7 {
+		t.Errorf("GitHubNumber after a second call = %v; want it kept at 7", got.GitHubNumber)
+	}
+	evs, err := r.Events(ctx, pr.ID)
+	if err != nil || len(evs) != 2 || evs[1].EventType != model.PullRequestEventGitHubOpened || evs[1].Metadata["number"] != float64(7) {
+		t.Errorf("events = %+v, %v; want opened and one github_opened", evs, err)
+	}
+
+	// The number is unique in a repository, and free in another.
+	second := createPR(t, ctx, db, r, w, w.R1)
+	if _, err := r.SetGitHubOpened(ctx, second.ID, 7, url, head, opened(second.ID)); !errors.Is(err, model.ErrAlreadyExists) {
+		t.Errorf("SetGitHubOpened with a number the repository already holds = %v; want model.ErrAlreadyExists from the unique index", err)
+	}
+	if got, _ = r.GetByNumber(ctx, w.R1, second.Number); got.GitHubNumber != nil {
+		t.Errorf("GitHubNumber after the refused write = %v; want none", got.GitHubNumber)
+	}
+	if evs, _ = r.Events(ctx, second.ID); len(evs) != 1 {
+		t.Errorf("events after the refused write = %+v; want only opened", evs)
+	}
+	other := createPR(t, ctx, db, r, w, w.R2)
+	if moved, err := r.SetGitHubOpened(ctx, other.ID, 7, url, head, nil); err != nil || !moved {
+		t.Errorf("SetGitHubOpened of the same number on another repository = %v, %v; want true", moved, err)
+	}
+}
+
+// A pull request closed in Weaver while the worker created its GitHub pull
+// request takes no number: the store answers model.ErrPullRequestNotOpen,
+// which is not model.ErrAlreadyExists, and records nothing.
+func TestDB_PullRequest_GitHubOpenedRefusesAClosedRow(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewPullRequestRepository(db)
+	ctx := context.Background()
+	const head = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	opened := func(id uuid.UUID, number int) *model.PullRequestEvent {
+		return eventOf(id, model.PullRequestEventGitHubOpened, map[string]any{"number": number, "adopted": false})
+	}
+
+	pr := createPR(t, ctx, db, r, w, w.R1)
+	if moved, err := r.SetState(ctx, pr.ID, model.PullRequestOpen, model.PullRequestClosed, nil, nil); err != nil || !moved {
+		t.Fatalf("SetState = %v, %v; want the row closed", moved, err)
+	}
+	moved, err := r.SetGitHubOpened(ctx, pr.ID, 9, "https://github.com/o/r/pull/9", head, opened(pr.ID, 9))
+	if !errors.Is(err, model.ErrPullRequestNotOpen) || errors.Is(err, model.ErrAlreadyExists) || moved {
+		t.Errorf("SetGitHubOpened on a closed row = %v, %v; want false and model.ErrPullRequestNotOpen only", moved, err)
+	}
+	got, err := r.GetByNumber(ctx, w.R1, pr.Number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != model.PullRequestClosed || got.GitHubNumber != nil || got.GitHubURL != nil || got.GitHubHead != nil {
+		t.Errorf("row = state %s, number %v, url %v, head %v; want closed with nothing stored", got.State, got.GitHubNumber, got.GitHubURL, got.GitHubHead)
+	}
+	if evs, err := r.Events(ctx, pr.ID); err != nil || len(evs) != 1 {
+		t.Errorf("events = %+v, %v; want only opened", evs, err)
+	}
+
+	// A number another pull request holds is still model.ErrAlreadyExists on
+	// an open row.
+	holder := createPR(t, ctx, db, r, w, w.R1)
+	if moved, err := r.SetGitHubOpened(ctx, holder.ID, 9, "u", head, opened(holder.ID, 9)); err != nil || !moved {
+		t.Fatalf("SetGitHubOpened on an open row = %v, %v; want true", moved, err)
+	}
+	second := createPR(t, ctx, db, r, w, w.R1)
+	if _, err := r.SetGitHubOpened(ctx, second.ID, 9, "u", head, opened(second.ID, 9)); !errors.Is(err, model.ErrAlreadyExists) ||
+		errors.Is(err, model.ErrPullRequestNotOpen) {
+		t.Errorf("SetGitHubOpened with a held number = %v; want model.ErrAlreadyExists only", err)
+	}
+
+	// A closed row that already has a number answers false, as before.
+	if moved, err := r.SetState(ctx, holder.ID, model.PullRequestOpen, model.PullRequestClosed, nil, nil); err != nil || !moved {
+		t.Fatalf("SetState = %v, %v", moved, err)
+	}
+	if moved, err := r.SetGitHubOpened(ctx, holder.ID, 10, "u", head, nil); err != nil || moved {
+		t.Errorf("SetGitHubOpened on a closed numbered row = %v, %v; want false and no error", moved, err)
+	}
+}
+
+func TestDB_PullRequest_GitHubError(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewPullRequestRepository(db)
+	ctx := context.Background()
+	pr := createPR(t, ctx, db, r, w, w.R1)
+	head := "dddddddddddddddddddddddddddddddddddddddd"
+	next := time.Date(2026, 12, 18, 12, 0, 0, 0, time.FixedZone("UTC+2", 2*60*60))
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		if err := r.SetGitHubError(ctx, pr.ID, "github_create_failed", "422 no commits", &head, &next); err != nil {
+			t.Fatal(err)
+		}
+		got, err := r.GetByNumber(ctx, w.R1, pr.Number)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.GitHubErrorKey == nil || *got.GitHubErrorKey != "github_create_failed" || got.GitHubErrorDetail != "422 no commits" ||
+			got.GitHubErrorHead == nil || *got.GitHubErrorHead != head ||
+			got.GitHubNextAttemptAt == nil || !got.GitHubNextAttemptAt.Equal(next) || got.GitHubNextAttemptAt.Location() != time.UTC ||
+			got.GitHubAttempts != attempt {
+			t.Fatalf("after attempt %d: %v, %q, %v, %v, %d; want the error, its head and next attempt, and the count",
+				attempt, got.GitHubErrorKey, got.GitHubErrorDetail, got.GitHubErrorHead, got.GitHubNextAttemptAt, got.GitHubAttempts)
+		}
+	}
+
+	if err := r.ClearGitHubError(ctx, pr.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.GetByNumber(ctx, w.R1, pr.Number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.GitHubErrorKey != nil || got.GitHubErrorDetail != "" || got.GitHubErrorHead != nil ||
+		got.GitHubNextAttemptAt != nil || got.GitHubAttempts != 0 {
+		t.Errorf("after ClearGitHubError: %v, %q, %v, %v, %d; want all cleared", got.GitHubErrorKey, got.GitHubErrorDetail,
+			got.GitHubErrorHead, got.GitHubNextAttemptAt, got.GitHubAttempts)
+	}
+
+	// A pull request that is not there is ErrNotFound, for either write.
+	if err := r.SetGitHubError(ctx, uuid.New(), "k", "d", nil, nil); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("SetGitHubError of a missing pull request = %v; want ErrNotFound", err)
+	}
+	if err := r.ClearGitHubError(ctx, uuid.New()); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("ClearGitHubError of a missing pull request = %v; want ErrNotFound", err)
+	}
+}
+
+func TestDB_PullRequest_RecordGitHubState(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewPullRequestRepository(db)
+	ctx := context.Background()
+	pr := createPR(t, ctx, db, r, w, w.R1)
+	read := func() *model.PullRequest {
+		t.Helper()
+		got, err := r.GetByNumber(ctx, w.R1, pr.Number)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	str := func(s string) *string { return &s }
+	yes := true
+
+	// A first read, with mergeability.
+	updated := time.Date(2026, 12, 18, 10, 0, 0, 0, time.FixedZone("UTC+1", 60*60))
+	if err := r.RecordGitHubState(ctx, pr.ID, model.PullRequestGitHubUpdate{
+		Head: str("h1"), UpdatedAt: &updated,
+		MergeableRead: true, Mergeable: &yes, MergeableState: str("clean"), CheckedBase: str("base1"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := read()
+	if got.GitHubHead == nil || *got.GitHubHead != "h1" || got.GitHubUpdatedAt == nil || !got.GitHubUpdatedAt.Equal(updated) ||
+		got.GitHubUpdatedAt.Location() != time.UTC ||
+		got.GitHubMergeable == nil || !*got.GitHubMergeable || got.GitHubMergeableState == nil || *got.GitHubMergeableState != "clean" ||
+		got.GitHubCheckedBase == nil || *got.GitHubCheckedBase != "base1" || got.GitHubSyncedAt == nil {
+		t.Fatalf("after the first read: %+v", got)
+	}
+	firstSync := *got.GitHubSyncedAt
+
+	// A read without mergeability keeps the three, the head and updated_at, and stamps the sync.
+	if err := r.RecordGitHubState(ctx, pr.ID, model.PullRequestGitHubUpdate{}); err != nil {
+		t.Fatal(err)
+	}
+	got = read()
+	if got.GitHubHead == nil || *got.GitHubHead != "h1" || got.GitHubUpdatedAt == nil || !got.GitHubUpdatedAt.Equal(updated) ||
+		got.GitHubMergeable == nil || !*got.GitHubMergeable || got.GitHubMergeableState == nil || *got.GitHubMergeableState != "clean" ||
+		got.GitHubCheckedBase == nil || *got.GitHubCheckedBase != "base1" {
+		t.Errorf("a read without MergeableRead changed the stored values: %+v", got)
+	}
+	if got.GitHubSyncedAt == nil || got.GitHubSyncedAt.Before(firstSync) {
+		t.Errorf("github_synced_at = %v after %v; want it stamped again", got.GitHubSyncedAt, firstSync)
+	}
+
+	// A read with mergeability and no values clears the three.
+	if err := r.RecordGitHubState(ctx, pr.ID, model.PullRequestGitHubUpdate{Head: str("h2"), MergeableRead: true}); err != nil {
+		t.Fatal(err)
+	}
+	got = read()
+	if got.GitHubMergeable != nil || got.GitHubMergeableState != nil || got.GitHubCheckedBase != nil {
+		t.Errorf("mergeability = %v, %v, %v; want NULL for a read that GitHub had not computed", got.GitHubMergeable,
+			got.GitHubMergeableState, got.GitHubCheckedBase)
+	}
+	if got.GitHubHead == nil || *got.GitHubHead != "h2" {
+		t.Errorf("GitHubHead = %v; want h2", got.GitHubHead)
+	}
+
+	if err := r.RecordGitHubState(ctx, uuid.New(), model.PullRequestGitHubUpdate{}); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("RecordGitHubState of a missing pull request = %v; want ErrNotFound", err)
+	}
+}
+
+func TestDB_PullRequest_ListForGitHubSync(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewPullRequestRepository(db)
+	ctx := context.Background()
+	by := w.User
+	number := 100
+	since := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+	// makePR makes a pull request on repo in state with closed_at at closedAt
+	// (a closed one only) and a GitHub number when numbered.
+	makePR := func(repo uuid.UUID, state string, numbered bool, closedAt time.Time) *model.PullRequest {
+		t.Helper()
+		pr := createPR(t, ctx, db, r, w, repo)
+		if numbered {
+			number++
+			if _, err := r.SetGitHubOpened(ctx, pr.ID, number, "https://github.com/o/r/pull/1", "h", nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		switch state {
+		case model.PullRequestClosed:
+			if _, err := r.SetState(ctx, pr.ID, model.PullRequestOpen, model.PullRequestClosed, &by, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`UPDATE pull_requests SET closed_at = $2 WHERE id = $1`, pr.ID, closedAt); err != nil {
+				t.Fatal(err)
+			}
+		case model.PullRequestMerged:
+			if _, err := r.SetMerged(ctx, pr.ID, "c", time.Time{}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return pr
+	}
+	openPlain := makePR(w.R1, model.PullRequestOpen, false, time.Time{})
+	openNumbered := makePR(w.R1, model.PullRequestOpen, true, time.Time{})
+	closedRecent := makePR(w.R1, model.PullRequestClosed, true, since.Add(time.Hour))
+	closedAtFloor := makePR(w.R1, model.PullRequestClosed, true, since)
+	makePR(w.R1, model.PullRequestClosed, false, since.Add(time.Hour)) // no number
+	makePR(w.R1, model.PullRequestClosed, true, since.Add(-time.Hour)) // older than the floor
+	makePR(w.R1, model.PullRequestMerged, true, time.Time{})           // merged
+	makePR(w.R2, model.PullRequestOpen, true, time.Time{})             // another repository's
+
+	got, err := r.ListForGitHubSync(ctx, w.R1, since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[uuid.UUID]bool{openPlain.ID: true, openNumbered.ID: true, closedRecent.ID: true, closedAtFloor.ID: true}
+	if len(got) != len(want) {
+		t.Fatalf("ListForGitHubSync returned %d rows; want %d", len(got), len(want))
+	}
+	for _, pr := range got {
+		if !want[pr.ID] {
+			t.Errorf("ListForGitHubSync returned pull request #%d (%s); it should not", pr.Number, pr.State)
+		}
+		if pr.RepositoryID != w.R1 {
+			t.Errorf("ListForGitHubSync returned another repository's pull request #%d", pr.Number)
+		}
+	}
+
+	none, err := r.ListForGitHubSync(ctx, uuid.New(), since)
+	if err != nil || none == nil || len(none) != 0 {
+		t.Errorf("ListForGitHubSync of an unknown repository = %v, %v; want an empty slice", none, err)
 	}
 }

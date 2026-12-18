@@ -20,6 +20,11 @@ import (
 // session to one open pull request; a violation of it is model.ErrAlreadyExists.
 const pullRequestOnePerSessionIndex = "pull_requests_one_open_per_session"
 
+// pullRequestGitHubNumberIndex is the partial unique index that keeps a GitHub
+// pull request's number to one pull request of a repository; a violation of it
+// is model.ErrAlreadyExists.
+const pullRequestGitHubNumberIndex = "pull_requests_github_number"
+
 // PullRequestRepository handles pull request persistence: the row, its linked
 // work items and its event timeline. Events arrive with their IDs from the
 // caller, and each write that records one does so in its own transaction.
@@ -40,7 +45,10 @@ const pullRequestColumns = `pr.id, pr.source_repository_id, sr.name, sr.full_nam
 	pr.state, pr.opened_commit, pr.head_commit, pr.merge_base, pr.landed_commit,
 	pr.branch_deleted_at, pr.closed_at, pr.closed_by, pr.merged_at,
 	(SELECT count(*) FROM pull_request_comments c WHERE c.pull_request_id = pr.id AND c.deleted_at IS NULL),
-	pr.created_at, pr.updated_at`
+	pr.created_at, pr.updated_at,
+	sr.provider, pr.github_number, pr.github_url, pr.github_head, pr.github_mergeable, pr.github_mergeable_state,
+	pr.github_checked_base, pr.github_updated_at, pr.github_synced_at, pr.github_error_key, pr.github_error_detail,
+	pr.github_error_head, pr.github_attempts, pr.github_next_attempt_at`
 
 const pullRequestFrom = `FROM pull_requests pr
 	JOIN source_repositories sr ON sr.id = pr.source_repository_id
@@ -107,11 +115,66 @@ const setPullRequestStateQuery = `UPDATE pull_requests SET
 		updated_at = now()
 	WHERE id = $1 AND state = $2`
 
-// setPullRequestMergedQuery marks an open pull request ($1) merged at the
-// commit ($2) that holds it on the default branch. It stamps merged_at; an open
-// pull request has no closed_at or closed_by to clear.
-const setPullRequestMergedQuery = `UPDATE pull_requests SET state = 'merged', landed_commit = $2, merged_at = now(), updated_at = now()
-	WHERE id = $1 AND state = 'open'`
+// setPullRequestMergedQuery marks an open or closed pull request ($1) merged at
+// the commit ($2) that holds it on the default branch, at the time $3 (NULL
+// stamps now). A closed one is taken too, since GitHub can merge a pull request
+// Weaver holds closed; its closed_at and closed_by are cleared.
+const setPullRequestMergedQuery = `UPDATE pull_requests SET state = 'merged', landed_commit = $2,
+		merged_at = COALESCE($3::timestamptz, now()), closed_at = NULL, closed_by = NULL, updated_at = now()
+	WHERE id = $1 AND state IN ('open', 'closed')`
+
+// setPullRequestGitHubOpenedQuery stores the GitHub pull request's number ($2),
+// URL ($3) and head ($4) on an open pull request ($1) that has none yet, and
+// clears the error of the step that made it.
+const setPullRequestGitHubOpenedQuery = `UPDATE pull_requests SET
+		github_number = $2, github_url = $3, github_head = $4::text,
+		github_error_key = NULL, github_error_detail = '', github_error_head = NULL,
+		github_attempts = 0, github_next_attempt_at = NULL,
+		updated_at = now()
+	WHERE id = $1 AND github_number IS NULL AND state = 'open'`
+
+// pullRequestUnnumberedQuery finds a pull request ($1) with no GitHub number:
+// after setPullRequestGitHubOpenedQuery changed nothing, such a row is one
+// that is no longer open.
+const pullRequestUnnumberedQuery = `SELECT EXISTS (SELECT 1 FROM pull_requests WHERE id = $1 AND github_number IS NULL)`
+
+// setPullRequestGitHubErrorQuery records a failed step toward GitHub on a pull
+// request ($1): the error key ($2) and detail ($3), the stored head when it
+// failed ($4) and when to try again ($5); it counts the attempt.
+const setPullRequestGitHubErrorQuery = `UPDATE pull_requests SET
+		github_error_key = $2, github_error_detail = $3, github_error_head = $4::text,
+		github_next_attempt_at = $5::timestamptz, github_attempts = github_attempts + 1
+	WHERE id = $1`
+
+// clearPullRequestGitHubErrorQuery forgets the failed step of a pull request ($1).
+const clearPullRequestGitHubErrorQuery = `UPDATE pull_requests SET
+		github_error_key = NULL, github_error_detail = '', github_error_head = NULL,
+		github_next_attempt_at = NULL, github_attempts = 0
+	WHERE id = $1`
+
+// recordPullRequestGitHubStateQuery stores a read of the GitHub pull request on
+// a pull request ($1): the head ($2) and GitHub's updated_at ($3) when not
+// NULL, and the mergeability ($5 mergeable, $6 state, $7 base it was read at)
+// only when $4 says it was read, a NULL then clearing it. It always stamps
+// github_synced_at and leaves updated_at alone: a read is not a change to the
+// pull request.
+const recordPullRequestGitHubStateQuery = `UPDATE pull_requests SET
+		github_head = COALESCE($2::text, github_head),
+		github_updated_at = COALESCE($3::timestamptz, github_updated_at),
+		github_mergeable = CASE WHEN $4::boolean THEN $5::boolean ELSE github_mergeable END,
+		github_mergeable_state = CASE WHEN $4::boolean THEN $6::text ELSE github_mergeable_state END,
+		github_checked_base = CASE WHEN $4::boolean THEN $7::text ELSE github_checked_base END,
+		github_synced_at = now()
+	WHERE id = $1`
+
+// listPullRequestsForGitHubSyncQuery reads the pull requests of a repository
+// ($1) the GitHub sync follows: every open one, and a closed one that has a
+// GitHub number and was closed at or after $2. A merged one is settled.
+const listPullRequestsForGitHubSyncQuery = `SELECT ` + pullRequestColumns + ` ` + pullRequestFrom + `
+	WHERE pr.source_repository_id = $1
+		AND (pr.state = 'open'
+			OR (pr.state = 'closed' AND pr.github_number IS NOT NULL AND pr.closed_at >= $2::timestamptz))
+	ORDER BY pr.id`
 
 // updatePullRequestQuery sets the title ($2) and description ($3) that are
 // not NULL on a pull request ($1).
@@ -220,12 +283,19 @@ func scanPullRequest(row interface{ Scan(dest ...any) error }) (*model.PullReque
 		openedCommit, headCommit, mergeBase, landedCommit sql.NullString
 		sessionID, authorID, closedBy                     uuid.NullUUID
 		branchDeletedAt, closedAt, mergedAt               sql.NullTime
+		ghNumber                                          sql.NullInt32
+		ghMergeable                                       sql.NullBool
+		ghURL, ghHead, ghState, ghBase, ghErrKey, ghErrHd sql.NullString
+		ghUpdatedAt, ghSyncedAt, ghNextAttempt            sql.NullTime
 	)
 	if err := row.Scan(&p.ID, &p.RepositoryID, &p.RepositoryName, &fullName, &p.Number, &p.ProjectID, &sessionID,
 		&p.HeadBranch, &p.BaseBranch, &p.Title, &p.Description, &authorID, &authorName, &avatar,
 		&p.State, &openedCommit, &headCommit, &mergeBase, &landedCommit,
 		&branchDeletedAt, &closedAt, &closedBy, &mergedAt, &p.CommentCount,
-		&p.CreatedAt, &p.UpdatedAt); err != nil {
+		&p.CreatedAt, &p.UpdatedAt,
+		&p.RepositoryProvider, &ghNumber, &ghURL, &ghHead, &ghMergeable, &ghState,
+		&ghBase, &ghUpdatedAt, &ghSyncedAt, &ghErrKey, &p.GitHubErrorDetail,
+		&ghErrHd, &p.GitHubAttempts, &ghNextAttempt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
@@ -246,14 +316,37 @@ func scanPullRequest(row interface{ Scan(dest ...any) error }) (*model.PullReque
 	p.MergedAt = nullTimeUTC(mergedAt)
 	p.CreatedAt = p.CreatedAt.UTC()
 	p.UpdatedAt = p.UpdatedAt.UTC()
+	if ghNumber.Valid {
+		n := int(ghNumber.Int32)
+		p.GitHubNumber = &n
+	}
+	p.GitHubURL = nullStringToPtr(ghURL)
+	p.GitHubHead = nullStringToPtr(ghHead)
+	if ghMergeable.Valid {
+		m := ghMergeable.Bool
+		p.GitHubMergeable = &m
+	}
+	p.GitHubMergeableState = nullStringToPtr(ghState)
+	p.GitHubCheckedBase = nullStringToPtr(ghBase)
+	p.GitHubUpdatedAt = nullTimeUTC(ghUpdatedAt)
+	p.GitHubSyncedAt = nullTimeUTC(ghSyncedAt)
+	p.GitHubErrorKey = nullStringToPtr(ghErrKey)
+	p.GitHubErrorHead = nullStringToPtr(ghErrHd)
+	p.GitHubNextAttemptAt = nullTimeUTC(ghNextAttempt)
 	return &p, nil
 }
 
 // isOnePerSessionViolation reports whether err is the unique violation of
 // pull_requests_one_open_per_session.
 func isOnePerSessionViolation(err error) bool {
+	return isPullRequestUniqueViolation(err, pullRequestOnePerSessionIndex)
+}
+
+// isPullRequestUniqueViolation reports whether err is a unique violation of
+// the index called index.
+func isPullRequestUniqueViolation(err error, index string) bool {
 	var pqErr *pq.Error
-	return errors.As(err, &pqErr) && pqErr.Code == "23505" && pqErr.Constraint == pullRequestOnePerSessionIndex
+	return errors.As(err, &pqErr) && pqErr.Code == "23505" && pqErr.Constraint == index
 }
 
 // insertPullRequestEvent records ev on a pull request in tx. A nil ev records
@@ -488,13 +581,21 @@ func (r *PullRequestRepository) SetState(ctx context.Context, id uuid.UUID, from
 	return moved, nil
 }
 
-// SetMerged marks an open pull request merged at landedCommit and records ev,
-// in one transaction. It reports false, recording nothing, when the pull request
-// is not open: a closed one stays closed.
-func (r *PullRequestRepository) SetMerged(ctx context.Context, id uuid.UUID, landedCommit string, ev *model.PullRequestEvent) (bool, error) {
+// SetMerged marks an open or closed pull request merged at landedCommit and
+// records ev, in one transaction: a closed one merges too, since GitHub can
+// merge a pull request Weaver holds closed, and loses its closed_at and
+// closed_by. mergedAt is the merge time to store (written in UTC); the zero
+// time stamps now. It reports false, recording nothing, when the pull request
+// is already merged or missing.
+func (r *PullRequestRepository) SetMerged(ctx context.Context, id uuid.UUID, landedCommit string, mergedAt time.Time, ev *model.PullRequestEvent) (bool, error) {
+	var at *time.Time
+	if !mergedAt.IsZero() {
+		t := mergedAt.UTC()
+		at = &t
+	}
 	moved := false
 	err := r.inTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, setPullRequestMergedQuery, id, landedCommit)
+		res, err := tx.ExecContext(ctx, setPullRequestMergedQuery, id, landedCommit, at)
 		if err != nil {
 			return fmt.Errorf("marking pull request merged: %w", err)
 		}
@@ -721,4 +822,117 @@ func (r *PullRequestRepository) ClearBranchDeleted(ctx context.Context, id uuid.
 		return false, fmt.Errorf("checking rows affected: %w", err)
 	}
 	return n > 0, nil
+}
+
+// SetGitHubOpened stores the number, URL and head of the GitHub pull request on
+// an open pull request that has no number yet, clears its GitHub error and
+// records ev (the github_opened event), in one transaction. It reports false,
+// recording nothing, when a number is already stored. A number another pull
+// request of the repository holds is an error wrapping model.ErrAlreadyExists;
+// a pull request with no number that is no longer open (closed in Weaver
+// while the worker created its GitHub pull request) is
+// model.ErrPullRequestNotOpen, and nothing is stored.
+func (r *PullRequestRepository) SetGitHubOpened(ctx context.Context, id uuid.UUID, number int, url, head string, ev *model.PullRequestEvent) (bool, error) {
+	moved := false
+	err := r.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, setPullRequestGitHubOpenedQuery, id, number, url, head)
+		if isPullRequestUniqueViolation(err, pullRequestGitHubNumberIndex) {
+			return fmt.Errorf("GitHub pull request #%d belongs to another pull request of the repository: %w", number, model.ErrAlreadyExists)
+		}
+		if err != nil {
+			return fmt.Errorf("storing the GitHub pull request: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("checking rows affected: %w", err)
+		}
+		if n == 0 {
+			var unnumbered bool
+			if err := tx.QueryRowContext(ctx, pullRequestUnnumberedQuery, id).Scan(&unnumbered); err != nil {
+				return fmt.Errorf("reading why the GitHub pull request was not stored: %w", err)
+			}
+			if unnumbered {
+				return fmt.Errorf("storing GitHub pull request #%d: %w", number, model.ErrPullRequestNotOpen)
+			}
+			return nil
+		}
+		moved = true
+		return insertPullRequestEvent(ctx, tx, id, ev)
+	})
+	if err != nil {
+		return false, err
+	}
+	return moved, nil
+}
+
+// SetGitHubError records a failed step toward GitHub: the error key and detail,
+// head (the stored head when it failed, nil for none) and when to try again
+// (nil for never). It counts the attempt. A missing pull request is
+// model.ErrNotFound.
+func (r *PullRequestRepository) SetGitHubError(ctx context.Context, id uuid.UUID, key, detail string, head *string, nextAttempt *time.Time) error {
+	if nextAttempt != nil {
+		t := nextAttempt.UTC()
+		nextAttempt = &t
+	}
+	return r.writeGitHub(ctx, "recording the GitHub error", setPullRequestGitHubErrorQuery, id, key, detail, head, nextAttempt)
+}
+
+// ClearGitHubError forgets a pull request's GitHub error, its next attempt and
+// its attempt count, after a step that went well. A missing pull request is
+// model.ErrNotFound.
+func (r *PullRequestRepository) ClearGitHubError(ctx context.Context, id uuid.UUID) error {
+	return r.writeGitHub(ctx, "clearing the GitHub error", clearPullRequestGitHubErrorQuery, id)
+}
+
+// RecordGitHubState stores a read of the GitHub pull request (see
+// model.PullRequestGitHubUpdate) and stamps github_synced_at. A missing pull
+// request is model.ErrNotFound.
+func (r *PullRequestRepository) RecordGitHubState(ctx context.Context, id uuid.UUID, u model.PullRequestGitHubUpdate) error {
+	if u.UpdatedAt != nil {
+		t := u.UpdatedAt.UTC()
+		u.UpdatedAt = &t
+	}
+	return r.writeGitHub(ctx, "recording the GitHub state", recordPullRequestGitHubStateQuery,
+		id, u.Head, u.UpdatedAt, u.MergeableRead, u.Mergeable, u.MergeableState, u.CheckedBase)
+}
+
+// writeGitHub runs a one-row update of a pull request's GitHub columns; what
+// names the step in the error, and a row that is not there is model.ErrNotFound.
+func (r *PullRequestRepository) writeGitHub(ctx context.Context, what, query string, args ...any) error {
+	res, err := r.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("%s: checking rows affected: %w", what, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("%s: %w", what, model.ErrNotFound)
+	}
+	return nil
+}
+
+// ListForGitHubSync returns the repository's pull requests the GitHub sync
+// follows: every open one, and each closed one that has a GitHub number and was
+// closed at or after closedSince. A merged one is not read again.
+func (r *PullRequestRepository) ListForGitHubSync(ctx context.Context, repoID uuid.UUID, closedSince time.Time) ([]model.PullRequest, error) {
+	rows, err := r.db.QueryContext(ctx, listPullRequestsForGitHubSyncQuery, repoID, closedSince.UTC())
+	if err != nil {
+		return nil, fmt.Errorf("listing pull requests to sync with GitHub: %w", err)
+	}
+	defer rows.Close()
+
+	prs := []model.PullRequest{}
+	for rows.Next() {
+		pr, err := scanPullRequest(rows)
+		if err != nil {
+			return nil, err
+		}
+		prs = append(prs, *pr)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing pull requests to sync with GitHub: %w", err)
+	}
+	return prs, nil
 }

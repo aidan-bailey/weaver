@@ -308,3 +308,42 @@ func TestDB_RepoSend_LatestCarriesTheRequester(t *testing.T) {
 		t.Errorf("Latest after the user is gone = %+v, want no requester", got)
 	}
 }
+
+func TestDB_RepoSend_CarriesThePullRequest(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	repoID := loomSetupRepo(t, db, w, "sendable", false, false, nil)
+	prs := NewPullRequestRepository(db)
+	r := NewRepoSendRepository(db)
+	ctx := context.Background()
+
+	pr := createPR(t, ctx, db, prs, w, repoID)
+	s := newSend(repoID, w.User, "feature")
+	s.PullRequestID = &pr.ID
+	mustCreateSend(t, r, s)
+
+	got, err := r.Latest(ctx, repoID, "feature")
+	if err != nil || got.PullRequestID == nil || *got.PullRequestID != pr.ID {
+		t.Fatalf("Latest = %+v, %v; want PullRequestID %s", got, err, pr.ID)
+	}
+	claimed, err := r.Claim(ctx, time.Minute)
+	if err != nil || claimed == nil || claimed.PullRequestID == nil || *claimed.PullRequestID != pr.ID {
+		t.Fatalf("Claim = %+v, %v; want PullRequestID %s", claimed, err, pr.ID)
+	}
+
+	// A press of the Send button has none.
+	plain := newSend(repoID, w.User, "pressed")
+	mustCreateSend(t, r, plain)
+	if got, err := r.Latest(ctx, repoID, "pressed"); err != nil || got.PullRequestID != nil {
+		t.Errorf("Latest of a pressed send = %+v, %v; want no PullRequestID", got, err)
+	}
+
+	// Deleting the pull request leaves the send, with no pull request. No code
+	// path deletes a pull request row, so SQL does.
+	if _, err := db.Exec(`DELETE FROM pull_requests WHERE id = $1`, pr.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.Latest(ctx, repoID, "feature"); err != nil || got.ID != s.ID || got.PullRequestID != nil {
+		t.Errorf("Latest after deleting the pull request = %+v, %v; want the send with no PullRequestID", got, err)
+	}
+}

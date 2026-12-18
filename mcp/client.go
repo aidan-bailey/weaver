@@ -852,7 +852,8 @@ func (c *Client) ShowScreen(title, html string) (*Screen, error) {
 // AgentPullRequest is the part of the API's reply to an agent's pull request
 // that the tool names (agentPullRequestResponse in
 // api/internal/handler/pull_request.go): the pull request detail's fields it
-// prints, plus already_open and url.
+// prints, plus already_open, url and github_url (null until Weaver has opened
+// the pull request on GitHub).
 type AgentPullRequest struct {
 	Number       int     `json:"number"`
 	Title        string  `json:"title"`
@@ -860,6 +861,7 @@ type AgentPullRequest struct {
 	OpenedCommit *string `json:"opened_commit"`
 	AlreadyOpen  bool    `json:"already_open"`
 	URL          string  `json:"url"`
+	GitHubURL    *string `json:"github_url"`
 }
 
 // OpenAgentPullRequest opens a pull request for the session the client's key

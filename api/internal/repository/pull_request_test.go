@@ -91,6 +91,30 @@ func TestPullRequestQueries_JoinAuthorAndRepo(t *testing.T) {
 	}
 }
 
+func TestPullRequestQueries_SelectGitHubColumns(t *testing.T) {
+	requireAll(t, "pullRequestColumns", pullRequestColumns,
+		"sr.provider",
+		"pr.github_number", "pr.github_url", "pr.github_head", "pr.github_mergeable", "pr.github_mergeable_state",
+		"pr.github_checked_base", "pr.github_updated_at", "pr.github_synced_at", "pr.github_error_key",
+		"pr.github_error_detail", "pr.github_error_head", "pr.github_attempts", "pr.github_next_attempt_at")
+}
+
+// TestPullRequestGitHubWrites_Shape pins the clauses the GitHub columns' writes
+// rest on; TestDB_PullRequest_* run them against the real table.
+func TestPullRequestGitHubWrites_Shape(t *testing.T) {
+	requireAll(t, "setPullRequestMergedQuery", setPullRequestMergedQuery,
+		"state IN ('open', 'closed')", "closed_at = NULL", "closed_by = NULL", "COALESCE($3::timestamptz, now())")
+	requireAll(t, "setPullRequestGitHubOpenedQuery", setPullRequestGitHubOpenedQuery,
+		"github_number IS NULL AND state = 'open'", "github_error_key = NULL", "github_error_head = NULL")
+	requireAll(t, "pullRequestUnnumberedQuery", pullRequestUnnumberedQuery, "id = $1 AND github_number IS NULL")
+	requireAll(t, "setPullRequestGitHubErrorQuery", setPullRequestGitHubErrorQuery,
+		"github_attempts = github_attempts + 1")
+	requireAll(t, "recordPullRequestGitHubStateQuery", recordPullRequestGitHubStateQuery,
+		"CASE WHEN $4::boolean THEN $5::boolean ELSE github_mergeable END", "github_synced_at = now()")
+	requireAll(t, "listPullRequestsForGitHubSyncQuery", listPullRequestsForGitHubSyncQuery,
+		"pr.state = 'open'", "pr.state = 'closed' AND pr.github_number IS NOT NULL AND pr.closed_at >= $2")
+}
+
 func TestPullRequestItemsQuery_FiltersDeletedItemsInTheJoin(t *testing.T) {
 	if !strings.Contains(pullRequestItemsQuery, "wi.deleted_at IS NULL") || strings.Contains(pullRequestItemsQuery, "WHERE wi.deleted_at") {
 		t.Errorf("the items query must filter deleted items in the ON clause:\n%s", pullRequestItemsQuery)

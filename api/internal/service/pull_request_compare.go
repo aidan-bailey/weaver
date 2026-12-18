@@ -18,9 +18,10 @@ type PullRequestCode interface {
 
 // PullRequestCompare is a pull request's compare. AlreadyInBase is true when
 // the head's commits were already on the base, so there is nothing to show.
-// LandedInBase is set only for a merged pull request: whether the commit Merge
-// landed has reached the mirror's base branch yet (Merge lands on the owner's
-// local base and pushes nothing). It is nil when unknown.
+// LandedInBase is set only for a pull request merged before merges went
+// through GitHub: whether the commit loom landed on the owner's local base has
+// reached the mirror's base branch yet. It is nil when unknown, and for a
+// pull request merged on GitHub.
 type PullRequestCompare struct {
 	RepoCodeCompare
 	AlreadyInBase bool
@@ -72,9 +73,11 @@ func (s *PullRequestService) Compare(ctx context.Context, info *model.AuthInfo, 
 // branch: the merge base of the base tip and the landed commit is the landed
 // commit itself. It answers nil (unknown) unless the pull request is merged
 // with a landed commit and the mirror is on and holds the repository, and on
-// any error, which never fails the compare.
+// any error, which never fails the compare. A pull request with a GitHub
+// number merged on GitHub, which the mirror follows on its own, so it answers
+// nil too: the question is only for merges loom landed on the owner's base.
 func (s *PullRequestService) landedInBase(ctx context.Context, pr *model.PullRequest) *bool {
-	if pr.State != model.PullRequestMerged || pr.LandedCommit == nil ||
+	if pr.State != model.PullRequestMerged || pr.LandedCommit == nil || pr.GitHubNumber != nil ||
 		s.mirror == nil || !s.mirror.Exists(pr.RepositoryID) {
 		return nil
 	}

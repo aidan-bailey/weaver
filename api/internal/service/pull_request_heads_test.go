@@ -470,3 +470,63 @@ func TestPullRequestHeads_WriteFailureIsLoggedAndSkipped(t *testing.T) {
 		})
 	}
 }
+
+// A recorded head move asks the worker's repository.pulls task to read the
+// repository at once, so the new head reaches GitHub without waiting a whole
+// interval: one request per run, naming each repository with a move once. An
+// unchanged head, or a move whose write failed, requests none, and a failed
+// request is logged.
+func TestPullRequestHeads_NewHeadRequestsAPullSync(t *testing.T) {
+	movedRepo, stillRepo, failedRepo := uuid.New(), uuid.New(), uuid.New()
+	moved := headsFollow(movedRepo, "moved", strp("aaa"))
+	movedToo := headsFollow(movedRepo, "moved-too", nil)
+	still := headsFollow(stillRepo, "still", strp("aaa"))
+	still.MergeBase = strp("mmm")
+	failed := headsFollow(failedRepo, "failed", strp("aaa"))
+	mirror := func() *headsFakeMirror {
+		return &headsFakeMirror{
+			tips:      map[string]string{"moved": "bbb", "moved-too": "ccc", "still": "aaa", "failed": "ddd", "main": "base"},
+			mergeBase: "mmm",
+		}
+	}
+	store := &headsFakeStore{
+		follow:   []model.PullRequestFollow{moved, movedToo, still, failed},
+		failID:   failed.ID,
+		writeErr: errors.New("db down"),
+	}
+	pulls := &prPullSync{}
+	svc := headsService(store, mirror())
+	svc.SetPullSync(pulls)
+	if err := svc.Advance(context.Background()); err != nil {
+		t.Fatalf("Advance: %v", err)
+	}
+	if !slices.Equal(pulls.minAges, []time.Duration{0}) || len(pulls.repoIDs) != 1 || !slices.Equal(pulls.repoIDs[0], []uuid.UUID{movedRepo}) {
+		t.Errorf("pull sync requests = %v (min ages %v), want one for %v at min age 0", pulls.repoIDs, pulls.minAges, movedRepo)
+	}
+
+	t.Run("nothing moved requests none", func(t *testing.T) {
+		pulls := &prPullSync{}
+		svc := headsService(&headsFakeStore{follow: []model.PullRequestFollow{still}}, mirror())
+		svc.SetPullSync(pulls)
+		if err := svc.Advance(context.Background()); err != nil {
+			t.Fatalf("Advance: %v", err)
+		}
+		if len(pulls.repoIDs) != 0 {
+			t.Errorf("pull sync requests = %v, want none", pulls.repoIDs)
+		}
+	})
+
+	t.Run("a failed request is logged", func(t *testing.T) {
+		pulls := &prPullSync{err: errors.New("pull sync down")}
+		svc := headsService(&headsFakeStore{follow: []model.PullRequestFollow{moved}}, mirror())
+		svc.SetPullSync(pulls)
+		var buf bytes.Buffer
+		ctx := zerolog.New(&buf).WithContext(context.Background())
+		if err := svc.Advance(ctx); err != nil {
+			t.Fatalf("Advance: %v, want the failed request only logged", err)
+		}
+		if !strings.Contains(buf.String(), "pull sync down") {
+			t.Errorf("log = %q, want the failed request logged", buf.String())
+		}
+	})
+}

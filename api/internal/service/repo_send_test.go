@@ -888,3 +888,329 @@ func TestRepoSend_Request_Creates(t *testing.T) {
 		}
 	})
 }
+
+// rsPullRequest is a pull request from weaver/feature into main, at Weaver's
+// tip of the branch.
+func rsPullRequest(f *rsFixture) *model.PullRequest {
+	head := f.reader.local
+	author := uuid.New()
+	return &model.PullRequest{ID: uuid.New(), RepositoryID: f.repoID, HeadBranch: "weaver/feature", BaseBranch: "main", AuthorID: &author, HeadCommit: &head}
+}
+
+// The send for a pull request never pushes its base or the repository's
+// default branch, whatever the stored row says.
+func TestRepoSend_RequestForPullRequest_NeverSendsTheBase(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name  string
+		setup func(f *rsFixture, pr *model.PullRequest)
+		base  string // the base param of the refusal
+	}{
+		{"the head is the base", func(_ *rsFixture, pr *model.PullRequest) { pr.HeadBranch = "main" }, "main"},
+		{"the head is the default branch", func(f *rsFixture, pr *model.PullRequest) {
+			trunk := "trunk"
+			f.repo.DefaultBranch = &trunk
+			pr.HeadBranch = "trunk"
+		}, "trunk"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newRSFixture()
+			pr := rsPullRequest(f)
+			tt.setup(f, pr)
+			got, err := f.svc().RequestForPullRequest(ctx, f.repo, pr)
+			if got != nil {
+				t.Errorf("send = %+v, want none", got)
+			}
+			wantRefusal(t, f, err, model.ErrConflict, "pull_request_already_on_base")
+			if _, params := model.ErrorKey(err); params["base"] != tt.base {
+				t.Errorf("params = %v, want base %s", params, tt.base)
+			}
+			if f.reader.tipsCalls != 0 {
+				t.Errorf("the branch was read %d times, want none", f.reader.tipsCalls)
+			}
+		})
+	}
+	t.Run("a default branch that is not the head sends", func(t *testing.T) {
+		f := newRSFixture()
+		trunk := "main"
+		f.repo.DefaultBranch = &trunk
+		if got, err := f.svc().RequestForPullRequest(ctx, f.repo, rsPullRequest(f)); err != nil || got == nil {
+			t.Errorf("got %+v, %v; want a send", got, err)
+		}
+	})
+}
+
+func TestRepoSend_RequestForPullRequest_Creates(t *testing.T) {
+	ctx := context.Background()
+	t.Run("ahead", func(t *testing.T) {
+		f := newRSFixture()
+		pr := rsPullRequest(f)
+		got, err := f.svc().RequestForPullRequest(ctx, f.repo, pr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got == nil || len(f.store.created) != 1 || got.ID != f.store.created[0].ID {
+			t.Fatalf("created %d sends, returned %+v", len(f.store.created), got)
+		}
+		if got.RepositoryID != f.repoID || got.Branch != "weaver/feature" || got.State != model.RepoSendPending {
+			t.Errorf("send = %+v", got)
+		}
+		if got.PullRequestID == nil || *got.PullRequestID != pr.ID {
+			t.Errorf("PullRequestID = %v, want %v", got.PullRequestID, pr.ID)
+		}
+		if got.RequestedBy == nil || *got.RequestedBy != *pr.AuthorID {
+			t.Errorf("RequestedBy = %v, want the pull request's author", got.RequestedBy)
+		}
+		if got.Commit != *pr.HeadCommit {
+			t.Errorf("Commit = %q, want %q", got.Commit, *pr.HeadCommit)
+		}
+		if got.ExpectedUpstream == nil || *got.ExpectedUpstream != rsHash("b") {
+			t.Errorf("ExpectedUpstream = %v, want the upstream tip", got.ExpectedUpstream)
+		}
+		if f.reader.commitCalls != 0 || f.reader.newCalls != 0 {
+			t.Errorf("listed commits (%d, %d)", f.reader.commitCalls, f.reader.newCalls)
+		}
+	})
+	t.Run("new", func(t *testing.T) {
+		f := newRSFixture()
+		f.reader.upstream = ""
+		got, err := f.svc().RequestForPullRequest(ctx, f.repo, rsPullRequest(f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got == nil || got.ExpectedUpstream != nil {
+			t.Errorf("send = %+v, want one with a nil ExpectedUpstream", got)
+		}
+	})
+	t.Run("a pull request with no author sends as no one", func(t *testing.T) {
+		f := newRSFixture()
+		pr := rsPullRequest(f)
+		pr.AuthorID = nil
+		got, err := f.svc().RequestForPullRequest(ctx, f.repo, pr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.RequestedBy != nil {
+			t.Errorf("RequestedBy = %v, want nil", got.RequestedBy)
+		}
+	})
+	t.Run("a failed re-read does not fail a recorded request", func(t *testing.T) {
+		f := newRSFixture()
+		f.store.rereadErr = errors.New("db blip")
+		got, err := f.svc().RequestForPullRequest(ctx, f.repo, rsPullRequest(f))
+		if err != nil || got == nil || got.ID != f.store.created[0].ID {
+			t.Fatalf("got %+v, %v; want the created row", got, err)
+		}
+	})
+	t.Run("another Create failure is not hidden", func(t *testing.T) {
+		f := newRSFixture()
+		boom := errors.New("db down")
+		f.store.createErr = boom
+		got, err := f.svc().RequestForPullRequest(ctx, f.repo, rsPullRequest(f))
+		if !errors.Is(err, boom) || got != nil {
+			t.Errorf("got %+v, %v; want the store's error", got, err)
+		}
+	})
+}
+
+func TestRepoSend_RequestForPullRequest_KeepsEveryOtherRefusal(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name  string
+		setup func(f *rsFixture, pr *model.PullRequest)
+		key   string
+	}{
+		{"not a GitHub repository", func(f *rsFixture, _ *model.PullRequest) { f.repo.Provider = "gitlab" }, model.SendErrProviderUnsupported},
+		{"not synced", func(f *rsFixture, _ *model.PullRequest) { f.mirrors.status = nil }, model.SendErrNotSynced},
+		{"no credential", func(f *rsFixture, _ *model.PullRequest) { f.repo.TokenEnc = nil }, model.SendErrNoCredential},
+		{"diverged", func(f *rsFixture, _ *model.PullRequest) { f.reader.ahead, f.reader.behind = 1, 1 }, model.SendErrDiverged},
+		{"same", func(f *rsFixture, _ *model.PullRequest) { f.reader.upstream = f.reader.local }, model.SendErrNothingToSend},
+		{"behind", func(f *rsFixture, _ *model.PullRequest) { f.reader.ahead, f.reader.behind = 0, 2 }, model.SendErrNothingToSend},
+		{"Weaver's tip is not the stored head", func(f *rsFixture, pr *model.PullRequest) {
+			other := rsHash("d")
+			pr.HeadCommit = &other
+		}, model.SendErrBranchMoved},
+		{"the branch is gone", func(f *rsFixture, _ *model.PullRequest) { f.reader.local = "" }, model.SendErrBranchMoved},
+		{"no stored head", func(f *rsFixture, pr *model.PullRequest) { pr.HeadCommit = nil }, model.SendErrBranchMoved},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newRSFixture()
+			pr := rsPullRequest(f)
+			tt.setup(f, pr)
+			got, err := f.svc().RequestForPullRequest(ctx, f.repo, pr)
+			if got != nil {
+				t.Errorf("send = %+v, want none", got)
+			}
+			wantRefusal(t, f, err, model.ErrConflict, tt.key)
+		})
+	}
+	t.Run("mirroring is off", func(t *testing.T) {
+		f := newRSFixture()
+		pr := rsPullRequest(f)
+		f.reader = nil
+		_, err := f.svc().RequestForPullRequest(ctx, f.repo, pr)
+		if !errors.Is(err, model.ErrUnavailable) {
+			t.Errorf("err = %v, want ErrUnavailable", err)
+		}
+	})
+	t.Run("a branch name the reader would refuse", func(t *testing.T) {
+		f := newRSFixture()
+		pr := rsPullRequest(f)
+		pr.HeadBranch = "+main"
+		_, err := f.svc().RequestForPullRequest(ctx, f.repo, pr)
+		if !errors.Is(err, model.ErrValidation) {
+			t.Errorf("err = %v, want ErrValidation", err)
+		}
+	})
+}
+
+func TestRepoSend_RequestForPullRequest_ActiveSendIsNotAnError(t *testing.T) {
+	ctx := context.Background()
+	for _, state := range []string{model.RepoSendPending, model.RepoSendSending} {
+		t.Run("a "+state+" send", func(t *testing.T) {
+			f := newRSFixture()
+			f.store.latest = &model.RepoSend{ID: uuid.New(), State: state}
+			got, err := f.svc().RequestForPullRequest(ctx, f.repo, rsPullRequest(f))
+			if got != nil || err != nil {
+				t.Errorf("got %+v, %v; want nil, nil", got, err)
+			}
+			if len(f.store.created) != 0 {
+				t.Errorf("Create ran %d times", len(f.store.created))
+			}
+		})
+	}
+	t.Run("losing the unique-index race", func(t *testing.T) {
+		f := newRSFixture()
+		f.store.createErr = fmt.Errorf("creating send: %w", model.ErrConflict)
+		got, err := f.svc().RequestForPullRequest(ctx, f.repo, rsPullRequest(f))
+		if got != nil || err != nil {
+			t.Errorf("got %+v, %v; want nil, nil", got, err)
+		}
+	})
+}
+
+// A pull request of another repository never sends this repository's branch.
+func TestRepoSend_RequestForPullRequest_RefusesAnotherRepositorysPullRequest(t *testing.T) {
+	f := newRSFixture()
+	pr := rsPullRequest(f)
+	pr.RepositoryID = uuid.New()
+	got, err := f.svc().RequestForPullRequest(context.Background(), f.repo, pr)
+	if err == nil || got != nil {
+		t.Fatalf("got %+v, %v; want an error", got, err)
+	}
+	if key, _ := model.ErrorKey(err); key != "" {
+		t.Errorf("err = %v carries key %q; want a plain error", err, key)
+	}
+	if len(f.store.created) != 0 {
+		t.Errorf("Create ran %d times", len(f.store.created))
+	}
+}
+
+// RequestForPullRequest takes no AuthInfo: no caller is checked.
+func TestRepoSend_RequestForPullRequest_NeedsNoCaller(t *testing.T) {
+	f := newRSFixture()
+	f.members.member, f.members.err = nil, errors.New("must not be read")
+	f.repos.err = errors.New("must not be read")
+	got, err := f.svc().RequestForPullRequest(context.Background(), f.repo, rsPullRequest(f))
+	if err != nil || got == nil {
+		t.Fatalf("got %+v, %v; want a send", got, err)
+	}
+}
+
+func TestRepoSend_Request_StillRefusesAKeyAndANonAdmin(t *testing.T) {
+	ctx := context.Background()
+	f := newRSFixture()
+	f.info.KeyType = model.KeyTypeUser
+	_, err := f.svc().Request(ctx, f.info, f.repoID, f.input())
+	wantRefusal(t, f, err, model.ErrForbidden, model.SendErrRequiresSignIn)
+
+	f = newRSFixture()
+	f.members.member.Role = model.NamespaceRoleMember
+	_, err = f.svc().Request(ctx, f.info, f.repoID, f.input())
+	wantRefusal(t, f, err, model.ErrForbidden, "")
+}
+
+func TestRepoSend_Relation(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name     string
+		setup    func(f *rsFixture)
+		relation string
+		blocked  string
+	}{
+		{"new", func(f *rsFixture) { f.reader.upstream = "" }, model.SendRelationNew, ""},
+		{"ahead", func(f *rsFixture) {}, model.SendRelationAhead, ""},
+		{"same", func(f *rsFixture) { f.reader.upstream = f.reader.local }, model.SendRelationSame, model.SendErrNothingToSend},
+		{"behind", func(f *rsFixture) { f.reader.ahead, f.reader.behind = 0, 1 }, model.SendRelationBehind, model.SendErrNothingToSend},
+		{"diverged", func(f *rsFixture) { f.reader.ahead, f.reader.behind = 1, 1 }, model.SendRelationDiverged, model.SendErrDiverged},
+		{"a missing branch", func(f *rsFixture) { f.reader.local = "" }, "", ""},
+		{"no credential", func(f *rsFixture) { f.repo.TokenEnc = nil }, model.SendRelationAhead, model.SendErrNoCredential},
+		{"a send under way", func(f *rsFixture) {
+			f.store.latest = &model.RepoSend{State: model.RepoSendPending}
+		}, model.SendRelationAhead, model.SendErrInProgress},
+		{"not synced", func(f *rsFixture) { f.mirrors.status = nil }, "", model.SendErrNotSynced},
+		{"not a GitHub repository", func(f *rsFixture) { f.repo.Provider = "gitlab" }, "", model.SendErrProviderUnsupported},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newRSFixture()
+			tt.setup(f)
+			relation, blocked, err := f.svc().Relation(ctx, f.repo, "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if relation != tt.relation || blocked != tt.blocked {
+				t.Errorf("relation, blocked = %q, %q; want %q, %q", relation, blocked, tt.relation, tt.blocked)
+			}
+		})
+	}
+	t.Run("a reader error is returned", func(t *testing.T) {
+		f := newRSFixture()
+		boom := errors.New("git down")
+		f.reader.tipsErr = boom
+		if _, _, err := f.svc().Relation(ctx, f.repo, "main"); !errors.Is(err, boom) {
+			t.Errorf("err = %v, want the reader's", err)
+		}
+	})
+	t.Run("a bad branch name", func(t *testing.T) {
+		f := newRSFixture()
+		if _, _, err := f.svc().Relation(ctx, f.repo, "+main"); !errors.Is(err, model.ErrValidation) {
+			t.Errorf("err = %v, want ErrValidation", err)
+		}
+	})
+	t.Run("mirroring is off", func(t *testing.T) {
+		f := newRSFixture()
+		f.reader = nil
+		if _, _, err := f.svc().Relation(ctx, f.repo, "main"); !errors.Is(err, model.ErrUnavailable) {
+			t.Errorf("err = %v, want ErrUnavailable", err)
+		}
+	})
+}
+
+func TestRepoSend_LatestSend(t *testing.T) {
+	ctx := context.Background()
+	t.Run("none", func(t *testing.T) {
+		f := newRSFixture()
+		got, err := f.svc().LatestSend(ctx, f.repoID, "main")
+		if got != nil || err != nil {
+			t.Errorf("got %+v, %v; want nil, nil", got, err)
+		}
+	})
+	t.Run("the latest", func(t *testing.T) {
+		f := newRSFixture()
+		f.store.latest = &model.RepoSend{ID: uuid.New(), State: model.RepoSendFailed}
+		got, err := f.svc().LatestSend(ctx, f.repoID, "main")
+		if err != nil || got != f.store.latest {
+			t.Errorf("got %+v, %v; want the store's row", got, err)
+		}
+	})
+	t.Run("a store error", func(t *testing.T) {
+		f := newRSFixture()
+		boom := errors.New("db down")
+		f.store.latestErr = boom
+		if _, err := f.svc().LatestSend(ctx, f.repoID, "main"); !errors.Is(err, boom) {
+			t.Errorf("err = %v, want the store's", err)
+		}
+	})
+}

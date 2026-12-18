@@ -21,7 +21,7 @@ const worktreeTimeout = 5 * time.Second
 
 func openPullRequestTool(string) mcp.Tool {
 	return rawTool("open_pull_request",
-		"Open a Weaver pull request for this session's branch onto the repository's default branch. Use it when you finish implementing, or when asked; commit everything first. If one is already open, it is returned unchanged.",
+		"Open a Weaver pull request for this session's branch onto the repository's default branch. Use it when you finish implementing, or when asked; commit everything first. If one is already open, it is returned unchanged. Weaver sends the branch to GitHub and opens the pull request there, so never use gh.",
 		`{"type":"object","required":["title"],"additionalProperties":false,"properties":{
 "title":{"type":"string","description":"Short title"},
 "description":{"type":"string","description":"Markdown: what changed and how you tested it"}}}`)
@@ -59,6 +59,11 @@ func handleOpenPullRequest(ctx context.Context, request mcp.CallToolRequest) (*m
 	}
 	if pr.URL != "" {
 		lines = append(lines, pr.URL)
+	}
+	if pr.GitHubURL != nil && *pr.GitHubURL != "" {
+		lines = append(lines, "On GitHub: "+*pr.GitHubURL)
+	} else {
+		lines = append(lines, "Weaver sends the branch to GitHub and opens the pull request there; don't use gh.")
 	}
 	shown := ""
 	switch {

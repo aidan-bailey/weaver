@@ -144,9 +144,11 @@ WantedBy=multi-user.target
 The worker keeps a git copy of every repository linked to a project, as a fork of its upstream:
 upstream's branches as last fetched, beside Weaver's own branches. It needs `git` on `PATH` and a
 writable directory in `MIRROR_DIR`. Leave `MIRROR_DIR` empty or unset to turn mirroring off.
-Weaver writes to an upstream only when a namespace owner or admin presses **Send to GitHub**: one
-branch, the commit they confirmed, as a fast-forward or a new branch, never a force, a deletion or a
-tag (see below). Copies refuse hosts that resolve to loopback or link-local addresses, and allow
+Weaver writes to an upstream's git only in a send: one branch, the commit that was confirmed, as a
+fast-forward or a new branch, never a force, a deletion or a tag. A namespace owner or admin presses
+**Send to GitHub** for any branch, and Weaver sends an open pull request's own head branch by itself
+(see below). Its other writes to GitHub are the pull requests it opens, closes, retitles and merges
+there (see GitHub pull requests). Copies refuse hosts that resolve to loopback or link-local addresses, and allow
 private networks, so internal git servers work.
 
 The API serves the copies' code to project members and to the AI assistant, and serves git itself
@@ -169,7 +171,7 @@ answers code requests with `mirror_unavailable` and serves no git.
 | `MIRROR_SERVE_CONCURRENCY` | `2` | git processes serving clones, fetches and pushes at once per API |
 | `MIRROR_PUSH_MAX_BYTES` | `1073741824` | the largest push the API accepts; the included `nginx.conf` sets no body cap on `/git/`, so this is the only one (a proxy of your own must not set a lower one) |
 
-**Send to GitHub.** On a GitHub repository's code page, and on a merged pull request, a namespace
+**Send to GitHub.** On a GitHub repository's code page, and on a pull request merged before merges went through GitHub, a namespace
 owner or admin (or a system admin) who is signed in to Weaver can send one branch of Weaver's copy to
 GitHub, as a fast-forward of GitHub's branch or as a new branch. An API key cannot send, whoever owns
 it; but a system admin's API key is as powerful as the admin (it can create or reset an account through the admin API and sign in as it), so do not give one to an agent that must not send. The worker does the push, within about 15 seconds of the press, with the credential it already
@@ -181,6 +183,10 @@ syncs the repository with, so that credential needs write access:
   write**, and each installation must accept the new permission on GitHub after it is added;
 - a repository's own token is used before an App installation, so a read-only token hides an
   installation that could write.
+
+An open pull request's head branch is also sent, without anyone pressing Send, by the pull request
+sync (see GitHub pull requests); it needs the same credential, and the base branch is never sent
+that way.
 
 Until a credential can write, a send ends in `send_no_write_access`. GitHub shows the push as the
 token's owner or the App; commits keep their authors. A send that GitHub refuses (a protected branch,
@@ -244,6 +250,35 @@ App (section 8) lifts that. Logs of failed jobs are downloaded only with a crede
 | `CI_SYNC_TIMEOUT` | `2m` | the limit on one repository's sync |
 | `CI_SYNC_POLL_INTERVAL` | `5s` | how often the worker looks for due repositories |
 | `CI_SYNC_CONCURRENCY` | `2` | concurrent syncs per worker |
+
+### GitHub pull requests
+
+With `MIRROR_DIR` set, the worker gets each open pull request of a GitHub repository with a
+credential onto GitHub: it sends the pull request's branch, opens its GitHub pull request, keeps it up
+to date with new commits, and reads GitHub's state back (a merge or close made there, mergeability).
+**Merge** on a Weaver pull request merges the GitHub pull request, with a merge commit titled
+`[KEY-N] Merge branch '<branch>'`, at the commit the person reviewed. It needs no live agent session
+and never calls loom, and only a signed-in project owner, admin or member may press it: an API key
+cannot merge (403 `pull_request_merge_requires_sign_in`). Close, reopen and a title or description
+edit are written to GitHub first. A pull request's open, a push to its branch and a finished send
+ask for a sync at once, so the interval only bounds how stale the copy of GitHub's state gets.
+
+**Permissions.** The credential that syncs the repository needs **Pull requests: Read and write**
+(to open, close, retitle and read pull requests) and **Contents: Read and write** (to push the
+branch and merge). A fine-grained token needs both; a classic token needs the `repo` scope; a GitHub
+App needs both repository permissions (section 8), and each installation must accept the new
+permission on GitHub after it is added. Without Pull requests: Read and write, a pull request shows
+`pull_request_github_forbidden` with GitHub's accepted permissions and nothing else breaks.
+**On upgrade, every open pull request of a GitHub repository with a credential gets its branch sent
+and a GitHub pull request.** A `PULL_SYNC_INTERVAL` that is not a whole number of seconds inside its range
+is not used: the worker logs a warning at start-up and takes the default.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PULL_SYNC_INTERVAL` | `1m` | how old a repository's last attempt must be before its pull requests are synced again, from `15s` to `24h`; `0` turns the sync off: the task is not scheduled, so a pull request with no GitHub number never gets one, and Merge on it answers 409 `pull_request_not_on_github` |
+| `PULL_SYNC_TIMEOUT` | `2m` | the limit on one repository's sync |
+| `PULL_SYNC_POLL_INTERVAL` | `5s` | how often the worker looks for due repositories |
+| `PULL_SYNC_CONCURRENCY` | `2` | concurrent syncs per worker |
 
 ### Server activity log
 
@@ -312,7 +347,7 @@ Without a GitHub App, a private GitHub repository needs its own access token in 
    - **Homepage URL:** your `BASE_URL`.
    - **Setup URL:** `<BASE_URL>/admin/integrations?github_app=installed`, with **Redirect on update** ticked.
    - **Webhook:** untick **Active**.
-   - **Repository permissions:** **Metadata: Read-only** (the default). To copy the issues of private repositories, also set **Issues: Read-only**; each installation must then accept the new permission on GitHub after it is added, or its private repositories' issue syncs fail with `repo_issues_forbidden`. To copy the CI runs of private repositories, also set **Actions: Read-only**; each installation must accept it the same way, or its private repositories' CI syncs fail with `repo_actions_forbidden` (the CI page shows that error). A fine-grained access token needs read access to Actions as well. To let owners and admins send branches to GitHub (Repository mirrors, section 5), set **Contents: Read and write**; each installation must accept it the same way, or a send through it ends in `send_no_write_access`. Public repositories need nothing more to be read.
+   - **Repository permissions:** **Metadata: Read-only** (the default). To copy the issues of private repositories, also set **Issues: Read-only**; each installation must then accept the new permission on GitHub after it is added, or its private repositories' issue syncs fail with `repo_issues_forbidden`. To copy the CI runs of private repositories, also set **Actions: Read-only**; each installation must accept it the same way, or its private repositories' CI syncs fail with `repo_actions_forbidden` (the CI page shows that error). A fine-grained access token needs read access to Actions as well. To let owners and admins send branches to GitHub, and Weaver send pull requests' branches (Repository mirrors, section 5), set **Contents: Read and write**; each installation must accept it the same way, or a send through it ends in `send_no_write_access`. To let Weaver open, close, retitle and merge pull requests on GitHub (GitHub pull requests, section 5), also set **Pull requests: Read and write**; each installation must accept it too, or the pull request shows `pull_request_github_forbidden`. Public repositories need nothing more to be read.
    - **Where can this GitHub App be installed?** "Only on this account", or "Any account" to let other organizations install it.
 2. On the App's settings page, note the **Client ID** and the slug (the last part of its public page, `https://github.com/apps/<slug>`), and **Generate a private key** (a `.pem` file).
 3. Configure the API **and** the worker, then restart both:

@@ -2,17 +2,18 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/vcs"
 	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
 	"github.com/aidan-bailey/weaver/internal/weburl"
 )
@@ -28,11 +29,17 @@ type PullRequestStore interface {
 	List(ctx context.Context, f model.PullRequestFilter) ([]model.PullRequest, bool, error)
 	Update(ctx context.Context, id uuid.UUID, title, description *string, ev *model.PullRequestEvent) error
 	SetState(ctx context.Context, id uuid.UUID, from, to string, by *uuid.UUID, ev *model.PullRequestEvent) (bool, error)
-	SetMerged(ctx context.Context, id uuid.UUID, landedCommit string, ev *model.PullRequestEvent) (bool, error)
+	// SetMerged marks an open or closed pull request merged at landedCommit,
+	// at mergedAt (the zero time stamps now), and records ev; false when it
+	// is already merged.
+	SetMerged(ctx context.Context, id uuid.UUID, landedCommit string, mergedAt time.Time, ev *model.PullRequestEvent) (bool, error)
 	Items(ctx context.Context, prID uuid.UUID) ([]model.PullRequestItem, error)
 	LinkItem(ctx context.Context, prID, workItemID uuid.UUID, by *uuid.UUID, ev *model.PullRequestEvent) (bool, error)
 	UnlinkItem(ctx context.Context, prID, workItemID uuid.UUID, ev *model.PullRequestEvent) (bool, error)
 	Events(ctx context.Context, prID uuid.UUID) ([]model.PullRequestEvent, error)
+	// ClearGitHubError forgets the stored GitHub error, its next attempt and
+	// its attempt count; model.ErrNotFound for a missing pull request.
+	ClearGitHubError(ctx context.Context, id uuid.UUID) error
 }
 
 // PullRequestSessions reads agent sessions (repository.LoomSessionRepository).
@@ -90,12 +97,29 @@ type PullRequestMirror interface {
 	MergeBase(ctx context.Context, repoID uuid.UUID, a, b string) (string, error)
 }
 
-// PullRequestLander lands a session's branch through loom
-// (AgentSessionService.LandSession), which answers loom_not_configured itself
-// when loom is off, so the server always sets it. A service built without one
-// (as in tests) answers loom_not_configured from Merge.
-type PullRequestLander interface {
-	LandSession(ctx context.Context, row *model.LoomSession, head string) (json.RawMessage, error)
+// PullRequestGitHub reads, merges and changes a repository's pull requests on
+// GitHub (github.RepoPulls), resolving the repository's credential itself.
+// Its errors carry the vcs sentinels and GitHub's message (github.PullMessage).
+type PullRequestGitHub interface {
+	Get(ctx context.Context, repo *model.SourceRepo, number int) (model.GitHubPull, error)
+	Merge(ctx context.Context, repo *model.SourceRepo, number int, sha, commitTitle string) (string, error)
+	Patch(ctx context.Context, repo *model.SourceRepo, number int, patch model.GitHubPullPatch) (model.GitHubPull, error)
+}
+
+// PullRequestBranches compares a branch of Weaver's copy with GitHub's
+// (RepoSendService.Relation): relation is a model.SendRelation*, "" when
+// Weaver has no such branch. RequestForPullRequest requests a send of a pull
+// request's own head branch (RepoSendService.RequestForPullRequest).
+type PullRequestBranches interface {
+	Relation(ctx context.Context, repo *model.SourceRepo, branch string) (relation, blocked string, err error)
+	RequestForPullRequest(ctx context.Context, repo *model.SourceRepo, pr *model.PullRequest) (*model.RepoSend, error)
+}
+
+// PullRequestPullSync asks the worker's repository.pulls task to read the
+// repositories' pull requests from GitHub soon
+// (repository.GitHubPullSyncRepository).
+type PullRequestPullSync interface {
+	RequestSync(ctx context.Context, repoIDs []uuid.UUID, minAge time.Duration) (int64, error)
 }
 
 // PullRequestItemMover moves a linked item at the merge (WorkItemService).
@@ -111,9 +135,9 @@ type PullRequestItemWorkflows interface {
 }
 
 // PullRequestDeps groups PullRequestService's dependencies. Mirror is nil
-// when mirroring is off. Lander is the agent session service, set whether or
-// not loom is configured (LandSession answers loom_not_configured itself).
-// Code is the repository code service, which reads the compare. BaseURL is
+// when mirroring is off. GitHub and Branches let Merge merge on GitHub; with
+// either nil it refuses. PullSync is optional: without it no pull sync is
+// requested. Code is the repository code service, which reads the compare. BaseURL is
 // Weaver's web URL, for the link an agent's open returns; "" leaves the link
 // out. ItemMover and ItemWorkflows together let a merge move the linked items
 // to their workflows' merged status; with either nil no item moves. Log is
@@ -131,7 +155,9 @@ type PullRequestDeps struct {
 	ItemEvents   PullRequestItemEvents
 	MirrorSync   PullRequestMirrorSync
 	Mirror       PullRequestMirror
-	Lander       PullRequestLander
+	GitHub       PullRequestGitHub
+	Branches     PullRequestBranches
+	PullSync     PullRequestPullSync
 	Code         PullRequestCode
 	BaseURL      string
 
@@ -155,13 +181,15 @@ type PullRequestService struct {
 	itemEvents   PullRequestItemEvents
 	mirrorSync   PullRequestMirrorSync
 	mirror       PullRequestMirror
-	lander       PullRequestLander
+	github       PullRequestGitHub
+	branches     PullRequestBranches
+	pullSync     PullRequestPullSync
 	code         PullRequestCode
 	baseURL      string
 
-	itemMover     PullRequestItemMover
-	itemWorkflows PullRequestItemWorkflows
-	log           ActivityRecorder
+	// moves moves a merge's linked items, as the merging user with the
+	// transition's actions.
+	moves *mergedItemMover
 }
 
 // NewPullRequestService creates a PullRequestService.
@@ -178,14 +206,23 @@ func NewPullRequestService(d PullRequestDeps) *PullRequestService {
 		itemEvents:   d.ItemEvents,
 		mirrorSync:   d.MirrorSync,
 		mirror:       d.Mirror,
-		lander:       d.Lander,
+		github:       d.GitHub,
+		branches:     d.Branches,
+		pullSync:     d.PullSync,
 		code:         d.Code,
 		baseURL:      d.BaseURL,
 
-		itemMover:     d.ItemMover,
-		itemWorkflows: d.ItemWorkflows,
-		log:           d.Log,
+		moves: &mergedItemMover{
+			links: d.PullRequests, items: d.Items, projects: d.Projects,
+			workflows: d.ItemWorkflows, mover: d.ItemMover, log: d.Log,
+		},
 	}
+}
+
+// GitHubEnabled says whether pull requests reach GitHub: the mirror and the
+// GitHub client are both configured.
+func (s *PullRequestService) GitHubEnabled() bool {
+	return s.mirror != nil && s.github != nil
 }
 
 var (
@@ -194,11 +231,14 @@ var (
 )
 
 // PullRequestDetail is a pull request with the items it links and its
-// session. Session is nil once the session row is gone.
+// session. Session is nil once the session row is gone. MayWrite says the
+// caller it was built for may change the pull request, which decides whether
+// they are shown GitHub's words about an error.
 type PullRequestDetail struct {
 	model.PullRequest
-	Items   []model.PullRequestItem
-	Session *model.LoomSession
+	Items    []model.PullRequestItem
+	Session  *model.LoomSession
+	MayWrite bool
 }
 
 // PullRequestPage is one page of a project's pull requests.
@@ -312,13 +352,14 @@ func (s *PullRequestService) loadAs(ctx context.Context, info *model.AuthInfo, p
 	return project, role, pr, nil
 }
 
-// detail adds a pull request's linked items and session.
-func (s *PullRequestService) detail(ctx context.Context, pr *model.PullRequest) (*PullRequestDetail, error) {
+// detail adds a pull request's linked items and session, for a caller who may
+// write the pull request when mayWrite is set.
+func (s *PullRequestService) detail(ctx context.Context, pr *model.PullRequest, mayWrite bool) (*PullRequestDetail, error) {
 	items, err := s.prs.Items(ctx, pr.ID)
 	if err != nil {
 		return nil, fmt.Errorf("loading pull request items: %w", err)
 	}
-	d := &PullRequestDetail{PullRequest: *pr, Items: items}
+	d := &PullRequestDetail{PullRequest: *pr, Items: items, MayWrite: mayWrite}
 	if pr.SessionID != nil {
 		sess, err := s.sessions.GetByID(ctx, *pr.SessionID)
 		switch {
@@ -486,7 +527,7 @@ func (s *PullRequestService) sessionItem(ctx context.Context, sess *model.LoomSe
 // openSession opens the pull request for sess, a session of project working
 // on item, whose title is already validated and whose caller already holds
 // write access. It checks the session's branch and repository, then links
-// item, queues a mirror sync and returns the pull request's detail.
+// item, queues a mirror sync and a pull sync and returns the pull request's detail.
 func (s *PullRequestService) openSession(ctx context.Context, info *model.AuthInfo, project *model.Project, sess *model.LoomSession, item *model.WorkItem, title, description string) (*PullRequestDetail, error) {
 	if item.ProjectID != project.ID {
 		return nil, model.ErrNotFound
@@ -525,9 +566,7 @@ func (s *PullRequestService) openSession(ctx context.Context, info *model.AuthIn
 		return nil, err
 	}
 	if tip.OnBase {
-		return nil, model.NewKeyedError(model.ErrConflict, "pull_request_already_on_base",
-			fmt.Sprintf("this branch is already on %s; there is nothing to review", base),
-			map[string]string{"base": base})
+		return nil, pullRequestAlreadyOnBase(base)
 	}
 
 	pr := &model.PullRequest{
@@ -571,6 +610,9 @@ func (s *PullRequestService) openSession(ctx context.Context, info *model.AuthIn
 				Msg("requesting a mirror sync for a new pull request")
 		}
 	}
+	// The worker's repository.pulls task opens it on GitHub; ask it now
+	// rather than after a whole interval.
+	s.requestPullSync(ctx, repo.ID)
 	log.Ctx(ctx).Info().
 		Str("project_key", project.Key).
 		Str("pull_request_id", pr.ID.String()).
@@ -578,7 +620,7 @@ func (s *PullRequestService) openSession(ctx context.Context, info *model.AuthIn
 		Str("user_id", info.UserID.String()).
 		Msg("pull request opened")
 
-	return s.get(ctx, repo.ID, pr.Number)
+	return s.get(ctx, repo.ID, pr.Number, true)
 }
 
 // AgentPullRequestInput is an OpenForAgentSession request.
@@ -688,7 +730,7 @@ func (s *PullRequestService) OpenForResolvedSession(ctx context.Context, info *m
 // agentAlreadyOpen is OpenForAgentSession's answer for pr, a pull request
 // that was open before the call.
 func (s *PullRequestService) agentAlreadyOpen(ctx context.Context, project *model.Project, pr *model.PullRequest) (*AgentPullRequest, error) {
-	detail, err := s.detail(ctx, pr)
+	detail, err := s.detail(ctx, pr, true)
 	if err != nil {
 		return nil, fmt.Errorf("loading the open pull request: %w", err)
 	}
@@ -741,22 +783,23 @@ func (s *PullRequestService) recordItemEvent(ctx context.Context, info *model.Au
 }
 
 // get reads a pull request by repository and number, with its detail, for a
-// caller that already holds access.
-func (s *PullRequestService) get(ctx context.Context, repoID uuid.UUID, number int) (*PullRequestDetail, error) {
+// caller that already holds access and may write it when mayWrite is set.
+func (s *PullRequestService) get(ctx context.Context, repoID uuid.UUID, number int, mayWrite bool) (*PullRequestDetail, error) {
 	pr, err := s.prs.GetByNumber(ctx, repoID, number)
 	if err != nil {
 		return nil, fmt.Errorf("loading pull request: %w", err)
 	}
-	return s.detail(ctx, pr)
+	return s.detail(ctx, pr, mayWrite)
 }
 
 // Get returns one of the project's pull requests.
 func (s *PullRequestService) Get(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number int) (*PullRequestDetail, error) {
-	_, pr, err := s.load(ctx, info, projectKey, repoID, number, false)
+	_, role, pr, err := s.loadAs(ctx, info, projectKey, repoID, number, false)
 	if err != nil {
 		return nil, err
 	}
-	return s.detail(ctx, pr)
+	// A system administrator has no membership, so no role, and may write.
+	return s.detail(ctx, pr, role == "" || hasRole(role, pullRequestWriteRoles))
 }
 
 // List returns one page of the project's pull requests, newest first. An
@@ -881,7 +924,9 @@ func pullRequestMerged() error {
 // Update changes a pull request's title and description. A field that equals
 // the current value is not a change; with nothing to change the pull request
 // is returned as it is, recording nothing. The edited event names the changed
-// fields, and carries the old and new title when the title changed.
+// fields, and carries the old and new title when the title changed. A pull
+// request with a GitHub number first sends the changed fields to GitHub, and
+// is saved only when GitHub took them.
 func (s *PullRequestService) Update(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number int, in UpdatePullRequestInput) (*PullRequestDetail, error) {
 	_, pr, err := s.load(ctx, info, projectKey, repoID, number, true)
 	if err != nil {
@@ -911,9 +956,16 @@ func (s *PullRequestService) Update(ctx context.Context, info *model.AuthInfo, p
 		}
 	}
 	if len(fields) == 0 {
-		return s.detail(ctx, pr)
+		return s.detail(ctx, pr, true)
 	}
 	meta["fields"] = fields
+	// GitHub first, and from here the record must not depend on the request:
+	// a client that disconnected after GitHub took the edit would leave the two
+	// disagreeing.
+	ctx = context.WithoutCancel(ctx)
+	if err := s.patchOnGitHub(ctx, pr, model.GitHubPullPatch{Title: title, Body: description}, false); err != nil {
+		return nil, err
+	}
 	ev := &model.PullRequestEvent{
 		ID:        uuid.Must(uuid.NewV7()),
 		ActorID:   &info.UserID,
@@ -921,12 +973,13 @@ func (s *PullRequestService) Update(ctx context.Context, info *model.AuthInfo, p
 		Metadata:  meta,
 	}
 	if err := s.prs.Update(ctx, pr.ID, title, description, ev); err != nil {
+		s.syncAfterFailedRecord(ctx, pr)
 		if errors.Is(err, model.ErrNotFound) {
 			return nil, model.ErrNotFound
 		}
 		return nil, fmt.Errorf("updating pull request: %w", err)
 	}
-	return s.get(ctx, repoID, number)
+	return s.get(ctx, repoID, number, true)
 }
 
 // Close moves an open pull request to closed. Closing a closed one returns it
@@ -945,7 +998,9 @@ func (s *PullRequestService) Reopen(ctx context.Context, info *model.AuthInfo, p
 // setState moves a pull request from one state to the other of open and
 // closed. A change made at the same moment by someone else answers the
 // current detail rather than an error. A reopen is refused while another pull
-// request from the branch is open.
+// request from the branch is open. A pull request with a GitHub number first
+// sets the state on GitHub and is recorded only when GitHub took it; Close
+// records anyway when the pull request is gone from GitHub.
 func (s *PullRequestService) setState(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number int, from, to, eventType string) (*PullRequestDetail, error) {
 	_, pr, err := s.load(ctx, info, projectKey, repoID, number, true)
 	if err != nil {
@@ -955,7 +1010,7 @@ func (s *PullRequestService) setState(ctx context.Context, info *model.AuthInfo,
 	case model.PullRequestMerged:
 		return nil, pullRequestMerged()
 	case to:
-		return s.detail(ctx, pr)
+		return s.detail(ctx, pr, true)
 	}
 	if to == model.PullRequestOpen {
 		switch open, err := s.openOnBranch(ctx, repoID, pr.HeadBranch); {
@@ -965,18 +1020,97 @@ func (s *PullRequestService) setState(ctx context.Context, info *model.AuthInfo,
 			return nil, pullRequestOpenOnBranch(open)
 		}
 	}
+	// GitHub first, and from here the record must not depend on the request: a
+	// client that disconnected after GitHub took the change would leave the two
+	// disagreeing.
+	ctx = context.WithoutCancel(ctx)
+	if err := s.patchOnGitHub(ctx, pr, model.GitHubPullPatch{State: &to}, to == model.PullRequestClosed); err != nil {
+		return nil, err
+	}
 	ev := &model.PullRequestEvent{
 		ID:        uuid.Must(uuid.NewV7()),
 		ActorID:   &info.UserID,
 		EventType: eventType,
+		Metadata:  map[string]any{"via": "weaver"},
 	}
-	if _, err := s.prs.SetState(ctx, pr.ID, from, to, &info.UserID, ev); err != nil {
+	moved, err := s.prs.SetState(ctx, pr.ID, from, to, &info.UserID, ev)
+	if err != nil {
+		s.syncAfterFailedRecord(ctx, pr)
 		if errors.Is(err, model.ErrAlreadyExists) {
 			return nil, pullRequestAlreadyOpen()
 		}
 		return nil, fmt.Errorf("setting pull request state: %w", err)
 	}
-	return s.get(ctx, repoID, number)
+	if moved && to == model.PullRequestOpen {
+		s.forgetReopenBlock(ctx, pr)
+	}
+	return s.get(ctx, repoID, number, true)
+}
+
+// pullRequestAlreadyOnBase refuses a pull request whose branch is already
+// on base: there is nothing to review, and nothing of it to send.
+func pullRequestAlreadyOnBase(base string) error {
+	return model.NewKeyedError(model.ErrConflict, "pull_request_already_on_base",
+		fmt.Sprintf("this branch is already on %s; there is nothing to review", base),
+		map[string]string{"base": base})
+}
+
+// forgetReopenBlock clears pr's stored pull_request_reopen_blocked once a
+// Reopen in Weaver went through: GitHub's state need not move for that (its
+// pull request may be open already), so the mirror step would not clear it,
+// and the open pull request would show a failure. Any other stored error
+// stays. A failure to clear is logged: the reopen itself stands.
+func (s *PullRequestService) forgetReopenBlock(ctx context.Context, pr *model.PullRequest) {
+	if pr.GitHubErrorKey == nil || *pr.GitHubErrorKey != keyPullReopenBlocked {
+		return
+	}
+	if err := s.prs.ClearGitHubError(ctx, pr.ID); err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("pull_request_id", pr.ID.String()).
+			Msg("clearing the reopen block of a pull request reopened in Weaver")
+	}
+}
+
+// patchOnGitHub sends patch to pr's GitHub pull request. A failure is the
+// keyed error to return, with a pull sync requested: nothing has changed in
+// Weaver, and GitHub's side is known only when the error says it refused. With
+// goneIsOK, GitHub's answer that the pull request or repository is gone (404
+// or 410) is no failure: the caller records the change in Weaver alone. It
+// does nothing for a pull request without a GitHub number, or when GitHub is
+// not configured.
+func (s *PullRequestService) patchOnGitHub(ctx context.Context, pr *model.PullRequest, patch model.GitHubPullPatch, goneIsOK bool) error {
+	if !s.writtenToGitHub(pr) {
+		return nil
+	}
+	repo, err := s.repos.GetByID(ctx, pr.RepositoryID)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return pullRequestNoRepository()
+		}
+		return fmt.Errorf("loading the pull request's repository: %w", err)
+	}
+	_, err = s.github.Patch(ctx, repo, *pr.GitHubNumber, patch)
+	switch {
+	case err == nil:
+		return nil
+	case goneIsOK && errors.Is(err, vcs.ErrNotFound):
+		return nil
+	}
+	return s.githubCallFailed(ctx, pr, err, githubWriteError(err), keyGitHubUnconfirmed,
+		"GitHub did not confirm a pull request change")
+}
+
+// syncAfterFailedRecord requests a pull sync after Weaver failed to record a
+// change that was sent to GitHub first, so the worker's mirror step brings
+// Weaver to what GitHub holds.
+func (s *PullRequestService) syncAfterFailedRecord(ctx context.Context, pr *model.PullRequest) {
+	if s.writtenToGitHub(pr) {
+		s.requestPullSync(ctx, pr.RepositoryID)
+	}
+}
+
+// writtenToGitHub says whether a change to pr goes to GitHub first.
+func (s *PullRequestService) writtenToGitHub(pr *model.PullRequest) bool {
+	return pr.GitHubNumber != nil && s.github != nil
 }
 
 // linkTarget loads the pull request for a write and the project's item to

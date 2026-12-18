@@ -85,6 +85,8 @@ const SAME_VALUE_ALLOWED = new Set([
   'pullRequests.open.description', // fr: "Description" is the French word too
   'pullRequests.column.pullRequest', // pt: "Pull request", as in sidebar.pullRequests
   'pullRequests.column.branches', // de, fr, pt: "Branches" is the loanword there too
+  'pullRequests.github.link', // "GitHub #{{number}}": a product name and a number, the same in every locale
+  'pullRequests.github.number', // as pullRequests.github.link
   'pullRequests.tab.conversation', // fr: "Conversation" is the French word too
   'pullRequests.tab.commits', // de, es, fr, pt: "Commits" is the loanword there too, as in agent.where.onBase
   'pullRequests.sidebar.commits', // de, es, fr, pt: as in pullRequests.tab.commits

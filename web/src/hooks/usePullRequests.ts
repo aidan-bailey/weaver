@@ -14,6 +14,7 @@ import {
   mergePullRequest,
   openPullRequest,
   reopenPullRequest,
+  retryPullRequestGitHub,
   unlinkPullRequestItem,
   updatePullRequest,
   updatePullRequestComment,
@@ -24,7 +25,7 @@ import {
 import { agentSessionQueryKey } from '@/utils/agentSession'
 import { getErrorKey, getErrorParams, isNotFound } from '@/utils/apiError'
 import { namespacedKey } from '@/utils/namespacedKey'
-import { openConflictKind, pullRequestRefreshScopes, type PullRequestScope } from '@/utils/pullRequests'
+import { openConflictKind, pullRequestPollMs, pullRequestRefreshScopes, type PullRequestScope } from '@/utils/pullRequests'
 
 export const pullRequestKeys = {
   all: (projectKey: string) => ['projects', projectKey, 'pull-requests'] as const,
@@ -54,13 +55,17 @@ export function usePullRequestList(projectKey: string, filter: PullRequestFilter
   })
 }
 
-/** Disabled while `route` is null. A 404 is not retried. */
+/**
+ * Disabled while `route` is null. A 404 is not retried. Refetches every few seconds while the pull request waits for the
+ * worker (`pullRequestPollMs`), so the page follows the branch to GitHub without a reload.
+ */
 export function usePullRequest(projectKey: string, route: { repoId: string; number: number } | null) {
   return useQuery({
     queryKey: pullRequestKeys.detail(projectKey, route?.repoId ?? '', route?.number ?? 0),
     queryFn: () => getPullRequest(projectKey, route!.repoId, route!.number),
     enabled: !!projectKey && !!route,
     retry: (count, err) => !isNotFound(err) && count < 1,
+    refetchInterval: (q) => pullRequestPollMs(q.state.data),
   })
 }
 
@@ -209,10 +214,10 @@ export function useReopenPullRequest(projectKey: string, repoId: string, number:
 }
 
 /**
- * Merges the pull request; the mutation takes the head the page reviewed. It settles by refreshing the project's pull
- * requests (the detail, events, compare and lists; after a failure the detail shows a head that moved) and, when the
- * pull request has a session item, that item's session, which the merge's land recorded. The merge can also move the
- * linked items to the workflow's merged status, so the project's item queries refresh too.
+ * Merges the pull request on GitHub; the mutation takes the head the page reviewed. It settles by refreshing the
+ * project's pull requests (the detail, events, compare and lists; after a refusal the detail shows the sync the API
+ * asked for) and, when the pull request has a session item, that item's session. The merge can also move the linked
+ * items to the workflow's merged status, so the project's item queries refresh too.
  */
 export function useMergePullRequest(projectKey: string, repoId: string, number: number, sessionItemNumber: number | null) {
   const qc = useQueryClient()
@@ -227,6 +232,18 @@ export function useMergePullRequest(projectKey: string, repoId: string, number: 
         qc.invalidateQueries({ queryKey: ['projects', projectKey, 'items'] }),
         qc.invalidateQueries({ queryKey: ['global', 'items'] }),
       ]),
+  })
+}
+
+/**
+ * "Try again" on a failed GitHub step: the API clears the stored error and asks for the branch to be sent and the pull
+ * request synced again. Refreshes the detail, events and lists; read the result with `await mutateAsync()`.
+ */
+export function useRetryPullRequestGitHub(projectKey: string, repoId: string, number: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => retryPullRequestGitHub(projectKey, repoId, number),
+    onSuccess: () => invalidatePullRequestScopes(qc, projectKey, repoId, number, ['detail', 'events', 'lists']),
   })
 }
 

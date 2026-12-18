@@ -292,3 +292,31 @@ func TestPullRequestCompare_LandedInBase(t *testing.T) {
 		})
 	}
 }
+
+// A merge made on GitHub lands on GitHub's base, which the mirror follows on
+// its next sync, so only a merge loom landed before has a landed-in-base
+// answer.
+func TestPullRequestService_Compare_LandedInBaseOnlyForOldMerges(t *testing.T) {
+	landed := cmpHead
+	fx, pr, _ := cmpFixture(t, model.PullRequestMerged, true)
+	pr.LandedCommit = &landed
+	fx.mirror.mergeBase = cmpHead
+	number := 348
+	pr.GitHubNumber = &number
+	got, err := fx.compare(pr)
+	if err != nil {
+		t.Fatalf("Compare: %v", err)
+	}
+	if got.LandedInBase != nil {
+		t.Errorf("LandedInBase = %v, want nil for a pull request merged on GitHub", *got.LandedInBase)
+	}
+
+	pr.GitHubNumber = nil
+	got, err = fx.compare(pr)
+	if err != nil {
+		t.Fatalf("Compare: %v", err)
+	}
+	if got.LandedInBase == nil || !*got.LandedInBase {
+		t.Errorf("LandedInBase = %v, want true for an old merge whose commit reached the base", got.LandedInBase)
+	}
+}

@@ -307,8 +307,12 @@ func main() {
 		log.Fatal().Err(err).Msg("invalid GitHub App configuration")
 	}
 	var ghAppService *service.GitHubAppService
+	// The pull sync's sends read a repository's installation as the API's
+	// Send to GitHub does: a nil interface, never a typed nil, without the App.
+	var sendInstallations service.RepoSendInstallations
 	if ghAppCfg != nil {
 		installationRepo := repository.NewGitHubInstallationRepository(db)
+		sendInstallations = installationRepo
 		appClient := ghapp.New(cfg.GitHubAPIURL, ghAppCfg.ClientID, ghAppCfg.Key, &http.Client{Timeout: 15 * time.Second})
 		repoSyncer.SetGitHubApp(installationRepo, appClient)
 		ghAppService = service.NewGitHubAppService(service.GitHubAppDeps{
@@ -410,10 +414,33 @@ func main() {
 		Fn:       repoRefresh.Run,
 	})
 
+	// One WorkItemService for the worker, as the API's: it posts an agent's
+	// reply to a transition action's prompt as a comment, and moves the items
+	// of a pull request the pull sync records merged. Neither path runs a
+	// transition's actions.
+	embedCache := service.NewFeatureFlagCache(model.SettingFeatureSemanticSearch, 60*time.Second, systemSettingRepo)
+	itemCheckCache := service.NewFeatureFlagCache(model.SettingFeatureItemChecks, 60*time.Second, systemSettingRepo)
+	// A status move needs the SLA tracking (WithSLA, whose repository the move
+	// writes unguarded) and the SLA notification clearing, as the API's does.
+	workItemService := service.NewWorkItemService(
+		service.WithWorkItemRepos(workItemRepo, repository.NewWorkItemEventRepository(db), commentRepo,
+			repository.NewWorkItemRelationRepository(db), attachmentRepo, repository.NewTimeEntryRepository(db), watcherRepo),
+		service.WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, queueRepo, milestoneRepo),
+		service.WithSLA(slaRepo, slaService),
+	)
+	workItemService.SetPublisher(eventPublisher)
+	workItemService.SetEmbedCache(embedCache)
+	workItemService.SetItemCheckCache(itemCheckCache)
+	workItemService.SetSLANotifications(slaNotificationRepo)
+	// One resolver answers which workflow an item runs on, for the agent
+	// sessions and for the pull request sync's merges.
+	itemWorkflows := service.NewItemWorkflowResolver(typeWorkflowRepo, workflowRepo)
+
 	// Weaver's copies of repositories (optional): keep a bare git repository of
 	// every repository linked to a project, in MIRROR_DIR.
 	var mirrorTask *workers.MirrorTask
 	var sendTask *workers.SendTask
+	var pullTask *workers.PullSyncTask
 	mirrorCfg := config.LoadMirror(os.Getenv)
 	if mirrorCfg.Enabled() {
 		if err := os.MkdirAll(mirrorCfg.Dir, 0o750); err != nil {
@@ -449,6 +476,54 @@ func main() {
 			Interval: mirrorCfg.PollInterval,
 			Fn:       prHeads.Advance,
 		})
+		// Get each open pull request of a GitHub repository onto GitHub, and
+		// read GitHub's state back. PULL_SYNC_INTERVAL=0 turns it off: the task
+		// is not scheduled at all, since a ticker of interval 0 panics.
+		pullCfg := config.LoadPullSync(os.Getenv)
+		if pullCfg.Interval > 0 {
+			pullSyncRepo := repository.NewGitHubPullSyncRepository(db)
+			mirrorReader := gitmirror.NewReader(gitmirror.ReaderOptions{Root: mirrorCfg.Dir})
+			// The sync's sends are requested here, with the same dependencies as
+			// the API's Send to GitHub; the repository.sends task above pushes them.
+			pullSends := service.NewRepoSendService(service.RepoSendDeps{
+				Repos:            sourceRepoRepo,
+				NamespaceMembers: repository.NewNamespaceMemberRepository(db),
+				ProjectAccess:    repository.NewProjectSourceRepoRepository(db),
+				Mirrors:          repository.NewRepoMirrorRepository(db),
+				Reader:           mirrorReader,
+				Sends:            repository.NewRepoSendRepository(db),
+				Installations:    sendInstallations,
+			})
+			pullSyncer := service.NewPullRequestGitHubService(service.PullRequestGitHubDeps{
+				PullRequests:  repository.NewPullRequestRepository(db),
+				Sends:         pullSends,
+				Mirror:        mirrorReader,
+				MirrorSync:    repository.NewRepoMirrorRepository(db),
+				Items:         workItemRepo,
+				Projects:      projectRepo,
+				ItemMover:     workItemService,
+				ItemWorkflows: itemWorkflows,
+				Log:           activityLog,
+			})
+			pullTask = workers.NewPullSyncTask(
+				pullSyncRepo,
+				vcsgithub.NewPullsClient(cfg.GitHubAPIURL, &http.Client{Timeout: 35 * time.Second}),
+				repoSyncer.Credentials(),
+				pullSyncer,
+				workers.PullSyncConfig{Interval: pullCfg.Interval, Timeout: pullCfg.Timeout, Concurrency: pullCfg.Concurrency},
+				log.Logger)
+			scheduler.Add(workers.PeriodicTask{
+				Name:     "repository.pulls",
+				Interval: pullCfg.PollInterval,
+				Fn:       pullTask.Run,
+			})
+			// A finished send for a pull request and a new head ask for a sync at once.
+			sendTask.SetPullSync(pullSyncRepo)
+			prHeads.SetPullSync(pullSyncRepo)
+			log.Info().Dur("interval", pullCfg.Interval).Msg("GitHub pull request sync enabled")
+		} else {
+			log.Info().Msg("GitHub pull request sync disabled: PULL_SYNC_INTERVAL is 0")
+		}
 		log.Info().Str("dir", mirrorCfg.Dir).Msg("repository mirroring enabled")
 	} else {
 		log.Info().Msg("repository mirroring disabled: MIRROR_DIR is unset")
@@ -561,9 +636,7 @@ func main() {
 		// it for semantic search as the API does.
 		milestoneService := service.NewMilestoneService(milestoneRepo, projectRepo, memberRepo)
 		milestoneService.SetPublisher(eventPublisher)
-		embedCache := service.NewFeatureFlagCache(model.SettingFeatureSemanticSearch, 60*time.Second, systemSettingRepo)
 		milestoneService.SetEmbedCache(embedCache)
-		itemCheckCache := service.NewFeatureFlagCache(model.SettingFeatureItemChecks, 60*time.Second, systemSettingRepo)
 		loomClient := loom.New(loomCfg.URL, loomCfg.Token)
 		loomSessions := repository.NewLoomSessionRepository(db)
 		namespaceRepo := repository.NewNamespaceRepository(db)
@@ -604,7 +677,7 @@ func main() {
 			Chats:             repository.NewLoomSessionChatRepository(db),
 			Documents:         repository.NewLoomSessionDocumentRepository(db),
 			Findings:          service.NewItemFindingsReader(itemCheckRepo, itemCheckCache),
-			Workflows:         service.NewItemWorkflowResolver(typeWorkflowRepo, workflowRepo),
+			Workflows:         itemWorkflows,
 			Storage:           archiveStore,
 			Loom:              loomClient,
 			Projects:          projectRepo,
@@ -674,23 +747,15 @@ func main() {
 		}
 
 		// An agent's reply to a transition action's prompt is posted as a
-		// comment on the work item, as the agent bot. Posting goes through a
-		// WorkItemService, as the API's comment endpoint does.
+		// comment on the work item, as the agent bot. Posting goes through the
+		// worker's WorkItemService, as the API's comment endpoint does.
 		transitionRuns := repository.NewTransitionActionRunRepository(db)
-		commentPoster := service.NewWorkItemService(
-			service.WithWorkItemRepos(workItemRepo, repository.NewWorkItemEventRepository(db), commentRepo,
-				repository.NewWorkItemRelationRepository(db), attachmentRepo, repository.NewTimeEntryRepository(db), watcherRepo),
-			service.WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, queueRepo, milestoneRepo),
-		)
-		commentPoster.SetPublisher(eventPublisher)
-		commentPoster.SetEmbedCache(embedCache)
-		commentPoster.SetItemCheckCache(itemCheckCache)
 		transitionOutputs := service.NewTransitionOutputService(service.TransitionOutputDeps{
 			Runs:           transitionRuns,
 			Sessions:       loomSessions,
 			Loom:           loomClient,
 			Comments:       commentRepo,
-			Poster:         commentPoster,
+			Poster:         workItemService,
 			Items:          workItemRepo,
 			Projects:       projectRepo,
 			Statuses:       workflowRepo,
@@ -832,6 +897,9 @@ func main() {
 	}
 	if sendTask != nil {
 		sendTask.Shutdown()
+	}
+	if pullTask != nil {
+		pullTask.Shutdown()
 	}
 	issueTask.Shutdown()
 	ciTask.Shutdown()

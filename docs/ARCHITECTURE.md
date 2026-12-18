@@ -47,7 +47,8 @@ with `.env` sourced), or `/bin/weaver -migrate-only` on the built API image.
   deliveries. A task that returns an error is nak'd and redelivered.
 - The `Scheduler` runs `PeriodicTask`s on intervals (`stats.summarize`, `sla.monitor`,
   `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror`, `repository.sends` and
-  `pull_requests.heads` when `MIRROR_DIR` is set, `loom.merges` when loom and `MIRROR_DIR` are both
+  `pull_requests.heads` when `MIRROR_DIR` is set, `repository.pulls` when `MIRROR_DIR` is set and
+  `PULL_SYNC_INTERVAL` is not 0, `loom.merges` when loom and `MIRROR_DIR` are both
   set, `loom.workspaces` when loom is configured, `repository.issues` and `repository.ci` (always scheduled; each asks its sync setting before
   every claim), `item_check.run` (always scheduled; it asks the item checks switch before every claim),
   `push.feed` (always scheduled; it claims every due wait, whether or not its user has a device, and
@@ -125,10 +126,12 @@ and stay.
   its own subcommand allowlist. The fetcher's allows only `init`, `config`, `fetch`, `ls-remote`,
   `symbolic-ref`, `for-each-ref`, `rev-parse`, `count-objects`, `update-ref`, `merge-base` and
   `rev-list`: the last three only move or compare the copy's own refs, and none writes to a
-  remote. Weaver writes to an upstream only when a namespace owner or admin presses Send to GitHub:
-  one branch, the commit they confirmed, as a fast-forward or a new branch, never a force, a
-  deletion or a tag. The fourth runner, whose allowlist holds only `push`, does that (see Send to
-  GitHub below), and the fetcher never can. Each mirror's push URL stays unusable (`no-push://`):
+  remote. Weaver writes to an upstream's git only in a send: one branch, the commit that was
+  confirmed, as a fast-forward or a new branch, never a force, a deletion or a tag, and only when a
+  namespace owner or admin presses Send to GitHub or for an open pull request's own head branch.
+  The fourth runner, whose allowlist holds only `push`, does that (see Send to GitHub below), and
+  the fetcher never can. (Weaver's other write to GitHub is the pull request calls of
+  `github.PullsClient`, see Pull requests.) Each mirror's push URL stays unusable (`no-push://`):
   a send names the upstream's URL itself, so that URL is never read or changed. Tokens
   travel only in `GIT_CONFIG_*` environment variables (an `http.extraHeader`), and are scrubbed
   from errors. Before git connects, the upstream host (after `insteadOf`) must not resolve to a
@@ -244,7 +247,8 @@ and stay.
   refusing to unlink or delete a repository that holds unsent work.
 - **Send to GitHub** (design: `docs/superpowers/specs/2026-12-17-send-to-github-design.md`).
   Weaver's branch can hold commits GitHub lacks, and a namespace owner or admin sends one branch
-  at a time. The press only records a request; the worker pushes it. The steps and traps are in
+  at a time; an open pull request's own head branch is also sent, without a press (below). A
+  request only records a row; the worker pushes it. The steps and traps are in
   `docs/claude/changing-the-hosted-copy.md`.
   - **A branch's state.** For a branch `b`, Weaver's tip is `refs/heads/b` and GitHub's, as last
     synced, is `refs/upstream/heads/b`. The relation is `new` (GitHub has no `b`), `ahead`
@@ -260,7 +264,9 @@ and stay.
     user's session token. A system admin's read-write key is the exception: it can still create or
     reset an account through the admin API and sign in as it
     ([guide](claude/changing-the-hosted-copy.md)). Anyone who may read the repository's code may
-    read the state.
+    read the state. The press is the only caller-checked way to a send: a pull request's own
+    branch is requested without a caller (next bullet), and no other branch, the base included,
+    moves without a press.
   - **Routes** (`api/internal/handler/repo_send.go`, `api/internal/service/repo_send.go`), beside
     the code routes, keyed by repository ID and outside the namespace middleware.
     `GET /api/v1/repositories/{repoId}/send?branch=<name>` answers the state: `branch`, `commit`,
@@ -294,11 +300,24 @@ and stay.
     `repository_sends` holds one row per request: repository (`ON DELETE CASCADE`), branch, the
     commit confirmed, `expected_upstream` (GitHub's tip as confirmed, null for a new branch),
     `state` (`pending`, `sending`, `sent` or `failed`), `error_key`, `detail`, `requested_by`
-    (`SET NULL`), the request, start and finish times (UTC), `attempts` and `lease_until`. A
-    partial unique index (`repository_sends_one_active`) on repository and branch where the state
+    (`SET NULL`), `pull_request_id` (`SET NULL`, migration `000127`: the pull request a send was
+    requested for, null on a press), the request, start and finish times (UTC), `attempts` and
+    `lease_until`. A partial unique index (`repository_sends_one_active`) on repository and branch where the state
     is `pending` or `sending` makes one send of a branch at a time a database fact: two presses
     that race are one 202 and one 409 `send_in_progress`. Rows are never deleted except with their
     repository; the page shows only a branch's latest.
+  - **A pull request's own branch** (`RepoSendService.RequestForPullRequest`,
+    `api/internal/service/repo_send.go`). The worker's pull sync and Try again (see Pull requests) ask for a send
+    of an open pull request's head branch at its stored head. It checks no caller (no sign-in, no
+    owner or admin) and records the pull request's author as `requested_by`, but keeps every other
+    refusal of the press: `send_provider_unsupported`, `send_not_synced` and `send_no_credential`
+    as they are, a branch missing or not at the stored head as `send_branch_moved`, and a relation
+    other than `ahead` or `new` as `send_diverged` or `send_nothing_to_send`. A send of the branch
+    already pending or sending is not an error: it answers no send. A head branch that is the pull
+    request's base or the repository's default branch is refused with `pull_request_already_on_base`,
+    so this path never pushes a base. `Relation` (also Merge's
+    check of the base) and `LatestSend` read the same computation and the branch's latest send. The row
+    carries `pull_request_id`, and a finished send that has one asks for a pull sync.
   - **The worker task** `repository.sends` (`workers.SendTask`, `api/internal/workers/repo_send.go`)
     is a `PeriodicTask` that runs every 15 s when `MIRROR_DIR` is set. Its `Fn` claims and returns;
     the pushes run in the task's own pool of two, apart from the sync's pool, so a backlog of syncs
@@ -331,8 +350,10 @@ and stay.
     always opens the dialog, which says what can happen. While a send is pending or sending the
     dialog re-reads the state every 2 s. A branch that is `same`, `behind` or `diverged` shows that
     relation's text even when another reason, such as a missing credential, also blocks it. A
-    merged pull request shows a notice with the same button for its base branch only once its
-    merge is in Weaver's base (`landed_in_base`) and the base is `ahead` or `new`.
+    pull request merged before merges went through GitHub (no `github_number`) shows a notice with
+    the same button for its base branch only once its merge is in Weaver's base
+    (`landed_in_base`) and the base is `ahead` or `new` (`showPullRequestSendNotice`); one merged
+    on GitHub shows none.
 - `repository.mirror` (`workers.MirrorTask`) is a `PeriodicTask` that runs every
   `MIRROR_POLL_INTERVAL`, not a NATS task, because a clone outlasts the dispatcher's 30 s ack wait.
   Each run prunes unwanted, unleased mirrors and orphan directories. It then claims due mirrors
@@ -396,23 +417,49 @@ and stay.
 #### Pull requests
 
 Weaver's own pull requests over a session's branch, read from the mirror (design:
-`docs/superpowers/specs/2026-12-15-pull-requests-design.md`). Merge lands an open pull request through
-its session's land (design: `docs/superpowers/specs/2026-12-15-merge-pull-request-through-land-design.md`).
+`docs/superpowers/specs/2026-12-15-pull-requests-design.md`). For a GitHub repository each has a GitHub
+pull request behind it: the worker sends the branch, opens the GitHub pull request, keeps its head up
+to date and mirrors its state, and Merge merges that one on GitHub (design:
+`docs/superpowers/specs/2026-12-18-github-pull-requests-design.md`, whose last section lists what the
+build changed; this section is current). A pull request merged before that has no `github_number`:
+loom's land through its session merged it (design:
+`docs/superpowers/specs/2026-12-15-merge-pull-request-through-land-design.md`).
 
 - **Tables** (migration `000107`): `pull_requests` (state `open`, `closed` or `merged`; head and
   base branch; the stored `opened_commit`, `head_commit` and `merge_base`; `branch_deleted_at`;
   the opening `session_id`, which is `SET NULL` when the session row goes; `landed_commit` and
-  `merged_at`, set by Merge), `pull_request_work_items` (the linked items; `session_item` marks
+  `merged_at`, set by a merge), `pull_request_work_items` (the linked items; `session_item` marks
   the opening session's item, which stays unremovable once the session row is gone),
   `pull_request_comments` (soft-deleted) and `pull_request_events` (the timeline: `opened`,
   `edited`, `closed`, `reopened`, `item_linked`, `item_unlinked`, `pushed`, `branch_deleted`,
-  `merged`). A pull request's number is per repository: `source_repositories.pull_request_counter`
+  `merged`, `github_opened` with metadata `number` and `adopted`). `merged`, `closed` and `reopened`
+  carry metadata `via`, `weaver` or `github`, and an event the worker records has no actor.
+  `landed_commit` is GitHub's merge commit for a merge made through GitHub (the head, for one
+  recorded merged because its head was on GitHub's base already); a row merged the old way holds the
+  reviewed head and has no `github_number`. A merged row with no number is one of two kinds, the
+  old way's or the open step's landed check (`landedOnGitHub`, which records `landed_commit` as
+  the head and never creates a GitHub pull request), and the two places that ask (the compare's
+  `landed_in_base` and the Send notice) treat every merged row without a number alike. `SetMerged` takes an open or a closed row, since GitHub can merge a pull request Weaver
+  holds closed (it clears `closed_at` and `closed_by`), and takes the merge time, so a merge read
+  from GitHub keeps GitHub's `merged_at`. A pull request's number is per repository: `source_repositories.pull_request_counter`
   is bumped in the insert's transaction. One open pull request per session (a partial unique
   index). An item's Activity records `pull_request_linked` and `pull_request_unlinked`.
+- **GitHub state** (migration `000127_pull_request_github`). `pull_requests` also holds, all
+  nullable unless said: `github_number` and `github_url`, set once when the GitHub pull request is
+  created or adopted (a partial unique index on the repository and the number); `github_head`,
+  `github_mergeable`, `github_mergeable_state` (null while GitHub has not computed them) and
+  `github_checked_base` (GitHub's base tip when the two were read, so a moved base makes them
+  stale), `github_updated_at` (GitHub's `updated_at` of the state last applied) and
+  `github_synced_at`; and the failure of the last step toward GitHub: `github_error_key`,
+  `github_error_detail` (`NOT NULL`, `''` for none; GitHub's words), `github_error_head` (the stored
+  head when it failed, so "the head moved since" compares two columns), `github_attempts` (`NOT NULL`,
+  0) and `github_next_attempt_at`. `github_pull_syncs` has one row per repository, shaped as
+  `github_ci_syncs` is: status (`pending`, `ok`, `error`), error key, the change feed's ETag
+  (`list_etag`), the sync, attempt and request times and a lease.
 - **Routes** sit under `/api/v1/{namespace}/projects/{projectKey}/pull-requests` (`PullRequestHandler`,
   `PullRequestService`, `PullRequestRepository`): the project's list (cursor-paged by ID, filtered by
   state and repository), open, get, patch, close and reopen, `merge`, comments, `items` links, and
-  `…/{repoId}/{number}/compare` and `/events`. The item side is `items/{itemNumber}/pull-requests` and
+  `…/{repoId}/{number}/compare` and `/events`, and `POST …/{repoId}/{number}/github/retry` (below). The item side is `items/{itemNumber}/pull-requests` and
   its `/sessions` (the sessions the Open dialog offers). Reads need a project role; writes need
   more than viewer; a system API key is refused. A repository is always rendered as `{id, name,
   full_name}` (`pullRequestRepoResponse`), never as `model.SourceRepo`. One route is outside the
@@ -422,24 +469,62 @@ its session's land (design: `docs/superpowers/specs/2026-12-15-merge-pull-reques
   `already_open` when one was open), and the item's agent-session view carries that session's
   `pull_request`.
 - **Merge** (`POST …/{repoId}/{number}/merge`, `PullRequestService.Merge`) takes a required body
-  `{"head"}`, the commit the person reviewed. It checks in this order: already merged answers 200
-  unchanged with `land: null`; closed is 409 `pull_request_closed`; no stored head is 409
+  `{"head"}`, the commit the person reviewed, and merges the pull request on GitHub at that commit:
+  `PUT …/pulls/{n}/merge` with `sha` the head, `merge_method` `merge` and the title
+  `[KEY-N] Merge branch '<head branch>'`, where `KEY-N` is the session item's display ID, else the
+  first linked item's, else the title has no prefix (`mergeCommitTitle`; the subject is what
+  `loom.merges` finds). It needs no live session and never calls loom. **Who:** a signed-in project
+  owner, admin or member, or a system admin. An API key of any kind (`AuthInfo.KeyType` not empty)
+  is refused first, 403 `pull_request_merge_requires_sign_in`, as Send refuses one, so an agent
+  cannot merge its own pull request (the handler reads and checks the body `{"head"}` before the
+  service, so a missing or malformed body is 400 whoever sends it, and the 403 is for a well-formed
+  request); this holds only while no route turns a key into a session
+  (guide: `docs/claude/changing-the-hosted-copy.md`). **Checks, in order:** already merged answers
+  200 unchanged; closed is 409 `pull_request_closed`; no stored head is 409
   `pull_request_not_in_mirror`; a `head` other than the stored one is 409 `pull_request_head_moved`;
-  no, ended or missing session, or one with no loom session ID, is 409 `pull_request_session_ended`;
-  a closing session is 409 `agent_session_closing`; then loom's answers as `Land` maps them. It lands
-  through the pull request's own live session (`AgentSessionService.LandSession`), never another
-  session. Only a 200 marks the pull request merged: `SetMerged` stores `landed_commit` (the sent
-  `head`) and `merged_at` and records one `merged` event (metadata `commit`, `base`, `already`). The
-  answer is `{"data": <pull request + "land": loom's answer>}`, where `land` is `null` when it was
-  already merged. Merge lands on the owner's local base and pushes nothing.
-- **The merge moves the linked items** (`PullRequestService.moveMergedItems`), only in the call whose
-  `SetMerged` recorded the merge, so an already merged pull request, a lost race and a failed land move
-  nothing. Each linked item (the session's and any hand-linked one) runs on a workflow
+  with mirroring or the GitHub client off, 503 `mirror_unavailable`; no `github_number` is 409
+  `pull_request_not_on_github`, its `reason` param the stored error key, else
+  `send_provider_unsupported` for a repository that is not GitHub's, else `pending`; Weaver's base
+  branch `ahead` of, `new` against or `diverged` from GitHub's is 409 `pull_request_base_ahead`
+  (Weaver's base could not follow the merge; the text says to send the base). **Then GitHub:** one
+  read of the pull request (one that gets no answer, a timeout, a network error or a 5xx, is 503
+  `pull_request_github_unconfirmed`: nothing was merged). Merged there: this press records it (a repeat press after a lost answer
+  is safe). Closed there: 409 `pull_request_closed`. Its head not `head`: 409
+  `pull_request_head_moved`. Then the merge, sent and recorded detached from the browser's request
+  (`context.WithoutCancel`), so a client that goes away cannot leave GitHub merged and Weaver open.
+  A refusal from the merge (405 or 422, or 409) is followed by one more read, and a pull request
+  found merged is recorded, so two presses at once both answer merged. **GitHub's answers:** 200
+  with a merge commit is recorded; 405 or 422 is 409 `pull_request_not_mergeable` with GitHub's
+  message as `detail`; 409 is `pull_request_head_moved`; a 403 that is not a rate limit is 409
+  `pull_request_github_forbidden` with the accepted permissions as `detail`; 401 is 409
+  `repo_auth_failed`; 404 or 410 is 409 `repo_not_found`; a rate limit is 503 `repo_rate_limited`; no
+  credential is 409 `send_no_credential`; an App credential that cannot be had (the installation gone
+  or suspended, the App's own credentials refused) is 409 `repo_app_unavailable`, since nothing was
+  sent; a timeout, a network error or a 5xx on the merge itself, or a 200 or a merged
+  pull request without a merge commit, is 503 `pull_request_merge_unconfirmed` (whether the merge went
+  through is unknown, and a merge commit is never guessed); the same failures on the read before it
+  are `pull_request_github_unconfirmed`. Every failed GitHub call requests a pull sync, so the page's picture is fresh and the
+  worker records an unconfirmed merge that went through. **Recording** is `SetMerged` with GitHub's
+  merge commit and time and one `merged` event (`commit`, `head`, `base`, `via: weaver`); only the call
+  whose `SetMerged` recorded it moves the items, then a mirror sync is requested so Weaver's base
+  follows GitHub's. The answer is `{"data": <pull request + "land": null + "item_moves">}`; `land`
+  stays so no client breaks on a missing key.
+- **The merge moves the linked items** (`mergedItemMover.move` in
+  `api/internal/service/pull_request_item_moves.go`), only in the call whose `SetMerged` recorded the
+  merge, so an already merged pull request, a lost race and a refused or unconfirmed GitHub merge move
+  nothing. A Weaver merge moves them as the merging user with `RunTransitionActions` set, its entries
+  under the `request` trigger. The worker's pull sync moves a merge it reads from GitHub (and one
+  recorded because the head was on GitHub's base already) through the same mover, as the system key
+  `github-pull-requests` (`systemMergeActor`), without `RunTransitionActions`, its entries under the
+  `schedule` trigger; the run whose `SetMerged` recorded it logs one `pull_request.github_mirror`
+  entry, as for each close, reopen or blocked reopen it applies from GitHub, and moves the items even when
+  its context ends after the record. The worker builds its `WorkItemService` with the SLA tracking
+  for these moves. Each linked item (the session's and any hand-linked one) runs on a workflow
   (`ItemWorkflowResolver`); when that workflow's `merged_status` is set and the item is not in it
-  already, the merge moves the item there through `WorkItemService.UpdateWithWarnings`, as the merging
-  user, with `RunTransitionActions` set. The transition's actions then run under the trigger engine's
-  unchanged rules: a signed-in person (an API key runs none) who is the item's assignee, else a
-  `transition_action_not_assignee` warning and no action. An item with no workflow, a workflow with no
+  already, the merge moves the item there through `WorkItemService.UpdateWithWarnings`. The
+  transition's actions of a Weaver merge run under the trigger engine's unchanged rules: for the
+  merging person when they are the item's assignee, else a `transition_action_not_assignee` warning
+  and no action. An item with no workflow, a workflow with no
   merged status and an item already there get no entry. The move never fails the merge: the answer
   carries `item_moves`, always an array, of `{"item", "status", "status_name", "moved", "reason",
   "warnings"}`, where `status_name` (left out when unknown) is the status's display name in the
@@ -448,6 +533,19 @@ its session's land (design: `docs/superpowers/specs/2026-12-15-merge-pull-reques
   error key (`sub_items_incomplete` for a done status over open sub-items) or `failed`, and
   `warnings` is the move's `WorkItemWarning`s. Each move or failure also files a
   `pull_request.item_move` server log entry (ids, the status and the error key, no item text).
+- **The page's GitHub side** (`PullRequestHeader`, `PullRequestGitHubNotice`; the choices are
+  `githubNotice`, `mergeBlock`, `pullRequestPollMs` and `githubFailureText` in
+  `web/src/utils/pullRequests.ts`). The header links to the GitHub pull request through
+  `safeLinkHref`, with Weaver's own link text, and the lists show its number beside Weaver's. An
+  open pull request shows at most one notice under the header: the stored error (its
+  `errors.<key>` text, then GitHub's `detail` as a separate plain-text child, and Try again for a
+  writer), the branch on its way to GitHub (`sending`, or `head_pending` when GitHub's head is not
+  the stored one), a conflict (`mergeable_state` `dirty`) or a block (`blocked`). Merge is disabled
+  with a tooltip when the pull request is not in the mirror, not a GitHub repository's, has no
+  GitHub number yet or GitHub's head is not the stored head; a conflict or a block leaves it on,
+  because the copy may be stale and GitHub's answer to the press is the truth. While the page waits
+  for the worker (the two progress notices, or a GitHub number with `mergeable` null) it refetches
+  every 5 s. The merge dialog says GitHub merges the head into the base.
 - **The page's merge can close the session** (`MergePullRequestModal`, `PullRequestPage.merge`). The
   dialog offers a tick, "Close the agent session after merging", while the pull request's session is
   live (`mergeCloseChoice` in `web/src/utils/pullRequests.ts`): on, unless loom reports a head for the
@@ -462,7 +560,9 @@ its session's land (design: `docs/superpowers/specs/2026-12-15-merge-pull-reques
 - **Open** stores the session's branch as the head branch and the mirror's default branch (else the
   catalog's) as the base, and requests a mirror sync. If the mirror already has the branch it stores
   the tip as `opened_commit` and `head_commit`, with the merge base; otherwise those stay null and the
-  page says the branch has not reached the mirror.
+  page says the branch has not reached the mirror. It then requests a pull sync (below), which gets
+  the branch and the GitHub pull request made. Open itself never calls GitHub, so a GitHub outage or a
+  missing permission never fails it.
 - **`pull_requests.heads`** (`PullRequestHeadsService.Advance`, `api/cmd/worker/main.go`) is a `PeriodicTask` that runs when
   `MIRROR_DIR` is set, every `MIRROR_POLL_INTERVAL`. For each open pull request it resolves the head
   branch in the mirror: a moved tip stores the new `head_commit` and `merge_base` and records
@@ -470,7 +570,133 @@ its session's land (design: `docs/superpowers/specs/2026-12-15-merge-pull-reques
   stored) gets the one it reads, with no event; a missing branch sets `branch_deleted_at` and records
   `branch_deleted` once. Every write
   is conditional on the row still being open and holding the commit it read. A busy or unreadable
-  mirror skips its repository. Closed pull requests are not followed.
+  mirror skips its repository. Closed pull requests are not followed. A recorded new head requests a
+  pull sync of its repository, so the head reaches GitHub without waiting an interval.
+- **The GitHub client** (`github.PullsClient`, `api/internal/vcs/github/pulls.go`) is the only
+  client that writes to GitHub, and it sends exactly: `GET` and `POST` `/repos/{o}/{r}/pulls` (list,
+  create), `GET` and `PATCH` `/pulls/{n}` (read; close, reopen, retitle) and `PUT` `/pulls/{n}/merge`
+  (`TestPullsClient_SendsOnlyListedRequests`). It refuses an empty token before sending, so it never
+  spends the anonymous quota, and never follows a redirect on a write, since Go would turn a 301 for
+  a renamed repository into a `GET` that reads as success (`TestPullsClient_WritesNeverFollowARedirect`).
+  GitHub's `message` is carried bounded to 500 characters and scrubbed of the token. Errors map as
+  the other clients' do (`vcs.ErrNotFound` for a 404 or 410, `ErrAuth`, `ErrRateLimited`), plus
+  `ErrPullsForbidden` for a 403 that is not a rate limit (carrying `X-Accepted-GitHub-Permissions`),
+  `ErrPullNotMergeable` for a merge's 405 or 422, `ErrPullHeadMoved` for a merge's 409 and
+  `ErrPullRefused` for a create's or patch's 422. Both binaries call it with the repository's own
+  credential, else its App installation's (`workers.RepoCredentials`): the API for Merge, Close,
+  Reopen and edit, which answer a press in the same request (`github.RepoPulls`, wired in
+  `api/cmd/server/main.go`), and the worker for the sync. A credential needs **Pull requests: Read
+  and write** to open, close and retitle, and **Contents: Read and write** to push and merge; one
+  without the first fails with `pull_request_github_forbidden`.
+- **`repository.pulls`** (`workers.PullSyncTask`, `api/internal/workers/pull_sync.go`; the rules are
+  `PullRequestGitHubService` in `api/internal/service/pull_request_github.go` and
+  `api/internal/service/pull_request_github_mirror.go`) gets each open pull request of a GitHub repository with a
+  credential onto GitHub and reads GitHub's state back. It is built as `repository.ci` is: a
+  `PeriodicTask` every `PULL_SYNC_POLL_INTERVAL` (5 s) that claims due repositories into a pool of
+  `PULL_SYNC_CONCURRENCY` (2) and returns, each goroutine claiming the next itself. Nothing is
+  scheduled without `MIRROR_DIR`, or when `PULL_SYNC_INTERVAL` is 0 (default 1 m, 15 s to 24 h;
+  `PULL_SYNC_TIMEOUT` 2 m bounds one sync; `api/internal/config/pull_sync.go`). There is no admin
+  setting.
+  - **The claim** (`GitHubPullSyncRepository.ClaimDue`, one statement over `github_pull_syncs`): a
+    wanted GitHub repository with no live lease that has an open pull request, or one with a GitHub
+    number closed within `model.PullSyncClosedWindow` (30 days, so a reopen on GitHub is seen and a
+    repository whose pull requests are all long closed stops being polled), and that was never
+    attempted, was asked for since its last attempt, or was last attempted before the interval ago;
+    asked-for ones come first. The lease outlasts the timeout by a minute, and the result (status,
+    error key, the change feed's ETag) is written only while the lease token holds, so a lost lease,
+    or a shutdown, records nothing. `RequestSync` marks repositories to be claimed at once; Open, a
+    new stored head, a finished send that carries a `pull_request_id`, every failed GitHub call of
+    Merge, Close, Reopen and edit, a Weaver record that failed after GitHub took the change, and Try
+    again all ask. A repository that is not GitHub's is never claimed. A repository without a
+    credential sends nothing: its open pull requests with no number store `send_no_credential`
+    (`CredentialFailed`) and the sync is ok. A credential that cannot be resolved fails the sync with its
+    key and keeps the ETag; when the key is one a person must cure (`repo_app_unavailable` for an App
+    installation removed or suspended, `repo_auth_failed` for a token that no longer decrypts) those
+    pull requests store it too, so the page shows why they are not on GitHub.
+  - **Budget.** One sync sends at most 30 requests (`pullSyncRequestBudget`) and stops once a response
+    shows the credential's quota below 500 (`pullSyncTokenReserve`), as the CI sync does. A step
+    that finds the session spent waits for the next run and stores nothing.
+  - **Open step**, for each open pull request with a stored head and no GitHub number (a copy that
+    does not exist skips every step but the mirror step). 0. When the pull request has a stored
+    merge base (the branch once held commits of its own) and its head is already on GitHub's base
+    (`refs/upstream/heads/<base>`), the work landed some other way: record it merged, `via: github`,
+    with the head as `landed_commit` (it runs whatever failure is stored; a branch that never left
+    its base falls through to `pull_request_nothing_to_merge`). 1. Read the head branch's
+    relation: `same` goes on; `behind` waits (the next mirror sync moves Weaver's branch); `ahead` or
+    `new` requests a send of the branch (`RequestForPullRequest`) and waits, as does a send already
+    under way; `diverged` stores `send_diverged`. 2. The base must be on GitHub, else
+    `pull_request_base_not_on_github`. 3. Find or create: list the open GitHub pull requests of the
+    head and base and adopt the first, else create one with the pull request's title and
+    description as `title` and `body`, nothing added. A refusal saying one exists lists again; one
+    saying there are no commits between stores `pull_request_nothing_to_merge`; an adopted number that
+    another Weaver pull request already holds is not adopted and stores `pull_request_github_refused`.
+    At most three creates a sync (`pullSyncCreateLimit`), since GitHub answers a burst with a
+    secondary rate limit and the first run meets every open pull request at once. An adoption does
+    not count towards the limit, but `findOrCreate` returns at the limit before it lists, so once a run
+    has sent three creates the pull requests after them, adoptions included, wait for the next run. Storing the number, URL and head records `github_opened` and a
+    `pull_request.github_open` server log entry. The list before the create makes the step safe to
+    run again after a crash between GitHub's answer and the store.
+  - **Update step**, for each open pull request with a GitHub number: request a send only when the
+    branch is `ahead` of GitHub's, and store `send_diverged` for a `diverged` one (`sendStep`). A branch
+    GitHub lacks (`new`) is not pushed back, so a head branch GitHub deleted after a merge or close
+    stays deleted.
+  - **A failed step** stores its key, GitHub's detail and the head it failed at on the pull request
+    (`fail`). A failure a person must cure (`pullSyncPersonCure`: `send_no_write_access`,
+    `send_branch_protected`, `send_refused`, `send_no_credential`, `send_provider_unsupported`,
+    `send_diverged`, `repo_auth_failed`, `repo_not_found`, `repo_app_unavailable`,
+    `pull_request_github_forbidden`, `pull_request_github_refused`,
+    `pull_request_base_not_on_github` and `pull_request_nothing_to_merge`) waits until the head moves
+    or someone presses Try again. Any other failure (a timeout, a rate limit, an unknown one) is tried
+    again after a back-off of 1 m, 5 m, 30 m and then 1 h, counted from the head's first failure. A
+    branch's latest send that failed at the same commit is read as that failure rather than sent
+    again each run, and a send requested after the back-off ended is a new attempt; a stored
+    `send_*` failure is cleared once the branch is `same`, a person-cure key included. Try again
+    (`PullRequestService.RetryGitHub`) clears the stored error, also requests a send of the pull
+    request's own head branch (a keyed refusal is ignored) since a failed send at the same commit
+    would otherwise be read as the failure and a push refused for want of write access could never be
+    pushed again until the head moved, then requests a pull sync.
+  - **Mirror step.** One `GET /pulls?state=all&sort=updated&direction=desc&per_page=100`, page 1
+    only, with the stored ETag. Each row whose number a Weaver pull request holds and whose
+    `updated_at` is newer than `github_updated_at` is applied: merged on GitHub and not merged in
+    Weaver is recorded merged (GitHub's merge commit and time, `via: github`, no actor, then a mirror
+    sync is requested and the items move, see above); closed on GitHub and open here is closed,
+    `via: github`; open on GitHub and closed here is reopened unless the head branch has another
+    open pull request, when it stays closed with `pull_request_reopen_blocked` stored (and forgotten
+    once both sides are open, or on a Reopen in Weaver). A merge GitHub reports without a merge commit is not recorded and the
+    row is read again next run, with the old ETag kept: no merge commit is guessed. Every applied row
+    stores `github_head`, `github_updated_at` and `github_synced_at`, and a new GitHub head clears the
+    stored mergeability, which GitHub computed for the old one. Then one `GET /pulls/{n}` for each
+    open pull request on GitHub whose mergeability is stale (never read or null, because GitHub is
+    still computing it, or read against another tip of GitHub's base: `github_checked_base`), at
+    most ten a sync (`pullSyncMergeableLimit`), least recently read first; one that turns out merged
+    or closed is applied as a feed row is. The ETag is kept only from a read that was exactly that
+    page and applied cleanly (`TestPullSyncTask_ETagOnlyFromTheSinglePageRead`). Each merge, close,
+    reopen and blocked reopen applied files a `pull_request.github_mirror` server log entry.
+- **Close, reopen and edit** a pull request with a GitHub number first `PATCH` GitHub
+  (`PullRequestService.patchOnGitHub`: `state`, `title`, `body`) and record in Weaver only when
+  GitHub took it, with the context detached from the request. Reopen's own refusals (another open
+  pull request on the branch) come before GitHub. A refusal from GitHub is 409
+  `pull_request_github_refused` with its message as `detail` (or `pull_request_github_forbidden`,
+  `repo_auth_failed`, `repo_app_unavailable`, `repo_not_found`, `repo_rate_limited` as for Merge); an unknown outcome is 503
+  `pull_request_github_unconfirmed`. Both change nothing in Weaver and request a pull sync, whose
+  mirror step applies a close or reopen that did go through. One exception: GitHub answering 404 or
+  410 for the pull request on Close means it is gone there, and Weaver's alone is closed, so a revoked
+  credential blocks Close until it is fixed but a deleted GitHub pull request does not. After GitHub
+  accepted a change and Weaver's own write failed, a pull sync is requested. A pull request without a
+  GitHub number, or with GitHub off, acts on Weaver alone; the later create carries the current title
+  and description, and a closed pull request is never created on GitHub: the worker reads the pull
+  request again just before the create, `SetGitHubOpened` stores a number only on an open one, and a
+  GitHub pull request the run created for one closed meanwhile is closed on GitHub again (best
+  effort; a failure is logged). Linking and unlinking items
+  and comments stay in Weaver. A title or description edited on GitHub is not read back.
+- **The `github` block and Try again.** Every pull request response (a list row, the detail, and
+  each answer of a change) has `github`: `null` when the repository is not GitHub's or mirroring or
+  the GitHub client is off (`PullRequestService.GitHubEnabled`), else `{number, url, head, mergeable,
+  mergeable_state, error, detail, synced_at}`, `number` and `url` null until the GitHub pull request
+  exists. `error` is the stored key and `detail` GitHub's own words, sent only to a caller who may
+  write the pull request, and never on a list row. `POST …/{repoId}/{number}/github/retry`
+  (`PullRequestHandler.RetryGitHub`, writers) answers 202 with the pull request. The agent's open
+  (`POST /api/v1/user/agent-pull-request`) also answers `github_url`, null until known.
 - **Which revisions `…/compare` reads** (the route picks them, then calls the mirror's compare as the
   caller, so repository access applies as for `/compare`):
 
@@ -485,11 +711,13 @@ its session's land (design: `docs/superpowers/specs/2026-12-15-merge-pull-reques
   `pull_request_commits_gone`. The page therefore still shows the commits and files after the
   session ends, from the stored commits. With `already_in_base: true` the page says the commits
   landed on the base (a stored `merge_base`, so the diff is against it) or were on it from the
-  start (none stored, so no diff). For a merged pull request with a `landed_commit`, and only when
-  the mirror is on and holds the repository, the compare also carries `landed_in_base`: `true`
-  when the landed commit is on the mirror's base branch, `false` when Merge's local land has not
-  been pushed there yet. It is `null` for any other state and on any failure, which never fails
-  the compare.
+  start (none stored, so no diff). For a merged pull request with a `landed_commit` and no
+  `github_number`, and only when the mirror is on and holds the repository, the compare also carries
+  `landed_in_base`: `true`
+  when the landed commit is on the mirror's base branch, `false` when loom's local land has not
+  been pushed there yet. It is `null` for any other state, for a pull request with a
+  `github_number` (merged on GitHub, which the mirror's follow step carries to Weaver's base), and on
+  any failure, which never fails the compare.
 - **Merge-base guard.** Once a branch is merged, `merge-base(base, head)` is the head itself. The open
   and the worker never store a merge base equal to the head: they keep the previous one, or the
   compare reads the base branch by name, so a merged pull request does not store an empty diff.
@@ -689,7 +917,8 @@ queries it for symbols (the routes below; design:
 The worker keeps a read-only copy of the issues and comments of every wanted GitHub repository
 (the same "wanted" test as the mirrors; design:
 `docs/superpowers/specs/2026-12-09-github-issues-design.md`). The sync only reads:
-`api/internal/vcs/github/issues.go` sends only `GET`.
+`api/internal/vcs/github/issues.go` sends only `GET` (`TestIssueClient_OnlySendsGET`); the one client
+that writes to GitHub is `PullsClient`, see Pull requests.
 
 - **Tables** (migration `000085_create_github_issues`): `github_issues` (one row per repository
   and issue number, with a generated `search_vector`), `github_issue_comments` and
@@ -817,7 +1046,8 @@ The worker keeps a read-only copy of the GitHub Actions runs of every wanted Git
 unfinished or failed and the end of each failed job's log (original design:
 `docs/superpowers/specs/2026-12-16-github-ci-design.md`, which the build amended; this section is
 current). The sync only reads: `api/internal/vcs/github/actions.go` sends only `GET`
-(`TestActionsClient_OnlySendsGET`).
+(`TestActionsClient_OnlySendsGET`); the one client that writes to GitHub is `PullsClient`, see Pull
+requests.
 
 - **Tables** (migration `000113_github_ci`): `github_ci_runs` (one row per repository and GitHub
   run ID, newest first by `idx_github_ci_runs_recent`; `jobs_wanted`, `jobs_etag`,
@@ -3182,6 +3412,9 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
   session from the key), the second deliberate exception to "Tools take lists". Its result names the
   commit the pull request shows, and, from the agent's work tree (`worktreeState`), says when the
   local HEAD is ahead of it and how many tracked files are uncommitted; untracked files are not.
+  It also prints `On GitHub: <url>` from the answer's `github_url`, or says Weaver sends the branch to
+  GitHub and opens the pull request there, so the agent never uses `gh` (the agent prompt says the
+  same: never run `gh pr create`).
 - **`find_ci_runs`** (`mcp/tool_find_ci_runs.go`, kind `read`, in the `full`, `assistant`, `agent`,
   `reader` and `author` sets) reads the copy of GitHub Actions runs (see "GitHub CI"), narrowed by
   `project` (or `namespace`) and `repository`, `branch` and `state`. Without `runs` it prints each

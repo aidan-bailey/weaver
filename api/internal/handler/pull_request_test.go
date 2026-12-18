@@ -17,6 +17,8 @@ import (
 
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/service"
+	"github.com/aidan-bailey/weaver/internal/vcs"
+	vcsgithub "github.com/aidan-bailey/weaver/internal/vcs/github"
 	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
 )
 
@@ -39,6 +41,7 @@ func (s *prhStore) Create(_ context.Context, pr *model.PullRequest, sessionItemI
 	cp.RepositoryName = "api"
 	fullName := "acme/api"
 	cp.RepositoryFullName = &fullName
+	cp.RepositoryProvider = model.SourceRepoProviderGitHub
 	name := "Mia"
 	cp.AuthorName = &name
 	s.prs = append(s.prs, &cp)
@@ -115,15 +118,30 @@ func (s *prhStore) SetState(_ context.Context, id uuid.UUID, from, to string, _ 
 	return true, nil
 }
 
-func (s *prhStore) SetMerged(_ context.Context, id uuid.UUID, landedCommit string, ev *model.PullRequestEvent) (bool, error) {
+// SetMerged merges an open or a closed row, like the repository, at mergedAt
+// (the zero time stamps now).
+func (s *prhStore) SetMerged(_ context.Context, id uuid.UUID, landedCommit string, mergedAt time.Time, ev *model.PullRequestEvent) (bool, error) {
 	p := s.find(id)
-	if p == nil || p.State != model.PullRequestOpen {
+	if p == nil || p.State == model.PullRequestMerged {
 		return false, nil
 	}
-	now := time.Now().UTC()
-	p.State, p.LandedCommit, p.MergedAt = model.PullRequestMerged, &landedCommit, &now
+	if mergedAt.IsZero() {
+		mergedAt = time.Now().UTC()
+	}
+	p.State, p.LandedCommit, p.MergedAt = model.PullRequestMerged, &landedCommit, &mergedAt
+	p.ClosedAt, p.ClosedBy = nil, nil
 	s.events = append(s.events, ev)
 	return true, nil
+}
+
+// ClearGitHubError clears the GitHub error columns, like the repository.
+func (s *prhStore) ClearGitHubError(_ context.Context, id uuid.UUID) error {
+	p := s.find(id)
+	if p == nil {
+		return model.ErrNotFound
+	}
+	p.GitHubErrorKey, p.GitHubErrorDetail, p.GitHubAttempts, p.GitHubNextAttemptAt = nil, "", 0, nil
+	return nil
 }
 
 func (s *prhStore) Items(context.Context, uuid.UUID) ([]model.PullRequestItem, error) {
@@ -267,7 +285,9 @@ const (
 	prhHead  = "1111111111111111111111111111111111111111"
 	prhBase  = "2222222222222222222222222222222222222222"
 	prhMerge = "3333333333333333333333333333333333333333"
-	prhToken = "enc-token-do-not-leak"
+	// prhMergeCommit is the merge commit the env's GitHub answers a merge with.
+	prhMergeCommit = "4444444444444444444444444444444444444444"
+	prhToken       = "enc-token-do-not-leak"
 )
 
 // prhCode is a service.PullRequestCode that answers from fn.
@@ -322,12 +342,75 @@ type prhEnv struct {
 	item     *model.WorkItem
 	other    *model.WorkItem // item 9, not linked by Open
 	session  *model.LoomSession
-	loom     *ashLoom
-	landRows *ashSessions // the sessions the real lander records a land on; shares e.session
+	github   *prhGitHub
+	branches *prhBranches
+	pullSync *prhPullSync
 	router   http.Handler
 }
 
-func newPRHEnv(t *testing.T) *prhEnv {
+// prhGitHub is the service's GitHub: Get answers pull (or getErr), Merge
+// answers mergeSHA (or mergeErr), and each call is counted.
+type prhGitHub struct {
+	pull     model.GitHubPull
+	getErr   error
+	mergeSHA string
+	mergeErr error
+	gets     int
+	merges   []string // the commit title of each merge
+	patchErr error    // Patch's answer when set
+	patches  []model.GitHubPullPatch
+}
+
+func (g *prhGitHub) Get(context.Context, *model.SourceRepo, int) (model.GitHubPull, error) {
+	g.gets++
+	return g.pull, g.getErr
+}
+
+func (g *prhGitHub) Merge(_ context.Context, _ *model.SourceRepo, _ int, _, commitTitle string) (string, error) {
+	g.merges = append(g.merges, commitTitle)
+	if g.mergeErr != nil {
+		return "", g.mergeErr
+	}
+	return g.mergeSHA, nil
+}
+
+func (g *prhGitHub) Patch(_ context.Context, _ *model.SourceRepo, _ int, patch model.GitHubPullPatch) (model.GitHubPull, error) {
+	g.patches = append(g.patches, patch)
+	if g.patchErr != nil {
+		return model.GitHubPull{}, g.patchErr
+	}
+	return g.pull, nil
+}
+
+// prhBranches answers relation for every branch, and records the pull
+// requests whose send was requested.
+type prhBranches struct {
+	relation string
+	sends    []uuid.UUID
+}
+
+func (b *prhBranches) Relation(context.Context, *model.SourceRepo, string) (string, string, error) {
+	return b.relation, "", nil
+}
+
+func (b *prhBranches) RequestForPullRequest(_ context.Context, _ *model.SourceRepo, pr *model.PullRequest) (*model.RepoSend, error) {
+	b.sends = append(b.sends, pr.ID)
+	return &model.RepoSend{ID: uuid.New(), Branch: pr.HeadBranch, State: model.RepoSendPending}, nil
+}
+
+// prhPullSync counts the pull syncs requested.
+type prhPullSync struct{ n int }
+
+func (p *prhPullSync) RequestSync(context.Context, []uuid.UUID, time.Duration) (int64, error) {
+	p.n++
+	return 1, nil
+}
+
+func newPRHEnv(t *testing.T) *prhEnv { return newPRHEnvWith(t, nil) }
+
+// newPRHEnvWith is newPRHEnv with adjust applied to the service's
+// dependencies before the service is built.
+func newPRHEnvWith(t *testing.T, adjust func(*service.PullRequestDeps)) *prhEnv {
 	t.Helper()
 	fullName := "acme/api"
 	token := prhToken
@@ -339,11 +422,15 @@ func newPRHEnv(t *testing.T) *prhEnv {
 		assigned: &prhAssigned{ok: true},
 		members:  newMockProjectMemberRepo(),
 		project:  &model.Project{ID: uuid.New(), Key: "TEST", Name: "Test"},
-		repo:     &model.SourceRepo{ID: uuid.New(), Name: "api", FullName: &fullName, TokenEnc: &token, DefaultBranch: &branchName},
+		repo: &model.SourceRepo{ID: uuid.New(), Name: "api", URL: "https://github.com/acme/api", Provider: model.SourceRepoProviderGitHub,
+			FullName: &fullName, TokenEnc: &token, DefaultBranch: &branchName},
 		code:     &prhCode{},
 		mover:    &prhMover{},
 		workflow: &prhWorkflows{},
 		mirror:   &prhMirror{refs: map[string]string{"main": prhBase, branch: prhHead}, mergeBase: prhMerge},
+		github:   &prhGitHub{pull: model.GitHubPull{Number: 348, State: "open", HeadSHA: prhHead}, mergeSHA: prhMergeCommit},
+		branches: &prhBranches{relation: model.SendRelationSame},
+		pullSync: &prhPullSync{},
 	}
 	loomID := int64(42)
 	e.item = &model.WorkItem{ID: uuid.New(), ProjectID: e.project.ID, ItemNumber: 7}
@@ -354,20 +441,22 @@ func newPRHEnv(t *testing.T) *prhEnv {
 	}
 	e.sessions = &prhSessions{rows: map[uuid.UUID]*model.LoomSession{e.session.ID: e.session}, byKey: map[uuid.UUID]uuid.UUID{}}
 	e.repos = &prhRepos{repo: e.repo}
-	e.loom = &ashLoom{landRaw: `{"base":"main","head":"` + prhHead + `","already":false,"notices":null}`}
-	e.landRows = &ashSessions{rows: map[uuid.UUID]*model.LoomSession{e.session.ID: e.session}}
 	projects := newMockProjectRepo()
 	if err := projects.Create(context.Background(), e.project); err != nil {
 		t.Fatal(err)
 	}
-	h := NewPullRequestHandler(service.NewPullRequestService(service.PullRequestDeps{
+	deps := service.PullRequestDeps{
 		PullRequests: e.store, Comments: e.comments, Sessions: e.sessions, Projects: projects, Members: e.members,
 		Items: &prhItems{items: []*model.WorkItem{e.item, e.other}}, Repos: e.repos, ProjectRepos: e.assigned,
 		ItemEvents: &prhItemEvents{}, MirrorSync: &prhMirrorSync{}, Mirror: e.mirror, Code: e.code,
 		BaseURL:   "https://w.example",
 		ItemMover: e.mover, ItemWorkflows: e.workflow,
-		Lander: service.NewAgentSessionService(service.AgentSessionDeps{Sessions: e.landRows, Loom: e.loom}),
-	}))
+		GitHub: e.github, Branches: e.branches, PullSync: e.pullSync,
+	}
+	if adjust != nil {
+		adjust(&deps)
+	}
+	h := NewPullRequestHandler(service.NewPullRequestService(deps))
 	r := chi.NewRouter()
 	r.Post("/api/v1/user/"+PathAgentPullRequest, h.OpenForAgentSession)
 	r.Route("/api/v1/{namespace}/projects/{projectKey}", func(r chi.Router) {
@@ -380,6 +469,7 @@ func newPRHEnv(t *testing.T) *prhEnv {
 				r.Post("/close", h.Close)
 				r.Post("/reopen", h.Reopen)
 				r.Post("/merge", h.Merge)
+				r.Post("/github/retry", h.RetryGitHub)
 				r.Get("/events", h.Events)
 				r.Get("/comments", h.ListComments)
 				r.Post("/comments", h.CreateComment)
@@ -462,6 +552,9 @@ func TestPullRequestHandler_Open_201(t *testing.T) {
 	}
 	if strings.Contains(w.Body.String(), prhToken) {
 		t.Error("the response carries the repository's access token")
+	}
+	if e.pullSync.n != 1 {
+		t.Errorf("pull syncs = %d, want 1: an open asks for one at once", e.pullSync.n)
 	}
 	data := decodeMap(t, w)["data"].(map[string]any)
 	if data["number"] != float64(1) || data["state"] != "open" || data["title"] != "Add the feature" || data["description"] != "details" {
@@ -827,6 +920,8 @@ func (e *prhEnv) openedPullRequest(t *testing.T) string {
 	if w := e.do(http.MethodPost, "/pull-requests", e.openBody(nil), e.user(model.ProjectRoleMember)); w.Code != http.StatusCreated {
 		t.Fatalf("open: %d %s", w.Code, w.Body.String())
 	}
+	// The open asked for a pull sync; count from zero what the test does next.
+	e.pullSync.n = 0
 	return "/pull-requests/" + e.repo.ID.String() + "/1"
 }
 
@@ -896,6 +991,59 @@ func TestPullRequestHandler_CloseReopen(t *testing.T) {
 		if k := decodeMap(t, w)["error"].(map[string]any)["error_key"]; k != "pull_request_merged" {
 			t.Errorf("merged %s: error_key = %v", route, k)
 		}
+	}
+}
+
+// onGitHub gives the env's one opened pull request GitHub's number 348, as the
+// worker does once GitHub has created it.
+func (e *prhEnv) onGitHub() {
+	number := 348
+	e.store.prs[0].GitHubNumber = &number
+}
+
+func TestPullRequestHandler_Close_GitHubRefused(t *testing.T) {
+	e := newPRHEnv(t)
+	path := e.openedPullRequest(t)
+	e.onGitHub()
+	e.github.patchErr = &vcsgithub.PullError{Kind: vcs.ErrPullRefused, Message: "Validation Failed"}
+	w := e.do(http.MethodPost, path+"/close", nil, e.user(model.ProjectRoleMember))
+	if w.Code != http.StatusConflict {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	errObj := decodeMap(t, w)["error"].(map[string]any)
+	if errObj["error_key"] != "pull_request_github_refused" {
+		t.Errorf("error = %v, want key pull_request_github_refused", errObj)
+	}
+	if !strings.Contains(w.Body.String(), "Validation Failed") {
+		t.Errorf("body %s lacks GitHub's message", w.Body.String())
+	}
+	if e.store.prs[0].State != model.PullRequestOpen || len(e.store.events) != 0 {
+		t.Errorf("state = %s, events = %d; want nothing changed", e.store.prs[0].State, len(e.store.events))
+	}
+}
+
+func TestPullRequestHandler_Close_Unconfirmed(t *testing.T) {
+	e := newPRHEnv(t)
+	path := e.openedPullRequest(t)
+	e.onGitHub()
+	e.github.patchErr = errors.New("connection reset")
+	w := e.do(http.MethodPost, path+"/close", nil, e.user(model.ProjectRoleMember))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	if k := decodeMap(t, w)["error"].(map[string]any)["error_key"]; k != "pull_request_github_unconfirmed" {
+		t.Errorf("error_key = %v, want pull_request_github_unconfirmed", k)
+	}
+	if e.store.prs[0].State != model.PullRequestOpen || e.pullSync.n != 1 {
+		t.Errorf("state = %s, pull syncs = %d; want open and one sync", e.store.prs[0].State, e.pullSync.n)
+	}
+	// GitHub answers again: the same press goes through, patching state closed.
+	e.github.patchErr = nil
+	if w := e.do(http.MethodPost, path+"/close", nil, e.user(model.ProjectRoleMember)); w.Code != http.StatusOK {
+		t.Fatalf("retry status %d: %s", w.Code, w.Body.String())
+	}
+	if len(e.github.patches) != 2 || e.github.patches[1].State == nil || *e.github.patches[1].State != "closed" {
+		t.Errorf("patches = %+v", e.github.patches)
 	}
 }
 

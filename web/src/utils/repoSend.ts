@@ -48,13 +48,18 @@ export function showSendButton(state: RepoSendState | undefined): boolean {
   return !!state && state.may_send && state.blocked !== 'send_provider_unsupported'
 }
 
-/** Whether a merged pull request shows the send notice for its base branch. */
+/**
+ * Whether a merged pull request shows the send notice for its base branch: only one merged the old way, which has no
+ * GitHub number. GitHub merged the others, so their base needs no send, and the notice would flash before the next sync.
+ */
 export function showPullRequestSendNotice(
   prState: string,
   landedInBase: boolean | null | undefined,
   state: RepoSendState | undefined,
+  githubNumber: number | null,
 ): boolean {
   return (
+    githubNumber === null &&
     prState === 'merged' &&
     landedInBase === true &&
     !!state &&

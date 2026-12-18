@@ -38,6 +38,12 @@ type sendSyncer interface {
 	RequestSync(ctx context.Context, id uuid.UUID) (bool, error)
 }
 
+// sendPullSync asks the worker's repository.pulls task to read repositories'
+// pull requests from GitHub soon (repository.GitHubPullSyncRepository).
+type sendPullSync interface {
+	RequestSync(ctx context.Context, repoIDs []uuid.UUID, minAge time.Duration) (int64, error)
+}
+
 // SendConfig configures SendTask.
 type SendConfig struct {
 	Dir         string        // MIRROR_DIR
@@ -46,17 +52,18 @@ type SendConfig struct {
 }
 
 // SendTask is the repository.sends periodic task: it claims each requested
-// send (a namespace owner or admin's press of Send to GitHub), pushes the
-// confirmed commit through gitmirror, and records how it ended. Like
-// MirrorTask it never waits on slow work: pushes run in a pool of
-// Concurrency goroutines apart from the sync's pool, each under a database
-// lease so other worker replicas skip the row.
+// send (a namespace owner or admin's press of Send to GitHub, or an open pull
+// request's own head branch), pushes the confirmed commit through gitmirror,
+// and records how it ended. Like MirrorTask it never waits on slow work:
+// pushes run in a pool of Concurrency goroutines apart from the sync's pool,
+// each under a database lease so other worker replicas skip the row.
 type SendTask struct {
 	store  sendStore
 	repos  sendRepos
 	git    sendGit
 	creds  credentialResolver
 	syncs  sendSyncer
+	pulls  sendPullSync // nil: no pull sync is requested
 	cfg    SendConfig
 	logger zerolog.Logger
 
@@ -77,6 +84,11 @@ func NewSendTask(store sendStore, repos sendRepos, git sendGit, creds credential
 		slots: make(chan struct{}, cfg.Concurrency), baseCtx: ctx, cancel: cancel,
 	}
 }
+
+// SetPullSync sets where a finished send made for a pull request asks for a
+// pull sync of its repository, so the pull request's next step does not wait
+// a whole interval. Unset, nothing is asked.
+func (t *SendTask) SetPullSync(p sendPullSync) { t.pulls = p }
 
 // Run claims sends for every free pool slot and returns without waiting for
 // them; each pool goroutine goes on claiming until nothing is due.
@@ -151,7 +163,8 @@ func (t *SendTask) claimNext() *model.RepoSend {
 
 // process pushes one claimed send and records the outcome. The outcome is
 // recorded under the base context, not the push's, so a push that timed out
-// is still recorded.
+// is still recorded. A send made for a pull request then asks for a pull
+// sync, however it ended.
 func (t *SendTask) process(send *model.RepoSend) {
 	log := t.logger.With().Str("send_id", send.ID.String()).Str("repository_id", send.RepositoryID.String()).Logger()
 	ctx, cancel := context.WithTimeout(t.baseCtx, t.cfg.Timeout)
@@ -184,6 +197,18 @@ func (t *SendTask) process(send *model.RepoSend) {
 		log.Info().Msg("send result dropped: the lease was lost")
 	case ferr != nil:
 		log.Error().Err(ferr).Msg("recording send result failed")
+	}
+	if send.PullRequestID != nil {
+		t.requestPullSync(send.RepositoryID, log)
+	}
+}
+
+func (t *SendTask) requestPullSync(repoID uuid.UUID, log zerolog.Logger) {
+	if t.pulls == nil {
+		return
+	}
+	if _, err := t.pulls.RequestSync(t.baseCtx, []uuid.UUID{repoID}, 0); err != nil {
+		log.Warn().Err(err).Msg("requesting a pull request sync failed")
 	}
 }
 

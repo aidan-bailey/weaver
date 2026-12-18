@@ -20,7 +20,7 @@ interface MergePullRequestModalProps {
 }
 
 /**
- * Confirms a merge: what lands (the head the page shows), where, and that nothing is pushed. A live session gets a
+ * Confirms a merge: what lands (the head the page shows) and that GitHub merges it into the base. A live session gets a
  * tick to close it after the merge, on unless the session has commits this merge does not land.
  */
 export function MergePullRequestModal({ pr, head, canClose, pending, onConfirm, onClose }: MergePullRequestModalProps) {

@@ -4104,6 +4104,60 @@ func TestUpdate_StatusValidatedAgainstTypeWorkflow(t *testing.T) {
 	}
 }
 
+// A merge read from GitHub moves the linked items as systemMergeActor: the
+// real service must take its status change, through the role rules it has,
+// and record the move as the system key's.
+func TestWorkItemService_Update_AsTheSystemMergeActor(t *testing.T) {
+	s := newTestWorkItemSetup()
+	info := userAuthInfo()
+	project := setupProjectWithMember(t, s.projectRepo, s.memberRepo, info, model.ProjectRoleOwner)
+	ctx := context.Background()
+
+	wf := createTestWorkflow("Task Workflow", []model.WorkflowStatus{
+		{Name: "review", DisplayName: "Review", Category: model.CategoryInProgress, Position: 0},
+		{Name: "done", DisplayName: "Done", Category: model.CategoryDone, Position: 1},
+	}, []model.WorkflowTransition{
+		{FromStatus: "review", ToStatus: "done"},
+	})
+	s.workflowRepo.Create(ctx, wf)
+	s.typeWorkflowRepo.Upsert(ctx, &model.ProjectTypeWorkflow{
+		ID: uuid.New(), ProjectID: project.ID,
+		WorkItemType: model.WorkItemTypeTask, WorkflowID: wf.ID,
+	})
+	item, err := s.svc.Create(ctx, info, "TEST", CreateWorkItemInput{
+		Type: model.WorkItemTypeTask, Title: "Merged on GitHub", Priority: model.PriorityMedium,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	done := "done"
+	updated, _, err := s.svc.UpdateWithWarnings(ctx, systemMergeActor(), "TEST", item.ItemNumber,
+		UpdateWorkItemInput{Status: &done})
+	if err != nil {
+		t.Fatalf("UpdateWithWarnings as the system merge actor: %v", err)
+	}
+	if updated.Status != "done" {
+		t.Errorf("status = %q, want done", updated.Status)
+	}
+	var moved *model.WorkItemEvent
+	for i, ev := range s.eventRepo.events[item.ID] {
+		if ev.EventType == "status_changed" {
+			moved = &s.eventRepo.events[item.ID][i]
+		}
+	}
+	if moved == nil {
+		t.Fatalf("no status_changed event among %+v", s.eventRepo.events[item.ID])
+	}
+	if moved.ActorType != model.ActorTypeSystemKey || moved.ActorID != nil ||
+		moved.Metadata["key_name"] != "github-pull-requests" {
+		t.Errorf("event actor = %v %q %v, want the system key github-pull-requests", moved.ActorID, moved.ActorType, moved.Metadata)
+	}
+	if moved.NewValue == nil || *moved.NewValue != "done" {
+		t.Errorf("event new value = %v, want done", moved.NewValue)
+	}
+}
+
 func TestResolveWorkflowID_Priority(t *testing.T) {
 	s := newTestWorkItemSetup()
 	ctx := context.Background()

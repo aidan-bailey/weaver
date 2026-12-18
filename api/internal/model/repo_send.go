@@ -62,4 +62,5 @@ type RepoSend struct {
 	StartedAt        *time.Time
 	FinishedAt       *time.Time
 	Attempts         int
+	PullRequestID    *uuid.UUID // the pull request the send was requested for; nil on a press of the Send button
 }

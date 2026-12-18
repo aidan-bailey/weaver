@@ -115,7 +115,16 @@ test.describe('AI assistant: transition action runs a skill', () => {
       ],
     });
     workflow = await api.getWorkflow(request, getAdminToken(), created.id);
-    project = await api.createProject(request, specAdmin().token, `AR${suffix.slice(0, 3).toUpperCase()}`, `E2E Assistant Run ${suffix}`);
+    // A key is a letter and at most 4 more characters: A and 4 hex digits, a new draw on the rare key in use (as testProject does).
+    for (let attempt = 0; ; attempt++) {
+      const key = `A${randomUUID().slice(0, 4).toUpperCase()}`;
+      try {
+        project = await api.createProject(request, specAdmin().token, key, `E2E Assistant Run ${suffix}`);
+        break;
+      } catch (err: any) {
+        if (attempt === 2 || !err.message?.includes('already in use')) throw err;
+      }
+    }
     // The API runs the item type's workflow and the board offers the project default's; point both at this one.
     await api.setProjectTypeWorkflow(request, specAdmin().token, project.key, 'task', workflow.id);
     await api.setProjectDefaultWorkflow(request, specAdmin().token, project.key, workflow.id);

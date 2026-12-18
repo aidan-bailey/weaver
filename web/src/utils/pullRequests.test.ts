@@ -229,6 +229,8 @@ describe('pullRequestPollMs', () => {
   })
   it('does not poll a pull request with no GitHub number and no unknown mergeable state', () =>
     expect(pullRequestPollMs(onGitHub({ error: 'send_refused', number: null, head: null, mergeable: null }))).toBe(false))
+  it('does not poll a pull request on GitHub whose step failed, though its mergeable state is not known', () =>
+    expect(pullRequestPollMs(onGitHub({ error: 'pull_request_github_forbidden', mergeable: null, mergeable_state: null }))).toBe(false))
 })
 
 describe('githubFailureText', () => {

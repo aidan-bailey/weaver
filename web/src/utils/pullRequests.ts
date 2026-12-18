@@ -154,10 +154,12 @@ const PULL_POLL_MS = 5000
 
 /**
  * How often the page's pull request refetches: while an open pull request waits for the worker (its branch is being
- * sent, GitHub has not the latest commit, or GitHub has not yet said whether it can be merged), else never.
+ * sent, GitHub has not the latest commit, or GitHub has not yet said whether it can be merged), else never. A stored
+ * GitHub error waits for a person, so it stops the poll; Try again refetches.
  */
 export function pullRequestPollMs(pr: PullRequestDetail | undefined): number | false {
   if (!pr || pr.state !== 'open') return false
+  if (pr.github?.error) return false
   const notice = githubNotice(pr)
   if (notice === 'sending' || notice === 'head_pending') return PULL_POLL_MS
   if (pr.github && pr.github.number !== null && pr.github.mergeable === null) return PULL_POLL_MS

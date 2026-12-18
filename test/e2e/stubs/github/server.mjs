@@ -203,6 +203,319 @@ function serveSendList(res, copy) {
   })
 }
 
+// Pull requests, for the send-pulls-* repositories of OWNER (the ones whose copy
+// is pulls.git, a branch e2e/pull-work one commit ahead of main), over the five
+// requests Weaver's PullsClient sends: GET and POST /pulls, GET and PATCH
+// /pulls/<n> and PUT /pulls/<n>/merge. Each needs a non-empty Bearer credential
+// (401 without one) and answers the rate-limit headers the issue routes send.
+//   - Numbers start at 101. A pull request's head.sha is read from the copy's
+//     refs/heads/<head> on every answer, so a push that moves the branch changes
+//     the pull request; updated_at moves forward on every change, strictly (a
+//     change in the same millisecond as the last still gets a later time).
+//   - POST answers 422 when an open pull request has the head (A pull request
+//     already exists for weaver-e2e:<head>.) and when the head is already in
+//     the base (No commits between <base> and <head>), 422 for a branch that
+//     does not exist. PUT .../merge answers 409 when sha is not the head's
+//     commit, 405 for a pull request that is not open, with a refusal set by
+//     the hook, or whose merge conflicts, and else makes a real merge commit in
+//     the copy (git merge-tree, commit-tree and update-ref on the base branch,
+//     parents the old base tip and the head, message commit_title).
+//   - GET /pulls lists with head=<owner>:<branch>, base and state (open by
+//     default), newest first by sort=created (default) or sort=updated, and
+//     answers an ETag over the body, 304 to a matching If-None-Match. As on
+//     GitHub, the list rows leave out mergeable and mergeable_state; a single
+//     read has them: true and clean, unless the hook set a state or the merge
+//     would conflict.
+// Hooks, no credential: PUT /__stub/pulls/<name>/<n> {state?: "open" | "closed",
+// merge?: true, mergeable_state?: "dirty" | "blocked" | null, refuse_merge?:
+// string | null} acts "on GitHub" (merge: true merges as the route does, with
+// GitHub's default title), and GET /__stub/pulls/<name> answers { pulls, calls }
+// for the pull requests and the requests the routes above received.
+const PULL_REPO = /^send-pulls-/
+const MERGEABLE_STATES = new Set(['dirty', 'blocked'])
+const pullRepos = new Map()
+let pullClock = 0
+
+// A strictly increasing time in milliseconds: never the same twice, never back.
+function pullNow() {
+  pullClock = Math.max(Date.now(), pullClock + 1)
+  return pullClock
+}
+
+const iso = (ms) => (ms === null ? null : new Date(ms).toISOString())
+
+function pullRepo(name) {
+  if (!pullRepos.has(name)) pullRepos.set(name, { next: 101, pulls: [], calls: [] })
+  return pullRepos.get(name)
+}
+
+// One request at a time, so a merge's git steps never interleave with another's.
+let pullChain = Promise.resolve()
+function serially(fn) {
+  const run = pullChain.then(fn)
+  pullChain = run.catch(() => {})
+  return run
+}
+
+function runGit(copy, args, env = {}) {
+  return new Promise((resolve) => {
+    execFile('git', args, { cwd: copy.dir, env: { ...gitEnv(''), ...env } }, (err, stdout, stderr) => {
+      resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout: stdout.trim(), stderr: stderr.trim() })
+    })
+  })
+}
+
+// The commit of refs/heads/<branch> in the copy, or null.
+async function branchCommit(copy, branch) {
+  const r = await runGit(copy, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`])
+  return r.code === 0 && r.stdout ? r.stdout : null
+}
+
+// Moves updated_at of each open pull request whose head branch has moved.
+async function followHeads(copy, repo) {
+  for (const p of repo.pulls) {
+    if (p.state !== 'open') continue
+    const sha = await branchCommit(copy, p.head)
+    if (sha && sha !== p.headSha) {
+      p.headSha = sha
+      p.updated = pullNow()
+    }
+  }
+}
+
+// Whether merging the head into the base conflicts (git merge-tree exits 1).
+async function conflicts(copy, base, head) {
+  const r = await runGit(copy, ['merge-tree', '--write-tree', base, head])
+  return r.code === 1
+}
+
+async function pullJSON(copy, name, p, single) {
+  const out = {
+    id: 5000000 + p.number,
+    number: p.number,
+    html_url: `https://github.com/${OWNER}/${name}/pull/${p.number}`,
+    title: p.title,
+    body: p.body,
+    state: p.state,
+    draft: false,
+    user: ghUser,
+    merged: p.merged,
+    merged_at: iso(p.mergedAt),
+    merge_commit_sha: p.mergeCommitSha,
+    created_at: iso(p.created),
+    updated_at: iso(p.updated),
+    closed_at: p.state === 'closed' ? iso(p.closedAt) : null,
+    head: { ref: p.head, label: `${OWNER}:${p.head}`, sha: p.headSha },
+    base: { ref: p.base, label: `${OWNER}:${p.base}` },
+  }
+  if (!single) return out
+  if (p.state !== 'open') {
+    out.mergeable = null
+    out.mergeable_state = 'unknown'
+  } else if (p.mergeableState === 'dirty' || (!p.mergeableState && (await conflicts(copy, p.base, p.head)))) {
+    out.mergeable = false
+    out.mergeable_state = 'dirty'
+  } else {
+    out.mergeable = true
+    out.mergeable_state = p.mergeableState || 'clean'
+  }
+  return out
+}
+
+function readJSONBody(req) {
+  return new Promise((resolve) => {
+    const chunks = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => {
+      const text = Buffer.concat(chunks).toString('utf8')
+      if (!text) return resolve({})
+      try {
+        const v = JSON.parse(text)
+        resolve(v && typeof v === 'object' ? v : null)
+      } catch {
+        resolve(null)
+      }
+    })
+    req.on('error', () => resolve(null))
+  })
+}
+
+// GitHub's shape of a refused write: message "Validation Failed" and the reason in errors.
+const invalid = (message) => ({ message: 'Validation Failed', errors: [{ resource: 'PullRequest', code: 'custom', message }] })
+
+// Merges pull request p into its base in the copy; returns the merge commit, or
+// null when the merge conflicts or the branches are gone.
+async function mergeInCopy(copy, p, title, message) {
+  const base = await branchCommit(copy, p.base)
+  const head = await branchCommit(copy, p.head)
+  if (!base || !head) return null
+  const tree = await runGit(copy, ['merge-tree', '--write-tree', base, head])
+  if (tree.code !== 0) return null
+  const who = { GIT_AUTHOR_NAME: 'GitHub', GIT_AUTHOR_EMAIL: 'noreply@github.com', GIT_COMMITTER_NAME: 'GitHub', GIT_COMMITTER_EMAIL: 'noreply@github.com' }
+  const msg = ['-m', title, ...(message ? ['-m', message] : [])]
+  const made = await runGit(copy, ['commit-tree', tree.stdout.split('\n')[0], '-p', base, '-p', head, ...msg], who)
+  if (made.code !== 0) return null
+  const moved = await runGit(copy, ['update-ref', `refs/heads/${p.base}`, made.stdout, base])
+  if (moved.code !== 0) return null
+  p.state = 'closed'
+  p.merged = true
+  p.headSha = head
+  p.mergeCommitSha = made.stdout
+  p.mergedAt = p.closedAt = p.updated = pullNow()
+  return made.stdout
+}
+
+const defaultMergeTitle = (p) => `Merge pull request #${p.number} from ${OWNER}/${p.head}`
+
+async function servePulls(req, res, url, pathname, match) {
+  const [, owner, repoName, numberText] = match
+  const name = repoName.toLowerCase()
+  const headers = { 'Content-Type': 'application/json', 'X-RateLimit-Remaining': '4999', 'X-RateLimit-Reset': String(Math.floor(Date.now() / 1000) + 3600) }
+  const json = (status, body, extra = {}) => {
+    res.writeHead(status, { ...headers, ...extra })
+    res.end(JSON.stringify(body))
+  }
+  if (!bearer(req)) return json(401, { message: 'Requires authentication' })
+  const copy = sendCopy(owner, repoName)
+  if (!copy) return json(404, notFound)
+  const body = req.method === 'GET' ? {} : await readJSONBody(req)
+  if (body === null) return json(400, { message: 'Problems parsing JSON' })
+  const repo = pullRepo(name)
+  repo.calls.push({ method: req.method, path: pathname, query: url.search, body: req.method === 'GET' ? null : body })
+
+  await followHeads(copy, repo)
+  const number = numberText === undefined ? null : Number(numberText)
+  const p = number === null ? null : repo.pulls.find((x) => x.number === number)
+  if (number !== null && !p) return json(404, notFound)
+
+  if (number === null && req.method === 'GET') {
+    const state = url.searchParams.get('state') || 'open'
+    const head = url.searchParams.get('head')
+    const base = url.searchParams.get('base')
+    const key = url.searchParams.get('sort') === 'updated' ? 'updated' : 'created'
+    const dir = url.searchParams.get('direction') === 'asc' ? 1 : -1
+    const perPage = Math.min(100, Math.max(1, Number(url.searchParams.get('per_page')) || 30))
+    const rows = repo.pulls
+      .filter((x) => state === 'all' || (state === 'open' ? x.state === 'open' : state === 'closed' && x.state === 'closed'))
+      .filter((x) => !head || `${OWNER}:${x.head}` === head)
+      .filter((x) => !base || x.base === base)
+      .sort((a, b) => dir * (a[key] - b[key]) || dir * (a.number - b.number))
+      .slice(0, perPage)
+    const list = []
+    for (const x of rows) list.push(await pullJSON(copy, name, x, false))
+    const text = JSON.stringify(list)
+    const etag = `"pulls-${crypto.createHash('sha1').update(text).digest('hex').slice(0, 20)}"`
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, { ...headers, ETag: etag })
+      return res.end()
+    }
+    res.writeHead(200, { ...headers, ETag: etag })
+    return res.end(text)
+  }
+
+  if (number === null && req.method === 'POST') {
+    const title = typeof body.title === 'string' ? body.title.trim() : ''
+    if (!title) return json(422, invalid('title is missing'))
+    const head = String(body.head || '').replace(new RegExp(`^${OWNER}:`, 'i'), '')
+    const base = String(body.base || '')
+    const headSha = head && !head.includes(':') ? await branchCommit(copy, head) : null
+    const baseSha = base ? await branchCommit(copy, base) : null
+    if (!headSha) return json(422, invalid(`head ${body.head} is invalid`))
+    if (!baseSha) return json(422, invalid(`base ${body.base} is invalid`))
+    if (repo.pulls.some((x) => x.state === 'open' && x.head === head)) return json(422, invalid(`A pull request already exists for ${OWNER}:${head}.`))
+    if ((await runGit(copy, ['merge-base', '--is-ancestor', headSha, baseSha])).code === 0) return json(422, invalid(`No commits between ${base} and ${head}`))
+    const now = pullNow()
+    const created = { number: repo.next++, title, body: typeof body.body === 'string' ? body.body : '', head, base, headSha, state: 'open', merged: false, mergedAt: null, mergeCommitSha: null, closedAt: null, created: now, updated: now, mergeableState: null, refuseMerge: null }
+    repo.pulls.push(created)
+    return json(201, await pullJSON(copy, name, created, true))
+  }
+
+  if (req.method === 'GET') return json(200, await pullJSON(copy, name, p, true))
+
+  if (req.method === 'PATCH') {
+    let changed = false
+    if (body.state !== undefined && !['open', 'closed'].includes(body.state)) return json(422, invalid(`state ${body.state} is invalid`))
+    if (body.title !== undefined && (typeof body.title !== 'string' || !body.title.trim())) return json(422, invalid('title is invalid'))
+    if (body.state === 'open' && p.state === 'closed') {
+      if (p.merged) return json(422, invalid('Cannot reopen a merged pull request'))
+      if (repo.pulls.some((x) => x.state === 'open' && x.head === p.head)) return json(422, invalid(`A pull request already exists for ${OWNER}:${p.head}.`))
+      p.state = 'open'
+      p.closedAt = null
+      changed = true
+    } else if (body.state === 'closed' && p.state === 'open') {
+      p.state = 'closed'
+      p.closedAt = pullNow()
+      changed = true
+    }
+    if (typeof body.title === 'string' && body.title !== p.title) {
+      p.title = body.title
+      changed = true
+    }
+    if (typeof body.body === 'string' && body.body !== p.body) {
+      p.body = body.body
+      changed = true
+    }
+    if (changed) p.updated = pullNow()
+    return json(200, await pullJSON(copy, name, p, true))
+  }
+
+  // PUT .../merge
+  if (p.state !== 'open') return json(405, { message: 'Pull Request is not mergeable' })
+  if (body.sha !== undefined && body.sha !== p.headSha) return json(409, { message: 'Head branch was modified. Review and try the merge again.' })
+  if (body.merge_method !== undefined && body.merge_method !== 'merge') return json(405, { message: 'Merge method not allowed' })
+  if (p.refuseMerge) return json(405, { message: p.refuseMerge })
+  const sha = await mergeInCopy(copy, p, body.commit_title || defaultMergeTitle(p), body.commit_message)
+  if (!sha) return json(405, { message: 'Pull Request is not mergeable' })
+  return json(200, { sha, merged: true, message: 'Pull Request successfully merged' })
+}
+
+// The hooks: act on a pull request "on GitHub", and show what the routes saw.
+async function servePullHooks(req, res, match) {
+  const name = match[1].toLowerCase()
+  const number = match[2] === undefined ? null : Number(match[2])
+  const copy = sendCopy(OWNER, name)
+  if (!copy) return send(res, 404, notFound)
+  const repo = pullRepo(name)
+  await followHeads(copy, repo)
+  if (number === null) {
+    const pulls = []
+    for (const p of repo.pulls) pulls.push({ ...(await pullJSON(copy, name, p, true)), refuse_merge: p.refuseMerge })
+    return send(res, 200, { pulls, calls: repo.calls })
+  }
+  const p = repo.pulls.find((x) => x.number === number)
+  if (!p) return send(res, 404, notFound)
+  const body = await readJSONBody(req)
+  if (body === null) return send(res, 400, { message: 'Problems parsing JSON' })
+  if (body.state !== undefined && !['open', 'closed'].includes(body.state)) return send(res, 422, invalid(`state ${body.state} is invalid`))
+  if (body.mergeable_state != null && !MERGEABLE_STATES.has(body.mergeable_state)) return send(res, 422, invalid(`mergeable_state ${body.mergeable_state} is invalid`))
+  let changed = false
+  if (body.state === 'closed' && p.state === 'open') {
+    p.state = 'closed'
+    p.closedAt = pullNow()
+    changed = true
+  } else if (body.state === 'open' && p.state === 'closed') {
+    if (p.merged) return send(res, 409, { message: 'A merged pull request cannot be reopened' })
+    p.state = 'open'
+    p.closedAt = null
+    changed = true
+  }
+  if (body.merge) {
+    if (p.state !== 'open') return send(res, 409, { message: 'Only an open pull request can be merged' })
+    if (!(await mergeInCopy(copy, p, defaultMergeTitle(p), ''))) return send(res, 409, { message: 'The pull request does not merge cleanly' })
+    changed = false // mergeInCopy moved updated_at
+  }
+  if (body.mergeable_state !== undefined && (body.mergeable_state ?? null) !== p.mergeableState) {
+    p.mergeableState = body.mergeable_state ?? null
+    changed = true
+  }
+  if (body.refuse_merge !== undefined && (body.refuse_merge || null) !== p.refuseMerge) {
+    p.refuseMerge = body.refuse_merge || null
+    changed = true
+  }
+  if (changed) p.updated = pullNow()
+  return send(res, 200, await pullJSON(copy, name, p, true))
+}
+
 // Issue fixtures, served for any repository of OWNER whose name starts with
 // "issues-", with or without a token, so specs can use unique names. #3 is a
 // pull request, which the API lists with the issues and the sync must skip.
@@ -615,6 +928,18 @@ const server = http.createServer((req, res) => {
   if (req.method === 'GET' && pathname === '/installation/repositories') {
     if (!validInstallationToken(req)) return send(res, 401, badCredentials)
     return send(res, 200, { total_count: REPOS.length, repositories: REPOS.map(repoJSON) })
+  }
+
+  // Pull request routes (servePulls) and their hooks, before the generic repository route.
+  const pullPath = pathname.match(/^\/repos\/([^/]+)\/(send-pulls-[^/]+)\/pulls(?:\/(\d+)(\/merge)?)?$/)
+  if (pullPath && PULL_REPO.test(pullPath[2])) {
+    const [, , , number, merge] = pullPath
+    const served = merge ? req.method === 'PUT' : number ? ['GET', 'PATCH'].includes(req.method) : ['GET', 'POST'].includes(req.method)
+    if (served) return serially(() => servePulls(req, res, new URL(req.url, 'http://stub'), pathname, pullPath)).catch((err) => send(res, 500, { message: String(err) }))
+  }
+  const pullHook = pathname.match(/^\/__stub\/pulls\/(send-pulls-[^/]+)(?:\/(\d+))?$/)
+  if (pullHook && (pullHook[2] ? req.method === 'PUT' : req.method === 'GET')) {
+    return serially(() => servePullHooks(req, res, pullHook)).catch((err) => send(res, 500, { message: String(err) }))
   }
 
   // Issue routes come before the generic repository route below; the comments

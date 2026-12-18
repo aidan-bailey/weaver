@@ -1351,6 +1351,7 @@ func main() {
 								r.Post("/close", pullRequests.Close)
 								r.Post("/reopen", pullRequests.Reopen)
 								r.Post("/merge", pullRequests.Merge)
+								r.Post("/github/retry", pullRequests.RetryGitHub)
 								r.Get("/events", pullRequests.Events)
 								r.Get("/comments", pullRequests.ListComments)
 								r.Post("/comments", pullRequests.CreateComment)

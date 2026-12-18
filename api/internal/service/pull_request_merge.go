@@ -129,7 +129,7 @@ func (s *PullRequestService) Merge(ctx context.Context, info *model.AuthInfo, pr
 	}
 	switch pr.State {
 	case model.PullRequestMerged:
-		d, err := s.detail(ctx, pr)
+		d, err := s.detail(ctx, pr, true)
 		if err != nil {
 			return nil, err
 		}
@@ -198,7 +198,7 @@ func (s *PullRequestService) Merge(ctx context.Context, info *model.AuthInfo, pr
 		moves = s.moveMergedItems(ctx, info, pr)
 	}
 	s.requestMirrorSync(ctx, pr.RepositoryID)
-	d, err := s.get(ctx, repoID, number)
+	d, err := s.get(ctx, repoID, number, true)
 	if err != nil {
 		if !recorded {
 			return nil, err
@@ -215,7 +215,7 @@ func (s *PullRequestService) Merge(ctx context.Context, info *model.AuthInfo, pr
 			at = time.Now().UTC()
 		}
 		row.State, row.LandedCommit, row.MergedAt = model.PullRequestMerged, &merged.commit, &at
-		d = &PullRequestDetail{PullRequest: row}
+		d = &PullRequestDetail{PullRequest: row, MayWrite: true}
 	}
 	return &PullRequestMerge{Detail: d, ItemMoves: moves}, nil
 }
@@ -461,4 +461,26 @@ func (s *PullRequestService) recordItemMove(ctx context.Context, info *model.Aut
 		e = withErrorKey(e, errorKey)
 	}
 	recordActivity(ctx, s.log, e)
+}
+
+// RetryGitHub is a writer's Try again: it forgets the pull request's stored
+// GitHub error, so the worker's next run tries the failed step at once, and
+// asks for that run. It changes nothing else, so it is harmless when no error
+// is stored or the pull request is merged. It answers the pull request as it
+// stands after the clear.
+func (s *PullRequestService) RetryGitHub(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number int) (*PullRequestDetail, error) {
+	_, pr, err := s.load(ctx, info, projectKey, repoID, number, true)
+	if err != nil {
+		return nil, err
+	}
+	// The clear and the request stand even if the client goes away.
+	ctx = context.WithoutCancel(ctx)
+	if err := s.prs.ClearGitHubError(ctx, pr.ID); err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, model.ErrNotFound
+		}
+		return nil, fmt.Errorf("clearing the pull request's GitHub error: %w", err)
+	}
+	s.requestPullSync(ctx, pr.RepositoryID)
+	return s.get(ctx, repoID, number, true)
 }

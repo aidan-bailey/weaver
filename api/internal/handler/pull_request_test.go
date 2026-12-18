@@ -41,6 +41,7 @@ func (s *prhStore) Create(_ context.Context, pr *model.PullRequest, sessionItemI
 	cp.RepositoryName = "api"
 	fullName := "acme/api"
 	cp.RepositoryFullName = &fullName
+	cp.RepositoryProvider = model.SourceRepoProviderGitHub
 	name := "Mia"
 	cp.AuthorName = &name
 	s.prs = append(s.prs, &cp)
@@ -131,6 +132,16 @@ func (s *prhStore) SetMerged(_ context.Context, id uuid.UUID, landedCommit strin
 	p.ClosedAt, p.ClosedBy = nil, nil
 	s.events = append(s.events, ev)
 	return true, nil
+}
+
+// ClearGitHubError clears the GitHub error columns, like the repository.
+func (s *prhStore) ClearGitHubError(_ context.Context, id uuid.UUID) error {
+	p := s.find(id)
+	if p == nil {
+		return model.ErrNotFound
+	}
+	p.GitHubErrorKey, p.GitHubErrorDetail, p.GitHubAttempts, p.GitHubNextAttemptAt = nil, "", 0, nil
+	return nil
 }
 
 func (s *prhStore) Items(context.Context, uuid.UUID) ([]model.PullRequestItem, error) {
@@ -386,7 +397,11 @@ func (p *prhPullSync) RequestSync(context.Context, []uuid.UUID, time.Duration) (
 	return 1, nil
 }
 
-func newPRHEnv(t *testing.T) *prhEnv {
+func newPRHEnv(t *testing.T) *prhEnv { return newPRHEnvWith(t, nil) }
+
+// newPRHEnvWith is newPRHEnv with adjust applied to the service's
+// dependencies before the service is built.
+func newPRHEnvWith(t *testing.T, adjust func(*service.PullRequestDeps)) *prhEnv {
 	t.Helper()
 	fullName := "acme/api"
 	token := prhToken
@@ -421,14 +436,18 @@ func newPRHEnv(t *testing.T) *prhEnv {
 	if err := projects.Create(context.Background(), e.project); err != nil {
 		t.Fatal(err)
 	}
-	h := NewPullRequestHandler(service.NewPullRequestService(service.PullRequestDeps{
+	deps := service.PullRequestDeps{
 		PullRequests: e.store, Comments: e.comments, Sessions: e.sessions, Projects: projects, Members: e.members,
 		Items: &prhItems{items: []*model.WorkItem{e.item, e.other}}, Repos: e.repos, ProjectRepos: e.assigned,
 		ItemEvents: &prhItemEvents{}, MirrorSync: &prhMirrorSync{}, Mirror: e.mirror, Code: e.code,
 		BaseURL:   "https://w.example",
 		ItemMover: e.mover, ItemWorkflows: e.workflow,
 		GitHub: e.github, Branches: e.branches, PullSync: e.pullSync,
-	}))
+	}
+	if adjust != nil {
+		adjust(&deps)
+	}
+	h := NewPullRequestHandler(service.NewPullRequestService(deps))
 	r := chi.NewRouter()
 	r.Post("/api/v1/user/"+PathAgentPullRequest, h.OpenForAgentSession)
 	r.Route("/api/v1/{namespace}/projects/{projectKey}", func(r chi.Router) {
@@ -441,6 +460,7 @@ func newPRHEnv(t *testing.T) *prhEnv {
 				r.Post("/close", h.Close)
 				r.Post("/reopen", h.Reopen)
 				r.Post("/merge", h.Merge)
+				r.Post("/github/retry", h.RetryGitHub)
 				r.Get("/events", h.Events)
 				r.Get("/comments", h.ListComments)
 				r.Post("/comments", h.CreateComment)

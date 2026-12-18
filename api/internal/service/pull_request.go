@@ -37,6 +37,9 @@ type PullRequestStore interface {
 	LinkItem(ctx context.Context, prID, workItemID uuid.UUID, by *uuid.UUID, ev *model.PullRequestEvent) (bool, error)
 	UnlinkItem(ctx context.Context, prID, workItemID uuid.UUID, ev *model.PullRequestEvent) (bool, error)
 	Events(ctx context.Context, prID uuid.UUID) ([]model.PullRequestEvent, error)
+	// ClearGitHubError forgets the stored GitHub error, its next attempt and
+	// its attempt count; model.ErrNotFound for a missing pull request.
+	ClearGitHubError(ctx context.Context, id uuid.UUID) error
 }
 
 // PullRequestSessions reads agent sessions (repository.LoomSessionRepository).
@@ -225,11 +228,14 @@ var (
 )
 
 // PullRequestDetail is a pull request with the items it links and its
-// session. Session is nil once the session row is gone.
+// session. Session is nil once the session row is gone. MayWrite says the
+// caller it was built for may change the pull request, which decides whether
+// they are shown GitHub's words about an error.
 type PullRequestDetail struct {
 	model.PullRequest
-	Items   []model.PullRequestItem
-	Session *model.LoomSession
+	Items    []model.PullRequestItem
+	Session  *model.LoomSession
+	MayWrite bool
 }
 
 // PullRequestPage is one page of a project's pull requests.
@@ -343,13 +349,14 @@ func (s *PullRequestService) loadAs(ctx context.Context, info *model.AuthInfo, p
 	return project, role, pr, nil
 }
 
-// detail adds a pull request's linked items and session.
-func (s *PullRequestService) detail(ctx context.Context, pr *model.PullRequest) (*PullRequestDetail, error) {
+// detail adds a pull request's linked items and session, for a caller who may
+// write the pull request when mayWrite is set.
+func (s *PullRequestService) detail(ctx context.Context, pr *model.PullRequest, mayWrite bool) (*PullRequestDetail, error) {
 	items, err := s.prs.Items(ctx, pr.ID)
 	if err != nil {
 		return nil, fmt.Errorf("loading pull request items: %w", err)
 	}
-	d := &PullRequestDetail{PullRequest: *pr, Items: items}
+	d := &PullRequestDetail{PullRequest: *pr, Items: items, MayWrite: mayWrite}
 	if pr.SessionID != nil {
 		sess, err := s.sessions.GetByID(ctx, *pr.SessionID)
 		switch {
@@ -609,7 +616,7 @@ func (s *PullRequestService) openSession(ctx context.Context, info *model.AuthIn
 		Str("user_id", info.UserID.String()).
 		Msg("pull request opened")
 
-	return s.get(ctx, repo.ID, pr.Number)
+	return s.get(ctx, repo.ID, pr.Number, true)
 }
 
 // AgentPullRequestInput is an OpenForAgentSession request.
@@ -719,7 +726,7 @@ func (s *PullRequestService) OpenForResolvedSession(ctx context.Context, info *m
 // agentAlreadyOpen is OpenForAgentSession's answer for pr, a pull request
 // that was open before the call.
 func (s *PullRequestService) agentAlreadyOpen(ctx context.Context, project *model.Project, pr *model.PullRequest) (*AgentPullRequest, error) {
-	detail, err := s.detail(ctx, pr)
+	detail, err := s.detail(ctx, pr, true)
 	if err != nil {
 		return nil, fmt.Errorf("loading the open pull request: %w", err)
 	}
@@ -772,22 +779,23 @@ func (s *PullRequestService) recordItemEvent(ctx context.Context, info *model.Au
 }
 
 // get reads a pull request by repository and number, with its detail, for a
-// caller that already holds access.
-func (s *PullRequestService) get(ctx context.Context, repoID uuid.UUID, number int) (*PullRequestDetail, error) {
+// caller that already holds access and may write it when mayWrite is set.
+func (s *PullRequestService) get(ctx context.Context, repoID uuid.UUID, number int, mayWrite bool) (*PullRequestDetail, error) {
 	pr, err := s.prs.GetByNumber(ctx, repoID, number)
 	if err != nil {
 		return nil, fmt.Errorf("loading pull request: %w", err)
 	}
-	return s.detail(ctx, pr)
+	return s.detail(ctx, pr, mayWrite)
 }
 
 // Get returns one of the project's pull requests.
 func (s *PullRequestService) Get(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number int) (*PullRequestDetail, error) {
-	_, pr, err := s.load(ctx, info, projectKey, repoID, number, false)
+	_, role, pr, err := s.loadAs(ctx, info, projectKey, repoID, number, false)
 	if err != nil {
 		return nil, err
 	}
-	return s.detail(ctx, pr)
+	// A system administrator has no membership, so no role, and may write.
+	return s.detail(ctx, pr, role == "" || hasRole(role, pullRequestWriteRoles))
 }
 
 // List returns one page of the project's pull requests, newest first. An
@@ -944,7 +952,7 @@ func (s *PullRequestService) Update(ctx context.Context, info *model.AuthInfo, p
 		}
 	}
 	if len(fields) == 0 {
-		return s.detail(ctx, pr)
+		return s.detail(ctx, pr, true)
 	}
 	meta["fields"] = fields
 	// GitHub first, and from here the record must not depend on the request:
@@ -967,7 +975,7 @@ func (s *PullRequestService) Update(ctx context.Context, info *model.AuthInfo, p
 		}
 		return nil, fmt.Errorf("updating pull request: %w", err)
 	}
-	return s.get(ctx, repoID, number)
+	return s.get(ctx, repoID, number, true)
 }
 
 // Close moves an open pull request to closed. Closing a closed one returns it
@@ -998,7 +1006,7 @@ func (s *PullRequestService) setState(ctx context.Context, info *model.AuthInfo,
 	case model.PullRequestMerged:
 		return nil, pullRequestMerged()
 	case to:
-		return s.detail(ctx, pr)
+		return s.detail(ctx, pr, true)
 	}
 	if to == model.PullRequestOpen {
 		switch open, err := s.openOnBranch(ctx, repoID, pr.HeadBranch); {
@@ -1028,7 +1036,7 @@ func (s *PullRequestService) setState(ctx context.Context, info *model.AuthInfo,
 		}
 		return nil, fmt.Errorf("setting pull request state: %w", err)
 	}
-	return s.get(ctx, repoID, number)
+	return s.get(ctx, repoID, number, true)
 }
 
 // patchOnGitHub sends patch to pr's GitHub pull request. A failure is the

@@ -27,6 +27,7 @@ type prStore struct {
 	listOut    []model.PullRequest
 	listMore   bool
 	items      []model.PullRequestItem
+	clearErr   error
 
 	events         []*model.PullRequestEvent // every event a write recorded, oldest first
 	setStateCalls  int
@@ -187,6 +188,20 @@ func (s *prStore) SetMerged(ctx context.Context, id uuid.UUID, landedCommit stri
 	p.ClosedAt, p.ClosedBy = nil, nil
 	s.events = append(s.events, ev)
 	return true, nil
+}
+
+// ClearGitHubError clears the GitHub error columns, like the repository;
+// clearErr is answered first when set.
+func (s *prStore) ClearGitHubError(_ context.Context, id uuid.UUID) error {
+	if s.clearErr != nil {
+		return s.clearErr
+	}
+	p := s.find(id)
+	if p == nil {
+		return model.ErrNotFound
+	}
+	p.GitHubErrorKey, p.GitHubErrorDetail, p.GitHubAttempts, p.GitHubNextAttemptAt = nil, "", 0, nil
+	return nil
 }
 
 func (s *prStore) Items(context.Context, uuid.UUID) ([]model.PullRequestItem, error) {
@@ -813,6 +828,96 @@ func TestPullRequestService_Get_ReturnsItemsAndSession(t *testing.T) {
 	if err != nil || d.Session != nil {
 		t.Errorf("after the session is gone: session = %v, err = %v; want nil, nil", d.Session, err)
 	}
+}
+
+func TestPullRequestService_Get_MayWriteFollowsTheCallersRole(t *testing.T) {
+	fx := newPRFixture(t)
+	pr := fx.seed(model.PullRequestOpen)
+	for role, want := range map[string]bool{
+		model.ProjectRoleOwner: true, model.ProjectRoleAdmin: true, model.ProjectRoleMember: true,
+		model.ProjectRoleViewer: false, "global-admin": true,
+	} {
+		d, err := fx.svc.Get(context.Background(), fx.roleOf[role], "PROJ", fx.repo.ID, pr.Number)
+		if err != nil {
+			t.Fatalf("%s: Get: %v", role, err)
+		}
+		if d.MayWrite != want {
+			t.Errorf("%s: MayWrite = %v, want %v", role, d.MayWrite, want)
+		}
+	}
+}
+
+func TestPullRequestService_RetryGitHub(t *testing.T) {
+	ctx := context.Background()
+	t.Run("clears the error, asks for a sync and answers the pull request", func(t *testing.T) {
+		fx := newPRFixture(t)
+		fx.pullSync = &prPullSync{}
+		fx.svc.pullSync = fx.pullSync
+		pr := fx.seed(model.PullRequestOpen)
+		key := "pull_request_github_forbidden"
+		pr.GitHubErrorKey, pr.GitHubErrorDetail, pr.GitHubAttempts = &key, "words", 2
+		d, err := fx.svc.RetryGitHub(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number)
+		if err != nil {
+			t.Fatalf("RetryGitHub: %v", err)
+		}
+		if d.GitHubErrorKey != nil || d.GitHubErrorDetail != "" || !d.MayWrite {
+			t.Errorf("answer = error %v detail %q mayWrite %v", d.GitHubErrorKey, d.GitHubErrorDetail, d.MayWrite)
+		}
+		if pr.GitHubAttempts != 0 {
+			t.Errorf("attempts = %d, want 0", pr.GitHubAttempts)
+		}
+		if len(fx.pullSync.repoIDs) != 1 || fx.pullSync.repoIDs[0][0] != fx.repo.ID {
+			t.Errorf("pull syncs = %v, want one for the repository", fx.pullSync.repoIDs)
+		}
+	})
+
+	t.Run("a viewer is refused and nothing changes", func(t *testing.T) {
+		fx := newPRFixture(t)
+		fx.pullSync = &prPullSync{}
+		fx.svc.pullSync = fx.pullSync
+		pr := fx.seed(model.PullRequestOpen)
+		key := "pull_request_github_forbidden"
+		pr.GitHubErrorKey = &key
+		_, err := fx.svc.RetryGitHub(ctx, fx.roleOf[model.ProjectRoleViewer], "PROJ", fx.repo.ID, pr.Number)
+		if !errors.Is(err, model.ErrForbidden) {
+			t.Fatalf("err = %v, want ErrForbidden", err)
+		}
+		if pr.GitHubErrorKey == nil || len(fx.pullSync.repoIDs) != 0 {
+			t.Errorf("a refused retry cleared the error or asked for a sync")
+		}
+	})
+
+	t.Run("a store failure is wrapped, a vanished row is not found, and no sync is asked", func(t *testing.T) {
+		fx := newPRFixture(t)
+		fx.pullSync = &prPullSync{}
+		fx.svc.pullSync = fx.pullSync
+		pr := fx.seed(model.PullRequestOpen)
+		boom := errors.New("boom")
+		fx.store.clearErr = boom
+		if _, err := fx.svc.RetryGitHub(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number); !errors.Is(err, boom) {
+			t.Errorf("err = %v, want the store's error wrapped", err)
+		}
+		fx.store.clearErr = model.ErrNotFound
+		if _, err := fx.svc.RetryGitHub(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number); !errors.Is(err, model.ErrNotFound) {
+			t.Errorf("vanished row: err = %v, want ErrNotFound", err)
+		}
+		if len(fx.pullSync.repoIDs) != 0 {
+			t.Errorf("pull syncs = %v, want none after a failed clear", fx.pullSync.repoIDs)
+		}
+	})
+
+	t.Run("without a pull sync it still clears", func(t *testing.T) {
+		fx := newPRFixture(t)
+		pr := fx.seed(model.PullRequestOpen)
+		key := "pull_request_github_forbidden"
+		pr.GitHubErrorKey = &key
+		if _, err := fx.svc.RetryGitHub(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number); err != nil {
+			t.Fatalf("RetryGitHub: %v", err)
+		}
+		if pr.GitHubErrorKey != nil {
+			t.Error("the error was not cleared")
+		}
+	})
 }
 
 func TestPullRequestService_List_DefaultsToOpenAndCapsLimit(t *testing.T) {

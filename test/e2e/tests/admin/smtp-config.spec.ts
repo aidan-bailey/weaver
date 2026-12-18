@@ -1,41 +1,10 @@
-import { test as base, expect } from '../../lib/fixtures';
-import { getAdminToken } from '../../lib/fixtures';
+import { expect, getAdminToken } from '../../lib/fixtures';
+import { adminTest as test, dismissWelcomeModal } from '../../lib/admin';
 import * as api from '../../lib/api';
-
-// Override storageState to inject admin token instead of the regular test user
-const test = base.extend({
-  storageState: async ({}, use) => {
-    const adminToken = getAdminToken();
-    const state = {
-      cookies: [],
-      origins: [
-        {
-          origin: process.env.BASE_URL || 'http://localhost:5173',
-          localStorage: [
-            { name: 'weaver_token', value: adminToken },
-          ],
-        },
-      ],
-    };
-    await use(state as any);
-  },
-});
 
 async function attach(page: any, testInfo: any, name: string) {
   const screenshot = await page.screenshot();
   await testInfo.attach(name, { body: screenshot, contentType: 'image/png' });
-}
-
-async function dismissWelcomeModal(page: any) {
-  const heading = page.getByRole('heading', { name: 'Welcome' });
-  if (await heading.isVisible({ timeout: 1000 }).catch(() => false)) {
-    const checkbox = page.getByRole('checkbox', { name: "Don't show this again" });
-    if (await checkbox.isVisible({ timeout: 500 }).catch(() => false)) {
-      await checkbox.check();
-    }
-    await page.keyboard.press('Escape');
-    await heading.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
-  }
 }
 
 /** Navigate to integrations page and wait for SMTP config to load */

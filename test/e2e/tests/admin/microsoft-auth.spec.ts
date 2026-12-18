@@ -1,5 +1,5 @@
-import { test as base, expect } from '../../lib/fixtures';
-import { getAdminToken } from '../../lib/fixtures';
+import { test as base, expect, getAdminToken } from '../../lib/fixtures';
+import { adminTest, dismissWelcomeModal } from '../../lib/admin';
 import * as api from '../../lib/api';
 
 // The "Admin Settings" and "Login Page" suites below both mutate the same
@@ -11,43 +11,12 @@ import * as api from '../../lib/api';
 // serially so the two suites can't race.
 base.describe.configure({ mode: 'serial' });
 
-// Admin-authenticated context for admin settings pages
-const adminTest = base.extend({
-  storageState: async ({}, use) => {
-    const adminToken = getAdminToken();
-    const state = {
-      cookies: [],
-      origins: [
-        {
-          origin: process.env.BASE_URL || 'http://localhost:5173',
-          localStorage: [
-            { name: 'weaver_token', value: adminToken },
-          ],
-        },
-      ],
-    };
-    await use(state as any);
-  },
-});
-
 // Unauthenticated context for login page tests
 const unauthTest = base.extend({
   storageState: async ({}, use) => {
     await use({ cookies: [], origins: [] } as any);
   },
 });
-
-async function dismissWelcomeModal(page: any) {
-  const heading = page.getByRole('heading', { name: 'Welcome' });
-  if (await heading.isVisible({ timeout: 1000 }).catch(() => false)) {
-    const checkbox = page.getByRole('checkbox', { name: "Don't show this again" });
-    if (await checkbox.isVisible({ timeout: 500 }).catch(() => false)) {
-      await checkbox.check();
-    }
-    await page.keyboard.press('Escape');
-    await heading.waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
-  }
-}
 
 async function gotoAuthSettings(page: any) {
   await page.goto('/admin/authentication');

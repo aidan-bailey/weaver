@@ -1685,10 +1685,12 @@ mutation, asking to confirm first as the pane does) in place of the reply, and o
     its last transient reason (`loom_unreachable`, `loom_unauthorized`; for a `ready` start that
     never failed, or whose last try reached loom, `agent_session_starting` or `agent_session_paused`,
     the second when the session it waits on is stored Paused or Recoverable), and only then is its
-    kept row discarded, so a crash between the two leaves a row the sweep handles. The first transient failure,
-    at the move or in the worker, records the `transition_action_failed` event with
-    `queued_start_retrying` (parameter `until`, RFC 3339 UTC) once; later failed tries record nothing.
-    A session found past the limit still finishes the start.
+    kept row discarded, so a crash between the two leaves a row the sweep handles. A session found
+    that the row fails to record fails the start too, but keeps the row, which holds the live
+    session's keys, for the sweep to look up again. The first transient failure, at the move or in the
+    worker, records the `transition_action_failed` event with `queued_start_retrying` (parameter
+    `until`, RFC 3339 UTC) once; later failed tries record nothing. A session found past the limit
+    still finishes the start.
   - **At the move**, a start whose create never connected, or got no clear answer, is written as a
     queued start by `ApplyTransitionAction` (on a context the action's deadline does not cut) and the
     move reports `queued_start_retrying`, which `reasonFor` (`api/internal/service/transition_trigger.go`) lets win over
@@ -1702,10 +1704,10 @@ mutation, asking to confirm first as the pane does) in place of the reply, and o
     row with no loom ID to this task.
   - **The sweep** (`sweepUnwanted`, at the end of each run) looks up marked rows with no loom ID that
     no live queued start drives (its start was cancelled, replaced, dropped or failed, or a worker died
-    between failing the start and discarding the row). It adopts one it finds, never creates again,
-    and discards one an hour old or on a loom too old to look up. It skips a marked row younger than
-    `agentStaleStart`, because the move writes the row, calls loom, and queues the start only if that
-    fails, so the create may still be under way.
+    between failing the start and discarding the row). It adopts one it finds, never creates again, and
+    discards one an hour old or on a loom too old to look up, but keeps one whose session it finds and
+    fails to record. It skips a marked row younger than `agentStaleStart`, because the move writes the
+    row, calls loom, and queues the start only if that fails, so the create may still be under way.
   - **A session that isn't ready.** `start_session` with `reuse_or_new` on an open session that can't
     take a prompt (no loom ID yet; Loading, Paused or Recoverable in loom; a status read that failed
     transiently; a send that never connected) queues a `ready` row instead of failing; with policy

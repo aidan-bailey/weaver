@@ -2874,7 +2874,7 @@
   "errors.transition_action_run_needs_skill_or_prompt": "Uma ação de executar agente precisa de uma habilidade, de um prompt ou de ambos.",
   "errors.transition_action_type_deprecated_conflict": "O tipo antigo run_assistant_skill sempre executa o Assistente. Use run_agent para indicar outro agente.",
   "errors.transition_action_prompt_empty": "O prompt da ação ficou vazio para este item e ela não indica nenhuma habilidade, então não havia nada para enviar.",
-  "errors.transition_action_needs_admin": "Somente um administrador do sistema pode mover um item por uma transição que executa um agente do assistente.",
+  "errors.transition_action_needs_admin": "Somente a movimentação feita por um administrador do sistema pode executar um agente do assistente, então esta ação foi ignorada.",
   "errors.transition_action_timeout": "A ação demorou demais para iniciar e foi interrompida.",
   "errors.transition_action_dispatch_failed": "Não foi possível iniciar a ação.",
   "errors.transition_action_lookup_failed": "Não foi possível carregar as ações da transição.",

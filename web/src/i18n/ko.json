@@ -2874,7 +2874,7 @@
   "errors.transition_action_run_needs_skill_or_prompt": "에이전트 실행 동작에는 스킬, 프롬프트 또는 둘 다 필요합니다.",
   "errors.transition_action_type_deprecated_conflict": "이전 유형인 run_assistant_skill은 항상 어시스턴트를 실행합니다. 다른 에이전트를 지정하려면 run_agent를 사용하세요.",
   "errors.transition_action_prompt_empty": "이 항목에서 동작의 프롬프트가 비어 있고 스킬도 지정되지 않아 보낼 내용이 없었습니다.",
-  "errors.transition_action_needs_admin": "어시스턴트 에이전트를 실행하는 전환으로 항목을 옮길 수 있는 사람은 시스템 관리자뿐입니다.",
+  "errors.transition_action_needs_admin": "어시스턴트 에이전트는 시스템 관리자가 항목을 옮길 때만 실행할 수 있으므로 이 작업은 건너뛰었습니다.",
   "errors.transition_action_timeout": "작업 시작에 너무 오래 걸려 중지되었습니다.",
   "errors.transition_action_dispatch_failed": "작업을 시작할 수 없습니다.",
   "errors.transition_action_lookup_failed": "전환의 작업을 불러올 수 없습니다.",

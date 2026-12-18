@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import type { APIRequestContext, Locator, Page } from '@playwright/test';
+import type { APIRequestContext, Locator, Page, Response } from '@playwright/test';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import {
@@ -61,6 +61,26 @@ async function moveCard(page: Page, title: string, toStatus: string) {
   const c = card(page, title);
   await c.getByRole('button', { name: '…', exact: true }).click();
   await c.getByRole('button', { name: toStatus, exact: true }).click();
+}
+
+/** Moves the card and returns the answer of the PATCH that runs the actions: leaving the page first would cancel it mid-run. */
+async function moveAndAwaitPatch(page: Page, itemNumber: number, title: string, toStatus: string): Promise<Response> {
+  const moved = page.waitForResponse((r) => r.request().method() === 'PATCH' && new URL(r.url()).pathname.endsWith(`/items/${itemNumber}`));
+  await moveCard(page, title, toStatus);
+  const res = await moved;
+  expect(res.status()).toBe(200);
+  return res;
+}
+
+/**
+ * Checks that a move's PATCH answer reports no failed action, then that the board shows no failed-action banner.
+ * The banner is drawn only from that answer's warnings, so reading the answer first keeps the absence check from
+ * passing before the page has the answer.
+ */
+async function expectNoFailedAction(page: Page, moved: Response) {
+  const warnings: { code: string }[] = (await moved.json()).data.warnings ?? [];
+  expect(warnings.map((w) => w.code)).not.toContain('transition_action_failed');
+  await expect(page.getByRole('alert').filter({ hasText: 'failed' })).toHaveCount(0);
 }
 
 const sessionsFor = async (request: APIRequestContext, displayId: string) =>
@@ -222,12 +242,9 @@ test.describe('Transition actions on a person\'s move', () => {
 
         await openBoard(page, testProject.key);
         await expect(card(page, 'Fix login redirect')).toBeVisible({ timeout: 10000 });
-        // Wait for the PATCH that runs the actions: leaving the page first would cancel it mid-run.
-        const moved = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes(`/items/${item.item_number}`));
-        await moveCard(page, 'Fix login redirect', 'In Progress');
-        expect((await moved).status()).toBe(200);
+        const moved = await moveAndAwaitPatch(page, item.item_number, 'Fix login redirect', 'In Progress');
         await expect(column(page, 'In Progress').locator('div[draggable]').filter({ hasText: 'Fix login redirect' })).toBeVisible({ timeout: 10000 });
-        await expect(page.getByRole('alert').filter({ hasText: 'failed' })).toHaveCount(0);
+        await expectNoFailedAction(page, moved);
 
         await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
         await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
@@ -252,13 +269,6 @@ test.describe('Transition actions on a person\'s move', () => {
       },
     );
   });
-
-  /** Moves the card and waits for the PATCH that runs the actions: leaving the page first would cancel it mid-run. */
-  async function moveAndAwaitPatch(page: Page, itemNumber: number, title: string, toStatus: string) {
-    const moved = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes(`/items/${itemNumber}`));
-    await moveCard(page, title, toStatus);
-    expect((await moved).status()).toBe(200);
-  }
 
   test('a start that continues the branch sends it and takes over the pull request', async ({ page, request, testUser, testProject }) => {
     // The pull request waits up to 60 s for its head, the old session closes on the worker's 30 s ticks, and the
@@ -383,8 +393,7 @@ test.describe('Transition actions on a person\'s move', () => {
 
         await openBoard(page, testProject.key);
         await expect(card(page, 'Fix login redirect')).toBeVisible({ timeout: 10000 });
-        await moveAndAwaitPatch(page, item.item_number, 'Fix login redirect', 'In Progress');
-        await expect(page.getByRole('alert').filter({ hasText: 'failed' })).toHaveCount(0);
+        await expectNoFailedAction(page, await moveAndAwaitPatch(page, item.item_number, 'Fix login redirect', 'In Progress'));
 
         await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
         await page.getByRole('button', { name: 'Agents panel', exact: true }).click();

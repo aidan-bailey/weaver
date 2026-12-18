@@ -1,5 +1,5 @@
 ---
-status: approved
+status: implemented
 item: ADEVT-1418
 ---
 
@@ -368,3 +368,24 @@ At the entry point each client hits.
   there at once (a ref beside the state), on a reload with a stored pin as well.
 - Whether the stub derives the label in `view()` or stores it; only what it sends is fixed.
 - The order of the tasks, except that the vocabulary (2) lands before the who row (4) reads it.
+
+## As built
+
+What the build settled that the sections above leave open or say otherwise:
+
+- The Feed's and the dock pin's **Skip wrap-up** asks to confirm first, with the pane's text, as
+  the pane's does.
+- Phone notifications (ADEVT-1568, merged in during this batch) tell no closing session, so a
+  close that waits on a question is listed and counted but does not buzz.
+- The kept chat is stored with its user's id; a record of another user, or with none, is ignored
+  and removed on load. While the pin is on, its toggle shows on every view of the dock, the
+  agents-only one included.
+- Turning the pin off shows the page's item only when the dock shows something else
+  (`followNeeded`); a kept record is restored through the provider's first state, and the bare
+  item's own lookup asks for its chat.
+- A chat row runs `showChat` only on a plain click; a modified click opens a new tab and leaves
+  this tab's dock and pin alone.
+- `rowOutOfDate` also refetches the lists when the row's meaning or `status_label` differs from
+  the view's, so the who line and the tabs follow the pane within its poll.
+- The migration is `000124_loom_session_status_label` (main took 000123).
+

@@ -79,6 +79,15 @@ export function usesSession(type: TransitionActionType): boolean {
   return type !== 'run_agent'
 }
 
+/**
+ * True for run_agent and its deprecated alias run_assistant_skill, which run in the mover's
+ * assistant chat: they take no session policy, context fields or post-output setting. Takes a
+ * string because an approval card holds the type the model sent, which may be neither.
+ */
+export function runsAgentChat(type: string): boolean {
+  return type === 'run_agent' || type === 'run_assistant_skill'
+}
+
 /** True for the types that take a shared skill: run_agent runs it, start_session appends its text to the prompt. */
 export function actionTakesSkill(type: TransitionActionType): boolean {
   return type === 'run_agent' || type === 'start_session'

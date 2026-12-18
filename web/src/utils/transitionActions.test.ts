@@ -3,7 +3,7 @@ import {
   ACTION_TYPES, CONTEXT_FIELDS, PLACEHOLDERS, MAX_PROMPT_LENGTH, POLICIES_BY_TYPE,
   defaultPolicy, policyAfterTypeChange, usesSession, skillNameError, actionContinuesBranch, actionTakesSkill, agentError, runContentError, SKILL_NAME_PATTERN, promptRequired, promptLength, tokenizePrompt, validatePrompt, promptError,
   placeholdersUsed, untickedContextFields, insertPlaceholder, moveId, droppedTransitions, dropWarnings, promptSummary, postOutputTaken, actionAllowsHomeRepo, agentPayload, defaultAgentKey, selectedAgent,
-  actionTakesAgent, agentToSend, agentPatch, startAgentOptions, actionAgentsFor, agentOfType, agentBody,
+  runsAgentChat, actionTakesAgent, agentToSend, agentPatch, startAgentOptions, actionAgentsFor, agentOfType, agentBody,
 } from './transitionActions'
 
 describe('rule tables', () => {
@@ -43,6 +43,16 @@ describe('rule tables', () => {
 
   it('uses an agent session for every type but run_agent', () => {
     expect(ACTION_TYPES.filter((type) => !usesSession(type))).toEqual(['run_agent'])
+  })
+})
+
+describe('runsAgentChat', () => {
+  it('is true for run_agent and its deprecated alias', () => {
+    expect(runsAgentChat('run_agent')).toBe(true)
+    expect(runsAgentChat('run_assistant_skill')).toBe(true)
+  })
+  it.each(['start_session', 'prompt_session', 'end_session', 'weird'])('is false for %s', (type) => {
+    expect(runsAgentChat(type)).toBe(false)
   })
 })
 

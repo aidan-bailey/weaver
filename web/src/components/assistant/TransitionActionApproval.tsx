@@ -9,7 +9,7 @@ import {
   type SettingField,
   type TransitionActionsSave,
 } from '@/utils/transitionActionApproval'
-import { defaultPolicy } from '@/utils/transitionActions'
+import { defaultPolicy, runsAgentChat } from '@/utils/transitionActions'
 
 const COLLAPSED_LINES = 12
 
@@ -110,6 +110,8 @@ function ActionBlock({ edit }: { edit: ActionEdit }): ReactElement {
   switch (edit.kind) {
     case 'create': {
       const f = edit.fields
+      // A run_agent action runs in the mover's chat, which no session policy, context field or post-output setting applies to.
+      const chat = runsAgentChat(f.action_type)
       // The model may send a type the app doesn't know; the server judges it, so fall back to the common default.
       const fallbackPolicy = defaultPolicy(f.action_type) ?? 'reuse_or_new'
       const policy = f.session_policy
@@ -127,14 +129,16 @@ function ActionBlock({ edit }: { edit: ActionEdit }): ReactElement {
             <Row label={t('assistant.actionCard.agent')}>{settingValue(t, 'agent', f.agent)}</Row>
           )}
           {f.skill_name && <Row label={t('assistant.actionCard.skillName')}>{settingValue(t, 'skill_name', f.skill_name)}</Row>}
-          <Row label={t('admin.workflowActions.sessionPolicy')}>{policy}</Row>
-          <Row label={t('admin.workflowActions.contextFields')}>{contextFields}</Row>
+          {!chat && <Row label={t('admin.workflowActions.sessionPolicy')}>{policy}</Row>}
+          {!chat && <Row label={t('admin.workflowActions.contextFields')}>{contextFields}</Row>}
           <Row label={t('admin.workflowActions.enabled')}>
             {f.enabled === false ? t('assistant.actionCard.off') : t('assistant.actionCard.on')}
           </Row>
-          <Row label={t('admin.workflowActions.postOutputAsComment')}>
-            {f.post_output_as_comment ? t('assistant.actionCard.on') : t('assistant.actionCard.off')}
-          </Row>
+          {!chat && (
+            <Row label={t('admin.workflowActions.postOutputAsComment')}>
+              {f.post_output_as_comment ? t('assistant.actionCard.on') : t('assistant.actionCard.off')}
+            </Row>
+          )}
           {(f.action_type === 'start_session' || f.allow_home_repo) && (
             <Row label={t('admin.workflowActions.allowHomeRepo')}>
               {f.allow_home_repo ? t('assistant.actionCard.on') : t('assistant.actionCard.off')}

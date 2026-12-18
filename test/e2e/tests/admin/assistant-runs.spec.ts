@@ -140,14 +140,18 @@ test.describe('AI assistant: transition action runs a skill', () => {
 
   test.afterAll(async ({ request }) => {
     await releaseStubRuns(request).catch(() => 0);
-    // A failure here still fails the spec, and the deletes still run.
+    // A failure here still fails the spec; the assistant still goes off for the specs after this one, and the
+    // deletes still run.
     try {
       await api.deleteSystemSetting(request, getAdminToken(), 'assistant_run_concurrency');
-      await setAssistantEnabled(request, getAdminToken(), false);
     } finally {
-      for (const id of skillIds) await api.deleteAssistantSkill(request, getAdminToken(), id).catch(() => {});
-      if (project) await api.deleteProject(request, specAdmin().token, project.key).catch(() => {});
-      if (workflow) await api.deleteWorkflow(request, getAdminToken(), workflow.id).catch(() => {});
+      try {
+        await setAssistantEnabled(request, getAdminToken(), false);
+      } finally {
+        for (const id of skillIds) await api.deleteAssistantSkill(request, getAdminToken(), id).catch(() => {});
+        if (project) await api.deleteProject(request, specAdmin().token, project.key).catch(() => {});
+        if (workflow) await api.deleteWorkflow(request, getAdminToken(), workflow.id).catch(() => {});
+      }
     }
   });
 

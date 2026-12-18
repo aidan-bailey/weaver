@@ -183,6 +183,33 @@ test.describe('SMTP Configuration', () => {
     await attach(page, testInfo, '01-password-cleared-on-focus');
   });
 
+  test('a password field left blank shows the mask again and leaves Save off', async ({ request, page }) => {
+    await api.setSMTPConfig(request, getAdminToken(), {
+      enabled: true,
+      smtp_host: 'smtp.example.com',
+      smtp_port: 587,
+      imap_host: '',
+      imap_port: 993,
+      username: 'user@example.com',
+      password: 'kept-password',
+      encryption: 'starttls',
+      from_address: 'noreply@example.com',
+      from_name: '',
+    });
+
+    await gotoIntegrations(page);
+
+    const passwordInput = page.getByLabel('Password', { exact: true });
+    await expect(passwordInput).toHaveValue('••••••••');
+    await passwordInput.focus();
+    await expect(passwordInput).toHaveValue('');
+    await page.keyboard.press('Tab');
+
+    // The form is the saved one again, so there is nothing to save.
+    await expect(passwordInput).toHaveValue('••••••••');
+    await expect(smtpCard(page).getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  });
+
   test('toggles form field interactivity', async ({ page }, testInfo) => {
     await gotoIntegrations(page);
 

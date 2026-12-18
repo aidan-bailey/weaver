@@ -78,6 +78,20 @@ test.describe('Model provider card', () => {
     await expect(page.getByTestId('model-provider-key')).toHaveValue(MASK);
   });
 
+  test("a stored key's field left blank shows the mask again", async ({ page }) => {
+    await gotoIntegrations(page);
+    const key = page.getByTestId('model-provider-key');
+    await expect(key).toHaveValue(MASK);
+
+    // A focus empties the field for a new key; leaving it blank keeps the stored one.
+    await key.focus();
+    await expect(key).toHaveValue('');
+    await page.keyboard.press('Tab');
+
+    await expect(key).toHaveValue(MASK);
+    await expect(page.getByTestId('model-provider-save')).toBeDisabled();
+  });
+
   test('a bad base URL is refused with its message', async ({ page, request }) => {
     await gotoIntegrations(page);
 

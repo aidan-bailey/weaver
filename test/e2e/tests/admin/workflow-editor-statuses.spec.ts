@@ -48,6 +48,11 @@ adminTest('the system editor creates a workflow with a new status and a renamed 
     await dialog.getByRole('button', { name: 'Add status', exact: true }).click();
     await expect(dialog.getByText('done already exists; select it above.', { exact: true })).toBeVisible();
     await expect(dialog.getByLabel('Display name of done', { exact: true })).toHaveCount(0);
+    // picking the chip it points to clears the refusal; the chip is put back for the rest of the test
+    await poolChip(dialog, 'Done', 'done', false).click();
+    await expect(dialog.getByText('done already exists; select it above.', { exact: true })).toBeHidden();
+    await poolChip(dialog, 'Done', 'done', true).click();
+    await expect(dialog.getByLabel('Display name of done', { exact: true })).toHaveCount(0);
 
     // a new status: its name follows the display name
     await dialog.getByLabel('Display name', { exact: true }).fill(`Triage ${id}`);

@@ -313,7 +313,9 @@ and stay.
     refusal of the press: `send_provider_unsupported`, `send_not_synced` and `send_no_credential`
     as they are, a branch missing or not at the stored head as `send_branch_moved`, and a relation
     other than `ahead` or `new` as `send_diverged` or `send_nothing_to_send`. A send of the branch
-    already pending or sending is not an error: it answers no send. `Relation` (also Merge's
+    already pending or sending is not an error: it answers no send. A head branch that is the pull
+    request's base or the repository's default branch is refused with `pull_request_already_on_base`,
+    so this path never pushes a base. `Relation` (also Merge's
     check of the base) and `LatestSend` read the same computation and the branch's latest send. The row
     carries `pull_request_id`, and a finished send that has one asks for a pull sync.
   - **The worker task** `repository.sends` (`workers.SendTask`, `api/internal/workers/repo_send.go`)
@@ -496,7 +498,9 @@ loom's land through its session merged it (design:
   message as `detail`; 409 is `pull_request_head_moved`; a 403 that is not a rate limit is 409
   `pull_request_github_forbidden` with the accepted permissions as `detail`; 401 is 409
   `repo_auth_failed`; 404 or 410 is 409 `repo_not_found`; a rate limit is 503 `repo_rate_limited`; no
-  credential is 409 `send_no_credential`; a timeout, a network error or a 5xx on the merge itself, or a 200 or a merged
+  credential is 409 `send_no_credential`; an App credential that cannot be had (the installation gone
+  or suspended, the App's own credentials refused) is 409 `repo_app_unavailable`, since nothing was
+  sent; a timeout, a network error or a 5xx on the merge itself, or a 200 or a merged
   pull request without a merge commit, is 503 `pull_request_merge_unconfirmed` (whether the merge went
   through is unknown, and a merge commit is never guessed); the same failures on the read before it
   are `pull_request_github_unconfirmed`. Every failed GitHub call requests a pull sync, so the page's picture is fresh and the
@@ -658,7 +662,7 @@ loom's land through its session merged it (design:
     sync is requested and the items move, see above); closed on GitHub and open here is closed,
     `via: github`; open on GitHub and closed here is reopened unless the head branch has another
     open pull request, when it stays closed with `pull_request_reopen_blocked` stored (and forgotten
-    once both sides are open). A merge GitHub reports without a merge commit is not recorded and the
+    once both sides are open, or on a Reopen in Weaver). A merge GitHub reports without a merge commit is not recorded and the
     row is read again next run, with the old ETag kept: no merge commit is guessed. Every applied row
     stores `github_head`, `github_updated_at` and `github_synced_at`, and a new GitHub head clears the
     stored mergeability, which GitHub computed for the old one. Then one `GET /pulls/{n}` for each
@@ -673,14 +677,17 @@ loom's land through its session merged it (design:
   GitHub took it, with the context detached from the request. Reopen's own refusals (another open
   pull request on the branch) come before GitHub. A refusal from GitHub is 409
   `pull_request_github_refused` with its message as `detail` (or `pull_request_github_forbidden`,
-  `repo_auth_failed`, `repo_not_found`, `repo_rate_limited` as for Merge); an unknown outcome is 503
+  `repo_auth_failed`, `repo_app_unavailable`, `repo_not_found`, `repo_rate_limited` as for Merge); an unknown outcome is 503
   `pull_request_github_unconfirmed`. Both change nothing in Weaver and request a pull sync, whose
   mirror step applies a close or reopen that did go through. One exception: GitHub answering 404 or
   410 for the pull request on Close means it is gone there, and Weaver's alone is closed, so a revoked
   credential blocks Close until it is fixed but a deleted GitHub pull request does not. After GitHub
   accepted a change and Weaver's own write failed, a pull sync is requested. A pull request without a
   GitHub number, or with GitHub off, acts on Weaver alone; the later create carries the current title
-  and description, and a closed pull request is never created on GitHub. Linking and unlinking items
+  and description, and a closed pull request is never created on GitHub: the worker reads the pull
+  request again just before the create, `SetGitHubOpened` stores a number only on an open one, and a
+  GitHub pull request the run created for one closed meanwhile is closed on GitHub again (best
+  effort; a failure is logged). Linking and unlinking items
   and comments stay in Weaver. A title or description edited on GitHub is not read back.
 - **The `github` block and Try again.** Every pull request response (a list row, the detail, and
   each answer of a change) has `github`: `null` when the repository is not GitHub's or mirroring or

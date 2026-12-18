@@ -523,6 +523,16 @@ For the owner to act on; this session changes no other item.
 - The owner's local checkout no longer advances on a merge; they pull.
 - A pull request closed in Weaver before its GitHub pull request was created leaves its pushed
   branch on GitHub.
+- A pull request closed in Weaver while the worker creates its GitHub pull request can leave that
+  GitHub pull request open with no Weaver number: when the worker dies between GitHub's answer and
+  the store, or when its close on GitHub fails. Nothing closes it later.
+- A Close, Reopen or Merge made in Weaver can be credited to the system when a worker run reads
+  GitHub's answer before Weaver's own write lands; for a merge, the items then move without the
+  transition's actions. The state is right either way.
+- GitHub answers 404 both for a pull request that is gone and for a token that lost access to a
+  private repository, so a Close in that state closes the Weaver pull request only.
+- With `PULL_SYNC_INTERVAL=0` the page still shows the GitHub notices, and a pull request with no
+  GitHub number waits for ever.
 
 ## Left to the builder
 
@@ -608,3 +618,18 @@ Where the build departs from the text above; the code is the truth, and `docs/AR
     carries it as the `reason`); the page offers no Send button for a base that is `ahead`, the error
     text says to send it; `AgentSessionService.LandSession` stays, since the Agents workspace's Land
     calls it.
+14. **A Close in Weaver during the worker's create holds:** the worker reads the pull request again
+    just before the create and skips one no longer open; `SetGitHubOpened` stores a number only on
+    an open pull request (`model.ErrPullRequestNotOpen` otherwise), and a GitHub pull request the
+    run created for one closed meanwhile is closed on GitHub again, best effort.
+15. **A credential a person must cure** (`repo_app_unavailable`, `repo_auth_failed`) is stored on
+    the repository's open pull requests with no GitHub number, as `send_no_credential` is
+    (`CredentialFailed`), so they no longer show "Sending" for ever.
+16. **A Reopen in Weaver clears a stored `pull_request_reopen_blocked`**, which GitHub's state need
+    not move to clear.
+17. **An App credential failure on Merge, Close, Reopen or edit** (installation gone or suspended,
+    App authentication refused) answers 409 `repo_app_unavailable`: nothing was sent, so it is not
+    unconfirmed.
+18. **`RequestForPullRequest` refuses a head branch that is the pull request's base or the
+    repository's default branch** (`pull_request_already_on_base`), so this path never pushes a
+    base.

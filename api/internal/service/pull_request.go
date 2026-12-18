@@ -527,7 +527,7 @@ func (s *PullRequestService) sessionItem(ctx context.Context, sess *model.LoomSe
 // openSession opens the pull request for sess, a session of project working
 // on item, whose title is already validated and whose caller already holds
 // write access. It checks the session's branch and repository, then links
-// item, queues a mirror sync and returns the pull request's detail.
+// item, queues a mirror sync and a pull sync and returns the pull request's detail.
 func (s *PullRequestService) openSession(ctx context.Context, info *model.AuthInfo, project *model.Project, sess *model.LoomSession, item *model.WorkItem, title, description string) (*PullRequestDetail, error) {
 	if item.ProjectID != project.ID {
 		return nil, model.ErrNotFound
@@ -612,6 +612,9 @@ func (s *PullRequestService) openSession(ctx context.Context, info *model.AuthIn
 				Msg("requesting a mirror sync for a new pull request")
 		}
 	}
+	// The worker's repository.pulls task opens it on GitHub; ask it now
+	// rather than after a whole interval.
+	s.requestPullSync(ctx, repo.ID)
 	log.Ctx(ctx).Info().
 		Str("project_key", project.Key).
 		Str("pull_request_id", pr.ID.String()).

@@ -245,6 +245,22 @@ App (section 8) lifts that. Logs of failed jobs are downloaded only with a crede
 | `CI_SYNC_POLL_INTERVAL` | `5s` | how often the worker looks for due repositories |
 | `CI_SYNC_CONCURRENCY` | `2` | concurrent syncs per worker |
 
+### GitHub pull requests
+
+With `MIRROR_DIR` set, the worker gets each open pull request of a GitHub repository with a
+credential onto GitHub: it sends the pull request's branch, opens its GitHub pull request, and reads
+GitHub's state back (a merge or close made there, mergeability). A pull request's open, a push to
+its branch and a finished send ask for a sync at once, so the interval only bounds how stale the copy
+of GitHub's state gets. A `PULL_SYNC_INTERVAL` that is not a whole number of seconds inside its range
+is not used: the worker logs a warning at start-up and takes the default.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PULL_SYNC_INTERVAL` | `1m` | how old a repository's last attempt must be before its pull requests are synced again, from `15s` to `24h`; `0` turns the sync off |
+| `PULL_SYNC_TIMEOUT` | `2m` | the limit on one repository's sync |
+| `PULL_SYNC_POLL_INTERVAL` | `5s` | how often the worker looks for due repositories |
+| `PULL_SYNC_CONCURRENCY` | `2` | concurrent syncs per worker |
+
 ### Server activity log
 
 Weaver stores one entry per API call, transition action, agent session step, assistant run and

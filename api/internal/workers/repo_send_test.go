@@ -645,3 +645,101 @@ func TestSendTask_ANotFoundThatIsNotTheRepositoryIsSendFailed(t *testing.T) {
 		}
 	})
 }
+
+// fakeSendPullSync records the pull sync requests a SendTask makes.
+type fakeSendPullSync struct {
+	mu      sync.Mutex
+	repoIDs [][]uuid.UUID
+	minAges []time.Duration
+	err     error
+}
+
+func (p *fakeSendPullSync) RequestSync(_ context.Context, repoIDs []uuid.UUID, minAge time.Duration) (int64, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.repoIDs = append(p.repoIDs, repoIDs)
+	p.minAges = append(p.minAges, minAge)
+	return int64(len(repoIDs)), p.err
+}
+
+func (p *fakeSendPullSync) requested() ([][]uuid.UUID, []time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([][]uuid.UUID(nil), p.repoIDs...), append([]time.Duration(nil), p.minAges...)
+}
+
+// A send made for a pull request asks repository.pulls to read the repository
+// once it has finished, sent or failed, so the pull request's next step does
+// not wait a whole interval. A pressed send requests none, and a failed
+// request is only logged.
+func TestSendTask_FinishedPullRequestSendRequestsAPullSync(t *testing.T) {
+	forPullRequest := func() *model.RepoSend {
+		row := sendRow("feature", nil)
+		prID := uuid.New()
+		row.PullRequestID = &prID
+		return row
+	}
+	tests := []struct {
+		name    string
+		row     *model.RepoSend
+		pushErr error
+		want    bool
+	}{
+		{"sent", forPullRequest(), nil, true},
+		{"failed", forPullRequest(), gitmirror.ErrSendNoWriteAccess, true},
+		{"pressed", sendRow("feature", nil), nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newSendHarness(t, tt.row)
+			h.git.fn = func(context.Context, string, string, gitmirror.SendRequest) error { return tt.pushErr }
+			pulls := &fakeSendPullSync{}
+			task := h.task()
+			task.SetPullSync(pulls)
+			if err := task.Run(context.Background()); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			task.wait()
+
+			if got := h.store.finished(); len(got) != 1 {
+				t.Fatalf("finishes = %+v, want one", got)
+			}
+			ids, ages := pulls.requested()
+			switch {
+			case tt.want && (len(ids) != 1 || len(ids[0]) != 1 || ids[0][0] != tt.row.RepositoryID || ages[0] != 0):
+				t.Errorf("pull sync requests = %v (min ages %v), want one for %v at min age 0", ids, ages, tt.row.RepositoryID)
+			case !tt.want && len(ids) != 0:
+				t.Errorf("pull sync requests = %v, want none for a pressed send", ids)
+			}
+		})
+	}
+
+	t.Run("a failed request is only logged", func(t *testing.T) {
+		h := newSendHarness(t, forPullRequest())
+		pulls := &fakeSendPullSync{err: errors.New("pull sync down")}
+		task := h.task()
+		task.SetPullSync(pulls)
+		if err := task.Run(context.Background()); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		task.wait()
+		if got := h.store.finished(); len(got) != 1 || got[0].state != model.RepoSendSent {
+			t.Errorf("finishes = %+v, want one sent", got)
+		}
+		if !strings.Contains(h.logbuf.String(), "pull sync down") {
+			t.Errorf("log = %s, want the failed request logged", h.logbuf.String())
+		}
+	})
+
+	t.Run("without a pull sync nothing is requested", func(t *testing.T) {
+		h := newSendHarness(t, forPullRequest())
+		task := h.task()
+		if err := task.Run(context.Background()); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		task.wait()
+		if got := h.store.finished(); len(got) != 1 {
+			t.Errorf("finishes = %+v, want one", got)
+		}
+	})
+}

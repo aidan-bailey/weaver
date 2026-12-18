@@ -553,6 +553,9 @@ func TestPullRequestHandler_Open_201(t *testing.T) {
 	if strings.Contains(w.Body.String(), prhToken) {
 		t.Error("the response carries the repository's access token")
 	}
+	if e.pullSync.n != 1 {
+		t.Errorf("pull syncs = %d, want 1: an open asks for one at once", e.pullSync.n)
+	}
 	data := decodeMap(t, w)["data"].(map[string]any)
 	if data["number"] != float64(1) || data["state"] != "open" || data["title"] != "Add the feature" || data["description"] != "details" {
 		t.Errorf("data = %v", data)
@@ -917,6 +920,8 @@ func (e *prhEnv) openedPullRequest(t *testing.T) string {
 	if w := e.do(http.MethodPost, "/pull-requests", e.openBody(nil), e.user(model.ProjectRoleMember)); w.Code != http.StatusCreated {
 		t.Fatalf("open: %d %s", w.Code, w.Body.String())
 	}
+	// The open asked for a pull sync; count from zero what the test does next.
+	e.pullSync.n = 0
 	return "/pull-requests/" + e.repo.ID.String() + "/1"
 }
 

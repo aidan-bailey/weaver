@@ -407,8 +407,10 @@ func main() {
 		// A merge moves its linked items to their workflows' merged status.
 		ItemMover:     workItemService,
 		ItemWorkflows: itemWorkflows,
+		// Open, Merge and the GitHub actions ask the worker's repository.pulls
+		// task to read the repository at once.
+		PullSync: repository.NewGitHubPullSyncRepository(db),
 		// Merge writes to GitHub in the request, with the repository's credential.
-		// PullSync stays unset until the worker's repository.pulls task exists.
 		GitHub: vcsgithub.NewRepoPulls(vcsgithub.NewPullsClient(cfg.GitHubAPIURL, &http.Client{Timeout: 35 * time.Second}), repoCreds),
 	}
 	// The git routes serve the same mirrors. Their Mirror is a nil interface

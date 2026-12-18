@@ -131,15 +131,20 @@ func (b *prBranches) RequestForPullRequest(_ context.Context, repo *model.Source
 	return &model.RepoSend{ID: uuid.New(), Branch: pr.HeadBranch, State: model.RepoSendPending}, nil
 }
 
-// prPullSync is a PullRequestPullSync that records each request.
+// prPullSync is a PullRequestPullSync that records each request and answers
+// err, when set.
 type prPullSync struct {
 	repoIDs [][]uuid.UUID
 	minAges []time.Duration
+	err     error
 }
 
 func (p *prPullSync) RequestSync(_ context.Context, repoIDs []uuid.UUID, minAge time.Duration) (int64, error) {
 	p.repoIDs = append(p.repoIDs, repoIDs)
 	p.minAges = append(p.minAges, minAge)
+	if p.err != nil {
+		return 0, p.err
+	}
 	return int64(len(repoIDs)), nil
 }
 

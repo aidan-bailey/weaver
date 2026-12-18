@@ -34,11 +34,13 @@ type PullRequestHeadsStore interface {
 
 // PullRequestHeadsService follows each open pull request's branch in its
 // repository's mirror: it records a moved tip (pushed) and a vanished branch
-// (branch_deleted). The worker task pull_requests.heads runs it.
+// (branch_deleted), and asks for a pull sync of each repository whose head it
+// moved. The worker task pull_requests.heads runs it.
 type PullRequestHeadsService struct {
-	store  PullRequestHeadsStore
-	mirror PullRequestMirror
-	now    func() time.Time
+	store    PullRequestHeadsStore
+	mirror   PullRequestMirror
+	pullSync PullRequestPullSync
+	now      func() time.Time
 }
 
 // NewPullRequestHeadsService returns a PullRequestHeadsService. A nil mirror
@@ -47,6 +49,11 @@ func NewPullRequestHeadsService(store PullRequestHeadsStore, mirror PullRequestM
 	return &PullRequestHeadsService{store: store, mirror: mirror, now: func() time.Time { return time.Now().UTC() }}
 }
 
+// SetPullSync sets where a recorded head move asks the worker's
+// repository.pulls task to read its repository at once, so the new head
+// reaches GitHub without waiting a whole interval. Unset, nothing is asked.
+func (s *PullRequestHeadsService) SetPullSync(p PullRequestPullSync) { s.pullSync = p }
+
 // Advance reads every open pull request's branch once, repository by
 // repository, and records what moved. It stops when pullRequestHeadsBudget is
 // spent, between repositories and between pull requests; what it did not reach
@@ -54,7 +61,9 @@ func NewPullRequestHeadsService(store PullRequestHeadsStore, mirror PullRequestM
 // so is the rest of one whose mirror is busy or timing out, since its other
 // pull requests would only wait out the same timeout. Any other read failure
 // is logged and leaves just that pull request for the next run. Only a failure
-// to list the pull requests is returned.
+// to list the pull requests is returned. The repositories whose head moved
+// are asked for a pull sync in one request at the end; a failed request is
+// logged.
 func (s *PullRequestHeadsService) Advance(ctx context.Context) error {
 	if s.mirror == nil {
 		return nil
@@ -64,6 +73,8 @@ func (s *PullRequestHeadsService) Advance(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("listing open pull requests: %w", err)
 	}
+	var moved []uuid.UUID
+	defer func() { s.requestPullSync(ctx, moved) }()
 	// The rows arrive grouped by repository.
 	for start := 0; start < len(rows); {
 		end := start + 1
@@ -75,41 +86,58 @@ func (s *PullRequestHeadsService) Advance(ctx context.Context) error {
 		if ctx.Err() != nil || !s.now().Before(deadline) {
 			return nil
 		}
-		s.advanceRepository(ctx, run, deadline)
+		if s.advanceRepository(ctx, run, deadline) {
+			moved = append(moved, run[0].RepositoryID)
+		}
 	}
 	return nil
 }
 
-// advanceRepository follows each pull request of one repository.
-func (s *PullRequestHeadsService) advanceRepository(ctx context.Context, run []model.PullRequestFollow, deadline time.Time) {
+// requestPullSync asks for a pull sync of repos, when there are any and a
+// pull sync is set. The request outlives ctx: the moves are already recorded.
+func (s *PullRequestHeadsService) requestPullSync(ctx context.Context, repos []uuid.UUID) {
+	if s.pullSync == nil || len(repos) == 0 {
+		return
+	}
+	if _, err := s.pullSync.RequestSync(context.WithoutCancel(ctx), repos, 0); err != nil {
+		log.Ctx(ctx).Error().Err(err).Int("repositories", len(repos)).Msg("requesting a pull request sync for moved heads")
+	}
+}
+
+// advanceRepository follows each pull request of one repository and reports
+// whether it recorded a new head for any of them.
+func (s *PullRequestHeadsService) advanceRepository(ctx context.Context, run []model.PullRequestFollow, deadline time.Time) (moved bool) {
 	repo := run[0].RepositoryID
 	if !s.mirror.Exists(repo) {
-		return
+		return false
 	}
 	for _, pr := range run {
 		if ctx.Err() != nil || !s.now().Before(deadline) {
-			return
+			return moved
 		}
 		lg := log.Ctx(ctx).With().Str("repository_id", repo.String()).Str("pull_request_id", pr.ID.String()).Logger()
 		tip, err := readPullRequestTip(ctx, s.mirror, repo, pr.HeadBranch, pr.BaseBranch)
 		if err != nil {
 			lg.Warn().Err(err).Msg("reading the pull request's branch failed")
 			if errors.Is(err, model.ErrUnavailable) {
-				return
+				return moved
 			}
 			continue
 		}
 		if tip.Found {
-			s.recordTip(ctx, lg, pr, tip)
+			if s.recordTip(ctx, lg, pr, tip) {
+				moved = true
+			}
 			continue
 		}
 		// "Not found" is also what a mirror directory that vanished during
 		// the run reads as; the branch is only gone while the mirror is there.
 		if !s.mirror.Exists(repo) {
-			return
+			return moved
 		}
 		s.recordBranchGone(ctx, lg, pr)
 	}
+	return moved
 }
 
 // recordTip stores a head that differs from the stored one, with a pushed
@@ -117,8 +145,8 @@ func (s *PullRequestHeadsService) advanceRepository(ctx context.Context, run []m
 // that has landed on its base keeps the base it was cut from. An unchanged
 // head with no stored merge base (its base was missing when the head was
 // stored) gets the one the read found, with no event, so the pull request
-// shows its diff once closed.
-func (s *PullRequestHeadsService) recordTip(ctx context.Context, lg zerolog.Logger, pr model.PullRequestFollow, tip pullRequestTip) {
+// shows its diff once closed. It reports whether it recorded a new head.
+func (s *PullRequestHeadsService) recordTip(ctx context.Context, lg zerolog.Logger, pr model.PullRequestFollow, tip pullRequestTip) bool {
 	if pr.HeadCommit != nil && *pr.HeadCommit == tip.Head {
 		// The branch was deleted and pushed again at the commit stored before:
 		// only the mark is stale, and no push happened.
@@ -134,7 +162,7 @@ func (s *PullRequestHeadsService) recordTip(ctx context.Context, lg zerolog.Logg
 				lg.Warn().Err(err).Msg("recording the pull request's merge base failed")
 			}
 		}
-		return
+		return false
 	}
 	update := model.PullRequestHeadUpdate{ID: pr.ID, From: pr.HeadCommit, To: tip.Head}
 	if tip.MergeBase != "" {
@@ -148,9 +176,11 @@ func (s *PullRequestHeadsService) recordTip(ctx context.Context, lg zerolog.Logg
 		ID: uuid.Must(uuid.NewV7()), PullRequestID: pr.ID, EventType: model.PullRequestEventPushed,
 		Metadata: map[string]any{"from": from, "to": tip.Head},
 	}
-	if _, err := s.store.RecordHead(ctx, update, ev); err != nil {
+	recorded, err := s.store.RecordHead(ctx, update, ev)
+	if err != nil {
 		lg.Warn().Err(err).Msg("recording the pull request's new head failed")
 	}
+	return recorded
 }
 
 // recordBranchGone marks a pull request whose branch was pushed once and is

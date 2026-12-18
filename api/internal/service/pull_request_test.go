@@ -710,6 +710,57 @@ func TestPullRequestService_Open_BranchWithoutAnOpenPullRequestOpens(t *testing.
 	}
 }
 
+// An open asks the worker's repository.pulls task to read the repository at
+// once, so the GitHub pull request does not wait a whole interval; a failed
+// request never fails the open, and a refused open requests nothing.
+func TestPullRequestService_Open_RequestsAPullSync(t *testing.T) {
+	opens := map[string]func(fx *prFixture) error{
+		"Open": func(fx *prFixture) error { _, err := fx.open(OpenPullRequestInput{}); return err },
+		"OpenForAgentSession": func(fx *prFixture) error {
+			_, err := fx.openAsAgent("Add it")
+			return err
+		},
+	}
+	for name, open := range opens {
+		t.Run(name, func(t *testing.T) {
+			fx := newPRFixture(t)
+			fx.pullSync = &prPullSync{}
+			fx.svc.pullSync = fx.pullSync
+			if err := open(fx); err != nil {
+				t.Fatalf("open: %v", err)
+			}
+			if !reflect.DeepEqual(fx.pullSync.repoIDs, [][]uuid.UUID{{fx.repo.ID}}) || !reflect.DeepEqual(fx.pullSync.minAges, []time.Duration{0}) {
+				t.Errorf("pull sync requests = %v (min ages %v), want one for %v at min age 0", fx.pullSync.repoIDs, fx.pullSync.minAges, fx.repo.ID)
+			}
+		})
+	}
+
+	t.Run("a failed request does not fail the open", func(t *testing.T) {
+		fx := newPRFixture(t)
+		fx.pullSync = &prPullSync{err: errors.New("database down")}
+		fx.svc.pullSync = fx.pullSync
+		if _, err := fx.open(OpenPullRequestInput{}); err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		if len(fx.pullSync.repoIDs) != 1 {
+			t.Errorf("pull sync requests = %v, want one", fx.pullSync.repoIDs)
+		}
+	})
+
+	t.Run("a refused open requests none", func(t *testing.T) {
+		fx := newPRFixture(t)
+		fx.pullSync = &prPullSync{}
+		fx.svc.pullSync = fx.pullSync
+		fx.seedOnBranch(5)
+		if _, err := fx.open(OpenPullRequestInput{}); err == nil {
+			t.Fatal("Open succeeded on a branch with an open pull request")
+		}
+		if len(fx.pullSync.repoIDs) != 0 {
+			t.Errorf("pull sync requests = %v, want none", fx.pullSync.repoIDs)
+		}
+	})
+}
+
 func TestPullRequestService_Roles(t *testing.T) {
 	ctx := context.Background()
 	type call struct {

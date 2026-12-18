@@ -26,7 +26,7 @@ export const AGENT_BADGE_COLOR: Record<AgentBadge, 'gray' | 'blue' | 'green' | '
 /** Poll intervals: the Agents dock open on a live session, and otherwise (the header badge). */
 export const AGENT_POLL_OPEN_MS = 5000
 export const AGENT_POLL_IDLE_MS = 30000
-/** How long a queued start polls at the open rate; past it the poll slows to the idle rate and keeps going. */
+/** How long a queued start with no live session polls at the open rate; past it the poll slows to the idle rate and keeps going. */
 export const AGENT_QUEUED_SLOW_AFTER_MS = 10 * 60_000
 
 /**
@@ -146,18 +146,20 @@ export function groupArchiveChats(chats: AgentChat[]): ArchiveChatGroup[] {
 /**
  * agentPollMs is the refetch interval for an item's session view; false stops polling. An ended
  * session, or none, keeps polling while a queued start waits on the worker, which starts the next
- * session or fails the start without any request of the user's. A start that has waited past
- * `AGENT_QUEUED_SLOW_AFTER_MS` (behind a close that doesn't finish, or with the worker down) polls at
+ * session or fails the start without any request of the user's. A pending start with no live session
+ * that has waited past `AGENT_QUEUED_SLOW_AFTER_MS` (the worker down, or loom out of reach) polls at
  * the idle rate: still polling, since the worker may start it later, but not at the open rate for good.
- * `now` is the time in ms; the refetch interval is read again after each fetch, so the rate drops
- * with no change in the data.
+ * A live session keeps its own rate whatever its start's age: the stream doesn't cover a view with a
+ * pending start, so a slower poll would show its changes late. `now` is the time in ms; the refetch
+ * interval is read again after each fetch, so the rate drops with no change in the data.
  */
 export function agentPollMs(view: AgentSessionView | null | undefined, tabOpen: boolean, now: number = Date.now()): number | false {
   if (!view) return false
   const start = view.queued_start
   const startPending = start?.state === 'queued' || start?.state === 'starting'
-  if (!isLive(view.session) && !startPending) return false
-  if (startPending && now - Date.parse(start.requested_at) > AGENT_QUEUED_SLOW_AFTER_MS) return AGENT_POLL_IDLE_MS
+  const live = isLive(view.session)
+  if (!live && !startPending) return false
+  if (!live && startPending && now - Date.parse(start.requested_at) > AGENT_QUEUED_SLOW_AFTER_MS) return AGENT_POLL_IDLE_MS
   return tabOpen ? AGENT_POLL_OPEN_MS : AGENT_POLL_IDLE_MS
 }
 

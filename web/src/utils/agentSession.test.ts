@@ -166,10 +166,16 @@ describe('agentPollMs for a start that has waited long', () => {
   it('bounds the open rate at ten minutes', () => {
     expect(AGENT_QUEUED_SLOW_AFTER_MS).toBe(10 * 60_000)
   })
-  it('slows to the idle rate, never stopping, once the start has waited past the bound', () => {
+  it('slows to the idle rate, never stopping, once a start with no live session has waited past the bound', () => {
     expect(agentPollMs(pending('queued', null), true, at(11))).toBe(AGENT_POLL_IDLE_MS)
-    expect(agentPollMs(pending('starting', row({ close_requested_at: requested, close_step: 'pausing' })), true, at(11))).toBe(AGENT_POLL_IDLE_MS)
+    expect(agentPollMs(pending('starting', row({ ended_at: '2026-12-11T11:59:00Z' })), true, at(11))).toBe(AGENT_POLL_IDLE_MS)
     expect(agentPollMs(pending('queued', null), false, at(60 * 24))).toBe(AGENT_POLL_IDLE_MS)
+  })
+  it('keeps a live session at its own rate, however old its pending start', () => {
+    const closing = row({ close_requested_at: requested, close_step: 'pausing' })
+    expect(agentPollMs(pending('queued', closing), true, at(11))).toBe(AGENT_POLL_OPEN_MS)
+    expect(agentPollMs(pending('starting', row()), true, at(60))).toBe(AGENT_POLL_OPEN_MS)
+    expect(agentPollMs(pending('queued', closing), false, at(11))).toBe(AGENT_POLL_IDLE_MS)
   })
   it('stops for a failed start, however old', () => {
     expect(agentPollMs(pending('failed', null), true, at(1))).toBe(false)

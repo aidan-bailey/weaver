@@ -567,8 +567,10 @@ func (s *QueuedStartService) finish(ctx context.Context, q *model.AgentQueuedSta
 
 // complete ends a start whose action worked as d says (a started session, or a
 // prompted one): the delete first, then the run and the event, as finish does.
-// It records them even when the delete found no row: the session did start or
-// get the prompt, and a claimed row can be neither cancelled nor replaced.
+// It records them even when the delete found no row (a start that finishes
+// without a claim, in advanceOne or giveUp, may have been cancelled or
+// replaced meanwhile): the session exists, or got the prompt, so what the
+// action did is recorded.
 func (s *QueuedStartService) complete(ctx context.Context, q *model.AgentQueuedStart, d *SessionDispatch) {
 	logger := log.Ctx(ctx)
 	if _, err := s.d.Queue.Delete(ctx, q.ID); err != nil {

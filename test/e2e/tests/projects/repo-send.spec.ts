@@ -1,12 +1,13 @@
-import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { randomUUID } from 'crypto';
 import type { APIRequestContext } from '@playwright/test';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { loomSessionId, setStubDiff, setUpSendPullRequestItem, startAgentAndWait } from '../../lib/loom';
+import { PULL_BRANCH, setUpSendPullRequestItem, startAgentAndWait } from '../../lib/loom';
+import { openThroughApi } from '../../lib/pullRequests';
+import { Checkout, cloneUrlWithKey, git, pushCommitToWeaver } from '../../lib/weaverCheckout';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -40,63 +41,6 @@ async function branchesOf(request: APIRequestContext, id: string): Promise<Branc
 
 async function waitForMirror(request: APIRequestContext, id: string) {
   await expect.poll(async () => (await repoOf(request, id)).mirror?.status, { timeout: 60_000 }).toBe('ok');
-}
-
-// Runs git without a terminal prompt or any user or system configuration, and without the key in a failure message.
-function git(args: string[], cwd: string, secret: string): string {
-  try {
-    return execFileSync('git', args, {
-      cwd,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 60000,
-      env: {
-        PATH: process.env.PATH,
-        HOME: cwd,
-        GIT_TERMINAL_PROMPT: '0',
-        GIT_CONFIG_GLOBAL: '/dev/null',
-        GIT_CONFIG_SYSTEM: '/dev/null',
-        GIT_AUTHOR_NAME: 'E2E',
-        GIT_AUTHOR_EMAIL: 'e2e@test.local',
-        GIT_COMMITTER_NAME: 'E2E',
-        GIT_COMMITTER_EMAIL: 'e2e@test.local',
-      },
-    });
-  } catch (err) {
-    const e = err as { status?: number; stderr?: string };
-    const stderr = (e.stderr ?? '').split(secret).join('<key>');
-    throw new Error(`git ${args[0]} failed (exit ${e.status}): ${stderr}`);
-  }
-}
-
-// The clone URL carries the origin of the API's BASE_URL; point it at the runner's, with the key as the password.
-function cloneUrlWithKey(cloneUrl: string, key: string): string {
-  const url = new URL(cloneUrl);
-  const runner = new URL(BASE_URL);
-  url.protocol = runner.protocol;
-  url.host = runner.host;
-  url.username = 'weaver';
-  url.password = key;
-  return url.toString();
-}
-
-/** A checkout of the repository's copy in Weaver, cloned with the key; `commit` adds a file and a commit with `subject`. */
-class Checkout {
-  constructor(
-    readonly dir: string,
-    private readonly key: string,
-  ) {}
-
-  git(...args: string[]): string {
-    return git(args, this.dir, this.key);
-  }
-
-  commit(subject: string): string {
-    writeFileSync(join(this.dir, `${randomUUID().slice(0, 8)}.txt`), `${subject}\n`);
-    this.git('add', '.');
-    this.git('commit', '-m', subject);
-    return this.git('rev-parse', 'HEAD').trim();
-  }
 }
 
 type Sendable = { id: string; name: string; key: string; checkout: (dir: string) => Checkout };
@@ -282,71 +226,38 @@ test.describe('Send to GitHub', () => {
     });
   });
 
-  test('a merged pull request offers to send its base', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(300_000);
-    const adminToken = getAdminToken();
-    await api.addNamespaceMember(request, adminToken, 'default', testUser.id, 'admin');
+  test("a pull request's branch reaches GitHub without a press", async ({ request, testUser, testProject }) => {
+    test.setTimeout(240_000);
+    // testUser owns the project and is no namespace admin, so may not press Send; opening a pull request still sends
+    // its own branch, and only that branch.
     const { repo, item, suffix } = await setUpSendPullRequestItem(request, testUser, testProject);
     const name = `send-pulls-${suffix}`;
     const scratch = mkdtempSync(join(tmpdir(), 'weaver-send-pr-'));
     try {
+      const state = await request.get(`${BASE_URL}/api/v1/repositories/${repo.id}/send?branch=${encodeURIComponent(PULL_BRANCH)}`, { headers: { Authorization: `Bearer ${testUser.token}` } });
+      expect(state.status()).toBe(200);
+      expect((await state.json()).data.may_send).toBe(false);
+
+      // The session's branch gets a commit in Weaver that GitHub lacks.
+      const commit = await pushCommitToWeaver(request, testUser, repo.id, scratch, PULL_BRANCH, `Pull work ${randomUUID().slice(0, 8)}`);
+      const before = await api.getGitHubStubRefs(request, name);
+      expect(before[`refs/heads/${PULL_BRANCH}`]).not.toBe(commit);
+
       await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+      await openThroughApi(request, testUser, testProject, item, 'Send the branch');
 
-      // Open the pull request over the session's branch, as the page would, and wait for its head.
-      const headers = { Authorization: `Bearer ${testUser.token}` };
-      const pullsUrl = `${BASE_URL}/api/v1/default/projects/${testProject.key}/pull-requests`;
-      const sessions = await request.get(`${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${item.item_number}/pull-requests/sessions`, { headers });
-      expect(sessions.ok()).toBe(true);
-      const opened = await request.post(pullsUrl, {
-        headers,
-        data: { session_id: (await sessions.json()).data[0].id, title: 'Send the merge', description: 'Opened by the spec.' },
-      });
-      expect(opened.status()).toBe(201);
-      const pr = (await opened.json()).data;
-      const prUrl = `${pullsUrl}/${repo.id}/${pr.number}`;
       await expect
-        .poll(async () => (await (await request.get(prUrl, { headers })).json()).data.head_commit, { timeout: 60_000, message: 'the pull request never got its head' })
-        .not.toBeNull();
-      const head: string = (await (await request.get(prUrl, { headers })).json()).data.head_commit;
-
-      // Merge it in the page: loom lands the head in its own main, which is not Weaver's copy.
-      await setStubDiff(request, await loomSessionId(request, testUser, testProject.key, item.item_number), { head });
-      const path = `/d/projects/${testProject.key}/pull-requests/${repo.id}/${pr.number}`;
-      await page.goto(path);
-      await page.getByTestId('pull-request-merge').click();
-      await page.getByRole('dialog').getByRole('button', { name: 'Merge', exact: true }).click();
-      await expect(page.getByText('Merged', { exact: true })).toBeVisible();
-
-      // Until the landed commit is on Weaver's main, the page's compare says it has not landed, and there is nothing to offer.
-      const notice = page.getByTestId('pull-request-send-notice');
-      const isCompare = (url: string) => /\/pull-requests\/[^/]+\/\d+\/compare$/.test(new URL(url).pathname);
-      const compareRead = page.waitForResponse((res) => res.request().method() === 'GET' && isCompare(res.url()));
-      await page.goto(path);
-      expect((await (await compareRead).json()).data.landed_in_base).toBe(false);
-      await expect(page.getByText('Merged', { exact: true })).toBeVisible();
-      await expect(notice).toHaveCount(0);
-
-      // Push it there, as a developer would after pulling loom's main.
-      const key = await api.createUserAPIKey(request, testUser.token, 'send e2e');
-      const cloneUrl = (await repoOf(request, repo.id)).clone_url;
-      git(['clone', cloneUrlWithKey(cloneUrl!, key), join(scratch, 'work')], scratch, key);
-      const work = new Checkout(join(scratch, 'work'), key);
-      work.git('merge', '--ff-only', head);
-      work.git('push', 'origin', 'main');
-
-      await page.goto(path);
-      await expect(notice).toContainText("main has 1 commit GitHub doesn't have.");
-      await page.getByTestId('pull-request-send-notice-button').click();
-      const dialog = page.getByTestId('send-dialog');
-      await expect(page.getByRole('heading', { name: 'Send main to GitHub', exact: true })).toBeVisible();
-      await expect(page.getByTestId('send-dialog-commits')).toContainText('pull work');
-      await page.getByTestId('send-dialog-confirm').click();
-      await expect(page.getByTestId('send-dialog-status')).toContainText(`Sent ${head.slice(0, 7)} to GitHub`, { timeout: SENT_WITHIN_MS });
-      expect((await api.getGitHubStubRefs(request, name))['refs/heads/main']).toBe(head);
-      await expect(dialog).toBeVisible();
+        .poll(async () => (await api.getGitHubStubRefs(request, name))[`refs/heads/${PULL_BRANCH}`], {
+          timeout: 150_000,
+          intervals: [2_000],
+          message: "the pull request's branch never reached GitHub",
+        })
+        .toBe(commit);
+      // Nothing else moved: GitHub's main is the one it had.
+      expect((await api.getGitHubStubRefs(request, name))['refs/heads/main']).toBe(before['refs/heads/main']);
     } finally {
       rmSync(scratch, { recursive: true, force: true });
-      await api.deleteNamespaceRepository(request, adminToken, 'default', repo.id);
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }
   });
 });

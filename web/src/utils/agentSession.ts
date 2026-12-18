@@ -26,6 +26,8 @@ export const AGENT_BADGE_COLOR: Record<AgentBadge, 'gray' | 'blue' | 'green' | '
 /** Poll intervals: the Agents dock open on a live session, and otherwise (the header badge). */
 export const AGENT_POLL_OPEN_MS = 5000
 export const AGENT_POLL_IDLE_MS = 30000
+/** How long a queued start polls at the open rate; past it the poll slows to the idle rate and keeps going. */
+export const AGENT_QUEUED_SLOW_AFTER_MS = 10 * 60_000
 
 /**
  * agentSessionQueryKey is the item's session view query key. Without a namespace it is the key of the
@@ -144,12 +146,18 @@ export function groupArchiveChats(chats: AgentChat[]): ArchiveChatGroup[] {
 /**
  * agentPollMs is the refetch interval for an item's session view; false stops polling. An ended
  * session, or none, keeps polling while a queued start waits on the worker, which starts the next
- * session or fails the start without any request of the user's.
+ * session or fails the start without any request of the user's. A start that has waited past
+ * `AGENT_QUEUED_SLOW_AFTER_MS` (behind a close that doesn't finish, or with the worker down) polls at
+ * the idle rate: still polling, since the worker may start it later, but not at the open rate for good.
+ * `now` is the time in ms; the refetch interval is read again after each fetch, so the rate drops
+ * with no change in the data.
  */
-export function agentPollMs(view: AgentSessionView | null | undefined, tabOpen: boolean): number | false {
+export function agentPollMs(view: AgentSessionView | null | undefined, tabOpen: boolean, now: number = Date.now()): number | false {
   if (!view) return false
-  const startPending = view.queued_start?.state === 'queued' || view.queued_start?.state === 'starting'
+  const start = view.queued_start
+  const startPending = start?.state === 'queued' || start?.state === 'starting'
   if (!isLive(view.session) && !startPending) return false
+  if (startPending && now - Date.parse(start.requested_at) > AGENT_QUEUED_SLOW_AFTER_MS) return AGENT_POLL_IDLE_MS
   return tabOpen ? AGENT_POLL_OPEN_MS : AGENT_POLL_IDLE_MS
 }
 

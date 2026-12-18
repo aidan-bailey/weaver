@@ -8,6 +8,7 @@ import {
   AGENT_BADGE_COLOR,
   AGENT_POLL_IDLE_MS,
   AGENT_POLL_OPEN_MS,
+  AGENT_QUEUED_SLOW_AFTER_MS,
   agentAccountChoicesFor,
   agentBadge,
   agentLaunchChoicesFor,
@@ -94,6 +95,9 @@ describe('agentBadge', () => {
   })
 })
 
+/** A minute after the queued starts below were requested: inside the bound that slows their poll. */
+const QUEUED_NOW = Date.parse('2026-12-11T12:01:00Z')
+
 describe('isLive and agentPollMs', () => {
   const view = (s: AgentSession): AgentSessionView => ({ session: s, loom: null })
   it('polls a live session fast while the tab is open', () => {
@@ -118,10 +122,10 @@ describe('isLive and agentPollMs', () => {
         reason: null, next_attempt_at: null, retry_until: null,
       },
     })
-    expect(agentPollMs(withStart('queued'), true)).toBe(AGENT_POLL_OPEN_MS)
-    expect(agentPollMs(withStart('starting'), false)).toBe(AGENT_POLL_IDLE_MS)
-    expect(agentPollMs(withStart('failed'), true)).toBe(false)
-    expect(agentPollMs(withStart(null), true)).toBe(false)
+    expect(agentPollMs(withStart('queued'), true, QUEUED_NOW)).toBe(AGENT_POLL_OPEN_MS)
+    expect(agentPollMs(withStart('starting'), false, QUEUED_NOW)).toBe(AGENT_POLL_IDLE_MS)
+    expect(agentPollMs(withStart('failed'), true, QUEUED_NOW)).toBe(false)
+    expect(agentPollMs(withStart(null), true, QUEUED_NOW)).toBe(false)
   })
 })
 
@@ -135,12 +139,41 @@ describe('agentPollMs with no session', () => {
     },
   })
   it('keeps polling a pending start, whichever way it waits', () => {
-    expect(agentPollMs(noSession('queued'), true)).toBe(AGENT_POLL_OPEN_MS)
-    expect(agentPollMs(noSession('starting'), false)).toBe(AGENT_POLL_IDLE_MS)
+    expect(agentPollMs(noSession('queued'), true, QUEUED_NOW)).toBe(AGENT_POLL_OPEN_MS)
+    expect(agentPollMs(noSession('starting'), false, QUEUED_NOW)).toBe(AGENT_POLL_IDLE_MS)
   })
   it('stops for a failed start or none', () => {
-    expect(agentPollMs(noSession('failed'), true)).toBe(false)
-    expect(agentPollMs(noSession(null), true)).toBe(false)
+    expect(agentPollMs(noSession('failed'), true, QUEUED_NOW)).toBe(false)
+    expect(agentPollMs(noSession(null), true, QUEUED_NOW)).toBe(false)
+  })
+})
+
+describe('agentPollMs for a start that has waited long', () => {
+  const requested = '2026-12-11T12:00:00Z'
+  const at = (minutes: number): number => Date.parse(requested) + minutes * 60_000
+  const pending = (state: AgentQueuedStart['state'], session: AgentSession | null): AgentSessionView => ({
+    session,
+    loom: null,
+    queued_start: {
+      state, to_status: 'design', requested_at: requested, error: state === 'failed' ? 'loom_unreachable' : null,
+      waiting_for: 'closed', reason: null, next_attempt_at: null, retry_until: null,
+    },
+  })
+  it('polls a fresh start at the open rate while the tab is open', () => {
+    expect(agentPollMs(pending('queued', null), true, at(1))).toBe(AGENT_POLL_OPEN_MS)
+    expect(agentPollMs(pending('starting', null), true, at(9))).toBe(AGENT_POLL_OPEN_MS)
+  })
+  it('bounds the open rate at ten minutes', () => {
+    expect(AGENT_QUEUED_SLOW_AFTER_MS).toBe(10 * 60_000)
+  })
+  it('slows to the idle rate, never stopping, once the start has waited past the bound', () => {
+    expect(agentPollMs(pending('queued', null), true, at(11))).toBe(AGENT_POLL_IDLE_MS)
+    expect(agentPollMs(pending('starting', row({ close_requested_at: requested, close_step: 'pausing' })), true, at(11))).toBe(AGENT_POLL_IDLE_MS)
+    expect(agentPollMs(pending('queued', null), false, at(60 * 24))).toBe(AGENT_POLL_IDLE_MS)
+  })
+  it('stops for a failed start, however old', () => {
+    expect(agentPollMs(pending('failed', null), true, at(1))).toBe(false)
+    expect(agentPollMs(pending('failed', null), true, at(11))).toBe(false)
   })
 })
 

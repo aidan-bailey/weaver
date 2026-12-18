@@ -1,11 +1,12 @@
 import { Trans, useTranslation } from 'react-i18next'
-import { ArrowLeft } from 'lucide-react'
+import { ArrowLeft, ExternalLink } from 'lucide-react'
 import type { PullRequestDetail } from '@/api/pullRequests'
 import { Avatar } from '@/components/ui/Avatar'
 import { Button } from '@/components/ui/Button'
 import { ConfirmCheck } from '@/components/ui/ConfirmCheck'
 import { GuardedLink, PullRequestStateBadge } from '@/components/pullRequests/PullRequestBits'
 import { ERROR_TEXT, MUTED } from '@/components/ui/styles'
+import { safeLinkHref } from '@/utils/githubIssues'
 import { pullRef, type MergeBlock } from '@/utils/pullRequests'
 
 interface PullRequestHeaderProps {
@@ -13,7 +14,7 @@ interface PullRequestHeaderProps {
   /** The project's pull request list. */
   backTo: string
   guard: (action: () => void) => void
-  /** A viewer: Edit, Close and Reopen are hidden. */
+  /** A viewer: Edit, Close, Merge and Reopen are hidden. */
   readOnly: boolean
   onEdit: () => void
   onClose: () => void
@@ -48,6 +49,8 @@ export function PullRequestBackLink({ to, guard }: { to: string; guard: PullRequ
 export function PullRequestHeader({ pr, backTo, guard, readOnly, onEdit, onClose, onReopen, onMerge, mergeBlocked, pending, error, saved }: PullRequestHeaderProps) {
   const { t } = useTranslation()
   const author = pr.author?.display_name ?? t('pullRequests.deletedUser')
+  // The URL is GitHub's: only an absolute http(s) one becomes a link, and the text is Weaver's, never GitHub's.
+  const githubHref = safeLinkHref(pr.github?.url ?? undefined)
   return (
     <div className="sticky-page-header [--page-header-gap:1.5rem] space-y-2">
       <PullRequestBackLink to={backTo} guard={guard} />
@@ -99,6 +102,18 @@ export function PullRequestHeader({ pr, backTo, guard, readOnly, onEdit, onClose
       </div>
       <div className="flex flex-wrap items-center gap-2 text-sm text-gray-600 dark:text-gray-300">
         <PullRequestStateBadge state={pr.state} />
+        {githubHref && pr.github?.number != null && (
+          <a
+            href={githubHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="pull-request-github-link"
+            className="inline-flex items-center gap-1 text-indigo-600 hover:underline dark:text-indigo-400"
+          >
+            {t('pullRequests.github.link', { number: pr.github.number })}
+            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+          </a>
+        )}
         {pr.author && <Avatar name={pr.author.display_name} avatarUrl={pr.author.avatar_url ?? undefined} size="xs" />}
         <span className="min-w-0 break-words">
           <Trans

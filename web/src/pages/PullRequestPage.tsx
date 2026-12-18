@@ -11,6 +11,7 @@ import { PullRequestCommits } from '@/components/pullRequests/PullRequestCommits
 import { PullRequestConversation, type CommentEdit } from '@/components/pullRequests/PullRequestConversation'
 import { PullRequestFiles } from '@/components/pullRequests/PullRequestFiles'
 import { PullRequestBackLink, PullRequestHeader } from '@/components/pullRequests/PullRequestHeader'
+import { PullRequestGitHubNotice } from '@/components/pullRequests/PullRequestGitHubNotice'
 import { PullRequestNotices } from '@/components/pullRequests/PullRequestNotices'
 import { PullRequestSendNotice } from '@/components/pullRequests/PullRequestSendNotice'
 import { PullRequestSidebar } from '@/components/pullRequests/PullRequestSidebar'
@@ -30,6 +31,7 @@ import {
   usePullRequestCompare,
   usePullRequestEvents,
   useReopenPullRequest,
+  useRetryPullRequestGitHub,
 } from '@/hooks/usePullRequests'
 import type { Notice } from '@/api/loomTypes'
 import { getErrorKey, getLocalizedError, isNotFound } from '@/utils/apiError'
@@ -39,6 +41,7 @@ import {
   commentEditUnsaved,
   compareView,
   countLabel,
+  githubNotice,
   mergeBlock,
   parsePullRoute,
   pullRequestNotices,
@@ -72,6 +75,7 @@ export function PullRequestPage() {
   const compare = usePullRequestCompare(projectKey, route, { enabled: compareEnabled })
   const closeMutation = useClosePullRequest(projectKey, route?.repoId ?? '', route?.number ?? 0)
   const reopenMutation = useReopenPullRequest(projectKey, route?.repoId ?? '', route?.number ?? 0)
+  const retryMutation = useRetryPullRequestGitHub(projectKey, route?.repoId ?? '', route?.number ?? 0)
   const mergeMutation = useMergePullRequest(
     projectKey,
     route?.repoId ?? '',
@@ -94,8 +98,7 @@ export function PullRequestPage() {
   const [stateError, setStateError] = useState('')
   // The head the open merge dialog asks to land, read when Merge was pressed and never from a later refetch.
   const [mergeHead, setMergeHead] = useState<string | null>(null)
-  // Loom's own lines after the last merge, and the lines for the linked items the merge did not move.
-  const [landNotices, setLandNotices] = useState<Notice[]>([])
+  // The lines for the linked items the last merge did not move.
   const [moveNotices, setMoveNotices] = useState<Notice[]>([])
   // The line that says the merge's close was asked.
   const [closeNotices, setCloseNotices] = useState<Notice[]>([])
@@ -155,9 +158,17 @@ export function PullRequestPage() {
     }
   }
 
+  async function retryGitHub() {
+    setStateError('')
+    try {
+      await retryMutation.mutateAsync()
+    } catch (err) {
+      setStateError(getLocalizedError(err, t, 'pullRequests.stateFailed'))
+    }
+  }
+
   async function merge(head: string, closeAfter: boolean) {
     setStateError('')
-    setLandNotices([])
     setMoveNotices([])
     setCloseNotices([])
     // The session item is read before the merge is awaited: the refetch after it may no longer name it.
@@ -166,7 +177,6 @@ export function PullRequestPage() {
       : null
     try {
       const merged = await mergeMutation.mutateAsync(head)
-      setLandNotices(merged.land?.notices ?? [])
       setMoveNotices(itemMoveNotices(merged.item_moves ?? [], t, localTimeFormatter(i18n.language)))
     } catch (err) {
       setStateError(getLocalizedError(err, t, 'pullRequests.merge.failed'))
@@ -212,6 +222,7 @@ export function PullRequestPage() {
     alreadyInBase: compare.data?.already_in_base,
     landedInBase: compare.data?.landed_in_base,
   })
+  const ghNotice = githubNotice(pr)
   const ready = view.kind === 'ready' ? view.compare : null
   const tabs = [
     { key: 'conversation', label: tabLabel(t('pullRequests.tab.conversation'), comments ? String(comments.length) : null) },
@@ -241,11 +252,6 @@ export function PullRequestPage() {
         error={stateError}
         saved={pullSaved}
       />
-      {landNotices.length > 0 && (
-        <div data-testid="pull-request-land-notices" className="space-y-1">
-          <AgentNotices notices={landNotices} />
-        </div>
-      )}
       {moveNotices.length > 0 && (
         <div data-testid="pull-request-item-move-notices" className="space-y-1">
           <AgentNotices notices={moveNotices} />
@@ -256,8 +262,17 @@ export function PullRequestPage() {
           <AgentNotices notices={closeNotices} />
         </div>
       )}
+      {ghNotice && (
+        <PullRequestGitHubNotice pr={pr} notice={ghNotice} readOnly={readOnly} retrying={retryMutation.isPending} onRetry={() => void retryGitHub()} />
+      )}
       <PullRequestNotices pr={pr} notices={notices} />
-      <PullRequestSendNotice repoId={pr.repository.id} base={pr.base_branch} prState={pr.state} landedInBase={compare.data?.landed_in_base} />
+      <PullRequestSendNotice
+        repoId={pr.repository.id}
+        base={pr.base_branch}
+        prState={pr.state}
+        landedInBase={compare.data?.landed_in_base}
+        githubNumber={pr.github?.number ?? null}
+      />
       <Tabs tabs={tabs} activeTab={tab} onTabChange={switchTab} />
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
         <div className="min-w-0">

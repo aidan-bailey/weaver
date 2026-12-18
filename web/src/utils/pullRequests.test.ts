@@ -1,11 +1,20 @@
 import { describe, it, expect } from 'vitest'
-import type { OpenableSession, PullRequestCompare, PullRequestComment, PullRequestDetail, PullRequestEvent } from '@/api/pullRequests'
+import type {
+  OpenableSession,
+  PullRequestCompare,
+  PullRequestComment,
+  PullRequestDetail,
+  PullRequestEvent,
+  PullRequestGitHub,
+} from '@/api/pullRequests'
 import {
   buildTimeline,
   commentEditUnsaved,
   compareView,
   countLabel,
   eventLine,
+  githubFailureText,
+  githubNotice,
   mergeBlock,
   mergeCloseChoice,
   mergeCloseTicked,
@@ -13,6 +22,7 @@ import {
   pullFilterFromParams,
   pullFilterToParams,
   pullRef,
+  pullRequestPollMs,
   pullRequestRefreshScopes,
   pullRequestNotices,
   pullRequestPath,
@@ -130,6 +140,7 @@ const detail = (over: Partial<PullRequestDetail> = {}): PullRequestDetail => ({
   merged_at: null,
   created_at: '2026-12-10T10:00:00Z',
   updated_at: '2026-12-10T10:00:00Z',
+  github: null,
   description: '',
   items: [],
   session: null,
@@ -144,16 +155,110 @@ const session = (over: Partial<NonNullable<PullRequestDetail['session']>> = {}) 
   ...over,
 })
 
+/** A pull request GitHub has at the stored head, mergeable state not yet known. */
+const github = (over: Partial<PullRequestGitHub> = {}): PullRequestGitHub => ({
+  number: 348,
+  url: 'https://github.com/o/r/pull/348',
+  head: HEAD,
+  mergeable: true,
+  mergeable_state: 'clean',
+  error: null,
+  detail: null,
+  synced_at: '2026-12-10T10:05:00Z',
+  ...over,
+})
+const onGitHub = (over: Partial<PullRequestGitHub> = {}, pr: Partial<PullRequestDetail> = {}) =>
+  detail({ github: github(over), ...pr })
+
 describe('mergeBlock', () => {
-  it('is not_in_mirror without a stored head, whatever the session', () =>
-    expect(mergeBlock(detail({ head_commit: null, session: null }))).toBe('not_in_mirror'))
-  it('is session_ended without a session', () => expect(mergeBlock(detail({ session: null }))).toBe('session_ended'))
-  it('is session_ended once the session ended', () =>
-    expect(mergeBlock(detail({ session: session({ ended_at: '2026-12-15T11:00:00Z' }) }))).toBe('session_ended'))
-  it('is null for a live session, even while the mirror is behind loom', () => {
-    expect(mergeBlock(detail({ session: session() }))).toBeNull()
-    expect(mergeBlock(detail({ session: session({ head: OTHER }) }))).toBeNull()
+  it('is not_in_mirror without a stored head, whatever else is true', () =>
+    expect(mergeBlock(detail({ head_commit: null, session: null, github: github() }))).toBe('not_in_mirror'))
+  it('is unsupported when the repository is not on GitHub or the mirror is off', () =>
+    expect(mergeBlock(detail({ github: null }))).toBe('unsupported'))
+  it('is not_on_github while the pull request has no GitHub number', () =>
+    expect(mergeBlock(onGitHub({ number: null, url: null, head: null }))).toBe('not_on_github'))
+  it.each([OTHER, null])('is sending while GitHub holds the head %s', (head) =>
+    expect(mergeBlock(onGitHub({ head }))).toBe('sending'))
+  it('is null for a pull request GitHub holds at the stored head, with or without a session', () => {
+    expect(mergeBlock(onGitHub())).toBeNull()
+    expect(mergeBlock(onGitHub({}, { session: session() }))).toBeNull()
+    expect(mergeBlock(onGitHub({}, { session: session({ ended_at: '2026-12-15T11:00:00Z' }) }))).toBeNull()
   })
+  it.each(['dirty', 'blocked'])('leaves Merge on when GitHub says %s: the copy may be stale', (mergeable_state) =>
+    expect(mergeBlock(onGitHub({ mergeable: false, mergeable_state }))).toBeNull())
+})
+
+describe('githubNotice', () => {
+  it('is null without a GitHub block', () => expect(githubNotice(detail())).toBeNull())
+  it.each(['closed', 'merged'] as const)('is null for a %s pull request, whatever GitHub says', (state) =>
+    expect(githubNotice(onGitHub({ error: 'send_refused', number: null }, { state }))).toBeNull())
+  it('says failed when an error is stored, ahead of the rest', () =>
+    expect(githubNotice(onGitHub({ error: 'send_refused', number: null, head: OTHER, mergeable_state: 'dirty' }))).toBe('failed'))
+  it('says sending while there is no GitHub number', () =>
+    expect(githubNotice(onGitHub({ number: null, url: null, head: null }))).toBe('sending'))
+  it('says nothing about sending while the mirror has no head: the mirror notice speaks', () =>
+    expect(githubNotice(onGitHub({ number: null, url: null, head: null }, { head_commit: null }))).toBeNull())
+  it('says head_pending while GitHub holds another head', () => {
+    expect(githubNotice(onGitHub({ head: OTHER }))).toBe('head_pending')
+    expect(githubNotice(onGitHub({ head: null }))).toBe('head_pending')
+  })
+  it('says conflicts for dirty and blocked for blocked', () => {
+    expect(githubNotice(onGitHub({ mergeable: false, mergeable_state: 'dirty' }))).toBe('conflicts')
+    expect(githubNotice(onGitHub({ mergeable: false, mergeable_state: 'blocked' }))).toBe('blocked')
+  })
+  it.each(['clean', 'unstable', null])('is null for the mergeable state %s', (mergeable_state) =>
+    expect(githubNotice(onGitHub({ mergeable_state }))).toBeNull())
+})
+
+describe('pullRequestPollMs', () => {
+  it('is false without a pull request', () => expect(pullRequestPollMs(undefined)).toBe(false))
+  it('polls an open pull request that is being sent or waits for its head', () => {
+    expect(pullRequestPollMs(onGitHub({ number: null, url: null, head: null }))).toBe(5000)
+    expect(pullRequestPollMs(onGitHub({ head: OTHER }))).toBe(5000)
+  })
+  it('polls an open pull request on GitHub whose mergeable state is not known yet', () =>
+    expect(pullRequestPollMs(onGitHub({ mergeable: null, mergeable_state: null }))).toBe(5000))
+  it('does not poll a settled one', () => {
+    expect(pullRequestPollMs(onGitHub())).toBe(false)
+    expect(pullRequestPollMs(onGitHub({ mergeable: false, mergeable_state: 'dirty' }))).toBe(false)
+    expect(pullRequestPollMs(detail())).toBe(false)
+  })
+  it.each(['closed', 'merged'] as const)('does not poll a %s pull request', (state) => {
+    expect(pullRequestPollMs(onGitHub({ number: null, head: null }, { state }))).toBe(false)
+    expect(pullRequestPollMs(onGitHub({ mergeable: null }, { state }))).toBe(false)
+  })
+  it('does not poll a pull request with no GitHub number and no unknown mergeable state', () =>
+    expect(pullRequestPollMs(onGitHub({ error: 'send_refused', number: null, head: null, mergeable: null }))).toBe(false))
+})
+
+describe('githubFailureText', () => {
+  // A stand-in for i18next: the key's text with {{detail}} filled in, and the texts the real files have.
+  const texts: Record<string, string> = {
+    'errors.send_refused': 'GitHub refused the push.',
+    'errors.pull_request_github_refused': 'GitHub refused the change: {{detail}}',
+    'errors.pull_request_github_forbidden_zh': '缺少权限：{{detail}}',
+  }
+  const t = (key: string, opts?: Record<string, unknown>) =>
+    (texts[key] ?? key).replace(/\{\{detail\}\}/g, String(opts?.detail ?? '{{detail}}'))
+
+  it('puts the detail inside a text that has the placeholder, and nowhere else', () =>
+    expect(githubFailureText(t, 'pull_request_github_refused', 'Resource not accessible')).toEqual({
+      text: 'GitHub refused the change: Resource not accessible',
+      detail: null,
+    }))
+  it('hands the detail over separately when the text has no placeholder', () =>
+    expect(githubFailureText(t, 'send_refused', 'pre-receive hook declined')).toEqual({
+      text: 'GitHub refused the push.',
+      detail: 'pre-receive hook declined',
+    }))
+  it.each([null, '', '   '])('never shows the placeholder or a dangling colon for the detail %j', (detail) => {
+    expect(githubFailureText(t, 'pull_request_github_refused', detail)).toEqual({ text: 'GitHub refused the change', detail: null })
+    expect(githubFailureText(t, 'send_refused', detail)).toEqual({ text: 'GitHub refused the push.', detail: null })
+  })
+  it('drops a full-width colon too', () =>
+    expect(githubFailureText(t, 'pull_request_github_forbidden_zh', null).text).toBe('缺少权限'))
+  it('keeps a detail that itself holds the placeholder text, once', () =>
+    expect(githubFailureText(t, 'pull_request_github_refused', 'a {{detail}} b').text).toBe('GitHub refused the change: a {{detail}} b'))
 })
 
 describe('mergeCloseChoice', () => {
@@ -420,6 +525,20 @@ describe('eventLine', () => {
     }))
   it.each([[{ commit: HEAD, base: '' }], [{ commit: HEAD }]])('falls back to the base branch for %j', (meta) =>
     expect(eventLine(event('merged', meta), 'ADEVT', 'main').params).toEqual({ commit: 'aaaaaaa', base: 'main' }))
+  it('gives github_opened its own line with the number', () =>
+    expect(eventLine(event('github_opened', { number: 348, adopted: false }), 'ADEVT', 'main')).toEqual({
+      key: 'pullRequests.event.github_opened',
+      params: { number: '348' },
+    }))
+  it('leaves the number empty when the metadata has none', () =>
+    expect(eventLine(event('github_opened'), 'ADEVT', 'main').params).toEqual({ number: '' }))
+  it('says a merge made on GitHub with the commit alone', () =>
+    expect(eventLine(event('merged', { commit: HEAD, base: 'main', via: 'github' }), 'ADEVT', 'main')).toEqual({
+      key: 'pullRequests.event.mergedOnGitHub',
+      params: { commit: 'aaaaaaa' },
+    }))
+  it('keeps the Weaver line for via weaver', () =>
+    expect(eventLine(event('merged', { commit: HEAD, base: 'main', via: 'weaver' }), 'ADEVT', 'main').key).toBe('pullRequests.event.merged'))
 })
 
 describe('compareView', () => {

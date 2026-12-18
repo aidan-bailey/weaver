@@ -11,6 +11,8 @@
 - **Issues** (`web/src/pages/GitHubIssuePage.tsx`, `web/src/pages/GitHubIssuesPage.tsx`, `web/src/components/issues/`): the body and comments go through `IssueMarkdown`, which allows no raw HTML, sends links through `safeLinkHref` and images through `safeImageSrc` (`web/src/utils/githubIssues.ts`) with `referrerPolicy="no-referrer"`. The title, labels and logins are text.
 - **CI** (`web/src/components/ci/`): a run's name and title, the branch, the commit, the actor's login, job and step names and the log excerpt are text. The excerpt is one `<pre>` with the excerpt as its only child, `whitespace-pre-wrap break-words`; a URL in a log line stays text. The actor's avatar loads only when `safeImageSrc` accepts it (an absolute `https` URL), with `referrerPolicy="no-referrer"` (`CIActor` in `web/src/components/ci/CIBits.tsx`). "Open on GitHub" takes the run's or job's `html_url` through `safeLinkHref`, with `rel="noopener noreferrer"`.
 
+- **Pull requests** (`web/src/components/pullRequests/PullRequestGitHubNotice.tsx`, `web/src/components/pullRequests/PullRequestHeader.tsx`): a failed GitHub step's `github.detail` is GitHub's own words and is a plain text child after the localized error (`githubFailureText` in `web/src/utils/pullRequests.ts` decides where it goes); the link to the pull request on GitHub takes `github.url` through `safeLinkHref`, with `rel="noopener noreferrer"`, and its text is Weaver's (`pullRequests.github.link`), never GitHub's.
+
 ## Traps
 
 - **`Avatar` (`web/src/components/ui/Avatar.tsx`) sends a referrer.** It is built for Weaver's own users; a GitHub avatar drawn through it tells GitHub's image host which Weaver page the reader is on. The CI pages draw their own `<img>` for that reason.

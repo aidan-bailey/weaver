@@ -12,14 +12,16 @@ interface PullRequestSendNoticeProps {
   base: string
   prState: string
   landedInBase: boolean | null | undefined
+  /** The pull request's GitHub number: with one, GitHub merged it and the base needs no send. */
+  githubNumber: number | null
 }
 
-/** On a merged pull request whose merge Weaver's base holds: that the base has commits GitHub lacks, with a button to send them. */
-export function PullRequestSendNotice({ repoId, base, prState, landedInBase }: PullRequestSendNoticeProps) {
+/** On a pull request merged the old way (no GitHub number) whose merge Weaver's base holds: that the base has commits GitHub lacks, with a button to send them. */
+export function PullRequestSendNotice({ repoId, base, prState, landedInBase, githubNumber }: PullRequestSendNoticeProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
-  const { data } = useRepoSendState(repoId, base, prState === 'merged' && landedInBase === true)
-  const show = showPullRequestSendNotice(prState, landedInBase, data)
+  const { data } = useRepoSendState(repoId, base, prState === 'merged' && landedInBase === true && githubNumber === null)
+  const show = showPullRequestSendNotice(prState, landedInBase, data, githubNumber)
   // A send in progress hides the notice (something blocks the branch), and the dialog that asked for it stays.
   if (!show && !open) return null
   return (

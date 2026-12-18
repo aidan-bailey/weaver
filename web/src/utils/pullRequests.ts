@@ -115,17 +115,74 @@ export function pullRequestNotices(
   return notices
 }
 
-/** Why a pull request cannot be merged at all: the mirror has no head for it, or its session is gone. */
-export type MergeBlock = 'not_in_mirror' | 'session_ended'
+/** Why Merge is off: the mirror has no head, the repository is not a GitHub one, or the pull request is not (yet) on GitHub at the stored head. */
+export type MergeBlock = 'not_in_mirror' | 'unsupported' | 'not_on_github' | 'sending'
 
 /**
- * What stops a merge, or null. The head is checked first: with none stored there is nothing to merge, whatever the
- * session. A live session whose head loom reports ahead of the mirror's is not blocked; the merge sends the mirror's head.
+ * What stops a merge, or null. The head is checked first: with none stored there is nothing to merge. A conflict or a
+ * missing review is no block: the copy may be stale, and GitHub's answer to the press is the truth. A session plays no
+ * part: GitHub merges the stored head, whoever opened the pull request and whether or not its session lives.
  */
 export function mergeBlock(pr: PullRequestDetail): MergeBlock | null {
   if (pr.head_commit === null) return 'not_in_mirror'
-  if (!pr.session || pr.session.ended_at !== null) return 'session_ended'
+  if (pr.github === null) return 'unsupported'
+  if (pr.github.number === null) return 'not_on_github'
+  if (pr.github.head !== pr.head_commit) return 'sending'
   return null
+}
+
+/** The one line the page says about the pull request's GitHub side. */
+export type GitHubNotice = 'failed' | 'sending' | 'head_pending' | 'conflicts' | 'blocked'
+
+/**
+ * The notice for an open pull request, or null: a stored error first, then the branch on its way (no GitHub number
+ * while the mirror holds a head; GitHub at another head), then what GitHub says of a merge. A closed or merged pull
+ * request needs none.
+ */
+export function githubNotice(pr: PullRequestDetail): GitHubNotice | null {
+  const gh = pr.github
+  if (!gh || pr.state !== 'open') return null
+  if (gh.error) return 'failed'
+  if (gh.number === null) return pr.head_commit === null ? null : 'sending'
+  if (gh.head !== pr.head_commit) return 'head_pending'
+  if (gh.mergeable_state === 'dirty') return 'conflicts'
+  if (gh.mergeable_state === 'blocked') return 'blocked'
+  return null
+}
+
+const PULL_POLL_MS = 5000
+
+/**
+ * How often the page's pull request refetches: while an open pull request waits for the worker (its branch is being
+ * sent, GitHub has not the latest commit, or GitHub has not yet said whether it can be merged), else never.
+ */
+export function pullRequestPollMs(pr: PullRequestDetail | undefined): number | false {
+  if (!pr || pr.state !== 'open') return false
+  const notice = githubNotice(pr)
+  if (notice === 'sending' || notice === 'head_pending') return PULL_POLL_MS
+  if (pr.github && pr.github.number !== null && pr.github.mergeable === null) return PULL_POLL_MS
+  return false
+}
+
+/** A translate function, as the part of i18next's `t` that `githubFailureText` uses. */
+type Translate = (key: string, options?: Record<string, unknown>) => string
+
+/** A value no text holds: `githubFailureText` fills `{{detail}}` with it to find out whether a text has the placeholder. */
+const DETAIL_PROBE = '\u0001detail\u0001'
+
+/**
+ * The text of a stored GitHub error: `text` is `errors.<key>`, and `detail` (GitHub's own words, null for a viewer
+ * or when there are none) is either already inside `text`, for a text with a `{{detail}}` placeholder, or left in
+ * `detail` for the caller to draw after it as a separate plain-text child. The detail shows exactly once; with none,
+ * the placeholder and the colon before it are dropped, whichever colon the language uses.
+ */
+export function githubFailureText(t: Translate, key: string, detail: string | null): { text: string; detail: string | null } {
+  const path = `errors.${key}`
+  const words = detail?.trim() ? detail : null
+  const hasPlaceholder = t(path, { detail: DETAIL_PROBE }).includes(DETAIL_PROBE)
+  if (!hasPlaceholder) return { text: t(path), detail: words }
+  if (words === null) return { text: t(path, { detail: '' }).replace(/[\s:\uFF1A]+$/, ''), detail: null }
+  return { text: t(path, { detail: words }), detail: null }
 }
 
 /**
@@ -260,7 +317,13 @@ export function eventLine(event: PullRequestEvent, projectKey: string, baseBranc
       const n = meta.item_number
       return { key: `pullRequests.event.${event.event_type}`, params: { item: typeof n === 'number' ? `${projectKey}-${n}` : '' } }
     }
+    case 'github_opened': {
+      const n = meta.number
+      return { key: 'pullRequests.event.github_opened', params: { number: typeof n === 'number' ? String(n) : '' } }
+    }
     case 'merged': {
+      // A merge GitHub made: the base is GitHub's and the commit is its merge commit.
+      if (meta.via === 'github') return { key: 'pullRequests.event.mergedOnGitHub', params: { commit: metaHash(meta.commit) } }
       const base = typeof meta.base === 'string' && meta.base !== '' ? meta.base : baseBranch
       return { key: 'pullRequests.event.merged', params: { commit: metaHash(meta.commit), base } }
     }

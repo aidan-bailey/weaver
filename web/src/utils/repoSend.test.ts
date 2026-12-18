@@ -129,31 +129,35 @@ describe('showSendButton', () => {
 
 describe('showPullRequestSendNotice', () => {
   it.each(['ahead', 'new'] as const)('shows for a merged pull request landed in a base that is %s', (relation) => {
-    expect(showPullRequestSendNotice('merged', true, state({ relation }))).toBe(true)
+    expect(showPullRequestSendNotice('merged', true, state({ relation }), null)).toBe(true)
   })
 
   it.each(['open', 'closed'])('hides for a %s pull request', (prState) => {
-    expect(showPullRequestSendNotice(prState, true, state())).toBe(false)
+    expect(showPullRequestSendNotice(prState, true, state(), null)).toBe(false)
   })
 
   it.each([false, null, undefined])('hides when landed_in_base is %s', (landed) => {
-    expect(showPullRequestSendNotice('merged', landed, state())).toBe(false)
+    expect(showPullRequestSendNotice('merged', landed, state(), null)).toBe(false)
   })
 
   it('hides without the state', () => {
-    expect(showPullRequestSendNotice('merged', true, undefined)).toBe(false)
+    expect(showPullRequestSendNotice('merged', true, undefined, null)).toBe(false)
   })
 
   it('hides from a caller who may not send', () => {
-    expect(showPullRequestSendNotice('merged', true, state({ may_send: false }))).toBe(false)
+    expect(showPullRequestSendNotice('merged', true, state({ may_send: false }), null)).toBe(false)
   })
 
   it('hides when something blocks the send', () => {
-    expect(showPullRequestSendNotice('merged', true, state({ blocked: 'send_no_credential' }))).toBe(false)
+    expect(showPullRequestSendNotice('merged', true, state({ blocked: 'send_no_credential' }), null)).toBe(false)
   })
 
   it.each(['same', 'behind', 'diverged'] as const)('hides when the relation is %s', (relation) => {
-    expect(showPullRequestSendNotice('merged', true, state({ relation }))).toBe(false)
+    expect(showPullRequestSendNotice('merged', true, state({ relation }), null)).toBe(false)
+  })
+
+  it('hides for a pull request that has a GitHub number: GitHub merged it, so the base needs no send', () => {
+    expect(showPullRequestSendNotice('merged', true, state(), 348)).toBe(false)
   })
 })
 

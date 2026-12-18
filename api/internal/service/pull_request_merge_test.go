@@ -32,7 +32,11 @@ type prGitHub struct {
 	mergeErr error
 	gets     []int
 	merges   []prGitHubMerge
-	patches  int
+	// patchCalls records each Patch; patchErr, when set, is its answer, and
+	// onPatch runs as one is sent, before the context is checked.
+	patchCalls []prGitHubPatch
+	patchErr   error
+	onPatch    func()
 	// beforeMerge, when set, runs as the merge is sent, before the context is checked.
 	beforeMerge func()
 	// afterMerge, when set, runs once GitHub has merged, before the answer returns.
@@ -42,6 +46,11 @@ type prGitHub struct {
 type prGetAnswer struct {
 	pull model.GitHubPull
 	err  error
+}
+
+type prGitHubPatch struct {
+	number int
+	patch  model.GitHubPullPatch
 }
 
 type prGitHubMerge struct {
@@ -82,8 +91,17 @@ func (g *prGitHub) Merge(ctx context.Context, _ *model.SourceRepo, number int, s
 	return g.mergeSHA, nil
 }
 
-func (g *prGitHub) Patch(context.Context, *model.SourceRepo, int, model.GitHubPullPatch) (model.GitHubPull, error) {
-	g.patches++
+func (g *prGitHub) Patch(ctx context.Context, _ *model.SourceRepo, number int, patch model.GitHubPullPatch) (model.GitHubPull, error) {
+	g.patchCalls = append(g.patchCalls, prGitHubPatch{number: number, patch: patch})
+	if g.onPatch != nil {
+		g.onPatch()
+	}
+	if err := ctx.Err(); err != nil {
+		return model.GitHubPull{}, err
+	}
+	if g.patchErr != nil {
+		return model.GitHubPull{}, g.patchErr
+	}
 	return g.pull, nil
 }
 

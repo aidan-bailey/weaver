@@ -50,6 +50,18 @@ func githubCallError(err error, unconfirmedKey string) error {
 	}
 }
 
+// githubWriteError is githubCallError for a PATCH of a pull request: the
+// unconfirmed 503 says GitHub did not confirm the change, not that nothing
+// was changed, since a timeout leaves it unknown whether GitHub took it.
+func githubWriteError(err error) error {
+	keyed := githubCallError(err, keyGitHubUnconfirmed)
+	if key, _ := model.ErrorKey(keyed); key == keyGitHubUnconfirmed {
+		return model.NewKeyedError(model.ErrUnavailable, keyGitHubUnconfirmed,
+			"GitHub did not confirm the change, so whether it was made is unknown", nil)
+	}
+	return keyed
+}
+
 // githubUnconfirmedMessages are the English messages of the unconfirmed keys.
 var githubUnconfirmedMessages = map[string]string{
 	keyGitHubUnconfirmed: "GitHub did not answer; nothing was changed",

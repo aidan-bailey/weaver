@@ -11,6 +11,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/vcs"
+	vcsgithub "github.com/aidan-bailey/weaver/internal/vcs/github"
 	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
 )
 
@@ -1654,5 +1656,246 @@ func TestPullRequestService_OpenForAgentSession_NamespaceLookupFailureLeavesNoUR
 	}
 	if len(fx.store.prs) != 1 {
 		t.Errorf("stored %d pull requests, want 1", len(fx.store.prs))
+	}
+}
+
+// ghStateFixture is mergeFixture's open pull request (GitHub's #348), with the
+// fake GitHub noting how many SetState calls Weaver had made when a PATCH
+// arrived, so a test can tell GitHub was written first.
+func ghStateFixture(t *testing.T) (*prFixture, *model.PullRequest, *prGitHub, *int) {
+	t.Helper()
+	fx, pr, gh, _ := mergeFixture(t)
+	atPatch := -1
+	gh.onPatch = func() { atPatch = fx.store.setStateCalls }
+	return fx, pr, gh, &atPatch
+}
+
+func TestPullRequestService_Close_PatchesGitHubFirst(t *testing.T) {
+	// A cancelled context: the PATCH and the record must not depend on the request.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	fx, pr, gh, atPatch := ghStateFixture(t)
+	d, err := fx.svc.Close(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number)
+	if err != nil || d.State != model.PullRequestClosed {
+		t.Fatalf("Close = %+v, %v", d, err)
+	}
+	closed := "closed"
+	want := []prGitHubPatch{{number: 348, patch: model.GitHubPullPatch{State: &closed}}}
+	if !reflect.DeepEqual(gh.patchCalls, want) {
+		t.Errorf("patches = %+v, want %+v", gh.patchCalls, want)
+	}
+	if *atPatch != 0 || fx.store.setStateCalls != 1 {
+		t.Errorf("SetState calls at the PATCH = %d, after = %d; want 0 then 1", *atPatch, fx.store.setStateCalls)
+	}
+	if len(fx.store.events) != 1 || fx.store.events[0].EventType != model.PullRequestEventClosed {
+		t.Fatalf("events = %+v", fx.store.events)
+	}
+	if got := fx.store.events[0].Metadata["via"]; got != "weaver" {
+		t.Errorf("event via = %v, want weaver", got)
+	}
+	if len(fx.pullSync.repoIDs) != 0 {
+		t.Errorf("pull syncs = %v, want none", fx.pullSync.repoIDs)
+	}
+}
+
+func TestPullRequestService_Close_GitHubRefusalChangesNothing(t *testing.T) {
+	ctx := context.Background()
+	fx, pr, gh, _ := ghStateFixture(t)
+	gh.patchErr = &vcsgithub.PullError{Kind: vcs.ErrPullRefused, Message: "Validation Failed"}
+	_, err := fx.svc.Close(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number)
+	if !errors.Is(err, model.ErrConflict) || keyOf(t, err) != "pull_request_github_refused" {
+		t.Fatalf("err = %v, want ErrConflict pull_request_github_refused", err)
+	}
+	if _, params := model.ErrorKey(err); params["detail"] != "Validation Failed" {
+		t.Errorf("params = %v, want GitHub's message as detail", params)
+	}
+	if pr.State != model.PullRequestOpen || len(fx.store.events) != 0 || fx.store.setStateCalls != 0 {
+		t.Errorf("state = %s, events = %d, SetState calls = %d; want nothing changed", pr.State, len(fx.store.events), fx.store.setStateCalls)
+	}
+}
+
+func TestPullRequestService_Close_UnknownOutcomeChangesNothing(t *testing.T) {
+	ctx := context.Background()
+	fx, pr, gh, _ := ghStateFixture(t)
+	gh.patchErr = errors.New("connection reset")
+	_, err := fx.svc.Close(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number)
+	if !errors.Is(err, model.ErrUnavailable) || keyOf(t, err) != "pull_request_github_unconfirmed" {
+		t.Fatalf("err = %v, want ErrUnavailable pull_request_github_unconfirmed", err)
+	}
+	if strings.Contains(err.Error(), "nothing was changed") || strings.Contains(err.Error(), "connection reset") {
+		t.Errorf("message %q must say GitHub did not confirm and leave the cause out", err)
+	}
+	if pr.State != model.PullRequestOpen || len(fx.store.events) != 0 {
+		t.Errorf("state = %s, events = %d; want nothing changed", pr.State, len(fx.store.events))
+	}
+	if !reflect.DeepEqual(fx.pullSync.repoIDs, [][]uuid.UUID{{fx.repo.ID}}) {
+		t.Errorf("pull syncs = %v, want one for the repository", fx.pullSync.repoIDs)
+	}
+}
+
+func TestPullRequestService_Close_GoneOnGitHubClosesWeaverAlone(t *testing.T) {
+	ctx := context.Background()
+	fx, pr, gh, _ := ghStateFixture(t)
+	gh.patchErr = &vcsgithub.PullError{Kind: vcs.ErrNotFound, Message: "Not Found"}
+	d, err := fx.svc.Close(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number)
+	if err != nil || d.State != model.PullRequestClosed {
+		t.Fatalf("Close = %+v, %v; want closed in Weaver", d, err)
+	}
+	if len(fx.store.events) != 1 || fx.store.events[0].Metadata["via"] != "weaver" {
+		t.Errorf("events = %+v", fx.store.events)
+	}
+	// The same answer to a reopen or an edit is a refusal: nothing is gone for them.
+	pr.State = model.PullRequestClosed
+	if _, err := fx.svc.Reopen(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number); keyOf(t, err) != model.SourceRepoErrNotFound {
+		t.Errorf("Reopen err = %v, want key %s", err, model.SourceRepoErrNotFound)
+	}
+	if _, err := fx.svc.Update(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number, UpdatePullRequestInput{Title: strPtr("Other")}); keyOf(t, err) != model.SourceRepoErrNotFound {
+		t.Errorf("Update err = %v, want key %s", err, model.SourceRepoErrNotFound)
+	}
+	if pr.State != model.PullRequestClosed || pr.Title == "Other" {
+		t.Errorf("a refused reopen or edit changed the row: %+v", pr)
+	}
+}
+
+func TestPullRequestService_Reopen_PatchesGitHubFirst(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	fx, pr, gh, atPatch := ghStateFixture(t)
+	pr.State = model.PullRequestClosed
+	d, err := fx.svc.Reopen(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number)
+	if err != nil || d.State != model.PullRequestOpen {
+		t.Fatalf("Reopen = %+v, %v", d, err)
+	}
+	open := "open"
+	want := []prGitHubPatch{{number: 348, patch: model.GitHubPullPatch{State: &open}}}
+	if !reflect.DeepEqual(gh.patchCalls, want) {
+		t.Errorf("patches = %+v, want %+v", gh.patchCalls, want)
+	}
+	if *atPatch != 0 || fx.store.setStateCalls != 1 {
+		t.Errorf("SetState calls at the PATCH = %d, after = %d; want 0 then 1", *atPatch, fx.store.setStateCalls)
+	}
+	if len(fx.store.events) != 1 || fx.store.events[0].EventType != model.PullRequestEventReopened || fx.store.events[0].Metadata["via"] != "weaver" {
+		t.Fatalf("events = %+v", fx.store.events)
+	}
+}
+
+func TestPullRequestService_Reopen_RefusalsComeBeforeGitHub(t *testing.T) {
+	ctx := context.Background()
+	t.Run("another open pull request on the branch", func(t *testing.T) {
+		fx, pr, gh, _ := ghStateFixture(t)
+		pr.State = model.PullRequestClosed
+		other := fx.seedOnBranch(2)
+		other.HeadBranch = pr.HeadBranch
+		_, err := fx.svc.Reopen(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number)
+		if keyOf(t, err) != "pull_request_already_open" {
+			t.Fatalf("err = %v, want pull_request_already_open", err)
+		}
+		if len(gh.patchCalls) != 0 {
+			t.Errorf("patches = %+v, want none", gh.patchCalls)
+		}
+	})
+	t.Run("GitHub refuses", func(t *testing.T) {
+		fx, pr, gh, _ := ghStateFixture(t)
+		pr.State = model.PullRequestClosed
+		gh.patchErr = &vcsgithub.PullError{Kind: vcs.ErrPullRefused, Message: "head branch was deleted"}
+		_, err := fx.svc.Reopen(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number)
+		if keyOf(t, err) != "pull_request_github_refused" || pr.State != model.PullRequestClosed || len(fx.store.events) != 0 {
+			t.Fatalf("err = %v, state = %s, events = %d; want a refusal that changes nothing", err, pr.State, len(fx.store.events))
+		}
+	})
+	t.Run("a viewer is refused before GitHub", func(t *testing.T) {
+		fx, pr, gh, _ := ghStateFixture(t)
+		_, err := fx.svc.Close(ctx, fx.roleOf[model.ProjectRoleViewer], "PROJ", fx.repo.ID, pr.Number)
+		if !errors.Is(err, model.ErrForbidden) || len(gh.patchCalls) != 0 {
+			t.Fatalf("err = %v, patches = %v", err, gh.patchCalls)
+		}
+	})
+}
+
+func TestPullRequestService_Update_PatchesTitleAndBody(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	live := context.Background()
+	t.Run("only the changed fields", func(t *testing.T) {
+		fx, pr, gh, _ := ghStateFixture(t)
+		// pr.Title is "Add the feature" and its description "details".
+		d, err := fx.svc.Update(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number,
+			UpdatePullRequestInput{Title: strPtr(" New title "), Description: strPtr("details")})
+		if err != nil || d.Title != "New title" {
+			t.Fatalf("Update = %+v, %v", d, err)
+		}
+		want := []prGitHubPatch{{number: 348, patch: model.GitHubPullPatch{Title: strPtr("New title")}}}
+		if !reflect.DeepEqual(gh.patchCalls, want) {
+			t.Errorf("patches = %+v, want only the title", gh.patchCalls)
+		}
+		d, err = fx.svc.Update(live, fx.member, "PROJ", fx.repo.ID, pr.Number, UpdatePullRequestInput{Description: strPtr("new text")})
+		if err != nil || d.Description != "new text" {
+			t.Fatalf("Update = %+v, %v", d, err)
+		}
+		if len(gh.patchCalls) != 2 || !reflect.DeepEqual(gh.patchCalls[1].patch, model.GitHubPullPatch{Body: strPtr("new text")}) {
+			t.Errorf("patches = %+v, want the body second", gh.patchCalls)
+		}
+	})
+	t.Run("an unchanged edit sends nothing", func(t *testing.T) {
+		fx, pr, gh, _ := ghStateFixture(t)
+		if _, err := fx.svc.Update(live, fx.member, "PROJ", fx.repo.ID, pr.Number,
+			UpdatePullRequestInput{Title: strPtr(pr.Title), Description: strPtr(pr.Description)}); err != nil {
+			t.Fatalf("Update: %v", err)
+		}
+		if len(gh.patchCalls) != 0 || len(fx.store.events) != 0 {
+			t.Errorf("patches = %v, events = %d; want none", gh.patchCalls, len(fx.store.events))
+		}
+	})
+	t.Run("a refusal saves nothing", func(t *testing.T) {
+		fx, pr, gh, _ := ghStateFixture(t)
+		gh.patchErr = &vcsgithub.PullError{Kind: vcs.ErrPullRefused, Message: "title is too long"}
+		_, err := fx.svc.Update(live, fx.member, "PROJ", fx.repo.ID, pr.Number, UpdatePullRequestInput{Title: strPtr("Other")})
+		if keyOf(t, err) != "pull_request_github_refused" {
+			t.Fatalf("err = %v, want pull_request_github_refused", err)
+		}
+		if pr.Title != "Add the feature" || len(fx.store.events) != 0 {
+			t.Errorf("title = %q, events = %d; want nothing saved", pr.Title, len(fx.store.events))
+		}
+	})
+	t.Run("an unknown outcome saves nothing and asks for a sync", func(t *testing.T) {
+		fx, pr, gh, _ := ghStateFixture(t)
+		gh.patchErr = errors.New("timeout")
+		_, err := fx.svc.Update(live, fx.member, "PROJ", fx.repo.ID, pr.Number, UpdatePullRequestInput{Title: strPtr("Other")})
+		if !errors.Is(err, model.ErrUnavailable) || keyOf(t, err) != "pull_request_github_unconfirmed" {
+			t.Fatalf("err = %v, want 503 pull_request_github_unconfirmed", err)
+		}
+		if pr.Title != "Add the feature" || len(fx.store.events) != 0 || len(fx.pullSync.repoIDs) != 1 {
+			t.Errorf("title = %q, events = %d, syncs = %d", pr.Title, len(fx.store.events), len(fx.pullSync.repoIDs))
+		}
+	})
+	t.Run("an invalid title never reaches GitHub", func(t *testing.T) {
+		fx, pr, gh, _ := ghStateFixture(t)
+		if _, err := fx.svc.Update(live, fx.member, "PROJ", fx.repo.ID, pr.Number, UpdatePullRequestInput{Title: strPtr("  ")}); err == nil {
+			t.Fatal("a blank title was accepted")
+		}
+		if len(gh.patchCalls) != 0 {
+			t.Errorf("patches = %+v, want none", gh.patchCalls)
+		}
+	})
+}
+
+func TestPullRequestService_StateAndEdit_WithoutAGitHubNumberStayLocal(t *testing.T) {
+	ctx := context.Background()
+	fx, pr, gh, _ := ghStateFixture(t)
+	pr.GitHubNumber = nil
+	if _, err := fx.svc.Close(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := fx.svc.Reopen(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number); err != nil {
+		t.Fatalf("Reopen: %v", err)
+	}
+	if _, err := fx.svc.Update(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number, UpdatePullRequestInput{Title: strPtr("Other")}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if len(gh.patchCalls) != 0 || len(fx.pullSync.repoIDs) != 0 {
+		t.Errorf("patches = %+v, pull syncs = %v; want none", gh.patchCalls, fx.pullSync.repoIDs)
+	}
+	if pr.State != model.PullRequestOpen || pr.Title != "Other" || len(fx.store.events) != 3 {
+		t.Errorf("state = %s, title = %q, events = %d", pr.State, pr.Title, len(fx.store.events))
 	}
 }

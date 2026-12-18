@@ -13,6 +13,7 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/vcs"
 	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
 	"github.com/aidan-bailey/weaver/internal/weburl"
 )
@@ -911,7 +912,9 @@ func pullRequestMerged() error {
 // Update changes a pull request's title and description. A field that equals
 // the current value is not a change; with nothing to change the pull request
 // is returned as it is, recording nothing. The edited event names the changed
-// fields, and carries the old and new title when the title changed.
+// fields, and carries the old and new title when the title changed. A pull
+// request with a GitHub number first sends the changed fields to GitHub, and
+// is saved only when GitHub took them.
 func (s *PullRequestService) Update(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number int, in UpdatePullRequestInput) (*PullRequestDetail, error) {
 	_, pr, err := s.load(ctx, info, projectKey, repoID, number, true)
 	if err != nil {
@@ -944,6 +947,13 @@ func (s *PullRequestService) Update(ctx context.Context, info *model.AuthInfo, p
 		return s.detail(ctx, pr)
 	}
 	meta["fields"] = fields
+	// GitHub first, and from here the record must not depend on the request:
+	// a client that disconnected after GitHub took the edit would leave the two
+	// disagreeing.
+	ctx = context.WithoutCancel(ctx)
+	if err := s.patchOnGitHub(ctx, pr, model.GitHubPullPatch{Title: title, Body: description}, false); err != nil {
+		return nil, err
+	}
 	ev := &model.PullRequestEvent{
 		ID:        uuid.Must(uuid.NewV7()),
 		ActorID:   &info.UserID,
@@ -975,7 +985,9 @@ func (s *PullRequestService) Reopen(ctx context.Context, info *model.AuthInfo, p
 // setState moves a pull request from one state to the other of open and
 // closed. A change made at the same moment by someone else answers the
 // current detail rather than an error. A reopen is refused while another pull
-// request from the branch is open.
+// request from the branch is open. A pull request with a GitHub number first
+// sets the state on GitHub and is recorded only when GitHub took it; Close
+// records anyway when the pull request is gone from GitHub.
 func (s *PullRequestService) setState(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number int, from, to, eventType string) (*PullRequestDetail, error) {
 	_, pr, err := s.load(ctx, info, projectKey, repoID, number, true)
 	if err != nil {
@@ -995,10 +1007,18 @@ func (s *PullRequestService) setState(ctx context.Context, info *model.AuthInfo,
 			return nil, pullRequestOpenOnBranch(open)
 		}
 	}
+	// GitHub first, and from here the record must not depend on the request: a
+	// client that disconnected after GitHub took the change would leave the two
+	// disagreeing.
+	ctx = context.WithoutCancel(ctx)
+	if err := s.patchOnGitHub(ctx, pr, model.GitHubPullPatch{State: &to}, to == model.PullRequestClosed); err != nil {
+		return nil, err
+	}
 	ev := &model.PullRequestEvent{
 		ID:        uuid.Must(uuid.NewV7()),
 		ActorID:   &info.UserID,
 		EventType: eventType,
+		Metadata:  map[string]any{"via": "weaver"},
 	}
 	if _, err := s.prs.SetState(ctx, pr.ID, from, to, &info.UserID, ev); err != nil {
 		if errors.Is(err, model.ErrAlreadyExists) {
@@ -1007,6 +1027,40 @@ func (s *PullRequestService) setState(ctx context.Context, info *model.AuthInfo,
 		return nil, fmt.Errorf("setting pull request state: %w", err)
 	}
 	return s.get(ctx, repoID, number)
+}
+
+// patchOnGitHub sends patch to pr's GitHub pull request. A failure is the
+// keyed error to return, with a pull sync requested: nothing has changed in
+// Weaver, and GitHub's side is known only when the error says it refused. With
+// goneIsOK, GitHub's answer that the pull request or repository is gone (404
+// or 410) is no failure: the caller records the change in Weaver alone. It
+// does nothing for a pull request without a GitHub number, or when GitHub is
+// not configured.
+func (s *PullRequestService) patchOnGitHub(ctx context.Context, pr *model.PullRequest, patch model.GitHubPullPatch, goneIsOK bool) error {
+	if pr.GitHubNumber == nil || s.github == nil {
+		return nil
+	}
+	repo, err := s.repos.GetByID(ctx, pr.RepositoryID)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return pullRequestNoRepository()
+		}
+		return fmt.Errorf("loading the pull request's repository: %w", err)
+	}
+	_, err = s.github.Patch(ctx, repo, *pr.GitHubNumber, patch)
+	switch {
+	case err == nil:
+		return nil
+	case goneIsOK && errors.Is(err, vcs.ErrNotFound):
+		return nil
+	}
+	s.requestPullSync(ctx, pr.RepositoryID)
+	keyed := githubWriteError(err)
+	if key, _ := model.ErrorKey(keyed); key == keyGitHubUnconfirmed {
+		log.Ctx(ctx).Warn().Err(err).Str("pull_request_id", pr.ID.String()).Str("error_key", key).
+			Msg("GitHub did not confirm a pull request change")
+	}
+	return keyed
 }
 
 // linkTarget loads the pull request for a write and the project's item to

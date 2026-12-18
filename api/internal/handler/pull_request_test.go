@@ -17,6 +17,8 @@ import (
 
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/service"
+	"github.com/aidan-bailey/weaver/internal/vcs"
+	vcsgithub "github.com/aidan-bailey/weaver/internal/vcs/github"
 	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
 )
 
@@ -344,6 +346,8 @@ type prhGitHub struct {
 	mergeErr error
 	gets     int
 	merges   []string // the commit title of each merge
+	patchErr error    // Patch's answer when set
+	patches  []model.GitHubPullPatch
 }
 
 func (g *prhGitHub) Get(context.Context, *model.SourceRepo, int) (model.GitHubPull, error) {
@@ -359,7 +363,11 @@ func (g *prhGitHub) Merge(_ context.Context, _ *model.SourceRepo, _ int, _, comm
 	return g.mergeSHA, nil
 }
 
-func (g *prhGitHub) Patch(context.Context, *model.SourceRepo, int, model.GitHubPullPatch) (model.GitHubPull, error) {
+func (g *prhGitHub) Patch(_ context.Context, _ *model.SourceRepo, _ int, patch model.GitHubPullPatch) (model.GitHubPull, error) {
+	g.patches = append(g.patches, patch)
+	if g.patchErr != nil {
+		return model.GitHubPull{}, g.patchErr
+	}
 	return g.pull, nil
 }
 
@@ -949,6 +957,59 @@ func TestPullRequestHandler_CloseReopen(t *testing.T) {
 		if k := decodeMap(t, w)["error"].(map[string]any)["error_key"]; k != "pull_request_merged" {
 			t.Errorf("merged %s: error_key = %v", route, k)
 		}
+	}
+}
+
+// onGitHub gives the env's one opened pull request GitHub's number 348, as the
+// worker does once GitHub has created it.
+func (e *prhEnv) onGitHub() {
+	number := 348
+	e.store.prs[0].GitHubNumber = &number
+}
+
+func TestPullRequestHandler_Close_GitHubRefused(t *testing.T) {
+	e := newPRHEnv(t)
+	path := e.openedPullRequest(t)
+	e.onGitHub()
+	e.github.patchErr = &vcsgithub.PullError{Kind: vcs.ErrPullRefused, Message: "Validation Failed"}
+	w := e.do(http.MethodPost, path+"/close", nil, e.user(model.ProjectRoleMember))
+	if w.Code != http.StatusConflict {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	errObj := decodeMap(t, w)["error"].(map[string]any)
+	if errObj["error_key"] != "pull_request_github_refused" {
+		t.Errorf("error = %v, want key pull_request_github_refused", errObj)
+	}
+	if !strings.Contains(w.Body.String(), "Validation Failed") {
+		t.Errorf("body %s lacks GitHub's message", w.Body.String())
+	}
+	if e.store.prs[0].State != model.PullRequestOpen || len(e.store.events) != 0 {
+		t.Errorf("state = %s, events = %d; want nothing changed", e.store.prs[0].State, len(e.store.events))
+	}
+}
+
+func TestPullRequestHandler_Close_Unconfirmed(t *testing.T) {
+	e := newPRHEnv(t)
+	path := e.openedPullRequest(t)
+	e.onGitHub()
+	e.github.patchErr = errors.New("connection reset")
+	w := e.do(http.MethodPost, path+"/close", nil, e.user(model.ProjectRoleMember))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	if k := decodeMap(t, w)["error"].(map[string]any)["error_key"]; k != "pull_request_github_unconfirmed" {
+		t.Errorf("error_key = %v, want pull_request_github_unconfirmed", k)
+	}
+	if e.store.prs[0].State != model.PullRequestOpen || e.pullSync.n != 1 {
+		t.Errorf("state = %s, pull syncs = %d; want open and one sync", e.store.prs[0].State, e.pullSync.n)
+	}
+	// GitHub answers again: the same press goes through, patching state closed.
+	e.github.patchErr = nil
+	if w := e.do(http.MethodPost, path+"/close", nil, e.user(model.ProjectRoleMember)); w.Code != http.StatusOK {
+		t.Fatalf("retry status %d: %s", w.Code, w.Body.String())
+	}
+	if len(e.github.patches) != 2 || e.github.patches[1].State == nil || *e.github.patches[1].State != "closed" {
+		t.Errorf("patches = %+v", e.github.patches)
 	}
 }
 

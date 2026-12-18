@@ -35,6 +35,7 @@ type prStore struct {
 	closeRace      bool
 	reads          int // GetByNumber calls
 	stateErr       error
+	updateErr      error // Update's answer when set
 	stateRace      bool
 	closedBy       *uuid.UUID
 	onCreate       func(s *prStore) // runs in Create before createErr is answered
@@ -120,6 +121,9 @@ func (s *prStore) find(id uuid.UUID) *model.PullRequest {
 }
 
 func (s *prStore) Update(_ context.Context, id uuid.UUID, title, description *string, ev *model.PullRequestEvent) error {
+	if s.updateErr != nil {
+		return s.updateErr
+	}
 	p := s.find(id)
 	if p == nil {
 		return model.ErrNotFound
@@ -1744,6 +1748,9 @@ func TestPullRequestService_Close_GoneOnGitHubClosesWeaverAlone(t *testing.T) {
 	if len(fx.store.events) != 1 || fx.store.events[0].Metadata["via"] != "weaver" {
 		t.Errorf("events = %+v", fx.store.events)
 	}
+	if len(fx.pullSync.repoIDs) != 0 {
+		t.Errorf("pull syncs = %v, want none for a pull request that is gone", fx.pullSync.repoIDs)
+	}
 	// The same answer to a reopen or an edit is a refusal: nothing is gone for them.
 	pr.State = model.PullRequestClosed
 	if _, err := fx.svc.Reopen(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number); keyOf(t, err) != model.SourceRepoErrNotFound {
@@ -1898,4 +1905,45 @@ func TestPullRequestService_StateAndEdit_WithoutAGitHubNumberStayLocal(t *testin
 	if pr.State != model.PullRequestOpen || pr.Title != "Other" || len(fx.store.events) != 3 {
 		t.Errorf("state = %s, title = %q, events = %d", pr.State, pr.Title, len(fx.store.events))
 	}
+}
+
+func TestPullRequestService_FailedRecordAfterPatchRequestsPullSync(t *testing.T) {
+	ctx := context.Background()
+	boom := errors.New("database down")
+	t.Run("close", func(t *testing.T) {
+		fx, pr, gh, _ := ghStateFixture(t)
+		fx.store.stateErr = boom
+		_, err := fx.svc.Close(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number)
+		if !errors.Is(err, boom) || len(gh.patchCalls) != 1 {
+			t.Fatalf("err = %v, patches = %d; want the store's error after one PATCH", err, len(gh.patchCalls))
+		}
+		if !reflect.DeepEqual(fx.pullSync.repoIDs, [][]uuid.UUID{{fx.repo.ID}}) {
+			t.Errorf("pull syncs = %v, want one for the repository", fx.pullSync.repoIDs)
+		}
+	})
+	t.Run("reopen lost the race for the session's open slot", func(t *testing.T) {
+		fx, pr, _, _ := ghStateFixture(t)
+		pr.State = model.PullRequestClosed
+		fx.store.stateErr = model.ErrAlreadyExists
+		_, err := fx.svc.Reopen(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number)
+		if keyOf(t, err) != "pull_request_already_open" || len(fx.pullSync.repoIDs) != 1 {
+			t.Fatalf("err = %v, pull syncs = %d; want pull_request_already_open and one sync", err, len(fx.pullSync.repoIDs))
+		}
+	})
+	t.Run("update", func(t *testing.T) {
+		fx, pr, gh, _ := ghStateFixture(t)
+		fx.store.updateErr = boom
+		_, err := fx.svc.Update(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number, UpdatePullRequestInput{Title: strPtr("Other")})
+		if !errors.Is(err, boom) || len(gh.patchCalls) != 1 || len(fx.pullSync.repoIDs) != 1 {
+			t.Fatalf("err = %v, patches = %d, pull syncs = %d", err, len(gh.patchCalls), len(fx.pullSync.repoIDs))
+		}
+	})
+	t.Run("without a GitHub number there is nothing to reconcile", func(t *testing.T) {
+		fx, pr, _, _ := ghStateFixture(t)
+		pr.GitHubNumber = nil
+		fx.store.stateErr = boom
+		if _, err := fx.svc.Close(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number); !errors.Is(err, boom) || len(fx.pullSync.repoIDs) != 0 {
+			t.Fatalf("err = %v, pull syncs = %d", err, len(fx.pullSync.repoIDs))
+		}
+	})
 }

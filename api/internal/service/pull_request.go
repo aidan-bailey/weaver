@@ -961,6 +961,7 @@ func (s *PullRequestService) Update(ctx context.Context, info *model.AuthInfo, p
 		Metadata:  meta,
 	}
 	if err := s.prs.Update(ctx, pr.ID, title, description, ev); err != nil {
+		s.syncAfterFailedRecord(ctx, pr)
 		if errors.Is(err, model.ErrNotFound) {
 			return nil, model.ErrNotFound
 		}
@@ -1021,6 +1022,7 @@ func (s *PullRequestService) setState(ctx context.Context, info *model.AuthInfo,
 		Metadata:  map[string]any{"via": "weaver"},
 	}
 	if _, err := s.prs.SetState(ctx, pr.ID, from, to, &info.UserID, ev); err != nil {
+		s.syncAfterFailedRecord(ctx, pr)
 		if errors.Is(err, model.ErrAlreadyExists) {
 			return nil, pullRequestAlreadyOpen()
 		}
@@ -1037,7 +1039,7 @@ func (s *PullRequestService) setState(ctx context.Context, info *model.AuthInfo,
 // does nothing for a pull request without a GitHub number, or when GitHub is
 // not configured.
 func (s *PullRequestService) patchOnGitHub(ctx context.Context, pr *model.PullRequest, patch model.GitHubPullPatch, goneIsOK bool) error {
-	if pr.GitHubNumber == nil || s.github == nil {
+	if !s.writtenToGitHub(pr) {
 		return nil
 	}
 	repo, err := s.repos.GetByID(ctx, pr.RepositoryID)
@@ -1054,13 +1056,22 @@ func (s *PullRequestService) patchOnGitHub(ctx context.Context, pr *model.PullRe
 	case goneIsOK && errors.Is(err, vcs.ErrNotFound):
 		return nil
 	}
-	s.requestPullSync(ctx, pr.RepositoryID)
-	keyed := githubWriteError(err)
-	if key, _ := model.ErrorKey(keyed); key == keyGitHubUnconfirmed {
-		log.Ctx(ctx).Warn().Err(err).Str("pull_request_id", pr.ID.String()).Str("error_key", key).
-			Msg("GitHub did not confirm a pull request change")
+	return s.githubCallFailed(ctx, pr, err, githubWriteError(err), keyGitHubUnconfirmed,
+		"GitHub did not confirm a pull request change")
+}
+
+// syncAfterFailedRecord requests a pull sync after Weaver failed to record a
+// change that was sent to GitHub first, so the worker's mirror step brings
+// Weaver to what GitHub holds.
+func (s *PullRequestService) syncAfterFailedRecord(ctx context.Context, pr *model.PullRequest) {
+	if s.writtenToGitHub(pr) {
+		s.requestPullSync(ctx, pr.RepositoryID)
 	}
-	return keyed
+}
+
+// writtenToGitHub says whether a change to pr goes to GitHub first.
+func (s *PullRequestService) writtenToGitHub(pr *model.PullRequest) bool {
+	return pr.GitHubNumber != nil && s.github != nil
 }
 
 // linkTarget loads the pull request for a write and the project's item to

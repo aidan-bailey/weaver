@@ -306,11 +306,17 @@ func (s *PullRequestService) mergedOnGitHub(ctx context.Context, pr *model.PullR
 // githubRefused is the keyed error for a failed GitHub call of Merge, after
 // requesting a pull sync. An outcome nobody knows is logged with its cause.
 func (s *PullRequestService) githubRefused(ctx context.Context, pr *model.PullRequest, err error, unconfirmedKey string) error {
+	return s.githubCallFailed(ctx, pr, err, githubCallError(err, unconfirmedKey), unconfirmedKey, "merge: GitHub did not answer")
+}
+
+// githubCallFailed is what every failed GitHub call of a pull request does:
+// request a pull sync, so the page's picture of GitHub is fresh, log err when
+// keyed is the unconfirmed 503 (whose message leaves the cause out), and
+// answer keyed.
+func (s *PullRequestService) githubCallFailed(ctx context.Context, pr *model.PullRequest, err, keyed error, unconfirmedKey, logMsg string) error {
 	s.requestPullSync(ctx, pr.RepositoryID)
-	keyed := githubCallError(err, unconfirmedKey)
 	if key, _ := model.ErrorKey(keyed); key == unconfirmedKey {
-		log.Ctx(ctx).Warn().Err(err).Str("pull_request_id", pr.ID.String()).Str("error_key", key).
-			Msg("merge: GitHub did not answer")
+		log.Ctx(ctx).Warn().Err(err).Str("pull_request_id", pr.ID.String()).Str("error_key", key).Msg(logMsg)
 	}
 	return keyed
 }

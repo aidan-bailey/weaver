@@ -321,7 +321,8 @@ func (c *PullsClient) do(ctx context.Context, method, repoURL, token, suffix str
 	return res, nil
 }
 
-// pullStatusError maps a response that is not a success to an error. A merge
+// pullStatusError maps a response that is not a success to an error. A 404
+// and a 410 both say the pull request or repository is gone. A merge
 // answers 405 and 422 for a pull request GitHub will not merge and 409 for a
 // head that moved; a create or patch answers 422 for a request it refuses.
 func pullStatusError(method, suffix, token string, resp *http.Response) error {
@@ -329,7 +330,7 @@ func pullStatusError(method, suffix, token string, resp *http.Response) error {
 	switch status := resp.StatusCode; {
 	case status == http.StatusUnauthorized:
 		return vcs.ErrAuth
-	case status == http.StatusNotFound:
+	case status == http.StatusNotFound, status == http.StatusGone:
 		return vcs.ErrNotFound
 	case status == http.StatusTooManyRequests,
 		status == http.StatusForbidden && isRateLimited(resp.Header):

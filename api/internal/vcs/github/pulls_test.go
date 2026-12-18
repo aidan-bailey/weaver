@@ -259,6 +259,7 @@ func TestPullsClient_StatusMapping(t *testing.T) {
 	}{
 		{"401", "get", 401, nil, vcs.ErrAuth, ""},
 		{"404", "get", 404, nil, vcs.ErrNotFound, ""},
+		{"410", "patch", 410, nil, vcs.ErrNotFound, ""},
 		{"429", "list", 429, nil, vcs.ErrRateLimited, ""},
 		{"403 rate limit", "get", 403, map[string]string{"X-RateLimit-Remaining": "0"}, vcs.ErrRateLimited, ""},
 		{"403 forbidden", "patch", 403, map[string]string{"X-Accepted-GitHub-Permissions": "pull_requests=write"}, vcs.ErrPullsForbidden, "pull_requests=write"},

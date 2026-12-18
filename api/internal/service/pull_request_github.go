@@ -124,6 +124,7 @@ const (
 	keyPullNothingToMerge   = "pull_request_nothing_to_merge"
 	keyPullReopenBlocked    = "pull_request_reopen_blocked"
 	pullSyncOpenLogName     = "pull_request.github_open"
+	pullSyncMirrorLogName   = "pull_request.github_mirror"
 	pullSyncNumberTakenText = "GitHub pull request #%d already belongs to another pull request here"
 )
 
@@ -545,7 +546,24 @@ func (s *PullRequestGitHubService) openFailed(ctx context.Context, pr *model.Pul
 
 // openEntry starts the server log entry of the open step for pr.
 func (s *PullRequestGitHubService) openEntry(pr *model.PullRequest) model.ServerLogEntry {
-	e := actionEntry(pullSyncOpenLogName, model.ServerLogTriggerSchedule)
+	return pullSyncEntry(pullSyncOpenLogName, pr)
+}
+
+// mirrorEntry starts the server log entry of a change applied from GitHub to
+// pr: change is the event it recorded (merged, closed or reopened).
+func (s *PullRequestGitHubService) mirrorEntry(pr *model.PullRequest, change string) model.ServerLogEntry {
+	e := pullSyncEntry(pullSyncMirrorLogName, pr)
+	e.Metadata["change"] = change
+	if pr.GitHubNumber != nil {
+		e.Metadata["number"] = *pr.GitHubNumber
+	}
+	return e
+}
+
+// pullSyncEntry starts a server log entry of the sync named name for pr, with
+// its ids.
+func pullSyncEntry(name string, pr *model.PullRequest) model.ServerLogEntry {
+	e := actionEntry(name, model.ServerLogTriggerSchedule)
 	if pr.ProjectID != uuid.Nil {
 		projectID := pr.ProjectID
 		e.ProjectID = &projectID
@@ -591,10 +609,18 @@ func (s *PullRequestGitHubService) landedOnGitHub(ctx context.Context, pr *model
 	return s.recordMerge(ctx, pr, ev, head, s.now())
 }
 
+// pullSyncFollowUpTimeout bounds what follows a merge the sync recorded (its
+// log entry, its item moves, the mirror sync request) once the run's own
+// context no longer does.
+const pullSyncFollowUpTimeout = 30 * time.Second
+
 // recordMerge records pr merged at landed with ev, at mergedAt (the zero time
 // stamps now), and requests a mirror sync so Weaver's base follows. Only the
-// run whose SetMerged recorded it moves the linked items: as the system,
-// without the transition's actions, each move logged as the schedule's.
+// run whose SetMerged recorded it logs the merge and moves the linked items:
+// as the system, without the transition's actions, each move logged as the
+// schedule's. No later run records the merge again, so those follow-ups run
+// even when the run's context ends after SetMerged; the run then answers the
+// context's error and does nothing more.
 func (s *PullRequestGitHubService) recordMerge(ctx context.Context, pr *model.PullRequest, ev *model.PullRequestEvent, landed string, mergedAt time.Time) error {
 	recorded, err := s.prs.SetMerged(ctx, pr.ID, landed, mergedAt, ev)
 	if err != nil {
@@ -602,10 +628,18 @@ func (s *PullRequestGitHubService) recordMerge(ctx context.Context, pr *model.Pu
 	}
 	// Merged either way: false means another run or a press recorded it.
 	pr.State, pr.ClosedAt, pr.ClosedBy = model.PullRequestMerged, nil, nil
+	after := ctx
 	if recorded {
-		s.moves.move(ctx, systemMergeActor(), pr, false, model.ServerLogTriggerSchedule)
+		var cancel context.CancelFunc
+		after, cancel = context.WithTimeout(context.WithoutCancel(ctx), pullSyncFollowUpTimeout)
+		defer cancel()
+		recordActivity(after, s.log, s.mirrorEntry(pr, model.PullRequestEventMerged))
+		s.moves.move(after, systemMergeActor(), pr, false, model.ServerLogTriggerSchedule)
 	}
-	s.requestMirrorSync(ctx, pr.RepositoryID)
+	s.requestMirrorSync(after, pr.RepositoryID)
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("the run ended after recording the merge: %w", err)
+	}
 	return nil
 }
 

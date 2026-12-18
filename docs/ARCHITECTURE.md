@@ -437,7 +437,8 @@ its session's land (design: `docs/superpowers/specs/2026-12-15-merge-pull-reques
   merge, so an already merged pull request, a lost race and a failed land move nothing. The worker's
   pull sync moves a merge it reads from GitHub through the same mover, as the system key
   `github-pull-requests` (`systemMergeActor`), without `RunTransitionActions`, its entries under the
-  `schedule` trigger. Each linked item (the session's and any hand-linked one) runs on a workflow
+  `schedule` trigger, and files one `pull_request.github_mirror` entry for each merge, close, reopen
+  or blocked reopen it applies from GitHub. Each linked item (the session's and any hand-linked one) runs on a workflow
   (`ItemWorkflowResolver`); when that workflow's `merged_status` is set and the item is not in it
   already, the merge moves the item there through `WorkItemService.UpdateWithWarnings`, as the merging
   user, with `RunTransitionActions` set. The transition's actions then run under the trigger engine's

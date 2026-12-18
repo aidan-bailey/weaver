@@ -21,7 +21,8 @@ const pullSyncMergeableLimit = 10
 // etag, each changed row applied to the pull request that holds its number,
 // then single reads of the open pull requests whose mergeability is stale. It
 // answers the ETag to store: the feed's new one, else etag (the feed was not
-// modified, or something failed, so the next run reads the same rows again).
+// modified, a row was left for a later run, or something failed), so the next
+// run reads the same rows again.
 // A spent session reads nothing; a cancelled ctx stops the step and stores
 // nothing more.
 func (s *PullRequestGitHubService) mirrorStep(ctx context.Context, repo *model.SourceRepo, gh PullRequestGitHubSession, prs []model.PullRequest, etag string) (string, error) {
@@ -42,6 +43,7 @@ func (s *PullRequestGitHubService) mirrorStep(ctx context.Context, repo *model.S
 		}
 	}
 	var errs []error
+	deferred := false
 	for _, pull := range pulls {
 		pr := byNumber[pull.Number]
 		if pr == nil {
@@ -51,12 +53,14 @@ func (s *PullRequestGitHubService) mirrorStep(ctx context.Context, repo *model.S
 		if err := ctx.Err(); err != nil {
 			return etag, fmt.Errorf("applying GitHub's changed pull requests: %w", err)
 		}
-		if err := s.applyPull(ctx, prs, pr, pull); err != nil {
+		later, err := s.applyPull(ctx, prs, pr, pull)
+		if err != nil {
 			if ctx.Err() != nil {
 				return etag, err
 			}
 			errs = append(errs, fmt.Errorf("pull request %s: %w", pr.ID, err))
 		}
+		deferred = deferred || later
 	}
 	if err := s.readMergeability(ctx, repo, gh, prs); err != nil {
 		errs = append(errs, err)
@@ -64,36 +68,47 @@ func (s *PullRequestGitHubService) mirrorStep(ctx context.Context, repo *model.S
 	if len(errs) > 0 {
 		return etag, errors.Join(errs...)
 	}
+	if deferred {
+		return etag, nil
+	}
 	return newETag, nil
 }
 
 // applyPull applies GitHub's state of pr's pull request, read as pull, when
 // GitHub changed it after the state last applied: a merge, a close or a
-// reopen made on GitHub, then GitHub's head and updated time. A merge GitHub
-// reports without its merge commit is not recorded, and nothing of the row is
-// stored, so the next run applies it again; no merge commit is ever guessed.
-func (s *PullRequestGitHubService) applyPull(ctx context.Context, prs []model.PullRequest, pr *model.PullRequest, pull model.GitHubPull) error {
+// reopen made on GitHub, then GitHub's head and updated time. A pull request
+// open on both sides forgets a stored reopen block: it was reopened in Weaver
+// since. A merge GitHub reports without its merge commit is not recorded and
+// nothing of the row is stored: deferred is true, so the caller keeps the
+// feed's old ETag and the next run applies the row again; no merge commit is
+// ever guessed.
+func (s *PullRequestGitHubService) applyPull(ctx context.Context, prs []model.PullRequest, pr *model.PullRequest, pull model.GitHubPull) (deferred bool, err error) {
 	if !pullChanged(pr, pull) {
-		return nil
+		return false, nil
 	}
-	var err error
 	switch {
 	case pull.Merged:
 		if pull.MergeCommitSHA == "" {
 			log.Ctx(ctx).Warn().Str("pull_request_id", pr.ID.String()).Int("number", pull.Number).
 				Msg("pull sync: GitHub reports the pull request merged without a merge commit; it is read again next run")
-			return nil
+			return true, nil
 		}
 		err = s.recordGitHubMerge(ctx, pr, pull)
 	case pull.State == "closed" && pr.State == model.PullRequestOpen:
 		err = s.closedOnGitHub(ctx, pr)
 	case pull.State == "open" && pr.State == model.PullRequestClosed:
 		err = s.reopenedOnGitHub(ctx, prs, pr)
+	case pull.State == "open" && pr.State == model.PullRequestOpen &&
+		pr.GitHubErrorKey != nil && *pr.GitHubErrorKey == keyPullReopenBlocked:
+		err = s.clear(ctx, pr)
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	return s.recordRead(ctx, pr, pull, nil)
+	if err := ctx.Err(); err != nil {
+		return false, fmt.Errorf("applying GitHub's state of the pull request: %w", err)
+	}
+	return false, s.recordRead(ctx, pr, pull, nil)
 }
 
 // pullChanged reports whether GitHub changed pull after the state of pr last
@@ -141,6 +156,7 @@ func (s *PullRequestGitHubService) closedOnGitHub(ctx context.Context, pr *model
 	if moved {
 		at := s.now().UTC()
 		pr.State, pr.ClosedAt, pr.ClosedBy = model.PullRequestClosed, &at, nil
+		recordActivity(ctx, s.log, s.mirrorEntry(pr, model.PullRequestEventClosed))
 	}
 	return nil
 }
@@ -148,25 +164,36 @@ func (s *PullRequestGitHubService) closedOnGitHub(ctx context.Context, pr *model
 // reopenedOnGitHub reopens the closed pr, as GitHub's pull request was
 // reopened, unless its branch or its session has another open pull request:
 // it then stays closed with pull_request_reopen_blocked stored. A reopen
-// forgets an earlier block.
+// forgets an earlier block. Each outcome is logged.
 func (s *PullRequestGitHubService) reopenedOnGitHub(ctx context.Context, prs []model.PullRequest, pr *model.PullRequest) error {
 	if otherOpenOnBranch(prs, pr) {
-		return s.fail(ctx, pr, keyPullReopenBlocked, "")
+		return s.reopenBlocked(ctx, pr)
 	}
 	moved, err := s.prs.SetState(ctx, pr.ID, model.PullRequestClosed, model.PullRequestOpen, nil,
 		githubStateEvent(model.PullRequestEventReopened))
 	switch {
 	case errors.Is(err, model.ErrAlreadyExists):
-		return s.fail(ctx, pr, keyPullReopenBlocked, "")
+		return s.reopenBlocked(ctx, pr)
 	case err != nil:
 		return fmt.Errorf("reopening the pull request reopened on GitHub: %w", err)
 	case !moved:
 		return nil
 	}
 	pr.State, pr.ClosedAt, pr.ClosedBy = model.PullRequestOpen, nil, nil
+	recordActivity(ctx, s.log, s.mirrorEntry(pr, model.PullRequestEventReopened))
 	if pr.GitHubErrorKey != nil && *pr.GitHubErrorKey == keyPullReopenBlocked {
 		return s.clear(ctx, pr)
 	}
+	return nil
+}
+
+// reopenBlocked stores pull_request_reopen_blocked on the closed pr, whose
+// reopen on GitHub Weaver cannot follow, and logs it.
+func (s *PullRequestGitHubService) reopenBlocked(ctx context.Context, pr *model.PullRequest) error {
+	if err := s.fail(ctx, pr, keyPullReopenBlocked, ""); err != nil {
+		return err
+	}
+	recordActivity(ctx, s.log, withErrorKey(s.mirrorEntry(pr, model.PullRequestEventReopened), keyPullReopenBlocked))
 	return nil
 }
 
@@ -271,7 +298,7 @@ func (s *PullRequestGitHubService) readMergeability(ctx context.Context, repo *m
 			continue
 		}
 		if pull.Merged || pull.State == "closed" {
-			err = s.applyPull(ctx, prs, pr, pull)
+			_, err = s.applyPull(ctx, prs, pr, pull)
 		} else {
 			err = s.recordRead(ctx, pr, pull, &mergeabilityRead{base: baseTips[pr.BaseBranch]})
 		}

@@ -110,6 +110,18 @@ test('the project editor creates, renames and removes statuses', async ({ page, 
     await expect(poolChip(dialog, 'Done', 'done', false)).toBeVisible();
     await expect(dialog.getByLabel('Display name of done', { exact: true })).toHaveCount(0);
 
+    // a name of the longest length wraps in its row instead of being cut off
+    const longName = `long_${id}_`.padEnd(50, 'x');
+    await dialog.getByLabel('Display name', { exact: true }).fill(`Long ${id}`);
+    await dialog.getByLabel('Name', { exact: true }).fill(longName);
+    await dialog.getByRole('button', { name: 'Add status', exact: true }).click();
+    const longRow = dialog.getByRole('listitem').filter({ has: page.getByLabel(`Display name of ${longName}`, { exact: true }) });
+    const longCode = longRow.locator('code');
+    await expect(longCode).toHaveText(longName);
+    expect(await longCode.evaluate((el) => el.scrollWidth <= el.clientWidth), 'the name is wrapped, not cut').toBe(true);
+    await longRow.getByRole('button', { name: `Remove ${longName}`, exact: true }).click();
+    await expect(longRow).toHaveCount(0);
+
     // a name typed by hand stays when the display name changes
     await dialog.getByLabel('Display name', { exact: true }).fill('Peer Review');
     await dialog.getByLabel('Name', { exact: true }).fill(`peer_${id}`);

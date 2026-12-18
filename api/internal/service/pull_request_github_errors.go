@@ -10,10 +10,13 @@ import (
 
 // githubCallError maps an error from PullRequestGitHub to the keyed error a
 // handler returns. GitHub's message (already cut and scrubbed by the client)
-// travels as the detail param where the key has one. unconfirmedKey names the
-// 503 for an outcome nobody knows: a timeout, a network error, a 5xx, or any
-// error the client does not classify. Its message leaves the cause out, so the
-// caller logs err.
+// travels as the detail param where the key has one. A credential that could
+// not be resolved sent nothing, so it is a 409 with its own key
+// (repo_app_unavailable, or repo_auth_failed for a token that no longer
+// decrypts, which wraps vcs.ErrAuth). unconfirmedKey names the 503 for an
+// outcome nobody knows: a timeout, a network error, a 5xx, or any error the
+// client does not classify. Its message leaves the cause out, so the caller
+// logs err.
 func githubCallError(err error, unconfirmedKey string) error {
 	detail := func() map[string]string {
 		return map[string]string{"detail": vcsgithub.PullMessage(err)}
@@ -32,6 +35,10 @@ func githubCallError(err error, unconfirmedKey string) error {
 			"GitHub refused the change", detail())
 	case errors.Is(err, vcs.ErrNoToken):
 		return sendRefusal(model.ErrConflict, model.SendErrNoCredential)
+	case errors.Is(err, vcs.ErrInstallationGone), errors.Is(err, vcs.ErrInstallationSuspended), errors.Is(err, vcs.ErrAppAuth):
+		// The App's installation token could not be had: nothing was sent.
+		return model.NewKeyedError(model.ErrConflict, model.SourceRepoErrAppUnavailable,
+			"the repository's GitHub App installation is unavailable", nil)
 	case errors.Is(err, vcs.ErrAuth):
 		return model.NewKeyedError(model.ErrConflict, model.SourceRepoErrAuthFailed,
 			"GitHub refused the repository's credential", nil)

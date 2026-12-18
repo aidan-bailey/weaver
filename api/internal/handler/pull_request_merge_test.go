@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/service"
 	"github.com/aidan-bailey/weaver/internal/vcs"
 	vcsgithub "github.com/aidan-bailey/weaver/internal/vcs/github"
 )
@@ -217,6 +219,57 @@ func TestPullRequestHandler_Merge_GitHubRefusals(t *testing.T) {
 			}
 			if e.pullSync.n != 1 {
 				t.Errorf("pull syncs = %d, want 1", e.pullSync.n)
+			}
+		})
+	}
+}
+
+// prhTokens is a credential resolver that fails as the worker's does when
+// the repository's credential cannot be had.
+type prhTokens struct{ err error }
+
+func (r prhTokens) Resolve(context.Context, *model.SourceRepo) (string, error) { return "", r.err }
+
+// A credential that cannot be resolved (the App installation gone or
+// suspended, the App's own credentials refused, a token that no longer
+// decrypts) sends nothing to GitHub, so it is a 409 with the credential's key,
+// never the unconfirmed 503 that says the outcome is unknown. Merge, Close and
+// Update alike.
+func TestPullRequestHandler_CredentialFailureIsNotUnconfirmed(t *testing.T) {
+	for _, tt := range []struct {
+		name, method, route string
+		body                any
+		err                 error
+		wantKey             string
+	}{
+		{"merge, installation gone", http.MethodPost, "/merge", mergeBody(prhHead), vcs.ErrInstallationGone, model.SourceRepoErrAppUnavailable},
+		{"merge, installation suspended", http.MethodPost, "/merge", mergeBody(prhHead), vcs.ErrInstallationSuspended, model.SourceRepoErrAppUnavailable},
+		{"merge, App credentials refused", http.MethodPost, "/merge", mergeBody(prhHead), vcs.ErrAppAuth, model.SourceRepoErrAppUnavailable},
+		{"merge, token does not decrypt", http.MethodPost, "/merge", mergeBody(prhHead), vcs.ErrAuth, model.SourceRepoErrAuthFailed},
+		{"close, installation gone", http.MethodPost, "/close", nil, vcs.ErrInstallationGone, model.SourceRepoErrAppUnavailable},
+		{"update, installation gone", http.MethodPatch, "", map[string]any{"title": "New"}, vcs.ErrInstallationGone, model.SourceRepoErrAppUnavailable},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			requests := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests++
+				w.WriteHeader(http.StatusInternalServerError)
+			}))
+			defer srv.Close()
+			credErr := fmt.Errorf("minting installation token: %w", tt.err)
+			e := newPRHEnvWith(t, func(d *service.PullRequestDeps) {
+				d.GitHub = vcsgithub.NewRepoPulls(vcsgithub.NewPullsClient(srv.URL, srv.Client()), prhTokens{err: credErr})
+			})
+			path := e.onGitHubPullRequest(t)
+			w := e.do(tt.method, path+tt.route, tt.body, e.user(model.ProjectRoleMember))
+			if w.Code != http.StatusConflict || ashErrorKey(t, w) != tt.wantKey {
+				t.Fatalf("status %d key %q, want 409 %q: %s", w.Code, ashErrorKey(t, w), tt.wantKey, w.Body.String())
+			}
+			if requests != 0 {
+				t.Errorf("GitHub was sent %d requests, want none", requests)
+			}
+			if pr := e.store.prs[0]; pr.State != model.PullRequestOpen || len(e.store.events) != 0 {
+				t.Errorf("state %s, events %d; want nothing changed", pr.State, len(e.store.events))
 			}
 		})
 	}

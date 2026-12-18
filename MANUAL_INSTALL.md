@@ -275,7 +275,7 @@ is not used: the worker logs a warning at start-up and takes the default.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PULL_SYNC_INTERVAL` | `1m` | how old a repository's last attempt must be before its pull requests are synced again, from `15s` to `24h`; `0` turns the sync off |
+| `PULL_SYNC_INTERVAL` | `1m` | how old a repository's last attempt must be before its pull requests are synced again, from `15s` to `24h`; `0` turns the sync off: the task is not scheduled, so a pull request with no GitHub number never gets one, and Merge on it answers 409 `pull_request_not_on_github` |
 | `PULL_SYNC_TIMEOUT` | `2m` | the limit on one repository's sync |
 | `PULL_SYNC_POLL_INTERVAL` | `5s` | how often the worker looks for due repositories |
 | `PULL_SYNC_CONCURRENCY` | `2` | concurrent syncs per worker |

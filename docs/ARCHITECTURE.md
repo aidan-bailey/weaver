@@ -434,8 +434,10 @@ loom's land through its session merged it (design:
   carry metadata `via`, `weaver` or `github`, and an event the worker records has no actor.
   `landed_commit` is GitHub's merge commit for a merge made through GitHub (the head, for one
   recorded merged because its head was on GitHub's base already); a row merged the old way holds the
-  reviewed head and has no `github_number`, which is the test for "merged the old way" wherever the
-  two differ. `SetMerged` takes an open or a closed row, since GitHub can merge a pull request Weaver
+  reviewed head and has no `github_number`. A merged row with no number is one of two kinds, the
+  old way's or the open step's landed check (`landedOnGitHub`, which records `landed_commit` as
+  the head and never creates a GitHub pull request), and the two places that ask (the compare's
+  `landed_in_base` and the Send notice) treat every merged row without a number alike. `SetMerged` takes an open or a closed row, since GitHub can merge a pull request Weaver
   holds closed (it clears `closed_at` and `closed_by`), and takes the merge time, so a merge read
   from GitHub keeps GitHub's `merged_at`. A pull request's number is per repository: `source_repositories.pull_request_counter`
   is bumped in the insert's transaction. One open pull request per session (a partial unique
@@ -472,7 +474,9 @@ loom's land through its session merged it (design:
   `loom.merges` finds). It needs no live session and never calls loom. **Who:** a signed-in project
   owner, admin or member, or a system admin. An API key of any kind (`AuthInfo.KeyType` not empty)
   is refused first, 403 `pull_request_merge_requires_sign_in`, as Send refuses one, so an agent
-  cannot merge its own pull request; this holds only while no route turns a key into a session
+  cannot merge its own pull request (the handler reads and checks the body `{"head"}` before the
+  service, so a missing or malformed body is 400 whoever sends it, and the 403 is for a well-formed
+  request); this holds only while no route turns a key into a session
   (guide: `docs/claude/changing-the-hosted-copy.md`). **Checks, in order:** already merged answers
   200 unchanged; closed is 409 `pull_request_closed`; no stored head is 409
   `pull_request_not_in_mirror`; a `head` other than the stored one is 409 `pull_request_head_moved`;
@@ -481,7 +485,8 @@ loom's land through its session merged it (design:
   `send_provider_unsupported` for a repository that is not GitHub's, else `pending`; Weaver's base
   branch `ahead` of, `new` against or `diverged` from GitHub's is 409 `pull_request_base_ahead`
   (Weaver's base could not follow the merge; the text says to send the base). **Then GitHub:** one
-  read of the pull request. Merged there: this press records it (a repeat press after a lost answer
+  read of the pull request (one that gets no answer, a timeout, a network error or a 5xx, is 503
+  `pull_request_github_unconfirmed`: nothing was merged). Merged there: this press records it (a repeat press after a lost answer
   is safe). Closed there: 409 `pull_request_closed`. Its head not `head`: 409
   `pull_request_head_moved`. Then the merge, sent and recorded detached from the browser's request
   (`context.WithoutCancel`), so a client that goes away cannot leave GitHub merged and Weaver open.
@@ -491,9 +496,10 @@ loom's land through its session merged it (design:
   message as `detail`; 409 is `pull_request_head_moved`; a 403 that is not a rate limit is 409
   `pull_request_github_forbidden` with the accepted permissions as `detail`; 401 is 409
   `repo_auth_failed`; 404 or 410 is 409 `repo_not_found`; a rate limit is 503 `repo_rate_limited`; no
-  credential is 409 `send_no_credential`; a timeout, a network error, a 5xx, or a 200 or a merged
-  pull request without a merge commit is 503 `pull_request_merge_unconfirmed` (a merge commit is never
-  guessed). Every failed GitHub call requests a pull sync, so the page's picture is fresh and the
+  credential is 409 `send_no_credential`; a timeout, a network error or a 5xx on the merge itself, or a 200 or a merged
+  pull request without a merge commit, is 503 `pull_request_merge_unconfirmed` (whether the merge went
+  through is unknown, and a merge commit is never guessed); the same failures on the read before it
+  are `pull_request_github_unconfirmed`. Every failed GitHub call requests a pull sync, so the page's picture is fresh and the
   worker records an unconfirmed merge that went through. **Recording** is `SetMerged` with GitHub's
   merge commit and time and one `merged` event (`commit`, `head`, `base`, `via: weaver`); only the call
   whose `SetMerged` recorded it moves the items, then a mirror sync is requested so Weaver's base
@@ -619,13 +625,15 @@ loom's land through its session merged it (design:
     saying there are no commits between stores `pull_request_nothing_to_merge`; an adopted number that
     another Weaver pull request already holds is not adopted and stores `pull_request_github_refused`.
     At most three creates a sync (`pullSyncCreateLimit`), since GitHub answers a burst with a
-    secondary rate limit and the first run meets every open pull request at once; adoptions are not
-    counted. Storing the number, URL and head records `github_opened` and a
+    secondary rate limit and the first run meets every open pull request at once. An adoption does
+    not count towards the limit, but `findOrCreate` returns at the limit before it lists, so once a run
+    has sent three creates the pull requests after them, adoptions included, wait for the next run. Storing the number, URL and head records `github_opened` and a
     `pull_request.github_open` server log entry. The list before the create makes the step safe to
     run again after a crash between GitHub's answer and the store.
   - **Update step**, for each open pull request with a GitHub number: request a send only when the
-    branch is `ahead` of GitHub's. A branch GitHub lacks (`new`) is not pushed back, so a head branch
-    GitHub deleted after a merge or close stays deleted.
+    branch is `ahead` of GitHub's, and store `send_diverged` for a `diverged` one (`sendStep`). A branch
+    GitHub lacks (`new`) is not pushed back, so a head branch GitHub deleted after a merge or close
+    stays deleted.
   - **A failed step** stores its key, GitHub's detail and the head it failed at on the pull request
     (`fail`). A failure a person must cure (`pullSyncPersonCure`: `send_no_write_access`,
     `send_branch_protected`, `send_refused`, `send_no_credential`, `send_provider_unsupported`,

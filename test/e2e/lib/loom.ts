@@ -579,6 +579,9 @@ export async function setUpAgentItem(
 /** The branch setUpMergedAgentItem gives the session: the one merged.git (test/e2e/fixtures/git/make-fixture.sh) merges into main. */
 export const MERGED_BRANCH = 'e2e/merged-work';
 
+/** The repository token of the GitHub stub's `send-*` repositories: any non-empty credential lets Weaver send and call the pull routes. */
+export const SEND_REPOSITORY_TOKEN = 'ghp_e2e_send_repository_token';
+
 /** The branch setUpPullRequestItem gives the session: the one pulls.git has, one commit ("pull work") ahead of main. */
 export const PULL_BRANCH = 'e2e/pull-work';
 
@@ -657,7 +660,7 @@ export async function setUpPullRequestItem(request: APIRequestContext, testUser:
  * with a repository token so Weaver has a credential to send with.
  */
 export async function setUpSendPullRequestItem(request: APIRequestContext, testUser: TestUser, project: { key: string }) {
-  return setUpMirroredAgentItem(request, testUser, project, 'send-pulls', PULL_BRANCH, 'ghp_e2e_send_repository_token');
+  return setUpMirroredAgentItem(request, testUser, project, 'send-pulls', PULL_BRANCH, SEND_REPOSITORY_TOKEN);
 }
 
 /**

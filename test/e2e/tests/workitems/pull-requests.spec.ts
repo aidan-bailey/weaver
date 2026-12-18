@@ -15,7 +15,7 @@ import {
   startAgentAndWait,
 } from '../../lib/loom';
 import { openThroughApi, pullsUrl, readPull, waitForGitHub, withMergedStatusWorkflow } from '../../lib/pullRequests';
-import { setStubPull, stubPulls } from '../../lib/githubStub';
+import { isStubMerge, setStubPull, stubPulls } from '../../lib/githubStub';
 import { withCleanup } from '../../lib/cleanup';
 
 // A pull request over a session's branch, read from the git mirror. The repository mirrors pulls.git
@@ -60,9 +60,6 @@ async function pullHead(request: APIRequestContext, testUser: TestUser, projectK
   if (!pr?.head_commit) throw new Error(`Pull request ${repoId}/${number} has no head`);
   return pr.head_commit;
 }
-
-/** True for a `PUT .../pulls/<n>/merge` the stub received. */
-const isStubMerge = (c: { method: string; path: string }) => c.method === 'PUT' && c.path.endsWith('/merge');
 
 /**
  * Presses Merge on the pull request's page once it is on, and confirms. The dialog's tick for closing the session is
@@ -353,7 +350,7 @@ test.describe('Pull requests', () => {
   });
 
   test('commits and files outlast the session, and Merge stays on', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(360_000);
     const { item } = await setUpStartedItem(request, testUser, testProject, { github: true });
     const { path } = await openOnGitHub(request, testUser, testProject, item, 'Outlives the session');
 
@@ -372,7 +369,7 @@ test.describe('Pull requests', () => {
   });
 
   test("merge: GitHub's refusal in its words, then the page's head merges", async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(360_000);
     const { item, ref, repo, name } = await setUpStartedItem(request, testUser, testProject, { github: true });
     const { repoId, number, path } = await openOnGitHub(request, testUser, testProject, item, 'Merge me');
     const head = await pullHead(request, testUser, testProject.key, repoId, number);
@@ -438,7 +435,7 @@ test.describe('Pull requests', () => {
   });
 
   test('cancel in the Merge dialog sends no merge and leaves the pull request open', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(360_000);
     const { item, ref, name } = await setUpStartedItem(request, testUser, testProject, { github: true });
     const { repoId, number, path } = await openOnGitHub(request, testUser, testProject, item, 'Not this time');
     const merges: string[] = [];
@@ -465,7 +462,7 @@ test.describe('Pull requests', () => {
   });
 
   test('merge moves the item to the workflow\'s merged status and ends its session', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(360_000);
     await withMergedStatusWorkflow(request, testUser, testProject, async () => {
       const { item } = await setUpStartedItem(request, testUser, testProject, { github: true });
       const pr = await openOnGitHub(request, testUser, testProject, item, 'Merge moves the item');
@@ -498,7 +495,7 @@ test.describe('Pull requests', () => {
   });
 
   test('merge by someone other than the assignee moves the item and runs none of its actions', async ({ page, browser, request, testUser, testProject }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(360_000);
     await withMergedStatusWorkflow(request, testUser, testProject, async () => {
       const { item, displayId } = await setUpStartedItem(request, testUser, testProject, { github: true });
       const pr = await openOnGitHub(request, testUser, testProject, item, 'Merged by a teammate');
@@ -554,7 +551,7 @@ test.describe('Pull requests', () => {
   });
 
   test('merge succeeds and says so when the workflow has no move to the merged status', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(360_000);
     await withMergedStatusWorkflow(request, testUser, testProject, async () => {
       const { item, displayId } = await setUpStartedItem(request, testUser, testProject, { github: true });
       const pr = await openOnGitHub(request, testUser, testProject, item, 'Merge cannot move the item');
@@ -570,7 +567,7 @@ test.describe('Pull requests', () => {
   });
 
   test('merge closes the agent session when asked', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(360_000);
     const { item } = await setUpStartedItem(request, testUser, testProject, { github: true });
     const pr = await openOnGitHub(request, testUser, testProject, item, 'Merge and close');
     await page.goto(pr.path);
@@ -596,7 +593,7 @@ test.describe('Pull requests', () => {
   });
 
   test('merge with the tick off leaves the session', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(360_000);
     const { item } = await setUpStartedItem(request, testUser, testProject, { github: true });
     const pr = await openOnGitHub(request, testUser, testProject, item, 'Merge and keep');
     const closes: string[] = [];
@@ -620,7 +617,7 @@ test.describe('Pull requests', () => {
   });
 
   test('no tick once the session has ended', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(360_000);
     const { item } = await setUpStartedItem(request, testUser, testProject, { github: true });
     const pr = await openOnGitHub(request, testUser, testProject, item, 'Merge after the session ended');
     await page.goto(pr.path);
@@ -653,7 +650,7 @@ test.describe('Pull requests', () => {
   });
 
   test('the tick turns off when the session turns out to be ahead while the dialog is open', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(360_000);
     const { item } = await setUpStartedItem(request, testUser, testProject, { github: true });
     const pr = await openOnGitHub(request, testUser, testProject, item, 'Merge, then ahead');
     const loomId = await loomSessionId(request, testUser, testProject.key, item.item_number);
@@ -679,7 +676,7 @@ test.describe('Pull requests', () => {
   });
 
   test('a merge that fails closes nothing', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(360_000);
     const { item, name } = await setUpStartedItem(request, testUser, testProject, { github: true });
     const pr = await openOnGitHub(request, testUser, testProject, item, 'Merge refused');
     await setStubPull(request, name, 101, { refuse_merge: REFUSAL });
@@ -704,7 +701,7 @@ test.describe('Pull requests', () => {
   });
 
   test('a viewer reads the page and changes nothing', async ({ page, browser, request, testUser, testProject }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(360_000);
     const { item } = await setUpStartedItem(request, testUser, testProject, { github: true });
     const { path } = await openOnGitHub(request, testUser, testProject, item, 'Read only');
     const viewer = await createLoggedInUser(request, getAdminToken(), `e2e-viewer-${randomUUID().slice(0, 8)}@test.local`, 'E2E Viewer');

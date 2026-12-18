@@ -42,3 +42,6 @@ export async function setStubPull(
   const res = await request.put(`${GITHUB_STUB_URL}/__stub/pulls/${name}/${number}`, { data: body });
   if (!res.ok()) throw new Error(`GitHub stub pull ${name}#${number} failed (${res.status()}): ${await res.text()}`);
 }
+
+/** True for a `PUT .../pulls/<n>/merge` the stub received (an entry of stubPulls' `calls`). */
+export const isStubMerge = (c: { method: string; path: string }) => c.method === 'PUT' && c.path.endsWith('/merge');

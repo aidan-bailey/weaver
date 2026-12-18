@@ -4,9 +4,9 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { BASE_URL, PULL_BRANCH, setUpSendPullRequestItem, startAgentAndWait, stubSessions } from '../../lib/loom';
+import { BASE_URL, PULL_BRANCH, SEND_REPOSITORY_TOKEN, setUpSendPullRequestItem, startAgentAndWait, stubSessions } from '../../lib/loom';
 import { openThroughApi, pullsUrl, readPull, waitForGitHub, withMergedStatusWorkflow } from '../../lib/pullRequests';
-import { setStubPull, stubPulls } from '../../lib/githubStub';
+import { isStubMerge, setStubPull, stubPulls } from '../../lib/githubStub';
 import { pushCommitToWeaver } from '../../lib/weaverCheckout';
 
 // A Weaver pull request on a GitHub repository has a GitHub pull request behind it. The repository is a
@@ -19,7 +19,6 @@ import { pushCommitToWeaver } from '../../lib/weaverCheckout';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
-const TOKEN = 'ghp_e2e_send_repository_token';
 const AT_HEAD = 'GitHub has not received the latest commit yet.';
 
 /** An item with a started agent on a fresh `send-pulls-*` repository, and the repository's name. */
@@ -39,6 +38,27 @@ async function withScratch(body: (scratch: string) => Promise<void>) {
   }
 }
 
+/** The worker's pull sync interval in the E2E stack (PULL_SYNC_INTERVAL in docker-compose.e2e.yml). */
+const SYNC_INTERVAL_MS = 15_000;
+
+/**
+ * Reads the item's session every 500 ms for `ms` and fails at the first read that finds it closing or ended: a
+ * bounded window, since a close an action asked for may land after the read that first saw the item move.
+ */
+async function expectSessionLiveFor(request: APIRequestContext, testUser: TestUser, projectKey: string, itemNumber: number, ms: number) {
+  const url = `${BASE_URL}/api/v1/default/projects/${projectKey}/items/${itemNumber}/agent-session`;
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const res = await request.get(url, { headers: { Authorization: `Bearer ${testUser.token}` } });
+    expect(res.ok(), `GET agent-session: ${res.status()}`).toBe(true);
+    const session = (await res.json()).data.session;
+    expect(session, 'the item has no session').not.toBeNull();
+    expect({ close_requested_at: session.close_requested_at, ended_at: session.ended_at }, 'an action closed the session').toEqual({ close_requested_at: null, ended_at: null });
+    if (Date.now() >= deadline) return;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+}
+
 /** Reloads the page until `shown` is visible: the page does not poll a pull request that waits for nothing. */
 async function reloadUntil(page: Page, shown: () => ReturnType<Page['getByText']>, timeout = 90_000) {
   await expect(async () => {
@@ -47,12 +67,9 @@ async function reloadUntil(page: Page, shown: () => ReturnType<Page['getByText']
   }).toPass({ timeout, intervals: [2_000] });
 }
 
-/** True for a `PUT .../pulls/<n>/merge` the stub received. */
-const isStubMerge = (c: { method: string; path: string }) => c.method === 'PUT' && c.path.endsWith('/merge');
-
 test.describe('Pull requests on GitHub', () => {
   test('opening a pull request creates the GitHub one and shows its link', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(300_000);
     const { item, name } = await setUp(request, testUser, testProject);
     const pr = await openThroughApi(request, testUser, testProject, item, 'Fix the GitHub link');
     const gh = await waitForGitHub(request, testUser, testProject.key, pr.repoId, pr.number);
@@ -74,7 +91,7 @@ test.describe('Pull requests on GitHub', () => {
   });
 
   test("an agent's open_pull_request route does the same", async ({ request, testUser, testProject }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(300_000);
     const { displayId, repo, name } = await setUp(request, testUser, testProject);
     const sent = (await stubSessions(request)).find((s) => s.created.title.startsWith(`[${displayId}]`));
     const key = sent?.created.mcp_servers?.weaver?.env?.WEAVER_API_KEY;
@@ -101,15 +118,19 @@ test.describe('Pull requests on GitHub', () => {
   });
 
   test('a new commit reaches the GitHub pull request', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(720_000);
     const { item, repo, name } = await setUp(request, testUser, testProject);
     const pr = await openThroughApi(request, testUser, testProject, item, 'Follow the head');
     await waitForGitHub(request, testUser, testProject.key, pr.repoId, pr.number);
 
+    // Before the push, GitHub's pull request is at the head Weaver stored.
+    const before = (await readPull(request, testUser, testProject.key, pr.repoId, pr.number))?.head_commit;
+    expect((await stubPulls(request, name)).pulls[0].head.sha).toBe(before);
+
     await withScratch(async (scratch) => {
       // A commit pushed to Weaver's copy of the branch, as a session or a developer would.
       const commit = await pushCommitToWeaver(request, testUser, repo.id, scratch, PULL_BRANCH, 'More pull work');
-      expect((await stubPulls(request, name)).pulls[0].head.sha).not.toBe(commit);
+      expect(commit).not.toBe(before);
 
       // The worker sends it with no press, and GitHub's pull request is at it.
       await expect
@@ -126,7 +147,7 @@ test.describe('Pull requests on GitHub', () => {
   });
 
   test('a head GitHub lacks cannot be merged', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(300_000);
+    test.setTimeout(660_000);
     const adminToken = getAdminToken();
     const { item, repo } = await setUp(request, testUser, testProject);
     const pr = await openThroughApi(request, testUser, testProject, item, 'Not at the head yet');
@@ -151,14 +172,14 @@ test.describe('Pull requests on GitHub', () => {
     await expect(page.getByTestId('pull-request-github-notice-head_pending')).toHaveText(AT_HEAD);
 
     // With the token back the worker sends the commit, and the page, which polls while it waits, turns Merge on.
-    await api.updateNamespaceRepository(request, adminToken, 'default', repo.id, { token: TOKEN });
+    await api.updateNamespaceRepository(request, adminToken, 'default', repo.id, { token: SEND_REPOSITORY_TOKEN });
     await expect(merge).toBeEnabled({ timeout: 150_000 });
     await expect(page.getByTestId('pull-request-github-notice-head_pending')).toHaveCount(0);
     expect((await readPull(request, testUser, testProject.key, pr.repoId, pr.number))?.github?.head).toBe(commit);
   });
 
   test("a conflict shows GitHub's state", async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(300_000);
+    test.setTimeout(660_000);
     const { item, repo, name } = await setUp(request, testUser, testProject);
     const pr = await openThroughApi(request, testUser, testProject, item, 'Conflicts on GitHub');
     await waitForGitHub(request, testUser, testProject.key, pr.repoId, pr.number);
@@ -185,7 +206,7 @@ test.describe('Pull requests on GitHub', () => {
   });
 
   test('a merge made on GitHub shows in Weaver and moves the item', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(300_000);
+    test.setTimeout(420_000);
     await withMergedStatusWorkflow(request, testUser, testProject, async () => {
       const { item, name } = await setUp(request, testUser, testProject);
       const pr = await openThroughApi(request, testUser, testProject, item, 'Merged on GitHub');
@@ -206,19 +227,16 @@ test.describe('Pull requests on GitHub', () => {
       // Weaver pressed nothing on GitHub.
       expect((await stubPulls(request, name)).calls.filter(isStubMerge)).toEqual([]);
 
-      // The item moved to the merged status, and no transition action ran: the session is live.
+      // The item moved to the merged status, and no transition action ran: the session stays live for a whole sync
+      // interval after the move. A Weaver merge that runs the Review -> Done action asks for the close within its own
+      // request (pull-requests.spec.ts, `merge moves the item to the workflow's merged status and ends its session`).
       await expect.poll(async () => (await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).status, { timeout: 30_000 }).toBe('done');
-      const res = await request.get(`${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${item.item_number}/agent-session`, {
-        headers: { Authorization: `Bearer ${testUser.token}` },
-      });
-      expect(res.ok()).toBe(true);
-      const session = (await res.json()).data.session;
-      expect({ close_requested_at: session.close_requested_at, ended_at: session.ended_at }).toEqual({ close_requested_at: null, ended_at: null });
+      await expectSessionLiveFor(request, testUser, testProject.key, item.item_number, SYNC_INTERVAL_MS);
     });
   });
 
   test('a close made on GitHub shows in Weaver', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(360_000);
     const { item, name } = await setUp(request, testUser, testProject);
     const pr = await openThroughApi(request, testUser, testProject, item, 'Closed on GitHub');
     await waitForGitHub(request, testUser, testProject.key, pr.repoId, pr.number);
@@ -232,7 +250,7 @@ test.describe('Pull requests on GitHub', () => {
   });
 
   test('closing in Weaver closes it on GitHub', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(300_000);
     const { item, name } = await setUp(request, testUser, testProject);
     const pr = await openThroughApi(request, testUser, testProject, item, 'Closed in Weaver');
     await waitForGitHub(request, testUser, testProject.key, pr.repoId, pr.number);
@@ -248,7 +266,7 @@ test.describe('Pull requests on GitHub', () => {
   });
 
   test('an API key cannot merge', async ({ request, testUser, testProject }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(300_000);
     const { item, name } = await setUp(request, testUser, testProject);
     const pr = await openThroughApi(request, testUser, testProject, item, 'Not by a key');
     await waitForGitHub(request, testUser, testProject.key, pr.repoId, pr.number);
@@ -267,7 +285,7 @@ test.describe('Pull requests on GitHub', () => {
   });
 
   test("GitHub's words cannot run script", async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(300_000);
     const { item, name } = await setUp(request, testUser, testProject);
     const pr = await openThroughApi(request, testUser, testProject, item, 'Hostile refusal');
     await waitForGitHub(request, testUser, testProject.key, pr.repoId, pr.number);

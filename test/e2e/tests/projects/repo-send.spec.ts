@@ -5,7 +5,7 @@ import { randomUUID } from 'crypto';
 import type { APIRequestContext } from '@playwright/test';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { PULL_BRANCH, setUpSendPullRequestItem, startAgentAndWait } from '../../lib/loom';
+import { PULL_BRANCH, SEND_REPOSITORY_TOKEN, setUpSendPullRequestItem, startAgentAndWait } from '../../lib/loom';
 import { openThroughApi } from '../../lib/pullRequests';
 import { Checkout, cloneUrlWithKey, git, pushCommitToWeaver } from '../../lib/weaverCheckout';
 
@@ -62,7 +62,7 @@ async function withSendRepo(
   const repo = await api.createNamespaceRepository(request, adminToken, 'default', {
     url: `weaver-e2e/${name}`,
     name,
-    token: 'ghp_e2e_send_repository_token',
+    token: SEND_REPOSITORY_TOKEN,
   });
   const scratch = mkdtempSync(join(tmpdir(), 'weaver-send-'));
   try {

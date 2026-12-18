@@ -197,6 +197,9 @@ type SessionState struct {
 	WaitReason string
 	// Since is when loom last changed the session's status, as loom wrote it.
 	Since string
+	// Label is loom's own word for the session's status ("Asks you", "Working"), as loom
+	// wrote it; "" when an older loom sends none.
+	Label string
 	// LiveJobs counts the session's jobs that are held, queued or running.
 	LiveJobs int
 	// Usage is the session's usage block; nil when loom sent none or an
@@ -385,6 +388,7 @@ func decodeSessionState(ctx context.Context, data []byte) (int64, SessionState, 
 		Group   string `json:"group"`
 		Verdict string `json:"verdict"`
 		Since   string `json:"since"`
+		Label   string `json:"label"`
 		Branch  string `json:"branch"`
 		Wait    struct {
 			Reason string `json:"reason"`
@@ -427,7 +431,7 @@ func decodeSessionState(ctx context.Context, data []byte) (int64, SessionState, 
 		where.PR = &model.LoomPullRequest{Number: s.PR.Number, URL: s.PR.URL}
 	}
 	where.Push = decodePush(ctx, s.ID, s.Push)
-	return s.ID, SessionState{Status: s.Status, Group: s.Group, Verdict: s.Verdict, WaitReason: s.Wait.Reason, Since: s.Since, LiveJobs: live, Usage: usage, Branch: s.Branch, Whereabouts: where}, nil
+	return s.ID, SessionState{Status: s.Status, Group: s.Group, Verdict: s.Verdict, WaitReason: s.Wait.Reason, Since: s.Since, Label: s.Label, LiveJobs: live, Usage: usage, Branch: s.Branch, Whereabouts: where}, nil
 }
 
 // decodePush reads a session's push block. An absent or null block is nil, and so is an

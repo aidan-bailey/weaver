@@ -1,6 +1,7 @@
 import type { AgentSessionView, MyAgentSession } from '@/api/agentSessions'
 import { pageContextFromLocation } from '@/utils/assistantContext'
 import { routeItem } from '@/utils/assistantTabs'
+import { sessionMeaning } from '@/utils/agentStatus'
 import { isWaitingOnUser } from '@/utils/needsYou'
 import { isCustomerOnly, type NavUser } from '@/utils/sidebarNav'
 
@@ -56,17 +57,37 @@ export function agentRoleCanManage(role: string | null | undefined, globalAdmin:
 
 /**
  * rowOutOfDate: the live view disagrees with its row in the agents list, so the list is stale and refetches
- * ("Polling"). A view with no session (only a pending start) disagrees with any row.
+ * ("Polling"). A view with no session (only a pending start) disagrees with any row. With loom read, the row and
+ * the live view disagree when exactly one of them waits on the user (`isWaitingOnUser`, a close that waits on a
+ * question included), when they mean different things (`sessionMeaning`: working, waiting on a job, idle, paused,
+ * and so on, which the who line and the dock's dots print), or when their stored status labels differ.
+ * The label is compared stored against stored (the row against the view's own session), since the API stores
+ * what it read of loom on each view read, so one refetch makes the row equal the view's session.
  */
 export function rowOutOfDate(row: MyAgentSession | undefined, view: AgentSessionView | null | undefined): boolean {
   if (!row || !view) return false
   if (!view.session || view.session.ended_at || view.session.id !== row.id) return true
   if (!view.loom) return false
-  // Both sides know about closing: a closing session waits on no one, whatever loom last said of it.
-  return (
-    isWaitingOnUser(row) !==
-    isWaitingOnUser({ session_group: view.loom.group, verdict: view.loom.verdict ?? null, close_requested_at: view.session.close_requested_at })
-  )
+  // Both sides are judged by the same facts: the view's own session (its close columns) with loom's live group,
+  // verdict and status laid over it, so a close that waits on a question is seen on the live side too.
+  const live = { ...view.session, session_group: view.loom.group, verdict: view.loom.verdict ?? null, status: view.loom.status }
+  if (isWaitingOnUser(row) !== isWaitingOnUser(live)) return true
+  if (sessionMeaning(row) !== sessionMeaning(live)) return true
+  return (row.status_label ?? null) !== (view.session.status_label ?? null)
+}
+
+/** The parts of a mouse event `isPlainClick` reads. */
+export interface ClickLike {
+  button: number
+  metaKey: boolean
+  ctrlKey: boolean
+  shiftKey: boolean
+  altKey: boolean
+}
+
+/** isPlainClick: a primary-button click with no modifier, the one a link handles in this tab (a modified one opens a new tab or window). */
+export function isPlainClick(e: ClickLike): boolean {
+  return e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey
 }
 
 /** spansNamespaces: the agent rows come from more than one namespace, so it labels them ("The dock"). */

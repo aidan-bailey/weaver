@@ -4,7 +4,8 @@ import { Bot, Plus, X } from 'lucide-react'
 import { AGENT_DOT } from '@/components/agent/styles'
 import { ScrollableRow } from '@/components/ui/ScrollableRow'
 import { agentIcon, agentLabel } from '@/utils/agentIcons'
-import { AGENT_BADGE_COLOR, type AgentBadge } from '@/utils/agentSession'
+import type { AgentSession } from '@/api/agentSessions'
+import { MEANING_COLOR, sessionMeaning, sessionWord } from '@/utils/agentStatus'
 import type { DockTabsModel } from '@/utils/dockTabs'
 import { MARKER_CLASS, MARKER_LABEL } from './chatMarkers'
 
@@ -22,8 +23,8 @@ export interface DockScreenControl {
 
 interface DockTabsProps {
   model: DockTabsModel
-  /** The item's loom agent's status, for its tab's dot; null with no active agent. */
-  badge: AgentBadge | null
+  /** The item's active session, for its tab's dot and screen-reader word; null with no active agent. */
+  session: AgentSession | null
   onChooseChat: (agent: string) => void
   onChooseLoom: () => void
   /** A chat tab's close control; Dock asks first when the chat is busy. */
@@ -45,7 +46,7 @@ function tabClass(pressed: boolean): string {
  * `+` for the agents without one, and, on the right, the loom agent's tab. A chat tab's marker and
  * the loom tab's status are descriptions, so each button's name stays the agent's.
  */
-export function DockTabs({ model, badge, onChooseChat, onChooseLoom, onCloseChat, screen }: DockTabsProps): ReactElement {
+export function DockTabs({ model, session, onChooseChat, onChooseLoom, onCloseChat, screen }: DockTabsProps): ReactElement {
   const { t } = useTranslation()
   const baseId = useId()
   const loomStatusId = `${baseId}-loom`
@@ -206,7 +207,7 @@ export function DockTabs({ model, badge, onChooseChat, onChooseLoom, onCloseChat
           <button
             type="button"
             aria-pressed={model.loomSelected}
-            aria-describedby={badge ? loomStatusId : undefined}
+            aria-describedby={session ? loomStatusId : undefined}
             onClick={onChooseLoom}
             className={tabClass(model.loomSelected)}
           >
@@ -222,11 +223,11 @@ export function DockTabs({ model, badge, onChooseChat, onChooseLoom, onCloseChat
                 {t('dock.tabs.agent')}
               </>
             )}
-            {badge && <span aria-hidden className={`h-2 w-2 rounded-full ${AGENT_DOT[AGENT_BADGE_COLOR[badge]]}`} />}
+            {session && <span aria-hidden className={`h-2 w-2 rounded-full ${AGENT_DOT[MEANING_COLOR[sessionMeaning(session)]]}`} />}
           </button>
-          {badge && (
+          {session && (
             <span id={loomStatusId} className="sr-only">
-              {t(`agent.status.${badge}`)}
+              {sessionWord(session, t)}
             </span>
           )}
         </div>

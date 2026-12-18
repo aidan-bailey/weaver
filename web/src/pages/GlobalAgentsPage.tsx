@@ -8,6 +8,7 @@ import { useGlobalAgentSessions } from '@/hooks/useGlobal'
 import { useGlobalScope } from '@/hooks/useGlobalScope'
 import { AgentMark } from '@/components/agent/AgentMark'
 import { AgentChatRow } from '@/components/agent/AgentChatRow'
+import { AgentOpenItemLink } from '@/components/agent/AgentOpenItemLink'
 import { AgentAccountBar } from '@/components/agent/AgentAccountBar'
 import { AgentCost } from '@/components/agent/AgentCost'
 import { AgentRowClose } from '@/components/agent/AgentRowClose'
@@ -21,6 +22,7 @@ import { Tooltip } from '@/components/ui/Tooltip'
 import { agentsInScope, chatsInScope } from '@/utils/agentChats'
 import { finishedAgents } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
+import { workspacePath } from '@/utils/agentWorkspace'
 import { itemPath } from '@/utils/globalView'
 import { formatRelativeTime } from '@/utils/duration'
 
@@ -100,14 +102,17 @@ export function GlobalAgentsPage() {
                   {sessions.map((s) => (
                     <tr key={s.id} data-testid="agent-row" className="bg-white dark:bg-gray-900">
                       <td className={TD_CLASS}>
-                        <Link
-                          to={`${itemPath(s.namespace_slug, s.project_key, s.item_number)}?tab=agent`}
-                          className="block min-w-0 space-y-0.5 text-gray-900 hover:text-indigo-600 dark:text-gray-100 dark:hover:text-indigo-400"
-                        >
-                          <NamespaceBadge slug={s.namespace_slug} name={s.namespace_name} icon={s.namespace_icon} color={s.namespace_color} displayId={s.display_id} />
-                          <span className="block truncate">{s.item_title}</span>
-                          {s.agent && <AgentMark agent={s.agent} className="text-xs text-gray-500 dark:text-gray-400" />}
-                        </Link>
+                        <div className="flex min-w-0 items-start gap-1">
+                          <Link
+                            to={workspacePath({ namespace: s.namespace_slug, projectKey: s.project_key, itemNumber: s.item_number })}
+                            className="block min-w-0 space-y-0.5 text-gray-900 hover:text-indigo-600 dark:text-gray-100 dark:hover:text-indigo-400"
+                          >
+                            <NamespaceBadge slug={s.namespace_slug} name={s.namespace_name} icon={s.namespace_icon} color={s.namespace_color} displayId={s.display_id} />
+                            <span className="block truncate">{s.item_title}</span>
+                            {s.agent && <AgentMark agent={s.agent} className="text-xs text-gray-500 dark:text-gray-400" />}
+                          </Link>
+                          <AgentOpenItemLink to={itemPath(s.namespace_slug, s.project_key, s.item_number)} displayId={s.display_id} />
+                        </div>
                       </td>
                       <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300 break-all`}>{s.repository_name ?? '—'}</td>
                       <td className={TD_CLASS}>

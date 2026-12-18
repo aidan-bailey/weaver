@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import type { ActiveAgentSession } from '@/api/agentSessions'
 import { AgentMark } from '@/components/agent/AgentMark'
 import { AgentChatRow } from '@/components/agent/AgentChatRow'
+import { AgentOpenItemLink } from '@/components/agent/AgentOpenItemLink'
 import { AgentAccountBar } from '@/components/agent/AgentAccountBar'
 import { AgentCost } from '@/components/agent/AgentCost'
 import { AgentRowClose } from '@/components/agent/AgentRowClose'
@@ -18,6 +19,7 @@ import { useAgentChats } from '@/hooks/useAssistant'
 import { useDockHalves } from '@/hooks/useDock'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { agentsInScope, chatsInProject } from '@/utils/agentChats'
+import { workspacePath } from '@/utils/agentWorkspace'
 import { finishedAgents } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import { formatRelativeTime } from '@/utils/duration'
@@ -109,13 +111,16 @@ function AgentRow({ projectKey, namespace, session }: { projectKey: string; name
   return (
     <tr data-testid="agent-row" className="bg-white dark:bg-gray-900">
       <td className={TD_CLASS}>
-        <Link
-          to={p(`/projects/${projectKey}/items/${session.item_number}?tab=agent`)}
-          className="flex min-w-0 gap-2 text-gray-900 hover:text-indigo-600 dark:text-gray-100 dark:hover:text-indigo-400"
-        >
-          <span className="shrink-0 font-mono text-gray-500 dark:text-gray-400">{displayId}</span>
-          <span className="truncate">{session.item_title}</span>
-        </Link>
+        <div className="flex min-w-0 items-center gap-1">
+          <Link
+            to={workspacePath({ namespace, projectKey, itemNumber: session.item_number })}
+            className="flex min-w-0 gap-2 text-gray-900 hover:text-indigo-600 dark:text-gray-100 dark:hover:text-indigo-400"
+          >
+            <span className="shrink-0 font-mono text-gray-500 dark:text-gray-400">{displayId}</span>
+            <span className="truncate">{session.item_title}</span>
+          </Link>
+          <AgentOpenItemLink to={p(`/projects/${projectKey}/items/${session.item_number}`)} displayId={displayId} />
+        </div>
         {session.agent && <AgentMark agent={session.agent} className="mt-0.5 text-xs text-gray-500 dark:text-gray-400" />}
       </td>
       <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300 break-all`}>{session.repository_name ?? '—'}</td>

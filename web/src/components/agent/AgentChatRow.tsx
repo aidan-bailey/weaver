@@ -2,13 +2,18 @@ import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import type { AssistantTab } from '@/api/assistantTypes'
 import { AgentMark } from '@/components/agent/AgentMark'
+import { AgentOpenItemLink } from '@/components/agent/AgentOpenItemLink'
 import { NamespaceBadge } from '@/components/NamespaceBadge'
 import { Badge } from '@/components/ui/Badge'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
-import { AGENT_CHAT_COLOR, AGENT_CHAT_LABEL, agentChatStatus } from '@/utils/agentChats'
+import { useDockActions } from '@/hooks/useDock'
+import { isPlainClick } from '@/utils/agentDock'
+import { chatMeaning, chatState, chatWord, MEANING_COLOR } from '@/utils/agentStatus'
 import { formatRelativeTime } from '@/utils/duration'
-import { itemChatPath } from '@/utils/needsYou'
+import { workspacePath } from '@/utils/agentWorkspace'
+import { dockItemOf } from '@/utils/dock'
+import { itemPath } from '@/utils/globalView'
 
 const TD_CLASS = 'px-3 py-3 text-sm align-top'
 
@@ -19,37 +24,43 @@ const TD_CLASS = 'px-3 py-3 text-sm align-top'
 export function AgentChatRow({ tab, global }: { tab: AssistantTab; global: boolean }) {
   const { t, i18n } = useTranslation()
   const { namespaces } = useNamespaceContext()
+  const { showChat } = useDockActions()
   const item = tab.item
   if (!item) return null
-  const status = agentChatStatus(tab)
+  const dockItem = dockItemOf(item)
+  const state = chatState(tab)
   const namespace = namespaces.find((ns) => ns.slug === item.namespace)
   return (
     <tr data-testid="agent-chat-row" className="bg-white dark:bg-gray-900">
       <td className={TD_CLASS}>
-        <Link
-          to={itemChatPath(item.namespace, item.project_key, item.number, tab.agent.key)}
-          className="block min-w-0 space-y-0.5 text-gray-900 hover:text-indigo-600 dark:text-gray-100 dark:hover:text-indigo-400"
-        >
-          {global ? (
-            namespace ? (
-              <NamespaceBadge slug={namespace.slug} name={namespace.display_name} icon={namespace.icon} color={namespace.color} displayId={item.display_id} />
+        <div className="flex min-w-0 items-start gap-1">
+          <Link
+            to={workspacePath(dockItem)}
+            onClick={(e) => { if (isPlainClick(e)) showChat(dockItem, tab.agent.key) }}
+            className="block min-w-0 space-y-0.5 text-gray-900 hover:text-indigo-600 dark:text-gray-100 dark:hover:text-indigo-400"
+          >
+            {global ? (
+              namespace ? (
+                <NamespaceBadge slug={namespace.slug} name={namespace.display_name} icon={namespace.icon} color={namespace.color} displayId={item.display_id} />
+              ) : (
+                <span className="block text-gray-500 dark:text-gray-400">{item.namespace} · {item.display_id}</span>
+              )
             ) : (
-              <span className="block text-gray-500 dark:text-gray-400">{item.namespace} · {item.display_id}</span>
-            )
-          ) : (
-            <span className="flex min-w-0 gap-2">
-              <span className="shrink-0 font-mono text-gray-500 dark:text-gray-400">{item.display_id}</span>
-              <span className="truncate">{item.title}</span>
-            </span>
-          )}
-          {global && <span className="block truncate">{item.title}</span>}
-          <AgentMark agent={tab.agent} className="text-xs text-gray-500 dark:text-gray-400" />
-        </Link>
+              <span className="flex min-w-0 gap-2">
+                <span className="shrink-0 font-mono text-gray-500 dark:text-gray-400">{item.display_id}</span>
+                <span className="truncate">{item.title}</span>
+              </span>
+            )}
+            {global && <span className="block truncate">{item.title}</span>}
+            <AgentMark agent={tab.agent} className="text-xs text-gray-500 dark:text-gray-400" />
+          </Link>
+          <AgentOpenItemLink to={itemPath(item.namespace, item.project_key, item.number)} displayId={item.display_id} />
+        </div>
       </td>
       <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300`}>—</td>
       <td className={TD_CLASS}>
-        <Badge color={AGENT_CHAT_COLOR[status]}>{t(AGENT_CHAT_LABEL[status])}</Badge>
-        {status === 'needs_you' && tab.attention?.gist && (
+        <Badge color={MEANING_COLOR[chatMeaning(tab)]}>{chatWord(tab, t)}</Badge>
+        {(state === 'needs_you' || state === 'approval') && tab.attention?.gist && (
           <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{tab.attention.gist}</p>
         )}
       </td>

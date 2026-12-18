@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentSessionView, MyAgentSession } from '@/api/agentSessions'
-import type { AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
+import type { AssistantAgentRef, AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
 import type { Session } from '@/api/loomTypes'
 import { initialTabState, itemKey, type TabState } from './assistantTabs'
 import {
@@ -16,7 +16,13 @@ import {
   dockLabelKeys,
   dockPrefs,
   dockRendered,
+  dockWho,
   draftShown,
+  followNeeded,
+  keepRecordOf,
+  keepToggleShown,
+  parseKeep,
+  serializeKeep,
   pinFoldedLabelKey,
   pinQuestion,
   pageMismatch,
@@ -555,5 +561,170 @@ describe('agentsAnswered: a close\'s end waits for the agents list', () => {
     expect(agentsAnswered([agent(ref(1), 'working')], null)).toBe(true)
     expect(agentsAnswered([], null)).toBe(true)
     expect(agentsAnswered(undefined, new Error('down'))).toBe(true)
+  })
+})
+
+describe('dockWho: who the top line says the dock is with', () => {
+  const assistantRef: AssistantAgentRef = { key: 'assistant', name: 'Assistant', icon: 'sparkles' }
+  const designer: AssistantAgentRef = { key: 'designer', name: 'Designer', icon: 'palette' }
+  const planner: AssistantAgentRef = { key: 'planner', name: 'Planner', icon: 'clipboard-list' }
+  const onItem = (view: 'assistant' | 'agent'): DockDisplay => ({ view, shown: { kind: 'item', item: ref(1) }, loomTabShown: true })
+  const agents: DockDisplay = { view: 'agent', shown: { kind: 'agents' }, loomTabShown: false }
+  const general: DockDisplay = { view: 'assistant', shown: { kind: 'general' }, loomTabShown: false }
+
+  it("names the Assistant's chat, at rest, on General", () => {
+    expect(dockWho(general, chat('g1', ref(1)), null, null)).toEqual({ kind: 'chat', agent: assistantRef, state: 'idle', meaning: 'idle' })
+  })
+
+  it("names a Designer's chat with a turn in flight as working", () => {
+    const c = { ...chat('c2', ref(1)), agent: designer, turn_in_flight: true }
+    expect(dockWho(onItem('assistant'), c, null, null)).toEqual({ kind: 'chat', agent: designer, state: 'working', meaning: 'working' })
+  })
+
+  it("names a chat that waits on an approval as needing an answer", () => {
+    const c = { ...chat('c2', ref(1)), awaiting_approval: true }
+    expect(dockWho(onItem('assistant'), c, null, null)).toMatchObject({ kind: 'chat', state: 'approval', meaning: 'answer' })
+  })
+
+  it("names a draft's agent, idle, when the item has no chat with it yet", () => {
+    expect(dockWho(onItem('assistant'), null, planner, null)).toEqual({ kind: 'chat', agent: planner, state: 'idle', meaning: 'idle' })
+  })
+
+  it('names the shown chat over a draft agent, which only stands in for a missing chat', () => {
+    expect(dockWho(onItem('assistant'), chat('c1', ref(1)), planner, null)).toMatchObject({ kind: 'chat', agent: assistantRef })
+  })
+
+  it('says nothing on the assistant view while no chat or draft shows (a lookup in flight)', () => {
+    expect(dockWho(onItem('assistant'), null, null, null)).toBeNull()
+  })
+
+  it('names the session that runs as an agent, on the agent view', () => {
+    const s = agent(ref(1), 'needs_you', { agent: designer })
+    expect(dockWho(onItem('agent'), null, null, s)).toEqual({ kind: 'session', agent: designer, meaning: 'answer' })
+  })
+
+  it('names a plain session with no agent', () => {
+    const s = agent(ref(1), 'working', { agent: null })
+    expect(dockWho(onItem('agent'), null, null, s)).toEqual({ kind: 'session', agent: null, meaning: 'working' })
+  })
+
+  it("reads the session on the agent view, not the chat the assistant view's state still holds", () => {
+    const s = agent(ref(1), 'working', { agent: null })
+    expect(dockWho(onItem('agent'), chat('c1', ref(1)), planner, s)).toMatchObject({ kind: 'session' })
+  })
+
+  it('says nothing on the agent view of an item with no session', () => {
+    expect(dockWho(onItem('agent'), null, null, null)).toBeNull()
+  })
+
+  it('says nothing on the agents-only dock with nothing picked', () => {
+    expect(dockWho(agents, null, null, null)).toBeNull()
+  })
+})
+
+describe('the keep record', () => {
+  const ME = 'user-1'
+
+  it('round-trips an item with its view', () => {
+    const r = { item: ref(3), view: 'agent' as const }
+    expect(parseKeep(serializeKeep(r, ME), ME)).toEqual(r)
+  })
+
+  it('round-trips General', () => {
+    const r = { item: null, view: 'assistant' as const }
+    expect(parseKeep(serializeKeep(r, ME), ME)).toEqual(r)
+  })
+
+  it("is the user's: another user's record gives null", () => {
+    expect(parseKeep(serializeKeep({ item: ref(3), view: 'agent' }, 'user-2'), ME)).toBeNull()
+  })
+
+  it('is null for a record with no user', () => {
+    expect(parseKeep(JSON.stringify({ item: null, view: 'assistant' }), ME)).toBeNull()
+    expect(parseKeep(JSON.stringify({ item: null, view: 'assistant', user: 7 }), ME)).toBeNull()
+  })
+
+  it('is null for no user to match', () => {
+    expect(parseKeep(serializeKeep({ item: null, view: 'assistant' }, ME), '')).toBeNull()
+  })
+
+  it('is null for nothing stored', () => {
+    expect(parseKeep(null, ME)).toBeNull()
+  })
+
+  it('is null for text that is not JSON', () => {
+    expect(parseKeep('{nope', ME)).toBeNull()
+    expect(parseKeep('', ME)).toBeNull()
+  })
+
+  it('is null for JSON that is not a record', () => {
+    expect(parseKeep('null', ME)).toBeNull()
+    expect(parseKeep('3', ME)).toBeNull()
+    expect(parseKeep('"assistant"', ME)).toBeNull()
+  })
+
+  it('is null for a view that is neither assistant nor agent', () => {
+    expect(parseKeep(JSON.stringify({ user: ME, item: null, view: 'both' }), ME)).toBeNull()
+    expect(parseKeep(JSON.stringify({ user: ME, item: null }), ME)).toBeNull()
+  })
+
+  it('is null for an item missing a field or holding a wrong type', () => {
+    const keep = (item: unknown) => parseKeep(JSON.stringify({ user: ME, item, view: 'assistant' }), ME)
+    expect(keep({ namespace: 'acme', project_key: 'PROJ' })).toBeNull()
+    expect(keep({ namespace: 'acme', number: 1 })).toBeNull()
+    expect(keep({ project_key: 'PROJ', number: 1 })).toBeNull()
+    expect(keep({ namespace: 'acme', project_key: 'PROJ', number: '1' })).toBeNull()
+  })
+
+  it('drops fields it does not know', () => {
+    const raw = JSON.stringify({ user: ME, item: { namespace: 'acme', project_key: 'PROJ', number: 1, extra: true }, view: 'agent', more: 1 })
+    expect(parseKeep(raw, ME)).toEqual({ item: ref(1), view: 'agent' })
+  })
+})
+
+describe('keepRecordOf', () => {
+  it('records the item shown with the view', () => {
+    expect(keepRecordOf({ kind: 'item', item: ref(1) }, 'agent')).toEqual({ item: ref(1), view: 'agent' })
+  })
+
+  it('records General on the assistant view', () => {
+    expect(keepRecordOf({ kind: 'general' }, 'assistant')).toEqual({ item: null, view: 'assistant' })
+  })
+
+  it('records nothing for the agent view with no item', () => {
+    expect(keepRecordOf({ kind: 'agents' }, 'agent')).toBeNull()
+  })
+})
+
+describe('followNeeded', () => {
+  it('is false on a page with no item: the dock only stops being kept', () => {
+    expect(followNeeded({ kind: 'item', item: ref(1) }, null)).toBe(false)
+    expect(followNeeded({ kind: 'general' }, null)).toBe(false)
+  })
+
+  it('is false while the dock already shows the page item', () => {
+    expect(followNeeded({ kind: 'item', item: ref(1) }, ref(1))).toBe(false)
+  })
+
+  it('is true for another item, General or the agents fallback on a page with an item', () => {
+    expect(followNeeded({ kind: 'item', item: ref(1) }, ref(2))).toBe(true)
+    expect(followNeeded({ kind: 'general' }, ref(2))).toBe(true)
+    expect(followNeeded({ kind: 'agents' }, ref(2))).toBe(true)
+  })
+})
+
+describe('keepToggleShown', () => {
+  it('shows for an item or General, kept or not', () => {
+    expect(keepToggleShown('item', false)).toBe(true)
+    expect(keepToggleShown('general', false)).toBe(true)
+    expect(keepToggleShown('item', true)).toBe(true)
+  })
+
+  it('hides on the agents fallback while the pin is off: there is nothing to keep', () => {
+    expect(keepToggleShown('agents', false)).toBe(false)
+  })
+
+  it('shows on the agents fallback while the pin is on, so it can be turned off', () => {
+    expect(keepToggleShown('agents', true)).toBe(true)
   })
 })

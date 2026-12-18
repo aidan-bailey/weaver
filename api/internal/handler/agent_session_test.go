@@ -449,6 +449,7 @@ func (ashKeys) DeleteByID(context.Context, uuid.UUID) error { return nil }
 type ashLoom struct {
 	sessionRaw  string
 	since       string // the since loom's session read carries
+	label       string // the label loom's session read carries
 	sessionErr  error
 	answerErr   error
 	sent        string
@@ -493,7 +494,7 @@ func (f *ashLoom) Session(context.Context, int64) (json.RawMessage, loom.Session
 	if f.sessionErr != nil {
 		return nil, loom.SessionState{}, f.sessionErr
 	}
-	return json.RawMessage(f.sessionRaw), loom.SessionState{Status: "Running", Group: "working", Since: f.since}, nil
+	return json.RawMessage(f.sessionRaw), loom.SessionState{Status: "Running", Group: "working", Since: f.since, Label: f.label}, nil
 }
 func (f *ashLoom) Turns(_ context.Context, _ int64, q url.Values) (json.RawMessage, error) {
 	f.turnsQuery = q
@@ -1025,6 +1026,34 @@ func TestAgentSessionHandler_Get_CarriesStatusSince(t *testing.T) {
 	}
 }
 
+// The session row carries status_label: loom's word for the status as the last read stored it,
+// and null where loom sent none (an older loom, or a row not yet synced).
+func TestAgentSessionHandler_Get_CarriesStatusLabel(t *testing.T) {
+	for _, tc := range []struct {
+		name, label, want string
+	}{
+		{"loom sent a label", "Asks you", `"Asks you"`},
+		{"loom sent none", "", "null"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newASHEnv(t, true)
+			e.loom.label = tc.label
+			member := e.startAgent(t)
+			w := e.serve(http.MethodGet, ashBase+"/", "", member)
+			if w.Code != http.StatusOK {
+				t.Fatalf("get: %d %s", w.Code, w.Body.String())
+			}
+			var view struct {
+				Session map[string]json.RawMessage `json:"session"`
+			}
+			srData(t, w, &view)
+			if raw, ok := view.Session["status_label"]; !ok || string(raw) != tc.want {
+				t.Fatalf("status_label = %q, present %v; want %s (%s)", raw, ok, tc.want, w.Body.String())
+			}
+		})
+	}
+}
+
 // With no session and nothing to show the route is still a 404.
 func TestAgentSessionHandler_Get_NoSessionNoStartIs404(t *testing.T) {
 	e := newASHEnv(t, true)
@@ -1391,6 +1420,9 @@ func TestAgentSessionHandler_ListProject(t *testing.T) {
 		rows[0]["work_item_id"] == "" || rows[0]["loom_session_id"] != float64(42) {
 		t.Fatalf("list: %d %s", w.Code, w.Body.String())
 	}
+	if v, ok := rows[0]["status_label"]; !ok || v != nil {
+		t.Fatalf("status_label = %v (present %v), want the key present as null for a row loom never labelled", v, ok)
+	}
 }
 
 // TestAgentSessionHandler_ListProject_MergeFields: every session response
@@ -1470,6 +1502,9 @@ func TestAgentSessionHandler_ListActive(t *testing.T) {
 	}
 	if v, ok := r["repository_name"]; !ok || v != nil {
 		t.Fatalf("repository gone: want null repository_name, got %v (present %v)", v, ok)
+	}
+	if v, ok := r["status_label"]; !ok || v != nil {
+		t.Fatalf("status_label = %v (present %v), want the key present as null for a row loom never labelled", v, ok)
 	}
 }
 
@@ -1594,6 +1629,37 @@ func TestAgentSessionHandler_ListNeedsYou(t *testing.T) {
 	}
 }
 
+// A close that waits on a question is a row of the needs-you list, and the row says so: the web
+// app tells it from a plain needs-you row by its close_requested_at and close_step.
+func TestAgentSessionHandler_ListNeedsYou_CarriesAClosingRowsCloseState(t *testing.T) {
+	e := newASHEnv(t, true)
+	requested := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	sent := requested.Add(time.Minute)
+	group, step := "needs_you", model.LoomCloseStepWrappingUp
+	e.sessions.needsYou = []model.NeedsYouLoomSession{{
+		ActiveLoomSession: model.ActiveLoomSession{
+			LoomSession: model.LoomSession{
+				ID: uuid.New(), WorkItemID: uuid.New(), Status: "Prompting", SessionGroup: &group,
+				CloseRequestedAt: &requested, CloseStep: &step, CloseWrapUpSentAt: &sent,
+			},
+			ItemNumber: 23, ItemTitle: "Fix login redirect",
+		},
+		ProjectKey: "PROJ", ProjectName: "Project", NamespaceSlug: "acme", NamespaceName: "Acme", Role: "member",
+	}}
+
+	w := e.serve(http.MethodGet, "/user/agent-sessions/needs-you", "", e.user(""))
+	var rows []map[string]any
+	srData(t, w, &rows)
+	if w.Code != http.StatusOK || len(rows) != 1 {
+		t.Fatalf("list: %d %s", w.Code, w.Body.String())
+	}
+	r := rows[0]
+	if r["close_requested_at"] != "2026-12-17T09:00:00Z" || r["close_step"] != "wrapping_up" ||
+		r["close_wrap_up_sent_at"] != "2026-12-17T09:01:00Z" || r["close_skip_wrap_up"] != false || r["status"] != "Prompting" {
+		t.Fatalf("closing row: %v", r)
+	}
+}
+
 func TestAgentSessionHandler_ListMine(t *testing.T) {
 	const path = "/user/agent-sessions"
 	e := newASHEnv(t, true)
@@ -1615,6 +1681,7 @@ func TestAgentSessionHandler_ListMine(t *testing.T) {
 
 	full := "acme/weaver"
 	group := "needs_you"
+	label := "Asks you"
 	first := model.NeedsYouLoomSession{
 		ActiveLoomSession: model.ActiveLoomSession{
 			LoomSession: model.LoomSession{ID: uuid.New(), WorkItemID: uuid.New(), Status: "Running"},
@@ -1624,7 +1691,7 @@ func TestAgentSessionHandler_ListMine(t *testing.T) {
 	}
 	second := model.NeedsYouLoomSession{
 		ActiveLoomSession: model.ActiveLoomSession{
-			LoomSession: model.LoomSession{ID: uuid.New(), WorkItemID: uuid.New(), Status: "Waiting", SessionGroup: &group},
+			LoomSession: model.LoomSession{ID: uuid.New(), WorkItemID: uuid.New(), Status: "Waiting", SessionGroup: &group, StatusLabel: &label},
 			ItemNumber:  7, ItemTitle: "Tidy the docs",
 		},
 		ProjectKey: "OTHER", ProjectName: "Other", NamespaceSlug: "beta", NamespaceName: "Beta", Role: "viewer",
@@ -1646,6 +1713,12 @@ func TestAgentSessionHandler_ListMine(t *testing.T) {
 	r = rows[1]
 	if r["id"] != second.ID.String() || r["can_answer"] != false || r["session_group"] != "needs_you" {
 		t.Fatalf("viewer row: %v", r)
+	}
+	if r["status_label"] != "Asks you" {
+		t.Fatalf("viewer row status_label = %v, want Asks you", r["status_label"])
+	}
+	if v, ok := rows[0]["status_label"]; !ok || v != nil {
+		t.Fatalf("member row status_label = %v (present %v), want the key present as null", v, ok)
 	}
 
 	// A system admin may answer on a project they only view, as Send and Answer let them.

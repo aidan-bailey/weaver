@@ -86,6 +86,12 @@ export interface DockActions {
   noteAgentClose: (item: DockItem, sessionId: string) => void
   /** A close of `sessionId` on `item` was seen to end or fail, by whoever watched the item's session. */
   agentCloseSeen: (item: DockItem, sessionId: string, outcome: 'ended' | 'failed') => void
+  /**
+   * The pin ("Keep this chat while you browse"). On: the dock keeps what it shows through changes of page and stores it for the
+   * tab; nothing to keep (the agent view with no item) leaves it off. Off: shows the page's item as `showPageItem` does, unless
+   * the dock shows it already or the page has none. Rejects when that lookup fails, with the pin off.
+   */
+  setKeep: (on: boolean) => Promise<void>
 }
 
 /** The dock's frame: plain values that change only with the user's clicks and preferences. */
@@ -103,6 +109,8 @@ export interface DockFrame {
   pinFolded: boolean
   /** The assistant agents (the Assistant first, the rest by name); undefined until loaded (and never fetched while the dock is closed or has no assistant half). Changes rarely, so it is not a list. */
   assistantAgents: AssistantAgent[] | undefined
+  /** The dock keeps its chat while the user browses: a change of page moves nothing (the pin). */
+  keep: boolean
 }
 
 /** What the dock shows: the chat and agent lists and what follows from them; changes with each poll. */

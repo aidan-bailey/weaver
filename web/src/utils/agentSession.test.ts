@@ -5,7 +5,6 @@ import type { AgentAccountUsage, AgentChat, AgentLaunchAgent, AgentLaunchOptions
 import type { WorkItemRepo } from '@/api/repositories'
 import type { Job, Session } from '@/api/loomTypes'
 import {
-  AGENT_BADGE_COLOR,
   AGENT_POLL_IDLE_MS,
   AGENT_POLL_OPEN_MS,
   agentAccountChoicesFor,
@@ -33,6 +32,7 @@ import {
   liveJobCount,
   canReply,
   closeStepKey,
+  closeWaitsOnYou,
   agentStartView,
   defaultSplitTitle,
   repoDisplayName,
@@ -85,11 +85,6 @@ describe('agentBadge', () => {
   })
   it('ends before it errors', () => {
     expect(agentBadge(row({ ended_at: 'x', sync_error: 'loom_unreachable' }))).toBe('ended')
-  })
-  it('has a colour for every badge', () => {
-    for (const b of ['starting', 'working', 'needs_you', 'your_turn', 'done', 'paused', 'ended', 'sync_error', 'closing'] as const) {
-      expect(AGENT_BADGE_COLOR[b]).toBeTruthy()
-    }
   })
 })
 
@@ -426,6 +421,16 @@ describe('agentStateLines', () => {
     expect(agentStateLines(s, t)).toEqual(['agent.indicator.named{"name":"Implementer","status":"agent.status.needs_you"}'])
   })
 
+  it('words the status as loom does where it sends a label, and by the verdict of waiting without one', () => {
+    expect(agentStateLines(row({ session_group: 'needs_you', status_label: 'Asks you' }), t)).toEqual(['agent.indicator.label{"status":"agent.label.asks_you"}'])
+    expect(agentStateLines(row({ verdict: 'waiting' }), t)).toEqual(['agent.indicator.label{"status":"agent.label.waiting"}'])
+  })
+
+  it('says Weaver\'s word for an ended session, not the label loom last sent', () => {
+    const s = row({ ended_at: '2026-12-02T00:00:00Z', status_label: 'Working' })
+    expect(agentStateLines(s, t)).toEqual(['agent.indicator.label{"status":"agent.status.ended"}'])
+  })
+
   it('words an ended session without its stale wait reason', () => {
     const s = row({ ended_at: '2026-12-02T00:00:00Z', wait_reason: 'Claude asked a question' })
     expect(agentStateLines(s, t)).toEqual(['agent.indicator.label{"status":"agent.status.ended"}'])
@@ -465,9 +470,6 @@ describe('agentBadge closing', () => {
   })
   it('still ends before it closes', () => {
     expect(agentBadge(row({ close_requested_at: 'x', ended_at: 'y' }))).toBe('ended')
-  })
-  it('colours closing yellow', () => {
-    expect(AGENT_BADGE_COLOR.closing).toBe('yellow')
   })
 })
 
@@ -510,6 +512,41 @@ describe('closeStepKey', () => {
   it('is the step itself otherwise', () => {
     expect(closeStepKey(row({ close_step: 'copying' }))).toBe('agent.close.step.copying')
     expect(closeStepKey(row({ close_step: 'pausing' }), 'Prompting')).toBe('agent.close.step.pausing')
+  })
+})
+
+describe('closeWaitsOnYou', () => {
+  const CLOSE = '2026-12-03T10:00:00Z'
+  // The one case: closing at wrapping_up, not skipped, the wrap-up sent by this close, loom prompting.
+  const waiting = (over: Partial<AgentSession> = {}) => row({
+    status: 'Prompting', close_requested_at: CLOSE, close_step: 'wrapping_up', close_skip_wrap_up: false,
+    close_wrap_up_sent_at: '2026-12-03T10:00:30Z', ...over,
+  })
+
+  it('is true for a close that sent its wrap-up and waits on a question', () => {
+    expect(closeWaitsOnYou(waiting())).toBe(true)
+  })
+  it('is true when the wrap-up was sent at the instant the close was requested', () => {
+    expect(closeWaitsOnYou(waiting({ close_wrap_up_sent_at: CLOSE }))).toBe(true)
+  })
+  it.each<[string, Partial<AgentSession>]>([
+    ['the session ended', { ended_at: '2026-12-03T10:05:00Z' }],
+    ['no close was requested', { close_requested_at: null }],
+    ['the close is at another step', { close_step: 'pausing' }],
+    ['the wrap-up is skipped', { close_skip_wrap_up: true }],
+    ['the wrap-up was sent before the close was requested', { close_wrap_up_sent_at: '2026-12-03T09:00:00Z' }],
+    ['the wrap-up was never sent', { close_wrap_up_sent_at: null }],
+    ['loom is running', { status: 'Running' }],
+  ])('is false when %s', (_name, over) => {
+    expect(closeWaitsOnYou(waiting(over))).toBe(false)
+  })
+  it('compares the times as dates, not as text', () => {
+    // The same instant written with an offset: 10:00:30Z is 11:00:30+01:00, after a close at 10:00:00Z.
+    expect(closeWaitsOnYou(waiting({ close_wrap_up_sent_at: '2026-12-03T11:00:30+01:00' }))).toBe(true)
+    expect(closeWaitsOnYou(waiting({ close_wrap_up_sent_at: '2026-12-03T10:59:30+01:00' }))).toBe(false)
+  })
+  it('is false for a sent time that is not a date', () => {
+    expect(closeWaitsOnYou(waiting({ close_wrap_up_sent_at: 'soon' }))).toBe(false)
   })
 })
 

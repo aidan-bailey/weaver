@@ -1,9 +1,10 @@
 import type { AgentSession, AgentSessionView, MyAgentSession, NeedsYouSession } from '@/api/agentSessions'
-import type { AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
+import type { AssistantAgentRef, AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
 import type { PageItemReport } from '@/contexts/dockContext'
 import type { Session } from '@/api/loomTypes'
 import { dockAvailable, type DockItem } from '@/utils/agentDock'
 import { agentBadge } from '@/utils/agentSession'
+import { chatMeaning, chatState, sessionMeaning, type AgentMeaning, type ChatState } from '@/utils/agentStatus'
 import { itemKey, shownRef, type DockView, type TabState } from '@/utils/assistantTabs'
 import { entryReason, isWaitingOnUser, stillWaiting, waitKind } from '@/utils/needsYou'
 import { isSystemAdmin, type NavUser } from '@/utils/sidebarNav'
@@ -127,7 +128,7 @@ export type AfterClose = { to: 'agent'; item: AssistantItemRef } | { to: 'page' 
 /**
  * afterAgentClose: where the dock goes once the session of `closed` has ended: the first of the user's
  * agents that needs an answer, else the first that finished and awaits review (the closed item never,
- * even while its row still looks live; a closing row waits on nobody, by `waitKind`), else the page's
+ * even while its row still looks live; another item's closing row waits on nobody, by `waitKind`, unless its close waits on a question), else the page's
  * item when it is another than the closed one, else the assistant view with that half, else the dock hides.
  */
 export function afterAgentClose(
@@ -266,4 +267,90 @@ export function pageMismatch(shown: DockShown, pageItem: AssistantItemRef | null
 export function shownPullRequest(shown: DockShown, pathItem: AssistantItemRef | null, report: PageItemReport | null): number | null {
   if (!report || report.pullRequest === null || pathItem !== null || shown.kind !== 'item') return null
   return itemKey(shown.item) === itemKey(refOfDockItem(report.item)) ? report.pullRequest : null
+}
+
+/** Who the dock's top line says the dock is with, and what they are doing; null when the view shows neither a chat nor a session. */
+export type DockWho =
+  | { kind: 'chat'; agent: AssistantAgentRef; state: ChatState; meaning: AgentMeaning }
+  | { kind: 'session'; agent: AssistantAgentRef | null; meaning: AgentMeaning }
+  | null
+
+/**
+ * dockWho: on the assistant view, the shown chat, or for a draft with no chat yet the draft's agent
+ * at rest; on the agent view, the shown item's active session, with its agent when it runs as one.
+ * Null when the view has neither: a lookup still in flight, the agents-only dock with nothing
+ * picked, the agent view of an item with no session.
+ */
+export function dockWho(
+  display: DockDisplay,
+  chat: AssistantTab | null,
+  draftAgent: AssistantAgentRef | null,
+  session: AgentSession | null,
+): DockWho {
+  if (display.view === 'agent') return session ? { kind: 'session', agent: session.agent ?? null, meaning: sessionMeaning(session) } : null
+  if (chat) return { kind: 'chat', agent: chat.agent, state: chatState(chat), meaning: chatMeaning(chat) }
+  return draftAgent ? { kind: 'chat', agent: draftAgent, state: 'idle', meaning: 'idle' } : null
+}
+
+/** The sessionStorage key holding the kept chat for the browser tab ("Keep this chat"); removed when the pin turns off. */
+export const DOCK_KEEP_KEY = 'weaver.dock.keep'
+
+/** The chat the pin keeps: an item (null is General) and the view it showed. */
+export interface KeepRecord {
+  item: AssistantItemRef | null
+  view: DockView
+}
+
+/** serializeKeep: the record as sessionStorage holds it, with the id of the user who kept the chat: a tab outlives a sign-out, and the next user must not inherit it. */
+export function serializeKeep(r: KeepRecord, userId: string): string {
+  return JSON.stringify({
+    user: userId,
+    item: r.item ? { namespace: r.item.namespace, project_key: r.item.project_key, number: r.item.number } : null,
+    view: r.view,
+  })
+}
+
+/** parseKeep: the stored record of `userId`; null for nothing stored, another user's record or one with no user, and anything malformed (not JSON, an unknown view, an item missing a field). */
+export function parseKeep(raw: string | null, userId: string): KeepRecord | null {
+  if (raw === null || userId === '') return null
+  let v: unknown
+  try {
+    v = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (typeof v !== 'object' || v === null) return null
+  const { user, item, view } = v as { user?: unknown; item?: unknown; view?: unknown }
+  if (user !== userId) return null
+  if (view !== 'assistant' && view !== 'agent') return null
+  if (item === null) return { item: null, view }
+  if (typeof item !== 'object' || item === undefined) return null
+  const { namespace, project_key, number } = item as { namespace?: unknown; project_key?: unknown; number?: unknown }
+  if (typeof namespace !== 'string' || typeof project_key !== 'string' || typeof number !== 'number' || !Number.isFinite(number)) return null
+  return { item: { namespace, project_key, number }, view }
+}
+
+/** keepRecordOf: what the pin keeps while the dock shows `shown` on `view`; null for the agent view with no item, which has nothing to keep. */
+export function keepRecordOf(shown: DockShown, view: DockView): KeepRecord | null {
+  if (shown.kind === 'item') return { item: shown.item, view }
+  if (shown.kind === 'general') return { item: null, view: 'assistant' }
+  return null
+}
+
+/**
+ * followNeeded: turning the pin off shows the page's item, as "Show this page's chat" does, unless the
+ * page has none (the pin only goes off) or the dock already shows it (nothing to move, and the step would
+ * re-ask for a chat the user may have left on another tab).
+ */
+export function followNeeded(shown: DockShown, pageItem: AssistantItemRef | null): boolean {
+  if (!pageItem) return false
+  return shown.kind !== 'item' || itemKey(shown.item) !== itemKey(pageItem)
+}
+
+/**
+ * keepToggleShown: the pin's toggle draws for an item or General, and for any view while the pin is on: a pin on
+ * the agents fallback (General kept, then the agent view with no agents) must still be able to turn itself off.
+ */
+export function keepToggleShown(kind: DockShown['kind'], keep: boolean): boolean {
+  return keep || kind !== 'agents'
 }

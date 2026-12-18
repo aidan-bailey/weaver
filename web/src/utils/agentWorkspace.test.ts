@@ -154,15 +154,26 @@ describe('currentEntryKey', () => {
 })
 
 describe('workspaceMiddle', () => {
-  it('shows the item with loom off', () => expect(workspaceMiddle(false, item(1), undefined, [])).toBe('item'))
-  it('keeps the loom pane while loom rows load', () => expect(workspaceMiddle(true, item(1), undefined, [chatIdle('c', 1)])).toBe('loom'))
+  it('shows the item with loom off', () => expect(workspaceMiddle(false, item(1), undefined, [], 'unknown')).toBe('item'))
+  it('keeps the loom pane while loom rows load', () => expect(workspaceMiddle(true, item(1), undefined, [chatIdle('c', 1)], 'unknown')).toBe('loom'))
   it('keeps the loom pane for an item with a loom row', () =>
-    expect(workspaceMiddle(true, item(1), [loomWorking('l', 1)], [chatIdle('c', 1)])).toBe('loom'))
-  it('shows the item for a chat-only item', () => expect(workspaceMiddle(true, item(1), [], [chatIdle('c', 1)])).toBe('item'))
+    expect(workspaceMiddle(true, item(1), [loomWorking('l', 1)], [chatIdle('c', 1)], 'unknown')).toBe('loom'))
+  it('shows the item for a chat-only item', () => expect(workspaceMiddle(true, item(1), [], [chatIdle('c', 1)], 'unknown')).toBe('item'))
   it("shows the item while chats load and no loom row is the item's", () =>
-    expect(workspaceMiddle(true, item(1), [loomWorking('l', 2)], undefined)).toBe('item'))
+    expect(workspaceMiddle(true, item(1), [loomWorking('l', 2)], undefined, 'unknown')).toBe('item'))
   it("keeps the loom pane while chats load and the item's loom row exists", () =>
-    expect(workspaceMiddle(true, item(1), [loomWorking('l', 1)], undefined)).toBe('loom'))
-  it('keeps the loom pane while both lists load', () => expect(workspaceMiddle(true, item(1), undefined, undefined)).toBe('loom'))
-  it("keeps today's pane for an item with neither", () => expect(workspaceMiddle(true, item(1), [], [])).toBe('loom'))
+    expect(workspaceMiddle(true, item(1), [loomWorking('l', 1)], undefined, 'unknown')).toBe('loom'))
+  it('keeps the loom pane while both lists load', () => expect(workspaceMiddle(true, item(1), undefined, undefined, 'unknown')).toBe('loom'))
+  it("keeps today's pane for an item with neither", () => expect(workspaceMiddle(true, item(1), [], [], 'unknown')).toBe('loom'))
+  it('shows the loom pane for a chat-only item whose own session is live', () =>
+    expect(workspaceMiddle(true, item(1), [], [chatIdle('c', 1)], 'live')).toBe('loom'))
+  it("shows the item for a chat-only item with no session of its own", () =>
+    expect(workspaceMiddle(true, item(1), [], [chatIdle('c', 1)], 'none')).toBe('item'))
+  it("shows the item for a chat-only item whose session is not known yet", () =>
+    expect(workspaceMiddle(true, item(1), [loomWorking('l', 2)], [chatIdle('c', 1)], 'unknown')).toBe('item'))
+  it("keeps the loom pane for an item with a loom row of the user's own, whatever is known of the session", () => {
+    for (const session of ['live', 'none', 'unknown'] as const) {
+      expect(workspaceMiddle(true, item(1), [loomWorking('l', 1)], [chatIdle('c', 1)], session)).toBe('loom')
+    }
+  })
 })

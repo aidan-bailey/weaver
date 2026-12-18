@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import type { APIRequestContext } from '@playwright/test';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { LOOM_WORKSPACE, ensureLoomAgent } from '../../lib/loom';
+import { LOOM_WORKSPACE, createLoggedInUser, ensureLoomAgent, startAgentAndWait } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -25,7 +25,7 @@ async function setUp(request: APIRequestContext, testUser: TestUser, testProject
 }
 
 test.describe('Agents page', () => {
-  test('lists running sessions, opens the Agents dock from a row, and drops ended ones', async ({ page, request, testUser, testProject }) => {
+  test('lists running sessions, opens the workspace on one from a row, and drops ended ones', async ({ page, request, testUser, testProject }) => {
     test.setTimeout(150000);
     const { repo, item } = await setUp(request, testUser, testProject);
     const displayId = `${testProject.key}-${item.item_number}`;
@@ -57,14 +57,29 @@ test.describe('Agents page', () => {
       await expect(row).toContainText(repo.name);
       await expect(row).toContainText('Needs you', { timeout: 45000 });
 
-      // The row's link opens the item with ?tab=agent, which the item page turns into the Agents dock and clears from the URL.
-      const link = row.getByRole('link');
-      await expect(link).toHaveAttribute('href', new RegExp(`/items/${item.item_number}\\?tab=agent$`));
-      await link.click();
-      await expect(page).toHaveURL(new RegExp(`/items/${item.item_number}$`));
-      const dock = page.getByRole('complementary', { name: 'Agents', exact: true });
-      await expect(dock).toBeVisible({ timeout: 15000 });
-      await expect(dock.getByText('I read the item and have a question before I start.')).toBeVisible({ timeout: 15000 });
+      // At 1280 px with the namespace sidebar open the Open item link leaves the title its room: a short title may lose
+      // its last letters to an ellipsis, but is never squeezed to a few characters (docs/claude/datatable-column-widths.md).
+      const title = row.getByText('Fix login redirect', { exact: true });
+      await expect(title).toBeVisible();
+      expect(await title.evaluate((el) => el.clientWidth)).toBeGreaterThanOrEqual(90);
+      await expect(row.getByTestId('agent-row-open-item')).toBeInViewport();
+
+      // The row's main link opens the workspace on the item's agent; its Open item link leads to the item's page, no query.
+      const main = row.locator('a:not([data-testid="agent-row-open-item"])');
+      await expect(main).toHaveCount(1);
+      await expect(main).toHaveAttribute('href', new RegExp(`/user/agents/d/${displayId}$`));
+      await main.click();
+      await expect(page).toHaveURL(new RegExp(`/user/agents/d/${displayId}$`));
+      await expect(page.getByRole('heading', { level: 2, name: 'Fix login redirect', exact: true })).toBeVisible({ timeout: 15000 });
+      await expect(page.getByText('I read the item and have a question before I start.')).toBeVisible({ timeout: 15000 });
+      await page.goBack();
+      await expect(rows).toHaveCount(1);
+      const openItem = row.getByTestId('agent-row-open-item');
+      await expect(openItem).toHaveAccessibleName(`Open ${displayId}`);
+      await expect(openItem).toHaveAttribute('href', new RegExp(`/projects/${testProject.key}/items/${item.item_number}$`));
+      await openItem.click();
+      await expect(page).toHaveURL(new RegExp(`/projects/${testProject.key}/items/${item.item_number}$`));
+      await expect(page.getByRole('heading', { level: 1, name: 'Fix login redirect' })).toBeVisible({ timeout: 15000 });
 
       // A deleted repository (soft-deleted) shows as a dash, and the session stays listed.
       await page.goBack();
@@ -80,6 +95,37 @@ test.describe('Agents page', () => {
     } finally {
       // Usually deleted above already.
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id).catch(() => {});
+    }
+  });
+
+  test("a row for another user's agent opens the workspace on it", async ({ browser, request, testUser, testProject }) => {
+    test.setTimeout(90000);
+    const { repo, item } = await setUp(request, testUser, testProject);
+    const displayId = `${testProject.key}-${item.item_number}`;
+    const email = `e2e-agents-viewer-${randomUUID().slice(0, 8)}@test.local`;
+    const member = await createLoggedInUser(request, getAdminToken(), email, 'E2E Agents Member');
+    try {
+      await api.addMember(request, testUser.token, testProject.key, member.id, 'member');
+      await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+      const context = await browser.newContext({
+        storageState: { cookies: [], origins: [{ origin: BASE_URL, localStorage: [{ name: 'weaver_token', value: member.token }] }] },
+      });
+      try {
+        // The member has no agent of their own: the table lists the testUser's, and the row's link shows it.
+        const memberPage = await context.newPage();
+        await memberPage.goto(`/d/projects/${testProject.key}/agents`);
+        const row = memberPage.getByTestId('agent-row');
+        await expect(row).toHaveCount(1, { timeout: 15000 });
+        await row.locator('a:not([data-testid="agent-row-open-item"])').click();
+        await expect(memberPage).toHaveURL(new RegExp(`/user/agents/d/${displayId}$`));
+        await expect(memberPage.getByText('I read the item and have a question before I start.')).toBeVisible({ timeout: 15000 });
+        await expect(memberPage.getByText('No agent has worked on this item yet.')).toHaveCount(0);
+      } finally {
+        await context.close();
+      }
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id).catch(() => {});
+      await api.deactivateUser(request, getAdminToken(), member.id).catch(() => {});
     }
   });
 

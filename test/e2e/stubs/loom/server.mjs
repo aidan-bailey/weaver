@@ -329,12 +329,34 @@ function usage(s) {
   }
 }
 
+// labelOf is the `label` loom sends for the session: its own word for the status, as loom's groupOf derives it from the
+// status, the group and the verdict (a session with no flow card). A test overrides it through the state hook: a string
+// is sent as is, and null means no `label` field at all (an older loom). It returns undefined for that last case.
+function labelOf(s) {
+  if (s.label === null) return undefined
+  if (typeof s.label === 'string') return s.label
+  switch (s.status) {
+    case 'Prompting': return 'Needs you'
+    case 'Ready':
+      if (s.group === 'needs_you') return 'Asks you'
+      if (s.verdict === 'done') return 'Done'
+      if (s.verdict === 'waiting') return 'Waiting'
+      return 'Your turn'
+    case 'Running': return 'Working'
+    case 'Loading': return 'Loading'
+    case 'Deleting': return 'Deleting'
+    case 'Paused': return 'Paused'
+    case 'Recoverable': return 'Recoverable'
+    default: return s.status
+  }
+}
+
 // view is the Session object loom's GET /sessions/{id} sends (the fields Weaver reads, and a few more).
 function view(s) {
   const files = s.diff?.files ?? []
   const diff = { added: files.reduce((n, f) => n + (f.added || 0), 0), removed: files.reduce((n, f) => n + (f.removed || 0), 0) }
   return {
-    id: s.id, workspace: 1, title: s.title, branch: s.branch, group: s.group, label: s.title, status: s.status,
+    id: s.id, workspace: 1, title: s.title, branch: s.branch, group: s.group, ...(labelOf(s) === undefined ? {} : { label: labelOf(s) }), status: s.status,
     since: s.since, wait: { reason: s.group === 'needs_you' ? 'Claude asked a question' : '', detail: '' },
     last_message: s.lastMessage, head: s.branchFacts?.head ?? '', ahead: s.branchFacts?.ahead ?? 0, behind: 0,
     parity_known: s.status === 'Paused' ? false : (s.branchFacts?.parity_known ?? true), pr: s.branchFacts?.pr ?? null, account: '', agents: null,
@@ -350,7 +372,7 @@ const PUSH_DEFAULTS = { auto: false, head: '', at: '', error: '', error_at: '' }
 
 function inspect(s) {
   return {
-    id: s.id, title: s.title, branch: s.branch, status: s.status, group: s.group, created: s.created, answers: s.answers, replies: s.replies,
+    id: s.id, title: s.title, branch: s.branch, status: s.status, group: s.group, label: labelOf(s), created: s.created, answers: s.answers, replies: s.replies,
     paused: s.paused, killed: killed.has(s.id), resumes: s.resumes, created_at: s.createdAt,
   }
 }
@@ -927,7 +949,8 @@ async function stubTurns(req, res, id) {
   send(res, 200, {})
 }
 
-// stubState is the stub's own hook: PUT sets the session's status, group and verdict, and opens or clears its ask.
+// stubState is the stub's own hook: PUT sets the session's status, group and verdict, and opens or clears its ask. A
+// string `label` overrides the word the stub derives from them, and a null one makes the session send no label.
 async function stubState(req, res, id) {
   const s = sessions.get(id)
   if (!s) return send(res, 404, { error: 'no such session' })
@@ -940,6 +963,7 @@ async function stubState(req, res, id) {
   for (const k of ['status', 'group', 'verdict']) {
     if (typeof body?.[k] === 'string') s[k] = body[k]
   }
+  if (typeof body?.label === 'string' || body?.label === null) s.label = body.label
   if (body?.ask === true) s.asks = [{ id: 'ask-1', kind: 'question', agent: '', opened: now(), answering: false, questions: [QUESTION] }]
   if (body?.ask === false) s.asks = []
   send(res, 200, {})

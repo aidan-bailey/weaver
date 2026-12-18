@@ -240,6 +240,24 @@ func TestSession(t *testing.T) {
 	}
 }
 
+// loom's own word for the status rides along as it sent it; a loom that sends none gives "".
+func TestDecodeSessionState_ReadsLabel(t *testing.T) {
+	_, st, err := decodeSessionState(context.Background(), []byte(`{"id":7,"status":"Ready","group":"needs_you","label":"Asks you"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Label != "Asks you" {
+		t.Errorf("Label = %q, want %q", st.Label, "Asks you")
+	}
+	_, st, err = decodeSessionState(context.Background(), []byte(`{"id":7,"status":"Ready","group":"needs_you"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Label != "" {
+		t.Errorf("Label = %q for a session with no label, want empty", st.Label)
+	}
+}
+
 func TestSession_DecodesBranch(t *testing.T) {
 	s, c := newStub(t)
 	s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Running","branch":"aidanb/adevt-12-x"}`)

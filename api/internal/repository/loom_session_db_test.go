@@ -9,6 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -434,6 +435,40 @@ func TestDB_LoomSession_UpdateState_StoresStatusSince(t *testing.T) {
 	}
 }
 
+// UpdateState stores loom's label as loom wrote it, and an empty label (loom sent none) as
+// NULL, so a read returns nil and nothing stale outlives a loom that stops sending one.
+func TestDB_LoomSession_UpdateState_StoresStatusLabel(t *testing.T) {
+	db := dbtest.Migrated(t)
+	id, _ := seedWhereaboutsSession(t, db)
+	r := NewLoomSessionRepository(db)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+
+	read := func(step string) *string {
+		t.Helper()
+		s, err := r.GetByID(ctx, id)
+		if err != nil {
+			t.Fatalf("%s: GetByID: %v", step, err)
+		}
+		return s.StatusLabel
+	}
+	if got := read("fresh row"); got != nil {
+		t.Errorf("a row never synced has StatusLabel %s, want nil", str(got))
+	}
+	if err := r.UpdateState(ctx, id, model.LoomSessionState{Status: "Ready", Group: "needs_you", Label: "Asks you"}, at); err != nil {
+		t.Fatalf("UpdateState with a label: %v", err)
+	}
+	if got := read("with a label"); !eqStr(got, strp("Asks you")) {
+		t.Errorf("StatusLabel = %s, want Asks you", str(got))
+	}
+	if err := r.UpdateState(ctx, id, model.LoomSessionState{Status: "Running"}, at); err != nil {
+		t.Fatalf("UpdateState without a label: %v", err)
+	}
+	if got := read("without a label"); got != nil {
+		t.Errorf("StatusLabel = %s after a read with no label, want nil", str(got))
+	}
+}
+
 // RequestClose writes the wrap-up skip with the close itself: one read right
 // after it shows the close started at wrapping_up with the flag as asked, and a
 // later request without the flag clears it.
@@ -464,5 +499,66 @@ func TestDB_LoomSession_RequestClose_WritesTheSkipInOneWrite(t *testing.T) {
 	}
 	if step, skip := read("without the skip"); step != model.LoomCloseStepWrappingUp || skip {
 		t.Errorf("after RequestClose(no skip): close_step = %q, close_skip_wrap_up = %v; want wrapping_up, false", step, skip)
+	}
+}
+
+// The needs-you list leaves a closing session out, but for the one close that waits on a person:
+// at wrapping_up, not skipped, its wrap-up sent at or after the close was requested, and loom's
+// status Prompting. Each of the other four closing rows differs from it in exactly one fact.
+func TestDB_LoomSession_NeedsYou_TakesACloseWaitingOnAQuestion(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLoomSessionRepository(db)
+	ctx := context.Background()
+	if _, err := db.Exec(`INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, 'member')`, w.P1, w.User); err != nil {
+		t.Fatalf("seeding the membership: %v", err)
+	}
+
+	// One session per item, on its own item in P1, assigned to the user. The close columns are
+	// written as the close machine leaves them: requested at 09:00, the wrap-up sent after it.
+	n := 100
+	seed := func(name, group, verdict, status string, closing bool, step string, skip bool, sentAt string) uuid.UUID {
+		t.Helper()
+		n++
+		var item uuid.UUID
+		if err := db.QueryRow(`INSERT INTO work_items (project_id, item_number, display_id, type, title, reporter_id, assignee_id)
+			VALUES ($1, $2, $3, 'task', $4, $5, $5) RETURNING id`, w.P1, n, fmt.Sprintf("SEED-%d", n), name, w.User).Scan(&item); err != nil {
+			t.Fatalf("seeding item %s: %v", name, err)
+		}
+		id := seedLoomSession(t, db, item)
+		if _, err := db.Exec(`UPDATE loom_sessions SET status = $2, session_group = NULLIF($3, ''), verdict = NULLIF($4, ''),
+			close_requested_at = CASE WHEN $5 THEN TIMESTAMPTZ '2026-12-17 09:00:00+00' END,
+			close_step = NULLIF($6, ''), close_skip_wrap_up = $7, close_wrap_up_sent_at = NULLIF($8, '')::timestamptz
+			WHERE id = $1`, id, status, group, verdict, closing, step, skip, sentAt); err != nil {
+			t.Fatalf("seeding session %s: %v", name, err)
+		}
+		return id
+	}
+	const sentAfter = "2026-12-17 09:01:00+00"
+	waiting := seed("closing, waiting on a question", "needs_you", "", "Prompting", true, "wrapping_up", false, sentAfter)
+	seed("closing, skipped", "needs_you", "", "Prompting", true, "wrapping_up", true, sentAfter)
+	seed("closing, wrap-up not sent", "needs_you", "", "Prompting", true, "wrapping_up", false, "")
+	seed("closing, wrap-up sent by an earlier close", "needs_you", "", "Prompting", true, "wrapping_up", false, "2026-12-17 08:00:00+00")
+	seed("closing, loom running", "working", "", "Running", true, "wrapping_up", false, sentAfter)
+	seed("closing, past the wrap-up", "needs_you", "", "Prompting", true, "pausing", false, sentAfter)
+	seed("closing, done", "your_turn", "done", "Ready", true, "wrapping_up", false, sentAfter)
+	plain := seed("not closing, needs you", "needs_you", "", "Prompting", false, "", false, "")
+	finished := seed("not closing, done", "your_turn", "done", "Ready", false, "", false, "")
+	seed("not closing, running", "working", "", "Running", false, "", false, "")
+
+	got, err := r.NeedsYouForUser(ctx, w.User)
+	if err != nil {
+		t.Fatalf("NeedsYouForUser: %v", err)
+	}
+	var ids []uuid.UUID
+	for _, s := range got {
+		ids = append(ids, s.ID)
+	}
+	// The needs-you rows (the closing one and the plain one, newest first) come before the done one.
+	if want := []uuid.UUID{plain, waiting, finished}; len(ids) != len(want) || ids[0] != want[0] || ids[1] != want[1] || ids[2] != want[2] {
+		t.Fatalf("NeedsYouForUser = %v, want [plain %v, closing %v, finished %v]", ids, plain, waiting, finished)
+	}
+	if got[1].CloseRequestedAt == nil || got[1].CloseStep == nil || *got[1].CloseStep != model.LoomCloseStepWrappingUp {
+		t.Errorf("the closing row lost its close columns: requested %v, step %v", got[1].CloseRequestedAt, got[1].CloseStep)
 	}
 }

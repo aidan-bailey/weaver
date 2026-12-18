@@ -1,8 +1,10 @@
 import { randomUUID } from 'crypto';
 import type { APIRequestContext, Page } from '@playwright/test';
-import { test as base, expect, getAdminToken } from '../../lib/fixtures';
+import { test as base, expect, getAdminToken, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { createAssistantAdmin, resetDock, resetStub, setAssistantEnabled, stubTurns } from '../../lib/assistant';
+import { goWithinApp } from '../../lib/navigation';
+import { killStubSession, loomSessionId, setUpAgentItem, startAgentAndWait } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -155,6 +157,50 @@ function agentListRead(page: Page) {
     (r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/v1/assistant/agents' && r.ok(),
     { timeout: 15000 },
   );
+}
+
+/** The spec's admin as the loom helpers take a user: they read its id and token. */
+function agentUser(): TestUser {
+  return { ...specAdmin(), displayName: 'Assistant Dock', password: '' };
+}
+
+/** Every send's POST, whichever chat it goes to. */
+const SENDS = '**/api/v1/assistant/conversations/*/messages';
+
+/**
+ * Holds the next send's POST at the network until `release`: the open chat shows its turn in flight
+ * from the moment the message is drawn, so the chat reads as replying until then.
+ */
+async function holdSend(page: Page) {
+  let reach = () => {};
+  const reached = new Promise<void>((resolve) => (reach = resolve));
+  let release = () => {};
+  const released = new Promise<void>((resolve) => (release = resolve));
+  await page.route(SENDS, async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    reach();
+    await released;
+    await route.continue();
+  });
+  return { reached, release };
+}
+
+/** The measures of a who line, from the browser: whether it is one row, and whether its parts fit. */
+async function whoRow(panel: Panel) {
+  const who = panel.getByTestId('dock-who');
+  const row = await who.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return {
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      height: el.getBoundingClientRect().height,
+      // One line of text with the row's own padding; the line's height comes from its style.
+      oneLine: parseFloat(style.lineHeight) + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom),
+    };
+  });
+  const name = await panel.getByTestId('dock-who-name').evaluate((el) => el.scrollWidth > el.clientWidth);
+  const wordFits = await panel.getByTestId('dock-who-word').evaluate((el) => el.scrollWidth <= el.clientWidth);
+  return { ...row, nameTruncated: name, wordFits };
 }
 
 test.describe('AI assistant: the dock with two agents', () => {
@@ -548,6 +594,228 @@ test.describe('AI assistant: the dock with two agents', () => {
       await expect(tabs.assistant).toHaveAttribute('aria-pressed', 'true');
       await expect(tabs.reader).toHaveAttribute('aria-pressed', 'false');
       await expect(panel.getByTestId('assistant-user-message')).toHaveText(['about a', 'more about a']);
+    } finally {
+      await api.deleteAssistantAgent(request, getAdminToken(), key);
+    }
+  });
+
+  test("the top of the dock names the open chat's agent and follows the tab", async ({ page, request }) => {
+    test.setTimeout(120_000);
+    await freshChat(request);
+    const project = await itemIn(request, 'Who is it with');
+    const { item } = await setUpAgentItem(request, agentUser(), { key: project.key });
+    await startAgentAndWait(request, agentUser(), project.key, item.item_number);
+    const loom = await loomSessionId(request, agentUser(), project.key, item.item_number);
+    try {
+      await page.goto(`/d/projects/${project.key}/items/${item.item_number}`);
+      const panel = await openPanel(page);
+      const tabs = tabsOf(panel);
+      const who = panel.getByTestId('dock-who');
+      const name = panel.getByTestId('dock-who-name');
+      const word = panel.getByTestId('dock-who-word');
+      const dot = who.locator('[data-agent-meaning]');
+
+      // An Assistant chat at rest: the name alone, no word and no dot.
+      await say(panel, 'about it');
+      await expect(who).toHaveText('Assistant');
+      await expect(dot).toHaveCount(0);
+
+      // A chat with the Designer: the tab chooses it, and the line follows.
+      await tabs.plus.click();
+      await page.getByRole('menu', { name: 'Agents to chat with', exact: true }).getByRole('menuitem', { name: /^Designer/ }).click();
+      const designer = tabs.group.getByRole('button', { name: 'Designer', exact: true });
+      await expect(designer).toHaveAttribute('aria-pressed', 'true');
+      await expect(who).toHaveText('Designer');
+      await say(panel, 'design it');
+
+      await tabs.assistant.click();
+      await expect(who).toHaveText('Assistant');
+      await designer.click();
+      await expect(who).toHaveText('Designer');
+
+      // The loom tab: the session is not an agent of its own, so "Agent", and its word for a session that needs the user.
+      await tabs.agent.click();
+      await expect(name).toHaveText('Agent');
+      await expect(word).toHaveText('Needs you');
+      await expect(dot).toHaveAttribute('data-agent-meaning', 'answer');
+
+      // While the Designer replies it reads "Replying", and at rest again once the turn ends.
+      await designer.click();
+      await expect(who).toHaveText('Designer');
+      const send = await holdSend(page);
+      await panel.getByTestId('assistant-input').fill('more');
+      await panel.getByTestId('assistant-send').click();
+      await send.reached;
+      await expect(name).toHaveText('Designer');
+      await expect(word).toHaveText('Replying');
+      await expect(dot).toHaveAttribute('data-agent-meaning', 'working');
+      send.release();
+      await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(2, { timeout: 15000 });
+      await expect(who).toHaveText('Designer', { timeout: 15000 });
+      await expect(dot).toHaveCount(0);
+    } finally {
+      await killStubSession(request, loom).catch(() => {});
+    }
+  });
+
+  test('from a chat the expand button opens the workspace on that item, with the chat still open', async ({ page, request }) => {
+    test.setTimeout(120_000);
+    await freshChat(request);
+    const a = await itemIn(request, 'Where the user is');
+    const b = await itemIn(request, 'Where the chat is', a.key);
+    // A Designer chat on b, made from b's page.
+    await page.goto(b.url);
+    const panel = await openPanel(page);
+    await tabsOf(panel).plus.click();
+    await page.getByRole('menu', { name: 'Agents to chat with', exact: true }).getByRole('menuitem', { name: /^Designer/ }).click();
+    await expect(tabsOf(panel).group.getByRole('button', { name: 'Designer', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await say(panel, 'design it');
+    await expect.poll(() => api.getPreference(request, specAdmin().token, 'dock_open'), { timeout: 10000 }).toBe(true);
+
+    // The saved view is the agent's; picking b's chat from the list on a's page is a one-off override of it.
+    await api.setPreference(request, specAdmin().token, 'dock_view', 'agent');
+    await page.goto(a.url);
+    await expect(panel).toBeVisible({ timeout: 15000 });
+    await pick(panel, b.displayId);
+    await expect(panel.getByTestId('dock-who')).toHaveText('Designer', { timeout: 15000 });
+    expect(await api.getPreference(request, specAdmin().token, 'dock_view')).toBe('agent');
+
+    // The button is on the chat's view; the click keeps that view, and the workspace shows b with the dock still open on its chat.
+    await panel.getByTestId('agent-dock-expand').click();
+    await expect(page).toHaveURL(new RegExp(`/user/agents/d/${b.displayId}$`));
+    await expect(panel).toBeVisible({ timeout: 15000 });
+    await expect(panel.getByTestId('dock-who')).toHaveText('Designer', { timeout: 15000 });
+    await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(1);
+    await expect(panel.getByTestId('agent-dock-expand')).toHaveCount(0);
+    await expect.poll(() => api.getPreference(request, specAdmin().token, 'dock_view'), { timeout: 10000 }).toBe('assistant');
+  });
+
+  test('from General it opens the bare workspace and General stays', async ({ page, request }) => {
+    await freshChat(request);
+    const a = await itemIn(request, 'Beside General');
+    await page.goto(a.url);
+    const panel = await openPanel(page);
+    await (await openList(panel)).locator('[data-row-key="general"]').click();
+    await expect(panel.getByTestId('dock-top-line')).toHaveText('General');
+
+    await panel.getByTestId('agent-dock-expand').click();
+    await expect(page).toHaveURL(/\/user\/agents$/);
+    await expect(panel).toBeVisible({ timeout: 15000 });
+    await expect(panel.getByTestId('dock-top-line')).toHaveText('General');
+    await expect(panel.getByTestId('agent-dock-expand')).toHaveCount(0);
+  });
+
+  test('General can be kept', async ({ page, request }) => {
+    await freshChat(request);
+    const a = await itemIn(request, 'Beside kept General');
+    const b = await itemIn(request, 'Opened while General is kept', a.key);
+    await page.goto(a.url);
+    const panel = await openPanel(page);
+    await (await openList(panel)).locator('[data-row-key="general"]').click();
+    await expect(panel.getByTestId('dock-top-line')).toHaveText('General');
+    const keep = panel.getByTestId('dock-keep');
+    await keep.click();
+    await expect(keep).toHaveAttribute('aria-pressed', 'true');
+
+    // An item's page: General stays, and with no item kept there is nothing to compare, so no line.
+    await goWithinApp(page, b.url);
+    await expect(page).toHaveURL(new RegExp(`/items/${b.number}$`));
+    await expect(page.getByText('Opened while General is kept', { exact: true }).first()).toBeVisible({ timeout: 15000 });
+    await expect(panel.getByTestId('dock-top-line')).toHaveText('General');
+    await expect(panel.getByTestId('dock-mismatch')).toHaveCount(0);
+    await expect(panel.getByTestId('dock-elsewhere')).toHaveCount(0);
+    await expect(keep).toHaveAttribute('aria-pressed', 'true');
+
+    // Pressing it again turns it off and shows the page's item.
+    await keep.click();
+    await expect(keep).toHaveAttribute('aria-pressed', 'false');
+    await expect(panel.getByTestId('dock-top-line')).toHaveText(new RegExp(`^${b.displayId}( |$)`), { timeout: 15000 });
+  });
+
+  test('a pin on a dock with nothing to show can still be turned off, and the dock follows the page again', async ({ page, request }) => {
+    await freshChat(request);
+    const a = await itemIn(request, 'Where the pin was set');
+    const b = await itemIn(request, 'Opened while the pin is on', a.key);
+    await page.goto(a.url);
+    const panel = await openPanel(page);
+    await (await openList(panel)).locator('[data-row-key="general"]').click();
+    const keep = panel.getByTestId('dock-keep');
+    await keep.click();
+    await expect(keep).toHaveAttribute('aria-pressed', 'true');
+
+    // The agent view with General kept and no agent to show: the dock shows the agents' text, and the pin stays drawn.
+    await page.getByTestId('agent-dock-toggle').click();
+    await expect(panel.getByTestId('dock-top-line')).toHaveText('Agents');
+    await expect(keep).toBeVisible();
+    await expect(keep).toHaveAttribute('aria-pressed', 'true');
+
+    // The page is not followed.
+    await goWithinApp(page, b.url);
+    await expect(page.getByText('Opened while the pin is on', { exact: true }).first()).toBeVisible({ timeout: 15000 });
+    await expect(panel.getByTestId('dock-top-line')).toHaveText('Agents');
+    await expect(keep).toHaveAttribute('aria-pressed', 'true');
+
+    // Pressing it turns it off, and the dock shows the page's item.
+    await keep.click();
+    await expect(keep).toHaveAttribute('aria-pressed', 'false');
+    await expect(panel.getByTestId('dock-top-line')).toHaveText(new RegExp(`^${b.displayId}( |$)`), { timeout: 15000 });
+  });
+
+  test('at its narrowest the who line stays one row: a long name truncates and the word stays whole', async ({ page, request }) => {
+    test.setTimeout(120_000);
+    await freshChat(request);
+    const a = await itemIn(request, 'Narrow who line');
+    const key = readerKey();
+    await api.createAssistantAgent(request, getAdminToken(), {
+      key,
+      name: 'Wonderfully Wide-Ranging Weather Watcher',
+      description: 'A long name',
+      icon: 'search',
+      instructions: `Answer from what you read. ${READER.marker}`,
+      tool_set: 'reader',
+    });
+    try {
+      await page.goto(a.url);
+      const panel = await openPanel(page);
+      await tabsOf(panel).plus.click();
+      await page.getByRole('menu', { name: 'Agents to chat with', exact: true }).getByRole('menuitem', { name: /^Wonderfully/ }).click();
+      const who = panel.getByTestId('dock-who');
+      await expect(who).toContainText('Wonderfully Wide-Ranging');
+
+      // The chat exists once it has a message; a held send then makes it reply, so the line has a word as well as a name.
+      await say(panel, 'hello');
+      const send = await holdSend(page);
+      await panel.getByTestId('assistant-input').fill('hello again');
+      await panel.getByTestId('assistant-send').click();
+      await send.reached;
+      await expect(panel.getByTestId('dock-who-word')).toHaveText('Replying');
+
+      const oneRow = async () => {
+        const row = await whoRow(panel);
+        expect(row.scrollHeight).toBe(row.clientHeight);
+        expect(row.height).toBeLessThanOrEqual(row.oneLine);
+        expect(row.wordFits).toBe(true);
+        expect(row.nameTruncated).toBe(true);
+        await expect(panel.getByTestId('dock-who-word')).toBeInViewport({ ratio: 1 });
+      };
+
+      // Drag the dock's left edge far to the right: it stops at its minimum width.
+      const handle = page.getByRole('separator', { name: 'Resize the assistant and agents panel', exact: true });
+      const box = (await handle.boundingBox())!;
+      const y = box.y + box.height / 2;
+      await page.mouse.move(box.x + box.width / 2, y);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width / 2 + 600, y, { steps: 10 });
+      await page.mouse.up();
+      await expect.poll(async () => (await panel.boundingBox())!.width).toBeCloseTo(320, 0);
+      await oneRow();
+
+      // A phone's narrowest screen.
+      await page.setViewportSize({ width: 320, height: 700 });
+      await expect.poll(async () => (await panel.boundingBox())!.width).toBeLessThanOrEqual(320);
+      await oneRow();
+      send.release();
+      await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(2, { timeout: 15000 });
     } finally {
       await api.deleteAssistantAgent(request, getAdminToken(), key);
     }

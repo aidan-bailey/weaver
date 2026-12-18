@@ -2193,19 +2193,19 @@ never passes through a page with no item) beside the shown one, set in the same 
     The rule allows `update_items` and `create_items` unless a call has a top-level key besides
     `updates` or `items`, or names `status`, `assignee` or `due_date` or a field the rule has not
     classified; allows `add_comments` without `edits` or any other top-level key; and refuses a call
-    of these three whose input is missing (reason `input`) or not the shape it checks (`malformed`). It allows `split_item` and
-    `relate_items` whatever the input, and refuses every other tool (`log_time`, `update_project`,
-    `save_transition_actions`, `save_labels`, `delete`). The `standard` rule works on field
-    allowlists, so a field added to a tool later is refused until it is classified; `read_only`
-    refuses every call it is asked about (reason `read_only`); `own_item` allows only `add_comments`
-    without `edits` and `add_attachments`, each element naming the run's own item (any other item is
-    refused as `other_item`), and `show_screen`, and refuses every other tool; an unknown or empty
-    rule name refuses everything. The panel cannot answer a run's approval:
-    `AssistantService.Answer` answers `assistant_approval_gone` while the chat carries a run's mark
-    (a reattached run has one before its consumer resumes), since a click on "Approve for this chat"
-    would put the run's process into approve-all mode. The runner alone denies, without raising a
-    card, a call over 128 KiB that names more than one target; the chat shows it as a failed tool
-    call and `refused` does not list it.
+    of these three whose input is missing, over 128 KiB or not valid JSON (reason `input`), or not the
+    shape it checks (`malformed`). It allows `split_item` and `relate_items` whatever the input, and
+    refuses every other tool (`log_time`, `update_project`, `save_transition_actions`, `save_labels`,
+    `delete`). The `standard` rule works on field allowlists, so a field added to a tool later is
+    refused until it is classified; `read_only` refuses every call it is asked about (reason
+    `read_only`); `own_item` allows only `add_comments` without `edits` and `add_attachments`, each
+    element naming the run's own item (any other item is refused as `other_item`), and `show_screen`,
+    and refuses every other tool; an unknown or empty rule name refuses everything. The panel cannot
+    answer a run's approval: `AssistantService.Answer` answers `assistant_approval_gone` while the
+    chat carries a run's mark (a reattached run has one before its consumer resumes), since a click on
+    "Approve for this chat" would put the run's process into approve-all mode. The runner alone
+    denies, without raising a card, a call over 128 KiB that names more than one target; the chat
+    shows it as a failed tool call and `refused` does not list it.
   - **Failures.** A run that fails leaves an English internal comment by the mover and a
     `transition_action_failed` item event with the move's metadata and the reason. A `cancelled` run
     leaves neither. The reasons are an `error` event during the turn

@@ -292,6 +292,46 @@ func TestPullRequestHandler_RetryGitHub_WithoutASyncStillClears(t *testing.T) {
 	}
 }
 
+// A Reopen in Weaver forgets a stored reopen block (GitHub refused to reopen
+// its pull request), which would show a failure on the reopened pull request;
+// any other stored error stays.
+func TestPullRequestHandler_Reopen_ClearsAReopenBlock(t *testing.T) {
+	for _, tc := range []struct {
+		key   string
+		clear bool
+	}{
+		{"pull_request_reopen_blocked", true},
+		{"pull_request_github_forbidden", false},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			e := newPRHEnv(t)
+			path := e.openedPullRequest(t)
+			member := e.user(model.ProjectRoleMember)
+			if w := e.do(http.MethodPost, path+"/close", nil, member); w.Code != http.StatusOK {
+				t.Fatalf("close: %d %s", w.Code, w.Body.String())
+			}
+			key := tc.key
+			e.store.prs[0].GitHubErrorKey = &key
+
+			w := e.do(http.MethodPost, path+"/reopen", nil, member)
+			if w.Code != http.StatusOK {
+				t.Fatalf("reopen: %d %s", w.Code, w.Body.String())
+			}
+			data := decodeMap(t, w)["data"].(map[string]any)
+			g := githubBlock(t, data)
+			if data["state"] != "open" || g == nil {
+				t.Fatalf("state = %v, github = %v; want open with a github block", data["state"], g)
+			}
+			if tc.clear && g["error"] != nil {
+				t.Errorf("github.error = %v, want null after the reopen", g["error"])
+			}
+			if !tc.clear && g["error"] != tc.key {
+				t.Errorf("github.error = %v, want %s kept", g["error"], tc.key)
+			}
+		})
+	}
+}
+
 func TestPullRequestHandler_OpenForAgentSession_GitHubURL(t *testing.T) {
 	e := newPRHEnv(t)
 	key := e.agentKey()

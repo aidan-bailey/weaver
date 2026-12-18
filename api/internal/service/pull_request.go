@@ -1035,14 +1035,33 @@ func (s *PullRequestService) setState(ctx context.Context, info *model.AuthInfo,
 		EventType: eventType,
 		Metadata:  map[string]any{"via": "weaver"},
 	}
-	if _, err := s.prs.SetState(ctx, pr.ID, from, to, &info.UserID, ev); err != nil {
+	moved, err := s.prs.SetState(ctx, pr.ID, from, to, &info.UserID, ev)
+	if err != nil {
 		s.syncAfterFailedRecord(ctx, pr)
 		if errors.Is(err, model.ErrAlreadyExists) {
 			return nil, pullRequestAlreadyOpen()
 		}
 		return nil, fmt.Errorf("setting pull request state: %w", err)
 	}
+	if moved && to == model.PullRequestOpen {
+		s.forgetReopenBlock(ctx, pr)
+	}
 	return s.get(ctx, repoID, number, true)
+}
+
+// forgetReopenBlock clears pr's stored pull_request_reopen_blocked once a
+// Reopen in Weaver went through: GitHub's state need not move for that (its
+// pull request may be open already), so the mirror step would not clear it,
+// and the open pull request would show a failure. Any other stored error
+// stays. A failure to clear is logged: the reopen itself stands.
+func (s *PullRequestService) forgetReopenBlock(ctx context.Context, pr *model.PullRequest) {
+	if pr.GitHubErrorKey == nil || *pr.GitHubErrorKey != keyPullReopenBlocked {
+		return
+	}
+	if err := s.prs.ClearGitHubError(ctx, pr.ID); err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("pull_request_id", pr.ID.String()).
+			Msg("clearing the reopen block of a pull request reopened in Weaver")
+	}
 }
 
 // patchOnGitHub sends patch to pr's GitHub pull request. A failure is the

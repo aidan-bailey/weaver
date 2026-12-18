@@ -1,0 +1,599 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/vcs"
+	vcsgithub "github.com/aidan-bailey/weaver/internal/vcs/github"
+)
+
+// PullRequestGitHubSession is GitHub for one repository's sync: one resolved
+// credential, one request budget.
+type PullRequestGitHubSession interface {
+	ListOpenByHead(ctx context.Context, branch, base string) ([]model.GitHubPull, error)
+	ListUpdated(ctx context.Context, etag string) (pulls []model.GitHubPull, newETag string, notModified bool, err error)
+	Get(ctx context.Context, number int) (model.GitHubPull, error)
+	Create(ctx context.Context, title, head, base, body string) (model.GitHubPull, error)
+	Spent() bool // the budget is used up or the credential's reserve is reached: send nothing more
+}
+
+// PullRequestGitHubStore is what the sync reads and writes of pull requests
+// (*repository.PullRequestRepository). SetGitHubOpened answers an error
+// wrapping model.ErrAlreadyExists for a number another pull request of the
+// repository holds.
+type PullRequestGitHubStore interface {
+	ListForGitHubSync(ctx context.Context, repoID uuid.UUID, closedSince time.Time) ([]model.PullRequest, error)
+	SetMerged(ctx context.Context, id uuid.UUID, landedCommit string, mergedAt time.Time, ev *model.PullRequestEvent) (bool, error)
+	SetGitHubOpened(ctx context.Context, id uuid.UUID, number int, url, head string, ev *model.PullRequestEvent) (bool, error)
+	SetGitHubError(ctx context.Context, id uuid.UUID, key, detail string, head *string, nextAttempt *time.Time) error
+	ClearGitHubError(ctx context.Context, id uuid.UUID) error
+}
+
+// PullRequestSends is how the sync gets a pull request's branch to GitHub
+// (*RepoSendService).
+type PullRequestSends interface {
+	Relation(ctx context.Context, repo *model.SourceRepo, branch string) (relation, blocked string, err error)
+	RequestForPullRequest(ctx context.Context, repo *model.SourceRepo, pr *model.PullRequest) (*model.RepoSend, error)
+	LatestSend(ctx context.Context, repoID uuid.UUID, branch string) (*model.RepoSend, error)
+}
+
+// PullRequestSyncMirror reads the hosted copy for the sync (gitmirror.Reader).
+type PullRequestSyncMirror interface {
+	Exists(repoID uuid.UUID) bool
+	BranchTips(ctx context.Context, repoID uuid.UUID, branch string) (local, upstream string, err error)
+	MergeBase(ctx context.Context, repoID uuid.UUID, a, b string) (string, error)
+}
+
+// PullRequestGitHubDeps are the collaborators of PullRequestGitHubService.
+// Items, Projects, ItemMover and ItemWorkflows move the linked items of a
+// merge the sync records. A nil MirrorSync or Log does nothing.
+type PullRequestGitHubDeps struct {
+	PullRequests  PullRequestGitHubStore
+	Sends         PullRequestSends
+	Mirror        PullRequestSyncMirror
+	MirrorSync    PullRequestMirrorSync
+	Items         PullRequestItems
+	Projects      PullRequestProjects
+	ItemMover     PullRequestItemMover
+	ItemWorkflows PullRequestItemWorkflows
+	Log           ActivityRecorder
+	Now           func() time.Time // nil: time.Now
+}
+
+// PullRequestGitHubService holds the rules of the worker's pull request sync:
+// getting each open pull request's branch to GitHub, creating or adopting its
+// GitHub pull request, and storing why a step failed. It runs as the system:
+// it records no actor and never runs a transition's actions.
+type PullRequestGitHubService struct {
+	prs           PullRequestGitHubStore
+	sends         PullRequestSends
+	mirror        PullRequestSyncMirror
+	mirrorSync    PullRequestMirrorSync
+	items         PullRequestItems
+	projects      PullRequestProjects
+	itemMover     PullRequestItemMover
+	itemWorkflows PullRequestItemWorkflows
+	log           ActivityRecorder
+	now           func() time.Time
+}
+
+// NewPullRequestGitHubService creates a PullRequestGitHubService.
+func NewPullRequestGitHubService(d PullRequestGitHubDeps) *PullRequestGitHubService {
+	now := d.Now
+	if now == nil {
+		now = time.Now
+	}
+	return &PullRequestGitHubService{
+		prs:           d.PullRequests,
+		sends:         d.Sends,
+		mirror:        d.Mirror,
+		mirrorSync:    d.MirrorSync,
+		items:         d.Items,
+		projects:      d.Projects,
+		itemMover:     d.ItemMover,
+		itemWorkflows: d.ItemWorkflows,
+		log:           d.Log,
+		now:           now,
+	}
+}
+
+// pullSyncCreateLimit is how many GitHub pull requests one sync creates:
+// GitHub answers a burst of creates with a secondary rate limit, and a deploy
+// meets every open pull request at once. Adoptions are not counted.
+const pullSyncCreateLimit = 3
+
+// pullSyncBackoff is the wait before a failure that time may cure is tried
+// again, by attempt; every attempt past the last waits the last.
+var pullSyncBackoff = []time.Duration{time.Minute, 5 * time.Minute, 30 * time.Minute, time.Hour}
+
+// Error keys the sync stores that are its own.
+const (
+	keyPullGitHubForbidden  = "pull_request_github_forbidden"
+	keyPullGitHubRefused    = "pull_request_github_refused"
+	keyPullBaseNotOnGitHub  = "pull_request_base_not_on_github"
+	keyPullNothingToMerge   = "pull_request_nothing_to_merge"
+	pullSyncOpenLogName     = "pull_request.github_open"
+	pullSyncNumberTakenText = "GitHub pull request #%d already belongs to another pull request here"
+)
+
+// pullSyncPersonCure are the error keys a person must cure: the step waits
+// until the head moves or someone presses Try again. Every other key is tried
+// again after a back-off.
+var pullSyncPersonCure = map[string]bool{
+	model.SendErrNoWriteAccess:        true,
+	model.SendErrBranchProtected:      true,
+	model.SendErrRefused:              true,
+	model.SendErrNoCredential:         true,
+	model.SendErrProviderUnsupported:  true,
+	model.SendErrDiverged:             true,
+	model.SourceRepoErrAuthFailed:     true,
+	model.SourceRepoErrNotFound:       true,
+	model.SourceRepoErrAppUnavailable: true,
+	keyPullGitHubForbidden:            true,
+	keyPullGitHubRefused:              true,
+	keyPullBaseNotOnGitHub:            true,
+	keyPullNothingToMerge:             true,
+}
+
+// pullSyncRun is one SyncRepository call: its repository, its GitHub session
+// and the creates it has sent.
+type pullSyncRun struct {
+	repo    *model.SourceRepo
+	gh      PullRequestGitHubSession
+	creates int
+}
+
+// SyncRepository runs the open, update and mirror steps for repo and answers
+// the change feed's new ETag. A step that fails toward GitHub stores its key
+// on the pull request and is no error here; an error reading or writing
+// Weaver's own data is returned, after the other pull requests had their
+// steps. A cancelled ctx stops the run and stores nothing.
+func (s *PullRequestGitHubService) SyncRepository(ctx context.Context, repo *model.SourceRepo, gh PullRequestGitHubSession, etag string) (string, error) {
+	prs, err := s.prs.ListForGitHubSync(ctx, repo.ID, s.now().Add(-model.PullSyncClosedWindow))
+	if err != nil {
+		return etag, fmt.Errorf("listing the repository's pull requests to sync: %w", err)
+	}
+	var stepErrs []error
+	if s.mirror.Exists(repo.ID) {
+		run := &pullSyncRun{repo: repo, gh: gh}
+		for i := range prs {
+			pr := &prs[i]
+			if pr.State != model.PullRequestOpen || pr.HeadCommit == nil {
+				// Without a stored head the branch is not in the copy yet.
+				continue
+			}
+			if pr.GitHubNumber == nil {
+				err = s.open(ctx, run, pr)
+			} else {
+				err = s.update(ctx, run, pr)
+			}
+			if err != nil {
+				if ctx.Err() != nil {
+					return etag, err
+				}
+				stepErrs = append(stepErrs, fmt.Errorf("pull request %s: %w", pr.ID, err))
+			}
+		}
+	}
+	newETag, err := s.mirrorStep(ctx, repo, gh, prs, etag)
+	if err != nil {
+		stepErrs = append(stepErrs, err)
+	}
+	return newETag, errors.Join(stepErrs...)
+}
+
+// mirrorStep reads GitHub's state of the repository's pull requests back.
+// Not built yet: it answers etag.
+func (s *PullRequestGitHubService) mirrorStep(_ context.Context, _ *model.SourceRepo, _ PullRequestGitHubSession, _ []model.PullRequest, etag string) (string, error) {
+	return etag, nil
+}
+
+// NoCredential stores send_no_credential on repo's open pull requests that
+// have no GitHub number, as the reason they are not on GitHub. A pull request
+// that already stores it at its head is left alone, so the row does not change
+// every run; Try again clears it, and the next run stores it again while the
+// repository still has no credential.
+func (s *PullRequestGitHubService) NoCredential(ctx context.Context, repo *model.SourceRepo) error {
+	prs, err := s.prs.ListForGitHubSync(ctx, repo.ID, s.now().Add(-model.PullSyncClosedWindow))
+	if err != nil {
+		return fmt.Errorf("listing the repository's pull requests: %w", err)
+	}
+	for i := range prs {
+		pr := &prs[i]
+		if pr.State != model.PullRequestOpen || pr.GitHubNumber != nil {
+			continue
+		}
+		if err := s.fail(ctx, pr, model.SendErrNoCredential, ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// open is spec 5's open step for a pull request with no GitHub number: record
+// it merged when its head is on GitHub's base already, else get the branch to
+// GitHub, then find or create the GitHub pull request.
+func (s *PullRequestGitHubService) open(ctx context.Context, run *pullSyncRun, pr *model.PullRequest) error {
+	head := *pr.HeadCommit
+	_, upstreamBase, err := s.mirror.BranchTips(ctx, run.repo.ID, pr.BaseBranch)
+	if err != nil {
+		return fmt.Errorf("reading the base branch's tips: %w", err)
+	}
+	// Step 0 sends nothing to GitHub, so it runs whatever failure is stored:
+	// work that landed some other way is recorded even while a step waits for
+	// a person.
+	if upstreamBase != "" {
+		mergeBase, err := s.mirror.MergeBase(ctx, run.repo.ID, head, upstreamBase)
+		if err != nil {
+			return fmt.Errorf("comparing the head with GitHub's base: %w", err)
+		}
+		if mergeBase == head {
+			return s.landedOnGitHub(ctx, pr, head)
+		}
+	}
+	if !s.due(pr) {
+		return nil
+	}
+	ready, err := s.sendStep(ctx, run, pr)
+	if err != nil || !ready {
+		return err
+	}
+	if upstreamBase == "" {
+		return s.fail(ctx, pr, keyPullBaseNotOnGitHub, "")
+	}
+	return s.findOrCreate(ctx, run, pr)
+}
+
+// update is spec 5's update step for a pull request on GitHub: send a head
+// GitHub lacks.
+func (s *PullRequestGitHubService) update(ctx context.Context, run *pullSyncRun, pr *model.PullRequest) error {
+	if !s.due(pr) {
+		return nil
+	}
+	_, err := s.sendStep(ctx, run, pr)
+	return err
+}
+
+// due reports whether pr's steps may run: no failure is stored, the head
+// moved since it was stored, or it is one time may cure and its back-off has
+// passed.
+func (s *PullRequestGitHubService) due(pr *model.PullRequest) bool {
+	if pr.GitHubErrorKey == nil {
+		return true
+	}
+	if !sameCommit(pr.GitHubErrorHead, pr.HeadCommit) {
+		return true
+	}
+	if pullSyncPersonCure[*pr.GitHubErrorKey] {
+		return false
+	}
+	return pr.GitHubNextAttemptAt == nil || !s.now().Before(*pr.GitHubNextAttemptAt)
+}
+
+// sendStep reads how pr's head branch stands against GitHub's and acts on it:
+// a send is requested when GitHub lacks the head, a diverged branch is stored
+// as a failure, and anything else that is not "same" waits for a later run.
+// ready is true when GitHub has the head.
+func (s *PullRequestGitHubService) sendStep(ctx context.Context, run *pullSyncRun, pr *model.PullRequest) (ready bool, err error) {
+	relation, blocked, err := s.sends.Relation(ctx, run.repo, pr.HeadBranch)
+	if err != nil {
+		return false, fmt.Errorf("comparing the head branch with GitHub's: %w", err)
+	}
+	if blocked == model.SendErrInProgress {
+		// A send of the branch is under way; its outcome is read next run.
+		return false, s.progressed(ctx, pr)
+	}
+	switch relation {
+	case model.SendRelationSame:
+		if pr.GitHubErrorKey != nil && isSendKey(*pr.GitHubErrorKey) {
+			// GitHub has the head: the send that failed has been made since.
+			return true, s.clear(ctx, pr)
+		}
+		return true, nil
+	case model.SendRelationBehind:
+		// GitHub has newer commits; the next mirror sync moves Weaver's branch.
+		return false, nil
+	case model.SendRelationDiverged:
+		return false, s.fail(ctx, pr, model.SendErrDiverged, "")
+	case model.SendRelationNew, model.SendRelationAhead:
+		return false, s.send(ctx, run, pr)
+	}
+	// No relation: the branch is not in the copy, or the repository cannot be
+	// compared. Only a repository that is not GitHub's needs a person.
+	if blocked == model.SendErrProviderUnsupported {
+		return false, s.fail(ctx, pr, blocked, "")
+	}
+	return false, nil
+}
+
+// send requests a send of pr's head branch at its head, unless the branch's
+// latest send already failed at that commit: that failure is stored instead,
+// so a refused push is not pushed again every run. A failure time may cure is
+// sent again once its back-off has passed.
+func (s *PullRequestGitHubService) send(ctx context.Context, run *pullSyncRun, pr *model.PullRequest) error {
+	head := *pr.HeadCommit
+	latest, err := s.sends.LatestSend(ctx, run.repo.ID, pr.HeadBranch)
+	if err != nil {
+		return fmt.Errorf("reading the head branch's latest send: %w", err)
+	}
+	if latest != nil && latest.State == model.RepoSendFailed && latest.Commit == head && latest.ErrorKey != nil &&
+		!s.failedSendRead(pr, latest) {
+		return s.fail(ctx, pr, *latest.ErrorKey, latest.Detail)
+	}
+	if _, err := s.sends.RequestForPullRequest(ctx, run.repo, pr); err != nil {
+		key, _ := model.ErrorKey(err)
+		switch key {
+		case model.SendErrBranchMoved, model.SendErrNothingToSend, model.SendErrNotSynced, model.SendErrUpstreamMoved:
+			// The branch moved since it was read; the next run reads it again.
+			return nil
+		case model.SendErrDiverged, model.SendErrNoCredential, model.SendErrProviderUnsupported:
+			return s.fail(ctx, pr, key, "")
+		}
+		return fmt.Errorf("requesting the head branch's send: %w", err)
+	}
+	// A nil send means one of the branch is already under way: progress too.
+	return s.progressed(ctx, pr)
+}
+
+// failedSendRead reports whether the failed send is the one pr's stored error
+// was read from: the same key at the same head, requested before the stored
+// back-off ends. Only a send requested after that is a new attempt. A failure
+// a person must cure never gets here with its key stored: due holds it back.
+func (s *PullRequestGitHubService) failedSendRead(pr *model.PullRequest, send *model.RepoSend) bool {
+	return pr.GitHubErrorKey != nil && *pr.GitHubErrorKey == *send.ErrorKey &&
+		sameCommit(pr.GitHubErrorHead, pr.HeadCommit) &&
+		pr.GitHubNextAttemptAt != nil && send.RequestedAt.Before(*pr.GitHubNextAttemptAt)
+}
+
+// progressed clears pr's stored failure now that a step went forward, so the
+// page stops showing it. A failed send that time may cure, being sent again,
+// stays until that send is read, so its back-off keeps counting.
+func (s *PullRequestGitHubService) progressed(ctx context.Context, pr *model.PullRequest) error {
+	if pr.GitHubErrorKey == nil {
+		return nil
+	}
+	if key := *pr.GitHubErrorKey; isSendKey(key) && !pullSyncPersonCure[key] && sameCommit(pr.GitHubErrorHead, pr.HeadCommit) {
+		return nil
+	}
+	return s.clear(ctx, pr)
+}
+
+// clear forgets pr's stored failure, in the store and in pr.
+func (s *PullRequestGitHubService) clear(ctx context.Context, pr *model.PullRequest) error {
+	if err := s.prs.ClearGitHubError(ctx, pr.ID); err != nil {
+		return fmt.Errorf("clearing the pull request's GitHub error: %w", err)
+	}
+	pr.GitHubErrorKey, pr.GitHubErrorDetail, pr.GitHubErrorHead, pr.GitHubAttempts, pr.GitHubNextAttemptAt = nil, "", nil, 0, nil
+	return nil
+}
+
+// fail stores key and detail on pr as the failure of its step at its stored
+// head. A failure time may cure gets its next attempt from the back-off; one
+// a person must cure gets none, and is not written again while the same key
+// is stored at the same head.
+func (s *PullRequestGitHubService) fail(ctx context.Context, pr *model.PullRequest, key, detail string) error {
+	personCure := pullSyncPersonCure[key]
+	if personCure && pr.GitHubErrorKey != nil && *pr.GitHubErrorKey == key && sameCommit(pr.GitHubErrorHead, pr.HeadCommit) {
+		return nil
+	}
+	var next *time.Time
+	if !personCure {
+		at := s.now().Add(pullSyncBackoffFor(pr.GitHubAttempts + 1))
+		next = &at
+	}
+	if err := s.prs.SetGitHubError(ctx, pr.ID, key, detail, pr.HeadCommit, next); err != nil {
+		return fmt.Errorf("storing the pull request's GitHub error: %w", err)
+	}
+	k := key
+	pr.GitHubErrorKey, pr.GitHubErrorDetail, pr.GitHubErrorHead, pr.GitHubNextAttemptAt = &k, detail, pr.HeadCommit, next
+	pr.GitHubAttempts++
+	return nil
+}
+
+// pullSyncBackoffFor is the wait after the attempt-th failure in a row.
+func pullSyncBackoffFor(attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	if attempt > len(pullSyncBackoff) {
+		attempt = len(pullSyncBackoff)
+	}
+	return pullSyncBackoff[attempt-1]
+}
+
+// findOrCreate is step 3: adopt the open GitHub pull request of pr's branch
+// into its base, else create one with pr's title and description, nothing
+// added. Listing first makes a run after a crash between GitHub's answer and
+// the store adopt what it created. Once the session is spent, or the run has
+// sent its creates, it waits for the next run and stores nothing.
+func (s *PullRequestGitHubService) findOrCreate(ctx context.Context, run *pullSyncRun, pr *model.PullRequest) error {
+	if run.creates >= pullSyncCreateLimit || run.gh.Spent() {
+		return nil
+	}
+	found, ok, err := s.findOpen(ctx, run, pr)
+	if err != nil || ok {
+		if err != nil {
+			return s.githubFailed(ctx, pr, err)
+		}
+		return s.opened(ctx, pr, found, true)
+	}
+	if run.gh.Spent() {
+		return nil
+	}
+	run.creates++
+	created, err := run.gh.Create(ctx, pr.Title, pr.HeadBranch, pr.BaseBranch, pr.Description)
+	if err == nil {
+		return s.opened(ctx, pr, created, false)
+	}
+	switch vcsgithub.PullRefusal(err) {
+	case "exists":
+		// Created by an earlier run, or by hand, since the list.
+		if run.gh.Spent() {
+			return nil
+		}
+		found, ok, lerr := s.findOpen(ctx, run, pr)
+		switch {
+		case lerr != nil:
+			return s.githubFailed(ctx, pr, lerr)
+		case ok:
+			return s.opened(ctx, pr, found, true)
+		}
+	case "no_commits":
+		return s.openFailed(ctx, pr, keyPullNothingToMerge, "")
+	}
+	return s.githubFailed(ctx, pr, err)
+}
+
+// findOpen lists the open GitHub pull requests of pr's branch into its base
+// and answers the first.
+func (s *PullRequestGitHubService) findOpen(ctx context.Context, run *pullSyncRun, pr *model.PullRequest) (model.GitHubPull, bool, error) {
+	pulls, err := run.gh.ListOpenByHead(ctx, pr.HeadBranch, pr.BaseBranch)
+	if err != nil || len(pulls) == 0 {
+		return model.GitHubPull{}, false, err
+	}
+	return pulls[0], true, nil
+}
+
+// opened stores the GitHub pull request on pr with a github_opened event and
+// a server log entry. A number another pull request of the repository holds
+// is not adopted: it is stored as a refusal.
+func (s *PullRequestGitHubService) opened(ctx context.Context, pr *model.PullRequest, pull model.GitHubPull, adopted bool) error {
+	head := pull.HeadSHA
+	if head == "" {
+		head = *pr.HeadCommit
+	}
+	ev := &model.PullRequestEvent{
+		ID:        uuid.Must(uuid.NewV7()),
+		EventType: model.PullRequestEventGitHubOpened,
+		Metadata:  map[string]any{"number": pull.Number, "adopted": adopted},
+	}
+	stored, err := s.prs.SetGitHubOpened(ctx, pr.ID, pull.Number, pull.URL, head, ev)
+	if errors.Is(err, model.ErrAlreadyExists) {
+		return s.openFailed(ctx, pr, keyPullGitHubRefused, fmt.Sprintf(pullSyncNumberTakenText, pull.Number))
+	}
+	if err != nil {
+		return fmt.Errorf("storing the GitHub pull request: %w", err)
+	}
+	if stored {
+		e := s.openEntry(pr)
+		e.Metadata["number"], e.Metadata["adopted"] = pull.Number, adopted
+		recordActivity(ctx, s.log, e)
+	}
+	return nil
+}
+
+// githubFailed stores the failure of a GitHub call of the open step. A call
+// cut short by the run's own context is returned and stores nothing.
+func (s *PullRequestGitHubService) githubFailed(ctx context.Context, pr *model.PullRequest, err error) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("calling GitHub: %w", err)
+	}
+	key, detail := pullSyncGitHubFailure(err)
+	if key == model.SourceRepoErrFetchFailed || key == model.SourceRepoErrRateLimited {
+		log.Ctx(ctx).Warn().Err(err).Str("pull_request_id", pr.ID.String()).Str("error_key", key).
+			Msg("pull sync: a GitHub call of the open step failed")
+	}
+	return s.openFailed(ctx, pr, key, detail)
+}
+
+// openFailed stores a failure of the find-or-create step and records it.
+func (s *PullRequestGitHubService) openFailed(ctx context.Context, pr *model.PullRequest, key, detail string) error {
+	if err := s.fail(ctx, pr, key, detail); err != nil {
+		return err
+	}
+	recordActivity(ctx, s.log, withErrorKey(s.openEntry(pr), key))
+	return nil
+}
+
+// openEntry starts the server log entry of the open step for pr.
+func (s *PullRequestGitHubService) openEntry(pr *model.PullRequest) model.ServerLogEntry {
+	e := actionEntry(pullSyncOpenLogName, model.ServerLogTriggerSchedule)
+	if pr.ProjectID != uuid.Nil {
+		projectID := pr.ProjectID
+		e.ProjectID = &projectID
+	}
+	e.Metadata = map[string]any{"pull_request_id": pr.ID.String(), "repository_id": pr.RepositoryID.String()}
+	return e
+}
+
+// pullSyncGitHubFailure is the key and detail stored for a failed GitHub call
+// of the open step. GitHub's message, already cut and scrubbed by the client,
+// is the detail where the key has one.
+func pullSyncGitHubFailure(err error) (key, detail string) {
+	switch {
+	case errors.Is(err, vcs.ErrPullsForbidden):
+		return keyPullGitHubForbidden, vcsgithub.PullMessage(err)
+	case errors.Is(err, vcs.ErrPullRefused):
+		return keyPullGitHubRefused, vcsgithub.PullMessage(err)
+	case errors.Is(err, vcs.ErrNoToken):
+		return model.SendErrNoCredential, ""
+	case errors.Is(err, vcs.ErrInstallationGone), errors.Is(err, vcs.ErrInstallationSuspended), errors.Is(err, vcs.ErrAppAuth):
+		return model.SourceRepoErrAppUnavailable, ""
+	case errors.Is(err, vcs.ErrAuth):
+		return model.SourceRepoErrAuthFailed, ""
+	case errors.Is(err, vcs.ErrNotFound):
+		return model.SourceRepoErrNotFound, ""
+	case errors.Is(err, vcs.ErrRateLimited):
+		return model.SourceRepoErrRateLimited, ""
+	default:
+		return model.SourceRepoErrFetchFailed, ""
+	}
+}
+
+// landedOnGitHub records pr merged because its head is on GitHub's base
+// already: the work landed some other way, and GitHub records its own pull
+// requests the same. The head is the landed commit, the event has no actor,
+// and a mirror sync is requested so Weaver's base follows.
+func (s *PullRequestGitHubService) landedOnGitHub(ctx context.Context, pr *model.PullRequest, head string) error {
+	ev := &model.PullRequestEvent{
+		ID:        uuid.Must(uuid.NewV7()),
+		EventType: model.PullRequestEventMerged,
+		Metadata:  map[string]any{"commit": head, "head": head, "base": pr.BaseBranch, "via": "github"},
+	}
+	recorded, err := s.prs.SetMerged(ctx, pr.ID, head, s.now(), ev)
+	if err != nil {
+		return fmt.Errorf("recording the pull request merged: %w", err)
+	}
+	if recorded {
+		s.moveItemsMergedOnGitHub(ctx, pr)
+	}
+	s.requestMirrorSync(ctx, pr.RepositoryID)
+	return nil
+}
+
+// moveItemsMergedOnGitHub moves the linked items of a merge the sync recorded
+// to their workflow's merged status, as the system and without the
+// transition's actions. It moves nothing yet: the mover shared with Merge is
+// still to be built.
+func (s *PullRequestGitHubService) moveItemsMergedOnGitHub(_ context.Context, _ *model.PullRequest) {}
+
+// requestMirrorSync asks the worker to fetch the repository's mirror. A
+// failure is logged and fails nothing.
+func (s *PullRequestGitHubService) requestMirrorSync(ctx context.Context, repoID uuid.UUID) {
+	if s.mirrorSync == nil {
+		return
+	}
+	if _, err := s.mirrorSync.RequestSync(ctx, repoID); err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("repository_id", repoID.String()).
+			Msg("pull sync: requesting a mirror sync after recording a merge")
+	}
+}
+
+// isSendKey reports whether key is a send's failure (a model.SendErr* key).
+func isSendKey(key string) bool { return strings.HasPrefix(key, "send_") }
+
+// sameCommit reports whether a and b are both nil or name the same commit.
+func sameCommit(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}

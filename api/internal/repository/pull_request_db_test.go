@@ -833,8 +833,8 @@ func TestDB_PullRequest_GitHubOpenedOnce(t *testing.T) {
 
 	// The number is unique in a repository, and free in another.
 	second := createPR(t, ctx, db, r, w, w.R1)
-	if _, err := r.SetGitHubOpened(ctx, second.ID, 7, url, head, opened(second.ID)); err == nil {
-		t.Error("SetGitHubOpened with a number the repository already holds succeeded; want the unique index to refuse it")
+	if _, err := r.SetGitHubOpened(ctx, second.ID, 7, url, head, opened(second.ID)); !errors.Is(err, model.ErrAlreadyExists) {
+		t.Errorf("SetGitHubOpened with a number the repository already holds = %v; want model.ErrAlreadyExists from the unique index", err)
 	}
 	if got, _ = r.GetByNumber(ctx, w.R1, second.Number); got.GitHubNumber != nil {
 		t.Errorf("GitHubNumber after the refused write = %v; want none", got.GitHubNumber)

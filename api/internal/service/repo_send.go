@@ -224,7 +224,12 @@ func (s *RepoSendService) Relation(ctx context.Context, repo *model.SourceRepo, 
 // for the pull request's author. It checks no caller and keeps every other
 // refusal of Request. A send already pending or sending for the branch is not an
 // error: it answers (nil, nil), as does a create that loses the race to one.
+// A pull request of another repository is an error: it never sends repo's
+// branch.
 func (s *RepoSendService) RequestForPullRequest(ctx context.Context, repo *model.SourceRepo, pr *model.PullRequest) (*model.RepoSend, error) {
+	if pr.RepositoryID != repo.ID {
+		return nil, fmt.Errorf("pull request %s belongs to repository %s, not %s", pr.ID, pr.RepositoryID, repo.ID)
+	}
 	if s.reader == nil {
 		return nil, errSendMirrorUnavailable()
 	}

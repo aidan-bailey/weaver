@@ -20,6 +20,11 @@ import (
 // session to one open pull request; a violation of it is model.ErrAlreadyExists.
 const pullRequestOnePerSessionIndex = "pull_requests_one_open_per_session"
 
+// pullRequestGitHubNumberIndex is the partial unique index that keeps a GitHub
+// pull request's number to one pull request of a repository; a violation of it
+// is model.ErrAlreadyExists.
+const pullRequestGitHubNumberIndex = "pull_requests_github_number"
+
 // PullRequestRepository handles pull request persistence: the row, its linked
 // work items and its event timeline. Events arrive with their IDs from the
 // caller, and each write that records one does so in its own transaction.
@@ -329,8 +334,14 @@ func scanPullRequest(row interface{ Scan(dest ...any) error }) (*model.PullReque
 // isOnePerSessionViolation reports whether err is the unique violation of
 // pull_requests_one_open_per_session.
 func isOnePerSessionViolation(err error) bool {
+	return isPullRequestUniqueViolation(err, pullRequestOnePerSessionIndex)
+}
+
+// isPullRequestUniqueViolation reports whether err is a unique violation of
+// the index called index.
+func isPullRequestUniqueViolation(err error, index string) bool {
 	var pqErr *pq.Error
-	return errors.As(err, &pqErr) && pqErr.Code == "23505" && pqErr.Constraint == pullRequestOnePerSessionIndex
+	return errors.As(err, &pqErr) && pqErr.Code == "23505" && pqErr.Constraint == index
 }
 
 // insertPullRequestEvent records ev on a pull request in tx. A nil ev records
@@ -812,11 +823,14 @@ func (r *PullRequestRepository) ClearBranchDeleted(ctx context.Context, id uuid.
 // a pull request that has no number yet, clears its GitHub error and records ev
 // (the github_opened event), in one transaction. It reports false, recording
 // nothing, when a number is already stored. A number another pull request of the
-// repository holds fails on the unique index pull_requests_github_number.
+// repository holds is an error wrapping model.ErrAlreadyExists.
 func (r *PullRequestRepository) SetGitHubOpened(ctx context.Context, id uuid.UUID, number int, url, head string, ev *model.PullRequestEvent) (bool, error) {
 	moved := false
 	err := r.inTx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, setPullRequestGitHubOpenedQuery, id, number, url, head)
+		if isPullRequestUniqueViolation(err, pullRequestGitHubNumberIndex) {
+			return fmt.Errorf("GitHub pull request #%d belongs to another pull request of the repository: %w", number, model.ErrAlreadyExists)
+		}
 		if err != nil {
 			return fmt.Errorf("storing the GitHub pull request: %w", err)
 		}

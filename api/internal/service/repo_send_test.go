@@ -1047,6 +1047,23 @@ func TestRepoSend_RequestForPullRequest_ActiveSendIsNotAnError(t *testing.T) {
 	})
 }
 
+// A pull request of another repository never sends this repository's branch.
+func TestRepoSend_RequestForPullRequest_RefusesAnotherRepositorysPullRequest(t *testing.T) {
+	f := newRSFixture()
+	pr := rsPullRequest(f)
+	pr.RepositoryID = uuid.New()
+	got, err := f.svc().RequestForPullRequest(context.Background(), f.repo, pr)
+	if err == nil || got != nil {
+		t.Fatalf("got %+v, %v; want an error", got, err)
+	}
+	if key, _ := model.ErrorKey(err); key != "" {
+		t.Errorf("err = %v carries key %q; want a plain error", err, key)
+	}
+	if len(f.store.created) != 0 {
+		t.Errorf("Create ran %d times", len(f.store.created))
+	}
+}
+
 // RequestForPullRequest takes no AuthInfo: no caller is checked.
 func TestRepoSend_RequestForPullRequest_NeedsNoCaller(t *testing.T) {
 	f := newRSFixture()

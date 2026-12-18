@@ -1575,6 +1575,55 @@ func TestQueuedStart_GiveUpLooksUpOnceMore(t *testing.T) {
 	}
 }
 
+// qsFoundUnrecorded is ConfirmStart's error for a lookup that found the session
+// but could not store its loom ID on the row.
+func qsFoundUnrecorded() error {
+	return fmt.Errorf("%w: recording the found loom session id: %w", errStartUnconfirmed, errors.New("db down"))
+}
+
+// A last lookup that finds the session but fails to record it fails the start
+// and keeps the row, which holds a live session's keys: the sweep looks it up
+// again, here in the same pass, and adopts it.
+func TestQueuedStart_GiveUpKeepsAFoundSessionItCouldNotRecord(t *testing.T) {
+	x := newQSTest(t)
+	own := x.addOwn(x.now.Add(-time.Hour))
+	until, key := x.now, "loom_unreachable"
+	x.q.RetryUntil, x.q.Attempts, x.q.RetryError = &until, 12, &key
+	x.starter.confirms = []qsResult{{err: qsFoundUnrecorded()}, {adopted: true}}
+	x.advance()
+
+	if row := x.state(); row == nil || row.State != model.AgentQueuedStartFailed || strVal(row.Error) != "loom_unreachable" {
+		t.Fatalf("row %+v, want failed with loom_unreachable", row)
+	}
+	if got := strings.Join(x.eventNames(x.item.ID), ","); got != "transition_action_failed:loom_unreachable" {
+		t.Errorf("events %q, want the failure recorded", got)
+	}
+	if len(x.starter.discards) != 0 {
+		t.Errorf("discards %v, want none", x.starter.discards)
+	}
+	if len(x.starter.confirmCalls) != 2 || x.starter.confirmCalls[1].row.ID != own.ID {
+		t.Fatalf("%d confirms, want the last lookup, then the sweep's of the own row", len(x.starter.confirmCalls))
+	}
+	if stored := x.sessions.rows[own.ID]; stored == nil || stored.LoomSessionID == nil {
+		t.Errorf("own row %+v, want it kept and adopted by the sweep", stored)
+	}
+}
+
+// A row the sweep finds at its limit but fails to record is kept, its keys
+// with it, for the next sweep to look up again.
+func TestQueuedStart_SweepKeepsAFoundSessionItCouldNotRecord(t *testing.T) {
+	x := newQSTest(t)
+	own := x.unwanted()
+	own.CreatedAt = x.now.Add(-time.Hour)
+	x.starter.confirms = []qsResult{{err: qsFoundUnrecorded()}}
+	x.advance()
+
+	if len(x.starter.confirmCalls) != 1 || len(x.starter.discards) != 0 || x.sessions.rows[own.ID] == nil {
+		t.Errorf("%d confirms, discards %v, row kept %v; want one lookup and the row kept",
+			len(x.starter.confirmCalls), x.starter.discards, x.sessions.rows[own.ID] != nil)
+	}
+}
+
 // A row that waits for its session to be ready gives up with the reason its
 // session gives, when it never had a transient one.
 func TestQueuedStart_ReadyRowGivesUpWithTheSessionsState(t *testing.T) {

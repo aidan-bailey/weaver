@@ -2115,7 +2115,7 @@ never passes through a page with no item) beside the shown one, set in the same 
     with the failure comment and event. When the turn ends the consumer calls `RunTurnEnded`: the
     row is marked `done`, or `failed` with the turn's first error code, and the process is stopped
     unless the mover is using the chat, even when the run had already ended. A chat reset, closed or
-    stopped mid-run ends the run with the code `chat_stopped`.
+    stopped mid-run, or taken over by a newer turn, ends the run with the code `chat_stopped`.
     The timeout and the turn-end hook both end a run with `WHERE state = 'running'`, so whichever
     writes first wins and the other leaves the row: the timeout marks the run `failed` before it stops
     the process, which makes the runner end the turn and call a hook that then finds nothing to do.

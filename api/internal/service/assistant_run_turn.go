@@ -105,9 +105,13 @@ func (s *AssistantService) runCallRefused(runID uuid.UUID, r model.AssistantRunR
 	}()
 }
 
-// assistantRunChatStopped is the code a run's turn ends with when its chat's
-// state is dropped mid-run (New chat, Close, the assistant switched off, an
-// idle stop).
+// assistantRunChatStopped is the code a run's turn ends with when its chat
+// stops under it, so no event of the turn will be read: New chat, Close
+// (including a deleted agent's chats), an idle stop, StopAll (the assistant
+// switched off, its credential or Context7 setting changed) and
+// StopAgentChats (an agent's tool set changed) all drop the chat's state; and
+// a newer turn (a send, or a reattach after a restart) replaces the run's
+// stale mark.
 const assistantRunChatStopped = "chat_stopped"
 
 // takeRun detaches st's run mark, if any. Call it holding s.mu.

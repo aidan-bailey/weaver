@@ -1141,7 +1141,7 @@ func TestAssistantRunEnded_SentencesByReasonAndCode(t *testing.T) {
 		{"assistant_run_turn_failed", "not_signed_in", "the assistant's Claude account is signed out", shows},
 		{"assistant_run_turn_failed", "claude_crashed", "the assistant's process stopped unexpectedly", shows},
 		{"assistant_run_turn_failed", "mcp_unavailable", "the assistant could not reach Weaver's tools", shows},
-		{"assistant_run_turn_failed", "chat_stopped", "the chat was stopped while it ran (closed, reset, stopped while idle, or the assistant switched off)", " Unless the chat was reset with New chat, it shows how far the run got."},
+		{"assistant_run_turn_failed", "chat_stopped", "the chat was stopped while it ran (it was closed or reset, stopped while idle, stopped because the assistant was switched off or its settings changed, or a new turn took the chat over)", " Unless the chat was reset with New chat, it shows how far the run got."},
 		{"assistant_run_turn_failed", "weird", "the assistant reported an error (weird)", shows},
 		{"transition_action_needs_admin", "", "only a system admin's move can run the assistant, and the mover no longer is one", shows},
 		{"assistant_unavailable", "", "the AI assistant is not available", shows},

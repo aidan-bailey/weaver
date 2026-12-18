@@ -1,72 +1,96 @@
 import { randomUUID } from 'crypto';
+import type { APIRequestContext, Page } from '@playwright/test';
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { addAgentBot, createWorkspaceRepo, stubSessions } from '../../lib/loom';
 
+/** The Repositories tab's Home repository select. */
+const homeSelect = (page: Page) => page.getByLabel('Home repository', { exact: true });
+
+/** The PUT that saves the home repository; arm it before the choice that sends it. */
+const homeSaved = (page: Page) =>
+  page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/home-repository') && r.request().method() === 'PUT');
+
+/** Deletes the default-namespace repositories a test made, each on its own, so one failure leaves no other behind. */
+async function deleteRepos(request: APIRequestContext, ids: string[]) {
+  const adminToken = getAdminToken();
+  for (const id of ids) await api.deleteNamespaceRepository(request, adminToken, 'default', id).catch(() => {});
+}
+
 test.describe('Agent home repository', () => {
   test('the home repository is set, cleared, and cleared by an unassign', async ({ page, request, testUser, testProject }) => {
     const adminToken = getAdminToken();
-    const repo = await createWorkspaceRepo(request, testUser, testProject);
-    // A second assigned repository keeps the select on the page once the first is unassigned.
-    const other = await createWorkspaceRepo(request, testUser, testProject);
-    // A catalog repository the project never gets: the API refuses it as a home.
-    const suffix = randomUUID().slice(0, 8);
-    const unassigned = await api.createNamespaceRepository(request, adminToken, 'default', {
-      url: `https://git.example.test/e2e/unassigned-${suffix}`,
-      name: `unassigned-repo-${suffix}`,
-    });
+    const made: string[] = [];
     try {
+      const repo = await createWorkspaceRepo(request, testUser, testProject);
+      made.push(repo.id);
+      // A second assigned repository keeps the select on the page once the first is unassigned.
+      const other = await createWorkspaceRepo(request, testUser, testProject);
+      made.push(other.id);
+      // A catalog repository the project never gets: the API refuses it as a home.
+      const suffix = randomUUID().slice(0, 8);
+      const unassigned = await api.createNamespaceRepository(request, adminToken, 'default', {
+        url: `https://git.example.test/e2e/unassigned-${suffix}`,
+        name: `unassigned-repo-${suffix}`,
+      });
+      made.push(unassigned.id);
+
       await page.goto(`/d/projects/${testProject.key}/settings?tab=repositories`);
-      const home = page.getByLabel('Home repository', { exact: true });
+      const home = homeSelect(page);
       await expect(home).toBeVisible({ timeout: 10000 });
       await expect(home).toHaveValue('');
 
       // Pick the repository: the choice is saved, and it is still selected after a reload.
-      const saved = page.waitForResponse((r) => r.url().endsWith(`/projects/${testProject.key}/home-repository`) && r.request().method() === 'PUT');
+      const saved = homeSaved(page);
       await home.selectOption({ label: repo.name });
       expect((await saved).status()).toBe(200);
       await expect(home).toHaveValue(repo.id);
       await page.reload();
-      await expect(page.getByLabel('Home repository', { exact: true })).toHaveValue(repo.id, { timeout: 10000 });
+      await expect(homeSelect(page)).toHaveValue(repo.id, { timeout: 10000 });
 
       // None clears it.
-      const cleared = page.waitForResponse((r) => r.url().endsWith(`/projects/${testProject.key}/home-repository`) && r.request().method() === 'PUT');
-      await page.getByLabel('Home repository', { exact: true }).selectOption({ label: 'None' });
+      const cleared = homeSaved(page);
+      await homeSelect(page).selectOption({ label: 'None' });
       expect((await cleared).status()).toBe(200);
       await page.reload();
-      await expect(page.getByLabel('Home repository', { exact: true })).toHaveValue('', { timeout: 10000 });
+      await expect(homeSelect(page)).toHaveValue('', { timeout: 10000 });
 
       // Set it again, then unassign the repository: the select shows None without a reload.
-      const again = page.waitForResponse((r) => r.url().endsWith(`/projects/${testProject.key}/home-repository`) && r.request().method() === 'PUT');
-      await page.getByLabel('Home repository', { exact: true }).selectOption({ label: repo.name });
+      const again = homeSaved(page);
+      await homeSelect(page).selectOption({ label: repo.name });
       expect((await again).status()).toBe(200);
-      await expect(page.getByLabel('Home repository', { exact: true })).toHaveValue(repo.id);
+      await expect(homeSelect(page)).toHaveValue(repo.id);
       const row = page.getByRole('listitem').filter({ hasText: repo.name });
       await row.getByRole('button', { name: 'Unassign', exact: true }).click();
       await expect(row).toHaveCount(0, { timeout: 10000 });
-      await expect(page.getByLabel('Home repository', { exact: true })).toHaveValue('', { timeout: 10000 });
-      await expect(page.getByLabel('Home repository', { exact: true }).locator('option')).toHaveText(['None', other.name]);
+      await expect(homeSelect(page)).toHaveValue('', { timeout: 10000 });
+      await expect(homeSelect(page).locator('option')).toHaveText(['None', other.name]);
 
       // A repository the project does not have can't be its home.
       const refused = await api.setProjectHomeRepository(request, testUser.token, testProject.key, unassigned.id);
       expect(refused).toEqual({ status: 422, errorKey: 'project_home_repo_not_assigned' });
     } finally {
-      await api.deleteNamespaceRepository(request, adminToken, 'default', unassigned.id);
-      await api.deleteNamespaceRepository(request, adminToken, 'default', repo.id);
-      await api.deleteNamespaceRepository(request, adminToken, 'default', other.id);
+      await deleteRepos(request, made);
     }
   });
 
   // An item with no repository, one with two, the repositories they link, and the project's home repository.
+  // Each repository's ID goes into `made` as it is created, for the caller's clean-up.
   async function setUpHomeItems(
     request: Parameters<typeof createWorkspaceRepo>[0],
     testUser: Parameters<typeof createWorkspaceRepo>[1],
     project: { key: string },
+    made: string[],
   ) {
     await addAgentBot(request, testUser, project);
-    const home = await createWorkspaceRepo(request, testUser, project);
-    const first = await createWorkspaceRepo(request, testUser, project);
-    const second = await createWorkspaceRepo(request, testUser, project);
+    const repo = async () => {
+      const r = await createWorkspaceRepo(request, testUser, project);
+      made.push(r.id);
+      return r;
+    };
+    const home = await repo();
+    const first = await repo();
+    const second = await repo();
     const newItem = async (title: string, repository_ids: string[]) => {
       const item = await api.createWorkItem(request, testUser.token, project.key, { title, type: 'task', repository_ids, assignee_id: testUser.id });
       return { item, displayId: `${project.key}-${item.item_number}` };
@@ -77,9 +101,9 @@ test.describe('Agent home repository', () => {
   }
 
   test('a hand start runs in the home repository on items with no repository and with two', async ({ page, request, testUser, testProject }) => {
-    const { home, first, second, none, two } = await setUpHomeItems(request, testUser, testProject);
-    const adminToken = getAdminToken();
+    const made: string[] = [];
     try {
+      const { home, first, second, none, two } = await setUpHomeItems(request, testUser, testProject, made);
       expect((await api.setProjectHomeRepository(request, testUser.token, testProject.key, home.id)).status).toBe(200);
       const runsIn = `Runs in ${home.name}, the project's home repository.`;
 
@@ -124,14 +148,14 @@ test.describe('Agent home repository', () => {
       expect(sentTwo!.created.prompt).toContain(first.name);
       expect(sentTwo!.created.prompt).toContain(second.name);
     } finally {
-      for (const r of [home, first, second]) await api.deleteNamespaceRepository(request, adminToken, 'default', r.id);
+      await deleteRepos(request, made);
     }
   });
 
   test('with no home repository both items are refused as today', async ({ page, request, testUser, testProject }) => {
-    const { home, first, second, none, two } = await setUpHomeItems(request, testUser, testProject);
-    const adminToken = getAdminToken();
+    const made: string[] = [];
     try {
+      const { none, two } = await setUpHomeItems(request, testUser, testProject, made);
       await page.goto(`/d/projects/${testProject.key}/items/${none.item.item_number}`);
       await page.getByRole('button', { name: 'Start agent', exact: true }).first().click();
       let dialog = page.getByRole('dialog');
@@ -146,14 +170,14 @@ test.describe('Agent home repository', () => {
       await expect(dialog.getByRole('button', { name: 'Split into 2 items', exact: true })).toBeVisible();
       await expect(dialog.getByRole('button', { name: 'Start agent', exact: true })).toHaveCount(0);
     } finally {
-      for (const r of [home, first, second]) await api.deleteNamespaceRepository(request, adminToken, 'default', r.id);
+      await deleteRepos(request, made);
     }
   });
 
   test('a home repository changed while the dialog is open refuses the start', async ({ page, request, testUser, testProject }) => {
-    const { home, first, second, none } = await setUpHomeItems(request, testUser, testProject);
-    const adminToken = getAdminToken();
+    const made: string[] = [];
     try {
+      const { home, first, none } = await setUpHomeItems(request, testUser, testProject, made);
       expect((await api.setProjectHomeRepository(request, testUser.token, testProject.key, home.id)).status).toBe(200);
       await page.goto(`/d/projects/${testProject.key}/items/${none.item.item_number}`);
       await page.getByRole('button', { name: 'Start agent', exact: true }).first().click();
@@ -166,7 +190,7 @@ test.describe('Agent home repository', () => {
       await expect(dialog.getByText("The repository this session would run in has changed. Close this dialog and start again.", { exact: true })).toBeVisible();
       expect((await stubSessions(request)).some((x) => x.created.title.startsWith(`[${none.displayId}]`))).toBe(false);
     } finally {
-      for (const r of [home, first, second]) await api.deleteNamespaceRepository(request, adminToken, 'default', r.id);
+      await deleteRepos(request, made);
     }
   });
 });

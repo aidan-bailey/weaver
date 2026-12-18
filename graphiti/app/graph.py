@@ -26,7 +26,13 @@ log = logging.getLogger(__name__)
 # One FalkorDB graph per source repository: repo_<uuid hex>.
 GROUP_RE = re.compile(r'^repo_[0-9a-f]{32}$')
 
+# The health probe's embedding call, which only ever runs against a model already loaded.
 EMBED_TIMEOUT_SECONDS = 5.0
+# The warm-up's embedding call, which waits out Ollama loading the model (about 18s cold on a GPU).
+# Ollama cancels a load whose request disconnects, so a call that gives up sooner never loads it.
+WARM_TIMEOUT_SECONDS = 120.0
+# The pause between warm-up attempts while Ollama is down or the model is not pulled yet.
+WARM_RETRY_SECONDS = 5.0
 
 
 class IngestBody(BaseModel):
@@ -100,6 +106,9 @@ class GraphStore:
         self._llm = llm
         self._embedder = embedder
         self._cross_encoder = cross_encoder
+        # Whether the embedding model is loaded, and the background task loading it.
+        self._embedder_warm = False
+        self._warm_task: asyncio.Task[None] | None = None
         # Per group: a Graphiti bound to the group's graph, whether this process has built the
         # graph's indices, and a lock that keeps the group's writes in sequence, as graphiti-core
         # requires of add_episode.
@@ -119,6 +128,12 @@ class GraphStore:
             return self._db
 
     async def aclose(self) -> None:
+        if self._warm_task is not None:
+            self._warm_task.cancel()
+            try:
+                await self._warm_task
+            except asyncio.CancelledError:
+                pass
         if self._db is not None:
             await self._db.aclose()
         await self._http.aclose()
@@ -278,12 +293,38 @@ class GraphStore:
         except Exception:
             return False
 
+    def start_warming(self) -> None:
+        """Load the embedding model in the background, unless a warm-up is already running."""
+        if self._warm_task is None or self._warm_task.done():
+            self._warm_task = asyncio.create_task(self.warm_embedder())
+
+    async def warm_embedder(self) -> None:
+        """Embed until Ollama answers, each call waiting long enough for the model to load."""
+        warned = False
+        while not await self._embed('warm', WARM_TIMEOUT_SECONDS):
+            if not warned:
+                log.warning('embedding model %s not loaded yet; retrying', self._settings.ollama_model)
+                warned = True
+            await asyncio.sleep(WARM_RETRY_SECONDS)
+        self._embedder_warm = True
+
     async def _ping_embedder(self) -> bool:
+        """A short embedding call, made only once the model is loaded: a cold one would start a load
+        and cancel it at the timeout, every time. A failure means the model is gone (Ollama
+        restarted, or unloaded it), so it goes back to warming."""
+        if self._embedder_warm and await self._embed('ping', EMBED_TIMEOUT_SECONDS):
+            return True
+        self._embedder_warm = False
+        self.start_warming()
+        return False
+
+    async def _embed(self, text: str, timeout: float) -> bool:
         """One embedding call to Ollama's OpenAI-compatible endpoint."""
         try:
             resp = await self._http.post(
                 f'{self._settings.ollama_url.rstrip("/")}/v1/embeddings',
-                json={'model': self._settings.ollama_model, 'input': 'ping'},
+                json={'model': self._settings.ollama_model, 'input': text},
+                timeout=timeout,
             )
             return resp.status_code == 200 and bool(resp.json().get('data'))
         except Exception:

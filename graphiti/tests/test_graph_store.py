@@ -1,5 +1,6 @@
 """Runs against the compose `falkordb` service (graphiti/docker-compose.test.yml)."""
 
+import asyncio
 import dataclasses
 import uuid
 from datetime import UTC, datetime
@@ -12,6 +13,7 @@ from graphiti_core.errors import NodeNotFoundError
 from graphiti_core.graphiti import AddEpisodeResults
 from graphiti_core.nodes import EpisodicNode, EpisodeType
 
+from app import graph
 from app.clients import build_cross_encoder
 from app.graph import GraphStore, IngestBody, TooLarge
 from tests.fakes import FakeEmbedder, FakeLLM, scripted_extraction
@@ -237,13 +239,113 @@ async def test_health_without_embedder(store):
     assert h == {'ok': False, 'falkordb': True, 'embedder': False, 'llm': True}
 
 
-async def test_health_ok_with_embedder(settings):
-    http = httpx.AsyncClient(transport=httpx.MockTransport(embeddings_ok))
-    store = GraphStore(settings, http=http)
+class EmbedRecorder:
+    """A MockTransport handler that records each embedding request's read timeout and answers
+    from `results`, True for a 200 with a vector and False for a 500, repeating the last."""
+
+    def __init__(self, *results: bool):
+        self.results = list(results) or [True]
+        self.timeouts: list[float] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        assert request.url.path == '/v1/embeddings'
+        self.timeouts.append(request.extensions['timeout']['read'])
+        ok = self.results.pop(0) if len(self.results) > 1 else self.results[0]
+        return embeddings_ok(request) if ok else httpx.Response(500)
+
+
+def recording_store(settings, recorder: EmbedRecorder) -> GraphStore:
+    return GraphStore(settings, http=httpx.AsyncClient(transport=httpx.MockTransport(recorder)))
+
+
+async def test_health_ok_once_the_embedder_is_warm(settings):
+    recorder = EmbedRecorder()
+    store = recording_store(settings, recorder)
     try:
+        await store.warm_embedder()
         assert await store.health() == {'ok': True, 'falkordb': True, 'embedder': True, 'llm': True}
+        assert recorder.timeouts == [graph.WARM_TIMEOUT_SECONDS, graph.EMBED_TIMEOUT_SECONDS]
     finally:
         await store.aclose()
+
+
+async def test_cold_health_warms_instead_of_pinging(settings):
+    """A short ping would cancel the model load it started, so a cold store never sends one:
+    it reports the embedder down and loads the model in the background with the long timeout."""
+    recorder = EmbedRecorder()
+    store = recording_store(settings, recorder)
+    try:
+        assert (await store.health())['embedder'] is False
+        await store._warm_task
+        assert recorder.timeouts == [graph.WARM_TIMEOUT_SECONDS]
+        assert (await store.health())['embedder'] is True
+    finally:
+        await store.aclose()
+
+
+async def test_concurrent_cold_health_starts_one_warm_up(settings):
+    """Probes arriving while the model loads see it cold and join the running warm-up."""
+    loaded = asyncio.Event()
+    recorder = EmbedRecorder()
+
+    async def slow_load(request: httpx.Request) -> httpx.Response:
+        await loaded.wait()
+        return recorder(request)
+
+    store = GraphStore(settings, http=httpx.AsyncClient(transport=httpx.MockTransport(slow_load)))
+    try:
+        results = await asyncio.gather(store.health(), store.health(), store.health())
+        assert [r['embedder'] for r in results] == [False, False, False]
+        loaded.set()
+        await store._warm_task
+        assert recorder.timeouts == [graph.WARM_TIMEOUT_SECONDS]
+    finally:
+        await store.aclose()
+
+
+async def test_warm_up_retries_until_the_model_loads(settings, monkeypatch):
+    monkeypatch.setattr(graph, 'WARM_RETRY_SECONDS', 0)
+    recorder = EmbedRecorder(False, False, True)
+    store = recording_store(settings, recorder)
+    try:
+        await store.warm_embedder()
+        assert recorder.timeouts == [graph.WARM_TIMEOUT_SECONDS] * 3
+        assert (await store.health())['embedder'] is True
+    finally:
+        await store.aclose()
+
+
+async def test_failed_ping_after_warm_goes_back_to_warming(settings):
+    """Ollama restarting or unloading the model must not leave health pinging short forever."""
+    recorder = EmbedRecorder(True, False, True)
+    store = recording_store(settings, recorder)
+    try:
+        await store.warm_embedder()
+        assert (await store.health())['embedder'] is False
+        await store._warm_task
+        assert recorder.timeouts == [
+            graph.WARM_TIMEOUT_SECONDS,
+            graph.EMBED_TIMEOUT_SECONDS,
+            graph.WARM_TIMEOUT_SECONDS,
+        ]
+        assert (await store.health())['embedder'] is True
+    finally:
+        await store.aclose()
+
+
+async def test_aclose_cancels_a_pending_warm_up(settings):
+    loaded = asyncio.Event()
+
+    async def never_loads(request: httpx.Request) -> httpx.Response:
+        await loaded.wait()
+        return embeddings_ok(request)
+
+    store = GraphStore(settings, http=httpx.AsyncClient(transport=httpx.MockTransport(never_loads)))
+    store.start_warming()
+    task = store._warm_task
+    await asyncio.sleep(0)
+    await store.aclose()
+    assert task.cancelled()
 
 
 async def test_health_reports_falkordb_down(settings):

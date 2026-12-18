@@ -260,10 +260,11 @@ services:
       - OLLAMA_MODEL=${OLLAMA_MODEL:-}
       - FALKORDB_HOST=falkordb
     healthcheck:
-      # The slim Python image has no curl or wget.
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      # The slim Python image has no curl or wget. /health spends up to 5s on its embedding
+      # ping (EMBED_TIMEOUT_SECONDS in graphiti/app/graph.py), so both timeouts stay above it.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=10)"]
       interval: 10s
-      timeout: 5s
+      timeout: 15s
       retries: 5
       start_period: 20s
     restart: unless-stopped

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { ModelProviderConfig } from '@/api/systemSettings'
-import { API_KEY_MASK, canSave, draftFrom, isDirty, keyStored, toPayload } from './modelProviderForm'
+import { API_KEY_MASK, afterKeyBlur, canSave, draftFrom, isDirty, keyStored, toPayload } from './modelProviderForm'
 
 const none: ModelProviderConfig = { provider: 'anthropic', model: 'claude-haiku-5-5', base_url: '', api_key: '' }
 const saved: ModelProviderConfig = { ...none, api_key: API_KEY_MASK }
@@ -50,6 +50,28 @@ describe('modelProviderForm', () => {
 
   it('sends the mask for a stored key whose field was touched but left blank', () => {
     expect(toPayload({ ...draftFrom(saved), model: 'x', apiKey: '  ', keyTouched: true }, saved).api_key).toBe(API_KEY_MASK)
+  })
+
+  it('shows the stored key again when its field is left blank', () => {
+    const blurred = afterKeyBlur({ ...draftFrom(saved), apiKey: '', keyTouched: true }, saved)
+    expect(blurred.keyTouched).toBe(false)
+    expect(canSave(blurred, saved)).toBe(false)
+    expect(toPayload({ ...blurred, model: 'x' }, saved).api_key).toBe(API_KEY_MASK)
+    expect(afterKeyBlur({ ...draftFrom(saved), apiKey: '  ', keyTouched: true }, saved)).toEqual(draftFrom(saved))
+  })
+
+  it('keeps a typed key, and the rest of the draft, on blur', () => {
+    const typed = { ...draftFrom(saved), model: 'claude-sonnet-5-5', apiKey: 'sk-ant-2', keyTouched: true }
+    expect(afterKeyBlur(typed, saved)).toBe(typed)
+    const edited = { ...draftFrom(saved), model: 'claude-sonnet-5-5', apiKey: '', keyTouched: true }
+    expect(afterKeyBlur(edited, saved)).toEqual({ ...edited, keyTouched: false })
+  })
+
+  it('leaves a blank field blank on blur when no readable key is stored', () => {
+    const blank = { ...draftFrom(unreadable), apiKey: '', keyTouched: true }
+    expect(afterKeyBlur(blank, unreadable)).toBe(blank)
+    const nothing = { ...draftFrom(none), apiKey: '', keyTouched: true }
+    expect(afterKeyBlur(nothing, none)).toBe(nothing)
   })
 
   it('reports a draft as dirty only when it differs from what is saved', () => {

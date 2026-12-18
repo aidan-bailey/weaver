@@ -205,6 +205,19 @@ export function SystemIntegrationsPage() {
                     updateField('password', '')
                   }
                 }}
+                onBlur={() => {
+                  // A field left blank shows the stored password's mask again, and Save sends the mask, which
+                  // keeps it. A form that differs from the saved one only by that blank is the saved one again.
+                  if (passwordTouched && cfg.password === '' && savedConfig?.password === PASSWORD_MASK) {
+                    setPasswordTouched(false)
+                    setLocalConfig((prev) => {
+                      if (!prev) return prev
+                      const next = { ...prev, password: savedConfig.password }
+                      const same = (Object.keys(next) as (keyof SMTPConfig)[]).every((k) => next[k] === savedConfig[k])
+                      return same ? null : next
+                    })
+                  }
+                }}
               />
             </div>
 

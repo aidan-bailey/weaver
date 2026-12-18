@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { getLocalizedError } from '@/utils/apiError'
-import { API_KEY_MASK, canSave, draftFrom, keyStored, toPayload } from '@/utils/modelProviderForm'
+import { API_KEY_MASK, afterKeyBlur, canSave, draftFrom, keyStored, toPayload } from '@/utils/modelProviderForm'
 import type { ModelProviderDraft } from '@/utils/modelProviderForm'
 
 const SAVED_MESSAGE_MS = 2000
@@ -96,8 +96,9 @@ function ModelProviderForm({ saved }: { saved: ModelProviderConfig }) {
       ? 'statusSaved'
       : 'statusNone'
 
-  // While a key is stored and untouched the field shows the mask; the first
-  // focus empties it, as the SMTP password field does.
+  // While a key is stored and untouched the field shows the mask; a focus
+  // empties it and a blur that leaves it blank shows the mask again, as the
+  // SMTP password field does.
   const showMask = stored && !draft.keyTouched
 
   return (
@@ -128,6 +129,11 @@ function ModelProviderForm({ saved }: { saved: ModelProviderConfig }) {
         onChange={(e) => update({ apiKey: e.target.value, keyTouched: true })}
         onFocus={() => {
           if (showMask) update({ apiKey: '', keyTouched: true })
+        }}
+        onBlur={() => {
+          // Only the field's display changes: the save's outcome and any error stay shown.
+          const next = afterKeyBlur(draft, saved)
+          if (next !== draft) setEdited(next)
         }}
       />
 

@@ -25,6 +25,14 @@ function hasNewKey(draft: ModelProviderDraft): boolean {
   return draft.apiKey.trim() !== ''
 }
 
+// A key field left blank shows the stored key's mask again: it is the same draft
+// as one never touched, so Save sends the mask and the API keeps the stored key.
+// A typed key, or a blank field with no readable key behind it, is returned as it is.
+export function afterKeyBlur(draft: ModelProviderDraft, saved: ModelProviderConfig): ModelProviderDraft {
+  if (!keyStored(saved) || !draft.keyTouched || hasNewKey(draft)) return draft
+  return { ...draft, apiKey: '', keyTouched: false }
+}
+
 export function isDirty(draft: ModelProviderDraft, saved: ModelProviderConfig): boolean {
   return (
     draft.model.trim() !== saved.model ||

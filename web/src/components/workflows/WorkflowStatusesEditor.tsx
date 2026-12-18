@@ -63,6 +63,11 @@ export function WorkflowStatusesEditor({
     setNewError(null)
   }
 
+  function change(next: WorkflowDraft) {
+    setNewError(null)
+    onChange(next)
+  }
+
   function add() {
     const input = { name: newName, display_name: newDisplayName, category: newCategory }
     const error = checkNewStatus(input, statuses, pool, opened)
@@ -88,7 +93,7 @@ export function WorkflowStatusesEditor({
               key={status.name}
               type="button"
               aria-pressed={isSelected}
-              onClick={() => onChange(togglePoolStatus(draft, status))}
+              onClick={() => change(togglePoolStatus(draft, status))}
               className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium border transition-colors ${
                 isSelected
                   ? 'bg-indigo-50 border-indigo-300 text-indigo-700 dark:bg-indigo-900/30 dark:border-indigo-600 dark:text-indigo-300'
@@ -115,7 +120,7 @@ export function WorkflowStatusesEditor({
                   type="text"
                   aria-label={t('workflows.statusDisplayNameFor', { name: s.name })}
                   value={s.display_name}
-                  onChange={(e) => onChange(renameStatus(draft, s.name, e.target.value))}
+                  onChange={(e) => change(renameStatus(draft, s.name, e.target.value))}
                   className="min-w-0 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
                 <code className="hidden truncate text-[11px] text-gray-500 dark:text-gray-400 sm:block">{s.name}</code>
@@ -126,7 +131,7 @@ export function WorkflowStatusesEditor({
                   type="button"
                   aria-label={t('workflows.removeStatus', { name: s.name })}
                   className="text-gray-400 hover:text-red-500 p-1"
-                  onClick={() => onChange(removeStatus(draft, s.name))}
+                  onClick={() => change(removeStatus(draft, s.name))}
                 >
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>

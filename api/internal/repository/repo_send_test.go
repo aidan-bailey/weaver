@@ -40,4 +40,6 @@ func TestRepoSendQueries_Shape(t *testing.T) {
 		"ORDER BY s.requested_at DESC",
 		"LIMIT 1",
 	)
+	requireAll(t, "createRepoSendQuery", createRepoSendQuery, "pull_request_id", "$6")
+	requireAll(t, "repoSendColumns", repoSendColumns, "s.pull_request_id")
 }

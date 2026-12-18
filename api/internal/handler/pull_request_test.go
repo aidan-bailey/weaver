@@ -115,7 +115,7 @@ func (s *prhStore) SetState(_ context.Context, id uuid.UUID, from, to string, _ 
 	return true, nil
 }
 
-func (s *prhStore) SetMerged(_ context.Context, id uuid.UUID, landedCommit string, ev *model.PullRequestEvent) (bool, error) {
+func (s *prhStore) SetMerged(_ context.Context, id uuid.UUID, landedCommit string, _ time.Time, ev *model.PullRequestEvent) (bool, error) {
 	p := s.find(id)
 	if p == nil || p.State != model.PullRequestOpen {
 		return false, nil

@@ -25,6 +25,7 @@ const (
 	PullRequestEventPushed        = "pushed"
 	PullRequestEventBranchDeleted = "branch_deleted"
 	PullRequestEventMerged        = "merged"
+	PullRequestEventGitHubOpened  = "github_opened"
 )
 
 // Work item event types a pull request writes to a linked item's Activity.
@@ -41,7 +42,10 @@ const (
 
 // PullRequest is a request to land a session's branch on a base branch of a
 // source repository. RepositoryName, RepositoryFullName, AuthorName,
-// AuthorAvatarURL and CommentCount are read-only joins that a write ignores.
+// AuthorAvatarURL, CommentCount and RepositoryProvider are read-only joins that
+// a write ignores. The GitHub fields mirror the GitHub pull request the row
+// stands for: GitHubNumber is nil until it is created or adopted, and
+// GitHubErrorKey is nil while the last step toward GitHub went well.
 type PullRequest struct {
 	ID                 uuid.UUID
 	RepositoryID       uuid.UUID
@@ -69,6 +73,34 @@ type PullRequest struct {
 	CommentCount       int
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+
+	RepositoryProvider   string
+	GitHubNumber         *int
+	GitHubURL            *string
+	GitHubHead           *string
+	GitHubMergeable      *bool
+	GitHubMergeableState *string
+	GitHubCheckedBase    *string
+	GitHubUpdatedAt      *time.Time
+	GitHubSyncedAt       *time.Time
+	GitHubErrorKey       *string
+	GitHubErrorDetail    string
+	GitHubErrorHead      *string
+	GitHubAttempts       int
+	GitHubNextAttemptAt  *time.Time
+}
+
+// PullRequestGitHubUpdate is what a read of the GitHub pull request changes on
+// the row. A nil Head or UpdatedAt keeps the stored value. Without
+// MergeableRead the three mergeability fields keep theirs; with it they are
+// written as given, a nil as NULL.
+type PullRequestGitHubUpdate struct {
+	Head           *string
+	UpdatedAt      *time.Time
+	MergeableRead  bool
+	Mergeable      *bool
+	MergeableState *string
+	CheckedBase    *string
 }
 
 // PullRequestItem is a work item linked to a pull request. DisplayID, Title

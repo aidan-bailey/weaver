@@ -152,7 +152,7 @@ func (s *prStore) SetState(_ context.Context, id uuid.UUID, from, to string, by 
 // merge the row as a concurrent Merge would, recording no ev, and answer false;
 // closeRace closes the row first as a concurrent Close would, so the move finds
 // it not open. A done context fails it with ctx.Err(), as a database call would.
-func (s *prStore) SetMerged(ctx context.Context, id uuid.UUID, landedCommit string, ev *model.PullRequestEvent) (bool, error) {
+func (s *prStore) SetMerged(ctx context.Context, id uuid.UUID, landedCommit string, _ time.Time, ev *model.PullRequestEvent) (bool, error) {
 	s.setMergedCalls++
 	if err := ctx.Err(); err != nil {
 		return false, err

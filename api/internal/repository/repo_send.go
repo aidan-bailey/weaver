@@ -15,13 +15,14 @@ import (
 
 // repoSendColumns is the row's own columns, in the order scanRepoSend reads them.
 const repoSendColumns = `s.id, s.repository_id, s.branch, s.commit, s.expected_upstream, s.state, s.error_key,
-	s.detail, s.requested_by, s.requested_at, s.started_at, s.finished_at, s.attempts`
+	s.detail, s.requested_by, s.requested_at, s.started_at, s.finished_at, s.attempts, s.pull_request_id`
 
 // createRepoSendQuery inserts a pending send. The partial unique index
 // repository_sends_one_active refuses a second active send of the branch.
-// $1 = repository, $2 = branch, $3 = commit, $4 = expected upstream, $5 = requester.
-const createRepoSendQuery = `INSERT INTO repository_sends (repository_id, branch, commit, expected_upstream, requested_by)
-	VALUES ($1, $2, $3, $4, $5)
+// $1 = repository, $2 = branch, $3 = commit, $4 = expected upstream, $5 = requester,
+// $6 = the pull request the send is for (NULL on a press of the Send button).
+const createRepoSendQuery = `INSERT INTO repository_sends (repository_id, branch, commit, expected_upstream, requested_by, pull_request_id)
+	VALUES ($1, $2, $3, $4, $5, $6)
 	RETURNING id, state, requested_at, attempts`
 
 // latestRepoSendQuery reads a branch's newest send with its requester's name.
@@ -79,7 +80,7 @@ func NewRepoSendRepository(db *sql.DB) *RepoSendRepository {
 // return an error wrapping model.ErrConflict.
 func (r *RepoSendRepository) Create(ctx context.Context, s *model.RepoSend) error {
 	err := r.db.QueryRowContext(ctx, createRepoSendQuery,
-		s.RepositoryID, s.Branch, s.Commit, s.ExpectedUpstream, s.RequestedBy).
+		s.RepositoryID, s.Branch, s.Commit, s.ExpectedUpstream, s.RequestedBy, s.PullRequestID).
 		Scan(&s.ID, &s.State, &s.RequestedAt, &s.Attempts)
 	var pqErr *pq.Error
 	if errors.As(err, &pqErr) && pqErr.Code == "23505" {
@@ -148,10 +149,10 @@ func (r *RepoSendRepository) Finish(ctx context.Context, id uuid.UUID, attempts 
 func scanRepoSend(row interface{ Scan(dest ...any) error }, extra ...any) (model.RepoSend, error) {
 	var s model.RepoSend
 	var expected, errorKey sql.NullString
-	var requestedBy uuid.NullUUID
+	var requestedBy, pullRequestID uuid.NullUUID
 	var started, finished sql.NullTime
 	dest := append([]any{&s.ID, &s.RepositoryID, &s.Branch, &s.Commit, &expected, &s.State, &errorKey,
-		&s.Detail, &requestedBy, &s.RequestedAt, &started, &finished, &s.Attempts}, extra...)
+		&s.Detail, &requestedBy, &s.RequestedAt, &started, &finished, &s.Attempts, &pullRequestID}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return model.RepoSend{}, err
 	}
@@ -161,6 +162,7 @@ func scanRepoSend(row interface{ Scan(dest ...any) error }, extra ...any) (model
 		id := requestedBy.UUID
 		s.RequestedBy = &id
 	}
+	s.PullRequestID = nullUUIDPtr(pullRequestID)
 	s.RequestedAt = s.RequestedAt.UTC()
 	s.StartedAt = nullTimeUTC(started)
 	s.FinishedAt = nullTimeUTC(finished)

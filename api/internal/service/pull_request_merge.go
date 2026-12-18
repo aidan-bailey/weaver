@@ -129,7 +129,7 @@ func (s *PullRequestService) Merge(ctx context.Context, info *model.AuthInfo, pr
 	// false means a concurrent Merge or a close got there first: the answer
 	// below reads whatever the row now is, and the items are not this call's to
 	// move.
-	recorded, err := s.prs.SetMerged(ctx, pr.ID, head, ev)
+	recorded, err := s.prs.SetMerged(ctx, pr.ID, head, time.Time{}, ev)
 	if err != nil {
 		return nil, fmt.Errorf("recording pull request merge: %w", err)
 	}

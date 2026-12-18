@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -28,7 +29,10 @@ type PullRequestStore interface {
 	List(ctx context.Context, f model.PullRequestFilter) ([]model.PullRequest, bool, error)
 	Update(ctx context.Context, id uuid.UUID, title, description *string, ev *model.PullRequestEvent) error
 	SetState(ctx context.Context, id uuid.UUID, from, to string, by *uuid.UUID, ev *model.PullRequestEvent) (bool, error)
-	SetMerged(ctx context.Context, id uuid.UUID, landedCommit string, ev *model.PullRequestEvent) (bool, error)
+	// SetMerged marks an open or closed pull request merged at landedCommit,
+	// at mergedAt (the zero time stamps now), and records ev; false when it
+	// is already merged.
+	SetMerged(ctx context.Context, id uuid.UUID, landedCommit string, mergedAt time.Time, ev *model.PullRequestEvent) (bool, error)
 	Items(ctx context.Context, prID uuid.UUID) ([]model.PullRequestItem, error)
 	LinkItem(ctx context.Context, prID, workItemID uuid.UUID, by *uuid.UUID, ev *model.PullRequestEvent) (bool, error)
 	UnlinkItem(ctx context.Context, prID, workItemID uuid.UUID, ev *model.PullRequestEvent) (bool, error)

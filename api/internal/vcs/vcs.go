@@ -28,6 +28,18 @@ var (
 	// ErrActionsForbidden is what the Actions reads return when the credential
 	// cannot read Actions.
 	ErrActionsForbidden = errors.New("credential cannot read actions")
+
+	// The pull request sentinels are what the GitHub pulls client returns.
+	// ErrPullsForbidden: the credential lacks the pull request permission.
+	// ErrPullHeadMoved: a merge's sha no longer matches the branch's head.
+	// ErrPullNotMergeable: GitHub refused a merge (405 or 422).
+	// ErrPullRefused: GitHub refused to create or change a pull request (422).
+	// ErrNoToken: the repository has no credential to call GitHub with.
+	ErrPullsForbidden   = errors.New("credential cannot write pull requests")
+	ErrPullHeadMoved    = errors.New("pull request head moved")
+	ErrPullNotMergeable = errors.New("pull request is not mergeable")
+	ErrPullRefused      = errors.New("github refused the pull request")
+	ErrNoToken          = errors.New("repository has no credential")
 )
 
 // GitHub App sentinels. ErrInstallationGone and ErrInstallationSuspended mean

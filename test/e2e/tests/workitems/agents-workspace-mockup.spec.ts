@@ -180,7 +180,7 @@ test.describe('Agents workspace mockup', () => {
       await expect(column).toBeVisible({ timeout: 15000 });
       const reply = page.getByRole('textbox', { name: 'Reply', exact: true });
       // Scroll the turn list away from both ends: the widened form must leave it where it was.
-      const turns = page.getByText(FIRST_TURN).locator('xpath=ancestor::div[contains(@class,"overflow-y-auto")][1]');
+      const turns = page.getByTestId('agent-turns');
       await expect(turns.getByText('Reply 6:').last()).toBeVisible({ timeout: 15000 });
       const middle = await turns.evaluate((el) => {
         el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight) / 2);

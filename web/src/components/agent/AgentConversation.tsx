@@ -91,6 +91,7 @@ export function AgentConversation({ projectKey, itemNumber, namespace, session, 
     <section className="flex min-h-0 flex-1 flex-col gap-3">
       <div
         ref={pane}
+        data-testid="agent-turns"
         onScroll={() => {
           if (pane.current !== null) metrics.current = measure(pane.current)
         }}

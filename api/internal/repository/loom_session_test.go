@@ -435,7 +435,7 @@ func TestSetClosePromptSent_Query(t *testing.T) {
 func TestLoomSessionColumns_ListIsPinnedInOrder(t *testing.T) {
 	want := []string{
 		"id", "work_item_id", "source_repository_id", "loom_workspace", "loom_session_id", "title", "model", "effort",
-		"started_by", "api_key_id", "status", "session_group", "verdict", "wait_reason", "status_since", "synced_at", "sync_error", "ended_at",
+		"started_by", "api_key_id", "status", "session_group", "verdict", "wait_reason", "status_since", "status_label", "synced_at", "sync_error", "ended_at",
 		"close_requested_at", "close_requested_by", "close_step", "close_error", "close_skip_jobs",
 		"close_wrap_up_sent_at", "close_wrap_up_since", "close_skip_wrap_up",
 		"close_prompt", "close_prompt_sent_at", "close_prompt_since", "archive_zip_key", "archive_zip_bytes", "archived_at",

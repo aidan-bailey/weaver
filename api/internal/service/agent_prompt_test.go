@@ -223,6 +223,21 @@ func checkPullRequestLineBeforeFinish(t *testing.T, got, finish string) {
 	}
 }
 
+func TestRenderAgentPrompt_SaysNotToUseGh(t *testing.T) {
+	got, err := renderAgentPrompt(goldenPromptData())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := pullRequestLineIndex(got)
+	if at < 0 {
+		t.Fatalf("prompt lacks the open_pull_request line:\n%s", got)
+	}
+	line, _, _ := strings.Cut(got[at:], "\n")
+	if !strings.Contains(line, "never run gh pr create") {
+		t.Errorf("the pull request line doesn't forbid gh pr create: %s", line)
+	}
+}
+
 func TestRenderAgentPrompt_PostOutput(t *testing.T) {
 	d := goldenPromptData()
 	d.TransitionPrompt = "Review the open PR."

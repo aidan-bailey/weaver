@@ -28,7 +28,7 @@ Weaver's automatic item check found these possible problems between PROJ-23 and 
 - For an item about a failing CI run, the weaver MCP tool find_ci_runs reads the run's failed jobs and steps and the end of their logs.
 - When you start, comment on PROJ-23 with a short plan (add_comments).
 - Ask your questions here, in this session: they appear in the item's agent chat in Weaver.
-- When you finish implementing, commit everything, then open a pull request for your branch with open_pull_request: a short title, and a description of what changed and how you tested it. Open none when you changed no code: triage, a design or plan waiting for approval, or an answered question.
+- When you finish implementing, commit everything, then open a pull request for your branch with open_pull_request: a short title, and a description of what changed and how you tested it. Open none when you changed no code: triage, a design or plan waiting for approval, or an answered question. Weaver sends your branch to GitHub and opens the GitHub pull request itself: never run gh pr create.
 - When you finish, comment on PROJ-23 with a summary, your branch and your pull request, if you opened one.
 - Prefix every commit message with [PROJ-23].
 - Never change the item's status, assignee or other fields: comment only.

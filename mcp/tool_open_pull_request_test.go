@@ -242,3 +242,41 @@ func TestOpenPullRequest_RefusesUnknownKeysAndBlankTitle(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenPullRequest_NamesTheGitHubPullRequest(t *testing.T) {
+	_, head := worktreeAt(t)
+	reply := agentPullRequestReply(head, false)
+	reply["github_url"] = "https://github.com/acme/api/pull/348"
+	api := newFakeAPI(t)
+	api.on(agentPullRequestRoute, replyWith(http.StatusCreated, reply))
+
+	text, isErr := runTool(t, handleOpenPullRequest, map[string]any{"title": "T", "description": "D"})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	if !strings.Contains(text, "\nOn GitHub: https://github.com/acme/api/pull/348") {
+		t.Errorf("result lacks the GitHub line: %s", text)
+	}
+	if strings.Contains(text, "don't use gh") {
+		t.Errorf("result says Weaver will open it, but GitHub has it: %s", text)
+	}
+}
+
+func TestOpenPullRequest_SaysWeaverOpensTheGitHubOne(t *testing.T) {
+	_, head := worktreeAt(t)
+	reply := agentPullRequestReply(head, false)
+	reply["github_url"] = nil
+	api := newFakeAPI(t)
+	api.on(agentPullRequestRoute, replyWith(http.StatusCreated, reply))
+
+	text, isErr := runTool(t, handleOpenPullRequest, map[string]any{"title": "T", "description": "D"})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	if !strings.Contains(text, "Weaver sends the branch to GitHub and opens the pull request there; don't use gh.") {
+		t.Errorf("result lacks the sentence: %s", text)
+	}
+	if strings.Contains(text, "On GitHub:") {
+		t.Errorf("result names a GitHub link there is none of: %s", text)
+	}
+}

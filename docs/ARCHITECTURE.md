@@ -3186,6 +3186,9 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
   session from the key), the second deliberate exception to "Tools take lists". Its result names the
   commit the pull request shows, and, from the agent's work tree (`worktreeState`), says when the
   local HEAD is ahead of it and how many tracked files are uncommitted; untracked files are not.
+  It also prints `On GitHub: <url>` from the answer's `github_url`, or says Weaver sends the branch to
+  GitHub and opens the pull request there, so the agent never uses `gh` (the agent prompt says the
+  same: never run `gh pr create`).
 - **`find_ci_runs`** (`mcp/tool_find_ci_runs.go`, kind `read`, in the `full`, `assistant`, `agent`,
   `reader` and `author` sets) reads the copy of GitHub Actions runs (see "GitHub CI"), narrowed by
   `project` (or `namespace`) and `repository`, `branch` and `state`. Without `runs` it prints each

@@ -16,6 +16,49 @@ interface ApprovalCardProps {
   onAnswer: (allow: boolean, forChat: boolean) => void
 }
 
+// An answered approval as one line: the change's summary, then its outcome. A
+// wrapping line (the auto outcome, whose refusal reason is long) breaks across
+// rows; the other keeps one row and truncates the summary.
+function ResolvedLine({
+  summary,
+  text,
+  tone,
+  wrap = false,
+  testId,
+}: {
+  summary: string | undefined
+  text: string
+  tone: string
+  wrap?: boolean
+  testId?: string
+}): ReactElement {
+  const summaryText = (
+    <span className={`${wrap ? '' : 'truncate '}font-mono text-gray-500 dark:text-gray-400`}>{summary}</span>
+  )
+  const outcome = (
+    <span className={`${wrap ? '' : 'shrink-0 '}font-medium ${tone}`} data-testid={testId}>
+      {wrap ? ' · ' : '· '}
+      {text}
+    </span>
+  )
+  return (
+    <div className={`flex ${wrap ? 'items-start' : 'items-center'} gap-1.5 text-xs`} data-testid="assistant-approval-resolved">
+      <ShieldQuestion className={`${wrap ? 'mt-0.5 ' : ''}h-3.5 w-3.5 shrink-0 text-gray-400`} aria-hidden />
+      {wrap ? (
+        <span className="min-w-0 break-words">
+          {summaryText}
+          {outcome}
+        </span>
+      ) : (
+        <>
+          {summaryText}
+          {outcome}
+        </>
+      )}
+    </div>
+  )
+}
+
 /** A change waiting for the user's approval, collapsed to its outcome once answered. */
 export function ApprovalCard({ item, busy, onAnswer }: ApprovalCardProps): ReactElement {
   const { t } = useTranslation()
@@ -30,26 +73,12 @@ export function ApprovalCard({ item, busy, onAnswer }: ApprovalCardProps): React
         : t(`assistant.outcome.${item.outcome || 'denied'}`)
       : t('assistant.autoApproval.allowed')
     const tone = refused ? 'text-gray-500 dark:text-gray-400' : 'text-green-700 dark:text-green-400'
-    return (
-      <div className="flex items-start gap-1.5 text-xs" data-testid="assistant-approval-resolved">
-        <ShieldQuestion className="mt-0.5 h-3.5 w-3.5 shrink-0 text-gray-400" aria-hidden />
-        <span className="min-w-0 break-words">
-          <span className="font-mono text-gray-500 dark:text-gray-400">{item.summary || item.tool}</span>
-          <span className={`font-medium ${tone}`} data-testid="assistant-approval-auto"> · {text}</span>
-        </span>
-      </div>
-    )
+    return <ResolvedLine summary={item.summary || item.tool} text={text} tone={tone} wrap testId="assistant-approval-auto" />
   }
   if (!item.pending) {
     const outcome = item.outcome || 'cancelled'
     const tone = outcome === 'allowed' ? 'text-green-700 dark:text-green-400' : 'text-gray-500 dark:text-gray-400'
-    return (
-      <div className="flex items-center gap-1.5 text-xs" data-testid="assistant-approval-resolved">
-        <ShieldQuestion className="h-3.5 w-3.5 shrink-0 text-gray-400" aria-hidden />
-        <span className="truncate font-mono text-gray-500 dark:text-gray-400">{item.summary || item.tool}</span>
-        <span className={`shrink-0 font-medium ${tone}`}>· {t(`assistant.outcome.${outcome}`)}</span>
-      </div>
-    )
+    return <ResolvedLine summary={item.summary || item.tool} text={t(`assistant.outcome.${outcome}`)} tone={tone} />
   }
   // An input the cards do not recognise, or none (the runner drops one past
   // 128 KiB), leaves the summary line alone, but for the actions a

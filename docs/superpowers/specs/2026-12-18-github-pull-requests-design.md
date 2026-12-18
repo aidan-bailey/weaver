@@ -26,8 +26,10 @@ need a GitHub credential or `gh`.
    (it holds the pull request).
 2. **Loom's merge agent stays as the conflict resolver.** It no longer lands anything.
 3. **The GitHub pull request exists from open** (approach A below), not only from Merge.
-
-**Open, the owner's to answer:** who may press Merge (section 6).
+4. **Project members may merge**: a signed-in project owner, admin or member. No API key may,
+   so an agent cannot merge its own pull request. The owner chose this over "only a namespace
+   owner or admin", knowing that a user's key can call Merge today and that this breaks a script
+   which does.
 
 Everything else in this document is my call unless it says otherwise. The calls are listed at
 the end for the owner to check.
@@ -80,6 +82,7 @@ Each of these makes the project a failure even if the flow works.
 - A credential reaches a log, a stored error or a response. Text from GitHub is drawn as Markdown
   or HTML.
 - An agent needs `gh` or a GitHub credential for any pull request action.
+- An API key merges a pull request, or a route lets a key become its user's session.
 
 ## Constraints (what exists at `4d8d44c`)
 
@@ -301,13 +304,12 @@ set when the pull request opens and re-checked by Try again.
 
 `POST …/{repoId}/{number}/merge` keeps its body `{"head"}`.
 
-**Who may merge: open, the owner's to answer.** Two options:
-
-- *My pick:* a signed-in project owner, admin or member; an API key of any kind is refused with
-  403 `pull_request_merge_requires_sign_in`, so an agent cannot merge its own pull request. This
-  is a breaking API change: today a user's `wvk_` key can call Merge (only system keys are
-  refused).
-- *Stricter:* also only a namespace owner or admin, as Send requires.
+**Who may merge** (decision 4): a signed-in project owner, admin or member, or a system admin,
+as the route's write rule is today. An API key of any kind (`AuthInfo.KeyType` not empty) is
+refused first, with 403 `pull_request_merge_requires_sign_in`, as Send refuses one. This is a
+breaking change for a caller that merges with a user's `wvk_` key, which works today; the
+release notes say so. It holds for the reason Send's rule does: no route turns a key into its
+user's session token (`docs/claude/changing-the-hosted-copy.md`).
 
 Checks, in order, after the caller's:
 
@@ -401,7 +403,7 @@ accepted limit); the pull request still shows merged.
   `pull_request_not_mergeable`, `pull_request_github_forbidden`, `pull_request_github_refused`,
   `pull_request_github_unconfirmed`, `pull_request_merge_unconfirmed`,
   `pull_request_base_not_on_github`, `pull_request_nothing_to_merge`,
-  `pull_request_reopen_blocked`, and, if the owner picks it, `pull_request_merge_requires_sign_in`.
+  `pull_request_reopen_blocked` and `pull_request_merge_requires_sign_in`.
 
 ### 10. The page
 
@@ -465,7 +467,8 @@ At the entry point a client hits.
 - **Client** (`api/internal/vcs/github`): the request table; each status mapping; the token never
   in an error; an empty token refused before any request.
 - **Handlers** (`httptest`, a chi router): Merge's refusals in order, each GitHub answer of the
-  table, a repeat press after an unconfirmed merge, the caller rule once decided; Close, Reopen
+  table, a repeat press after an unconfirmed merge, a user's key and a system key refused before
+  anything else and a member's session allowed; Close, Reopen
   and Update with GitHub refusing; `github/retry`; the response's `github` block and who sees
   `detail`.
 - **Service**: the item moves of a Weaver merge unchanged; the worker's merge moves items once,

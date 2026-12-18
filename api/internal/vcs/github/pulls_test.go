@@ -92,10 +92,13 @@ func TestPullsClient_SendsHeadersAndBodies(t *testing.T) {
 		hdr  http.Header
 		body string
 	}
+	var mu sync.Mutex
 	got := map[string]seen{}
 	c := newTestPullsClient(t, func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
 		got[r.Method] = seen{hdr: r.Header.Clone(), body: string(b)}
+		mu.Unlock()
 		writeJSON(w, pullFixture)
 	})
 	if err := pullCalls["create"](c, "tok"); err != nil {
@@ -157,10 +160,13 @@ func TestPullsClient_InvalidURLSendsNothing(t *testing.T) {
 }
 
 func TestPullsClient_MergeBody(t *testing.T) {
+	var mu sync.Mutex
 	var body string
 	c := newTestPullsClient(t, func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
 		body = string(b)
+		mu.Unlock()
 		writeJSON(w, `{"sha":"m","merged":true}`)
 	})
 	sha, _, err := c.Merge(context.Background(), testRepoURL, "tok", 7, PullMerge{SHA: "abc123", CommitTitle: "[P-1] Merge branch 'b'"})
@@ -184,16 +190,20 @@ func TestPullsClient_MergeNeedsTheHeadSHA(t *testing.T) {
 }
 
 func TestPullsClient_ListQuery(t *testing.T) {
+	var mu sync.Mutex
 	var query map[string][]string
 	var inm string
 	status := http.StatusOK
 	c := newTestPullsClient(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
 		query, inm = r.URL.Query(), r.Header.Get("If-None-Match")
+		st := status
+		mu.Unlock()
 		w.Header().Set("ETag", `"e2"`)
 		w.Header().Set("X-RateLimit-Remaining", "4000")
 		w.Header().Set("X-RateLimit-Reset", "1790000000")
-		if status == http.StatusNotModified {
-			w.WriteHeader(status)
+		if st == http.StatusNotModified {
+			w.WriteHeader(st)
 			return
 		}
 		writeJSON(w, `[`+pullFixture+`]`)
@@ -229,7 +239,9 @@ func TestPullsClient_ListQuery(t *testing.T) {
 		}
 	}
 
+	mu.Lock()
 	status = http.StatusNotModified
+	mu.Unlock()
 	page, err = c.List(ctx, testRepoURL, "tok", PullListQuery{ETag: `"e2"`})
 	if err != nil || !page.NotModified || len(page.Pulls) != 0 {
 		t.Fatalf("page = %+v, err = %v, want NotModified", page, err)
@@ -420,5 +432,45 @@ func TestPullRefusal(t *testing.T) {
 		if got := PullRefusal(tc.err); got != tc.want {
 			t.Errorf("PullRefusal(%v) = %q, want %q", tc.err, got, tc.want)
 		}
+	}
+}
+
+func TestPullsClient_WritesNeverFollowARedirect(t *testing.T) {
+	var mu sync.Mutex
+	var targetHits []string
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		targetHits = append(targetHits, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		writeJSON(w, pullFixture)
+	}))
+	t.Cleanup(target.Close)
+	// A renamed repository: GitHub answers 301 with the new location, and a
+	// followed redirect would turn the write into a GET that answers 200.
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusMovedPermanently)
+	}))
+	t.Cleanup(source.Close)
+	c := NewPullsClient(source.URL, source.Client())
+
+	for _, name := range []string{"create", "patch", "merge"} {
+		err := pullCalls[name](c, "tok")
+		if err == nil {
+			t.Errorf("%s: err = nil, want an error for a redirect", name)
+			continue
+		}
+		for _, s := range []error{vcs.ErrNotFound, vcs.ErrAuth, vcs.ErrRateLimited, vcs.ErrPullsForbidden, vcs.ErrPullHeadMoved, vcs.ErrPullNotMergeable, vcs.ErrPullRefused} {
+			if errors.Is(err, s) {
+				t.Errorf("%s: err = %v matches %v", name, err, s)
+			}
+		}
+		if !strings.Contains(err.Error(), "301") {
+			t.Errorf("%s: err = %v, want the status named", name, err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(targetHits) != 0 {
+		t.Errorf("the redirect target saw %v, want no request", targetHits)
 	}
 }

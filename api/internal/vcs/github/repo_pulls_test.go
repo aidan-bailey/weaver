@@ -34,12 +34,19 @@ func TestRepoPulls_ResolvesTheCredential(t *testing.T) {
 		mu.Unlock()
 		if r.Method == http.MethodPut {
 			b, _ := io.ReadAll(r.Body)
+			mu.Lock()
 			body = string(b)
+			mu.Unlock()
 			writeJSON(w, `{"sha":"m","merged":true}`)
 			return
 		}
 		writeJSON(w, pullFixture)
 	})
+	snapshot := func() (a, p []string, b string) {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), auths...), append([]string(nil), paths...), body
+	}
 	repo := &model.SourceRepo{URL: testRepoURL}
 	ctx := context.Background()
 
@@ -60,6 +67,7 @@ func TestRepoPulls_ResolvesTheCredential(t *testing.T) {
 			t.Fatalf("Patch = %+v, %v", got, err)
 		}
 
+		auths, paths, body := snapshot()
 		for i, a := range auths {
 			if a != "Bearer ghs_x" {
 				t.Errorf("request %d Authorization = %q", i, a)
@@ -77,7 +85,8 @@ func TestRepoPulls_ResolvesTheCredential(t *testing.T) {
 	})
 
 	t.Run("an empty credential is ErrNoToken", func(t *testing.T) {
-		before := len(paths)
+		_, pathsBefore, _ := snapshot()
+		before := len(pathsBefore)
 		p := NewRepoPulls(client, &fakeResolver{})
 		if _, err := p.Get(ctx, repo, 7); !errors.Is(err, vcs.ErrNoToken) {
 			t.Errorf("Get err = %v", err)
@@ -88,7 +97,7 @@ func TestRepoPulls_ResolvesTheCredential(t *testing.T) {
 		if _, err := p.Patch(ctx, repo, 7, model.GitHubPullPatch{}); !errors.Is(err, vcs.ErrNoToken) {
 			t.Errorf("Patch err = %v", err)
 		}
-		if len(paths) != before {
+		if _, pathsAfter, _ := snapshot(); len(pathsAfter) != before {
 			t.Errorf("a request was sent without a token")
 		}
 	})

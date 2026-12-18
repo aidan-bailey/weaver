@@ -292,7 +292,16 @@ func (c *PullsClient) do(ctx context.Context, method, repoURL, token, suffix str
 		req.Header.Set("If-None-Match", etag)
 	}
 
-	resp, err := c.client.Do(req)
+	client := c.client
+	if method != http.MethodGet {
+		// Go would turn a followed 301, 302 or 303 into a GET, which GitHub
+		// answers 200 for a renamed repository: a write that never happened
+		// would read as one that did. A redirect on a write is an error.
+		writer := *c.client
+		writer.CheckRedirect = noRedirects
+		client = &writer
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return getResult{}, fmt.Errorf("calling github: %w", err)
 	}

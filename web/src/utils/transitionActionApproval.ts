@@ -11,9 +11,13 @@ import { bareToolName } from './assistantRefresh'
 /** The one tool that writes a transition's actions. Deleting one is `delete`'s, drawn by the batch list. */
 export const SAVE_TRANSITION_ACTIONS = 'save_transition_actions'
 
+/** An action's fields as the model sent them: the type is any string, as the server judges it. */
+export type CardFields = Omit<TransitionActionInput, 'action_type'> & { action_type: string }
+export type CardPatch = Omit<TransitionActionPatch, 'action_type'> & { action_type?: string }
+
 export type ActionEdit =
-  | { kind: 'create'; fields: TransitionActionInput }
-  | { kind: 'update'; id: string; patch: TransitionActionPatch }
+  | { kind: 'create'; fields: CardFields }
+  | { kind: 'update'; id: string; patch: CardPatch }
   | { kind: 'enable' | 'disable'; id: string }
 
 export type TransitionActionsSave = {
@@ -37,7 +41,7 @@ function isName(v: unknown): v is string {
 // the whole result null, never a partial one. Values are not checked against
 // the rule lists: the server judges them, and the card shows what the model
 // sent.
-function parseFields(input: Record<string, unknown>): TransitionActionPatch | null {
+function parseFields(input: Record<string, unknown>): CardPatch | null {
   const out: Record<string, unknown> = {}
   if ('action_type' in input) {
     if (typeof input.action_type !== 'string') return null
@@ -80,7 +84,7 @@ function parseFields(input: Record<string, unknown>): TransitionActionPatch | nu
     if (typeof input.enabled !== 'boolean') return null
     out.enabled = input.enabled
   }
-  return out as TransitionActionPatch
+  return out as CardPatch
 }
 
 // One element of `actions`: with an id it changes that action, without one it
@@ -91,7 +95,7 @@ function parseActionEdit(v: unknown): ActionEdit | null {
   if (!fields) return null
   if (!('id' in v)) {
     if (fields.action_type === undefined) return null
-    return { kind: 'create', fields: fields as TransitionActionInput }
+    return { kind: 'create', fields: fields as CardFields }
   }
   const id = v.id
   if (!isName(id)) return null
@@ -155,14 +159,14 @@ const SETTING_FIELDS: SettingField[] = [
 ]
 
 /** The non-prompt fields a change sets, in the card's order, with their new value. */
-export function patchSettings(patch: TransitionActionPatch): { field: SettingField; value: unknown }[] {
+export function patchSettings(patch: CardPatch): { field: SettingField; value: unknown }[] {
   return SETTING_FIELDS.filter((f) => f in patch).map((field) => ({ field, value: patch[field] }))
 }
 
 export type PromptChange = { kind: 'none' } | { kind: 'cleared' } | { kind: 'set'; text: string }
 
 /** What a change does to the prompt: leaves it, clears it (null or empty), or sets it. */
-export function promptChange(patch: TransitionActionPatch): PromptChange {
+export function promptChange(patch: CardPatch): PromptChange {
   if (!('prompt' in patch) || patch.prompt === undefined) return { kind: 'none' }
   if (patch.prompt === null || patch.prompt === '') return { kind: 'cleared' }
   return { kind: 'set', text: patch.prompt }

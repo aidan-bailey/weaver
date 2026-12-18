@@ -9,7 +9,7 @@ import {
   type SettingField,
   type TransitionActionsSave,
 } from '@/utils/transitionActionApproval'
-import { defaultPolicy, runsAgentChat } from '@/utils/transitionActions'
+import { defaultPolicyOf, runsAgentChat } from '@/utils/transitionActions'
 
 const COLLAPSED_LINES = 12
 
@@ -113,7 +113,7 @@ function ActionBlock({ edit }: { edit: ActionEdit }): ReactElement {
       // A run_agent action runs in the mover's chat, which no session policy, context field or post-output setting applies to.
       const chat = runsAgentChat(f.action_type)
       // The model may send a type the app doesn't know; the server judges it, so fall back to the common default.
-      const fallbackPolicy = defaultPolicy(f.action_type) ?? 'reuse_or_new'
+      const fallbackPolicy = defaultPolicyOf(f.action_type) ?? 'reuse_or_new'
       const policy = f.session_policy
         ? policyLabel(t, f.session_policy)
         : t('assistant.actionCard.defaultPolicy', { policy: policyLabel(t, fallbackPolicy) })

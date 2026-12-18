@@ -3,7 +3,7 @@ import {
   ACTION_TYPES, CONTEXT_FIELDS, PLACEHOLDERS, MAX_PROMPT_LENGTH, POLICIES_BY_TYPE,
   defaultPolicy, policyAfterTypeChange, usesSession, skillNameError, actionContinuesBranch, actionTakesSkill, agentError, runContentError, SKILL_NAME_PATTERN, promptRequired, promptLength, tokenizePrompt, validatePrompt, promptError,
   placeholdersUsed, untickedContextFields, insertPlaceholder, moveId, droppedTransitions, dropWarnings, promptSummary, postOutputTaken, actionAllowsHomeRepo, agentPayload, defaultAgentKey, selectedAgent,
-  runsAgentChat, actionTakesAgent, agentToSend, agentPatch, startAgentOptions, actionAgentsFor, agentOfType, agentBody,
+  runsAgentChat, defaultPolicyOf, actionTakesAgent, agentToSend, agentPatch, startAgentOptions, actionAgentsFor, agentOfType, agentBody,
 } from './transitionActions'
 
 describe('rule tables', () => {
@@ -43,6 +43,17 @@ describe('rule tables', () => {
 
   it('uses an agent session for every type but run_agent', () => {
     expect(ACTION_TYPES.filter((type) => !usesSession(type))).toEqual(['run_agent'])
+  })
+})
+
+describe('defaultPolicyOf', () => {
+  it('is the type default for a known type', () => {
+    expect(defaultPolicyOf('run_agent')).toBe('item_chat')
+    expect(defaultPolicyOf('end_session')).toBe('end')
+    expect(defaultPolicyOf('start_session')).toBe('reuse_or_new')
+  })
+  it.each(['weird', 'constructor', 'toString', '__proto__', ''])('is undefined for %j', (type) => {
+    expect(defaultPolicyOf(type)).toBeUndefined()
   })
 })
 

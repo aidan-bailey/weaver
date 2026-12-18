@@ -61,6 +61,11 @@ export function defaultPolicy(type: TransitionActionType): SessionPolicy {
   return DEFAULT_POLICY[type]
 }
 
+/** The default policy of a type the app may not know, or undefined; an own-property check keeps a name like `constructor` from reaching the prototype. */
+export function defaultPolicyOf(type: string): SessionPolicy | undefined {
+  return Object.hasOwn(DEFAULT_POLICY, type) ? DEFAULT_POLICY[type as TransitionActionType] : undefined
+}
+
 /** Keeps the current policy when the new type allows it, else falls back to the default. */
 export function policyAfterTypeChange(type: TransitionActionType, current: SessionPolicy): SessionPolicy {
   return POLICIES_BY_TYPE[type].includes(current) ? current : defaultPolicy(type)

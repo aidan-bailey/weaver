@@ -105,7 +105,8 @@ func TestPullRequestGitHubWrites_Shape(t *testing.T) {
 	requireAll(t, "setPullRequestMergedQuery", setPullRequestMergedQuery,
 		"state IN ('open', 'closed')", "closed_at = NULL", "closed_by = NULL", "COALESCE($3::timestamptz, now())")
 	requireAll(t, "setPullRequestGitHubOpenedQuery", setPullRequestGitHubOpenedQuery,
-		"github_number IS NULL", "github_error_key = NULL", "github_error_head = NULL")
+		"github_number IS NULL AND state = 'open'", "github_error_key = NULL", "github_error_head = NULL")
+	requireAll(t, "pullRequestUnnumberedQuery", pullRequestUnnumberedQuery, "id = $1 AND github_number IS NULL")
 	requireAll(t, "setPullRequestGitHubErrorQuery", setPullRequestGitHubErrorQuery,
 		"github_attempts = github_attempts + 1")
 	requireAll(t, "recordPullRequestGitHubStateQuery", recordPullRequestGitHubStateQuery,

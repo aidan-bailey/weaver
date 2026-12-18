@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/vcs"
@@ -35,6 +36,9 @@ type pgsStore struct {
 
 	opened     []pgsOpened
 	openedErrs []error // SetGitHubOpened answers these first, one per call
+
+	reads  int   // GetByNumber calls
+	getErr error // GetByNumber answers it, when set
 
 	errorsSet []pgsError
 	setErr    error
@@ -134,10 +138,28 @@ func (s *pgsStore) SetGitHubOpened(_ context.Context, id uuid.UUID, number int, 
 	if r.GitHubNumber != nil {
 		return false, nil
 	}
+	if r.State != model.PullRequestOpen {
+		return false, fmt.Errorf("storing: %w", model.ErrPullRequestNotOpen)
+	}
 	s.opened = append(s.opened, pgsOpened{id, number, url, head, ev})
 	r.GitHubNumber, r.GitHubURL, r.GitHubHead = &number, &url, &head
 	r.GitHubErrorKey, r.GitHubErrorDetail, r.GitHubErrorHead, r.GitHubAttempts, r.GitHubNextAttemptAt = nil, "", nil, 0, nil
 	return true, nil
+}
+
+// GetByNumber answers a copy of the row, as the repository's read does.
+func (s *pgsStore) GetByNumber(_ context.Context, repoID uuid.UUID, number int) (*model.PullRequest, error) {
+	s.reads++
+	if s.getErr != nil {
+		return nil, s.getErr
+	}
+	for _, r := range s.rows {
+		if r.RepositoryID == repoID && r.Number == number {
+			c := *r
+			return &c, nil
+		}
+	}
+	return nil, model.ErrNotFound
 }
 
 func (s *pgsStore) SetGitHubError(_ context.Context, id uuid.UUID, key, detail string, head *string, next *time.Time) error {
@@ -293,6 +315,10 @@ type pgsSession struct {
 	listed     [][2]string
 	createErrs []error
 	created    []pgsCreate
+	onList     func() // called at each ListOpenByHead, before it answers
+	onCreate   func() // called at each Create, before it answers
+	closed     []int  // the numbers Close was sent
+	closeErr   error
 	spent      func(requests int) bool
 	nextNumber int
 
@@ -310,13 +336,16 @@ type pgsSession struct {
 type pgsCreate struct{ title, head, base, body string }
 
 // requests counts every request the session was sent; openRequests only
-// the open step's.
+// the open step's (a close undoes one of its creates).
 func (g *pgsSession) requests() int { return g.openRequests() + len(g.feedETags) + len(g.got) }
 
-func (g *pgsSession) openRequests() int { return len(g.listed) + len(g.created) }
+func (g *pgsSession) openRequests() int { return len(g.listed) + len(g.created) + len(g.closed) }
 
 func (g *pgsSession) ListOpenByHead(_ context.Context, branch, base string) ([]model.GitHubPull, error) {
 	g.listed = append(g.listed, [2]string{branch, base})
+	if g.onList != nil {
+		g.onList()
+	}
 	if g.listErr != nil {
 		return nil, g.listErr
 	}
@@ -362,6 +391,9 @@ func (g *pgsSession) Get(ctx context.Context, n int) (model.GitHubPull, error) {
 
 func (g *pgsSession) Create(_ context.Context, title, head, base, body string) (model.GitHubPull, error) {
 	g.created = append(g.created, pgsCreate{title, head, base, body})
+	if g.onCreate != nil {
+		g.onCreate()
+	}
 	if len(g.createErrs) > 0 {
 		err := g.createErrs[0]
 		g.createErrs = g.createErrs[1:]
@@ -382,6 +414,11 @@ func (g *pgsSession) Create(_ context.Context, title, head, base, body string) (
 	}
 	g.open[head] = append(g.open[head], p)
 	return p, nil
+}
+
+func (g *pgsSession) Close(_ context.Context, n int) error {
+	g.closed = append(g.closed, n)
+	return g.closeErr
 }
 
 func (g *pgsSession) Spent() bool { return g.spent != nil && g.spent(g.requests()) }
@@ -737,6 +774,97 @@ func TestPullSync_Open_ExistsRefusalListsAgain(t *testing.T) {
 		e := f.wantError(t, f.pr.ID, "pull_request_github_refused")
 		if e.detail != "A pull request already exists for acme:feature." {
 			t.Errorf("detail = %q", e.detail)
+		}
+	})
+}
+
+// A pull request closed in Weaver after the run listed it is read again
+// before the create: no GitHub pull request is made for it.
+func TestPullSync_Open_ClosedBeforeTheCreateIsNotCreated(t *testing.T) {
+	f := newPGSFixture()
+	f.gh.onList = func() { f.closeInWeaver(f.stored(f.pr.ID)) }
+	f.sync(t)
+	if len(f.gh.created) != 0 || len(f.gh.closed) != 0 {
+		t.Errorf("created %+v, closed %v; want neither", f.gh.created, f.gh.closed)
+	}
+	if got := f.stored(f.pr.ID); got.State != model.PullRequestClosed || got.GitHubNumber != nil || got.GitHubErrorKey != nil {
+		t.Errorf("row = state %s, number %v, error %v; want closed, unnumbered, no error", got.State, got.GitHubNumber, got.GitHubErrorKey)
+	}
+	if f.store.reads != 1 {
+		t.Errorf("reads before the create = %d, want 1", f.store.reads)
+	}
+
+	t.Run("an adopted pull request is not closed on GitHub", func(t *testing.T) {
+		f := newPGSFixture()
+		f.gh.open = map[string][]model.GitHubPull{"feature": {{Number: 348, URL: "u"}}}
+		f.gh.onList = func() { f.closeInWeaver(f.stored(f.pr.ID)) }
+		f.sync(t)
+		if len(f.gh.closed) != 0 || len(f.store.opened) != 0 {
+			t.Errorf("closed %v, opened %+v; want neither: someone else made #348", f.gh.closed, f.store.opened)
+		}
+		if got := f.stored(f.pr.ID); got.GitHubNumber != nil || got.GitHubErrorKey != nil {
+			t.Errorf("row = number %v, error %v; want neither", got.GitHubNumber, got.GitHubErrorKey)
+		}
+	})
+	t.Run("a failed read is an error and creates nothing", func(t *testing.T) {
+		f := newPGSFixture()
+		f.store.getErr = errors.New("db down")
+		if _, err := f.svc().SyncRepository(context.Background(), f.repo, f.gh, ""); !errors.Is(err, f.store.getErr) {
+			t.Errorf("err = %v, want the read's", err)
+		}
+		if len(f.gh.created) != 0 {
+			t.Errorf("created = %+v, want none", f.gh.created)
+		}
+	})
+}
+
+// A pull request closed in Weaver while GitHub creates its pull request: the
+// store refuses the number, the created pull request is closed on GitHub, and
+// the next run leaves the closed one closed.
+func TestPullSync_Open_ClosedDuringTheCreateClosesTheGitHubPullRequest(t *testing.T) {
+	f := newPGSFixture()
+	f.gh.onCreate = func() { f.closeInWeaver(f.stored(f.pr.ID)) }
+	f.sync(t)
+	if len(f.gh.created) != 1 || len(f.gh.closed) != 1 || f.gh.closed[0] != 41 {
+		t.Fatalf("created %+v, closed %v; want #41 created then closed", f.gh.created, f.gh.closed)
+	}
+	if got := f.stored(f.pr.ID); got.State != model.PullRequestClosed || got.GitHubNumber != nil || got.GitHubErrorKey != nil {
+		t.Errorf("row = state %s, number %v, error %v; want closed, unnumbered, no error", got.State, got.GitHubNumber, got.GitHubErrorKey)
+	}
+	if len(f.store.opened) != 0 || len(f.store.errorsSet) != 0 {
+		t.Errorf("opened %+v, errors %+v; want nothing stored", f.store.opened, f.store.errorsSet)
+	}
+
+	// The next run, with GitHub's feed showing #41 open, reopens nothing.
+	f.gh.onCreate = nil
+	f.gh.feed = []model.GitHubPull{{Number: 41, State: "open", HeadRef: "feature", BaseRef: "main", HeadSHA: pgsHash("a"), UpdatedAt: f.now}}
+	f.gh.feedETag = "etag-2"
+	if _, err := f.svc().SyncRepository(context.Background(), f.repo, f.gh, "etag-1"); err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+	if len(f.store.states) != 0 || f.stored(f.pr.ID).State != model.PullRequestClosed {
+		t.Errorf("states = %+v, row %s; want the Close kept", f.store.states, f.stored(f.pr.ID).State)
+	}
+	if len(f.gh.created) != 1 {
+		t.Errorf("creates = %d, want still 1", len(f.gh.created))
+	}
+
+	t.Run("a failed close is logged and fails nothing", func(t *testing.T) {
+		f := newPGSFixture()
+		f.gh.onCreate = func() { f.closeInWeaver(f.stored(f.pr.ID)) }
+		f.gh.closeErr = fmt.Errorf("patching: %w", vcs.ErrRateLimited)
+		var buf bytes.Buffer
+		ctx := zerolog.New(&buf).WithContext(context.Background())
+		if _, err := f.svc().SyncRepository(ctx, f.repo, f.gh, ""); err != nil {
+			t.Fatalf("SyncRepository = %v, want no error", err)
+		}
+		out := buf.String()
+		if strings.Count(out, `"level":"warn"`) != 1 || !strings.Contains(out, f.repo.ID.String()) ||
+			!strings.Contains(out, `"github_number":41`) {
+			t.Errorf("log = %s, want one warning naming the repository and #41", out)
+		}
+		if got := f.stored(f.pr.ID); got.GitHubNumber != nil || got.GitHubErrorKey != nil {
+			t.Errorf("row = number %v, error %v; want neither", got.GitHubNumber, got.GitHubErrorKey)
 		}
 	})
 }

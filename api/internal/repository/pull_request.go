@@ -124,14 +124,19 @@ const setPullRequestMergedQuery = `UPDATE pull_requests SET state = 'merged', la
 	WHERE id = $1 AND state IN ('open', 'closed')`
 
 // setPullRequestGitHubOpenedQuery stores the GitHub pull request's number ($2),
-// URL ($3) and head ($4) on a pull request ($1) that has none yet, and clears
-// the error of the step that made it.
+// URL ($3) and head ($4) on an open pull request ($1) that has none yet, and
+// clears the error of the step that made it.
 const setPullRequestGitHubOpenedQuery = `UPDATE pull_requests SET
 		github_number = $2, github_url = $3, github_head = $4::text,
 		github_error_key = NULL, github_error_detail = '', github_error_head = NULL,
 		github_attempts = 0, github_next_attempt_at = NULL,
 		updated_at = now()
-	WHERE id = $1 AND github_number IS NULL`
+	WHERE id = $1 AND github_number IS NULL AND state = 'open'`
+
+// pullRequestUnnumberedQuery finds a pull request ($1) with no GitHub number:
+// after setPullRequestGitHubOpenedQuery changed nothing, such a row is one
+// that is no longer open.
+const pullRequestUnnumberedQuery = `SELECT EXISTS (SELECT 1 FROM pull_requests WHERE id = $1 AND github_number IS NULL)`
 
 // setPullRequestGitHubErrorQuery records a failed step toward GitHub on a pull
 // request ($1): the error key ($2) and detail ($3), the stored head when it
@@ -820,10 +825,13 @@ func (r *PullRequestRepository) ClearBranchDeleted(ctx context.Context, id uuid.
 }
 
 // SetGitHubOpened stores the number, URL and head of the GitHub pull request on
-// a pull request that has no number yet, clears its GitHub error and records ev
-// (the github_opened event), in one transaction. It reports false, recording
-// nothing, when a number is already stored. A number another pull request of the
-// repository holds is an error wrapping model.ErrAlreadyExists.
+// an open pull request that has no number yet, clears its GitHub error and
+// records ev (the github_opened event), in one transaction. It reports false,
+// recording nothing, when a number is already stored. A number another pull
+// request of the repository holds is an error wrapping model.ErrAlreadyExists;
+// a pull request with no number that is no longer open (closed in Weaver
+// while the worker created its GitHub pull request) is
+// model.ErrPullRequestNotOpen, and nothing is stored.
 func (r *PullRequestRepository) SetGitHubOpened(ctx context.Context, id uuid.UUID, number int, url, head string, ev *model.PullRequestEvent) (bool, error) {
 	moved := false
 	err := r.inTx(ctx, func(tx *sql.Tx) error {
@@ -839,6 +847,13 @@ func (r *PullRequestRepository) SetGitHubOpened(ctx context.Context, id uuid.UUI
 			return fmt.Errorf("checking rows affected: %w", err)
 		}
 		if n == 0 {
+			var unnumbered bool
+			if err := tx.QueryRowContext(ctx, pullRequestUnnumberedQuery, id).Scan(&unnumbered); err != nil {
+				return fmt.Errorf("reading why the GitHub pull request was not stored: %w", err)
+			}
+			if unnumbered {
+				return fmt.Errorf("storing GitHub pull request #%d: %w", number, model.ErrPullRequestNotOpen)
+			}
 			return nil
 		}
 		moved = true

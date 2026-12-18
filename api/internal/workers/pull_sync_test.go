@@ -144,11 +144,18 @@ type fakePullsClient struct {
 	rate    github.RateInfo // what Get and Create report
 	getErr  error
 
-	urls    []string
-	tokens  []string
-	lists   []github.PullListQuery
-	gets    []int
-	creates []github.PullCreate
+	urls     []string
+	tokens   []string
+	lists    []github.PullListQuery
+	gets     []int
+	creates  []github.PullCreate
+	patches  []pullPatch
+	patchErr error
+}
+
+type pullPatch struct {
+	number int
+	in     model.GitHubPullPatch
 }
 
 func (c *fakePullsClient) note(url, token string) {
@@ -181,6 +188,14 @@ func (c *fakePullsClient) Create(_ context.Context, repoURL, token string, in gi
 	c.note(repoURL, token)
 	c.creates = append(c.creates, in)
 	return model.GitHubPull{Number: 41}, c.rate, nil
+}
+
+func (c *fakePullsClient) Patch(_ context.Context, repoURL, token string, number int, in model.GitHubPullPatch) (model.GitHubPull, github.RateInfo, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.note(repoURL, token)
+	c.patches = append(c.patches, pullPatch{number, in})
+	return model.GitHubPull{Number: number}, c.rate, c.patchErr
 }
 
 func (c *fakePullsClient) calls() int {
@@ -464,6 +479,31 @@ func TestPullSyncTask_SessionListByHeadNamesTheOwner(t *testing.T) {
 			t.Errorf("creates = %+v, want %+v", client.creates, want)
 		}
 	})
+}
+
+// Close undoes a create the store refused: it is sent even once the session
+// is spent, since the pull request it closes was made by this run.
+func TestPullSyncTask_SessionClose(t *testing.T) {
+	repo := &pullClaim().Repo
+	ctx := context.Background()
+	client := &fakePullsClient{}
+	s := newPullSession(client, repo, "t")
+	s.requests = pullSyncRequestBudget
+	if err := s.Close(ctx, 41); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.patches) != 1 || client.patches[0].number != 41 || client.patches[0].in.State == nil ||
+		*client.patches[0].in.State != "closed" || client.patches[0].in.Title != nil || client.patches[0].in.Body != nil {
+		t.Errorf("patches = %+v, want #41 closed and nothing else", client.patches)
+	}
+	if client.urls[0] != repo.URL || client.tokens[0] != "t" {
+		t.Errorf("sent to %v with %v, want the repository with the session's token", client.urls, client.tokens)
+	}
+
+	failing := &fakePullsClient{patchErr: vcs.ErrNotFound}
+	if err := newPullSession(failing, repo, "t").Close(ctx, 41); !errors.Is(err, vcs.ErrNotFound) {
+		t.Errorf("Close = %v, want the client's error", err)
+	}
 }
 
 // The change feed reads page 1 only, sent with the stored ETag, so the ETag it

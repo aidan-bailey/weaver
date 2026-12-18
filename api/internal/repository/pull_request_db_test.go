@@ -848,6 +848,59 @@ func TestDB_PullRequest_GitHubOpenedOnce(t *testing.T) {
 	}
 }
 
+// A pull request closed in Weaver while the worker created its GitHub pull
+// request takes no number: the store answers model.ErrPullRequestNotOpen,
+// which is not model.ErrAlreadyExists, and records nothing.
+func TestDB_PullRequest_GitHubOpenedRefusesAClosedRow(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewPullRequestRepository(db)
+	ctx := context.Background()
+	const head = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	opened := func(id uuid.UUID, number int) *model.PullRequestEvent {
+		return eventOf(id, model.PullRequestEventGitHubOpened, map[string]any{"number": number, "adopted": false})
+	}
+
+	pr := createPR(t, ctx, db, r, w, w.R1)
+	if moved, err := r.SetState(ctx, pr.ID, model.PullRequestOpen, model.PullRequestClosed, nil, nil); err != nil || !moved {
+		t.Fatalf("SetState = %v, %v; want the row closed", moved, err)
+	}
+	moved, err := r.SetGitHubOpened(ctx, pr.ID, 9, "https://github.com/o/r/pull/9", head, opened(pr.ID, 9))
+	if !errors.Is(err, model.ErrPullRequestNotOpen) || errors.Is(err, model.ErrAlreadyExists) || moved {
+		t.Errorf("SetGitHubOpened on a closed row = %v, %v; want false and model.ErrPullRequestNotOpen only", moved, err)
+	}
+	got, err := r.GetByNumber(ctx, w.R1, pr.Number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != model.PullRequestClosed || got.GitHubNumber != nil || got.GitHubURL != nil || got.GitHubHead != nil {
+		t.Errorf("row = state %s, number %v, url %v, head %v; want closed with nothing stored", got.State, got.GitHubNumber, got.GitHubURL, got.GitHubHead)
+	}
+	if evs, err := r.Events(ctx, pr.ID); err != nil || len(evs) != 1 {
+		t.Errorf("events = %+v, %v; want only opened", evs, err)
+	}
+
+	// A number another pull request holds is still model.ErrAlreadyExists on
+	// an open row.
+	holder := createPR(t, ctx, db, r, w, w.R1)
+	if moved, err := r.SetGitHubOpened(ctx, holder.ID, 9, "u", head, opened(holder.ID, 9)); err != nil || !moved {
+		t.Fatalf("SetGitHubOpened on an open row = %v, %v; want true", moved, err)
+	}
+	second := createPR(t, ctx, db, r, w, w.R1)
+	if _, err := r.SetGitHubOpened(ctx, second.ID, 9, "u", head, opened(second.ID, 9)); !errors.Is(err, model.ErrAlreadyExists) ||
+		errors.Is(err, model.ErrPullRequestNotOpen) {
+		t.Errorf("SetGitHubOpened with a held number = %v; want model.ErrAlreadyExists only", err)
+	}
+
+	// A closed row that already has a number answers false, as before.
+	if moved, err := r.SetState(ctx, holder.ID, model.PullRequestOpen, model.PullRequestClosed, nil, nil); err != nil || !moved {
+		t.Fatalf("SetState = %v, %v", moved, err)
+	}
+	if moved, err := r.SetGitHubOpened(ctx, holder.ID, 10, "u", head, nil); err != nil || moved {
+		t.Errorf("SetGitHubOpened on a closed numbered row = %v, %v; want false and no error", moved, err)
+	}
+}
+
 func TestDB_PullRequest_GitHubError(t *testing.T) {
 	db := dbtest.Migrated(t)
 	w := seedLabelWorld(t, db)

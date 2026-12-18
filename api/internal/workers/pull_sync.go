@@ -46,6 +46,7 @@ type pullsClient interface {
 	List(ctx context.Context, repoURL, token string, q github.PullListQuery) (github.PullPage, error)
 	Get(ctx context.Context, repoURL, token string, number int) (model.GitHubPull, github.RateInfo, error)
 	Create(ctx context.Context, repoURL, token string, in github.PullCreate) (model.GitHubPull, github.RateInfo, error)
+	Patch(ctx context.Context, repoURL, token string, number int, in model.GitHubPullPatch) (model.GitHubPull, github.RateInfo, error)
 }
 
 // pullSyncer holds the sync's rules (*service.PullRequestGitHubService).
@@ -341,4 +342,19 @@ func (s *pullSession) Create(ctx context.Context, title, head, base, body string
 		return model.GitHubPull{}, fmt.Errorf("creating the pull request from %s: %w", head, err)
 	}
 	return pull, nil
+}
+
+// Close closes a pull request the sync created, for a pull request closed in
+// Weaver meanwhile. It is sent even once the session is spent: it undoes a
+// create this session sent, and one request past the budget is the lesser
+// harm than an open pull request nobody asked for.
+func (s *pullSession) Close(ctx context.Context, number int) error {
+	s.requests++
+	closed := "closed"
+	_, rate, err := s.client.Patch(ctx, s.repoURL, s.token, number, model.GitHubPullPatch{State: &closed})
+	s.noteRate(rate, false)
+	if err != nil {
+		return fmt.Errorf("closing pull request #%d: %w", number, err)
+	}
+	return nil
 }

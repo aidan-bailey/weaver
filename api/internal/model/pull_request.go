@@ -1,10 +1,15 @@
 package model
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+// ErrPullRequestNotOpen answers a write that needs an open pull request on
+// one that was closed or merged meanwhile. It is a conflict.
+var ErrPullRequestNotOpen = fmt.Errorf("the pull request is no longer open: %w", ErrConflict)
 
 // Pull request states.
 const (

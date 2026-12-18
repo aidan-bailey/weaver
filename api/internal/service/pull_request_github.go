@@ -22,16 +22,21 @@ type PullRequestGitHubSession interface {
 	ListUpdated(ctx context.Context, etag string) (pulls []model.GitHubPull, newETag string, notModified bool, err error)
 	Get(ctx context.Context, number int) (model.GitHubPull, error)
 	Create(ctx context.Context, title, head, base, body string) (model.GitHubPull, error)
+	// Close closes a pull request this run created, even once the session is
+	// spent.
+	Close(ctx context.Context, number int) error
 	Spent() bool // the budget is used up or the credential's reserve is reached: send nothing more
 }
 
 // PullRequestGitHubStore is what the sync reads and writes of pull requests
 // (*repository.PullRequestRepository). SetGitHubOpened answers an error
 // wrapping model.ErrAlreadyExists for a number another pull request of the
-// repository holds; SetState answers model.ErrAlreadyExists for a reopen
-// while the session has another open pull request.
+// repository holds, and model.ErrPullRequestNotOpen for a pull request no
+// longer open; SetState answers model.ErrAlreadyExists for a reopen while the
+// session has another open pull request.
 type PullRequestGitHubStore interface {
 	ListForGitHubSync(ctx context.Context, repoID uuid.UUID, closedSince time.Time) ([]model.PullRequest, error)
+	GetByNumber(ctx context.Context, repoID uuid.UUID, number int) (*model.PullRequest, error)
 	SetMerged(ctx context.Context, id uuid.UUID, landedCommit string, mergedAt time.Time, ev *model.PullRequestEvent) (bool, error)
 	SetState(ctx context.Context, id uuid.UUID, from, to string, by *uuid.UUID, ev *model.PullRequestEvent) (bool, error)
 	RecordGitHubState(ctx context.Context, id uuid.UUID, u model.PullRequestGitHubUpdate) error
@@ -454,15 +459,18 @@ func (s *PullRequestGitHubService) findOrCreate(ctx context.Context, run *pullSy
 		if err != nil {
 			return s.githubFailed(ctx, pr, err)
 		}
-		return s.opened(ctx, pr, found, true)
+		return s.opened(ctx, run, pr, found, true)
 	}
 	if run.gh.Spent() {
 		return nil
 	}
+	if still, err := s.stillToOpen(ctx, pr); err != nil || !still {
+		return err
+	}
 	run.creates++
 	created, err := run.gh.Create(ctx, pr.Title, pr.HeadBranch, pr.BaseBranch, pr.Description)
 	if err == nil {
-		return s.opened(ctx, pr, created, false)
+		return s.opened(ctx, run, pr, created, false)
 	}
 	switch vcsgithub.PullRefusal(err) {
 	case "exists":
@@ -475,12 +483,23 @@ func (s *PullRequestGitHubService) findOrCreate(ctx context.Context, run *pullSy
 		case lerr != nil:
 			return s.githubFailed(ctx, pr, lerr)
 		case ok:
-			return s.opened(ctx, pr, found, true)
+			return s.opened(ctx, run, pr, found, true)
 		}
 	case "no_commits":
 		return s.openFailed(ctx, pr, keyPullNothingToMerge, "")
 	}
 	return s.githubFailed(ctx, pr, err)
+}
+
+// stillToOpen reads pr again just before a create, and reports whether it is
+// still open with no GitHub number: a person may have closed it since the run
+// listed it, and a closed pull request is never created on GitHub.
+func (s *PullRequestGitHubService) stillToOpen(ctx context.Context, pr *model.PullRequest) (bool, error) {
+	now, err := s.prs.GetByNumber(ctx, pr.RepositoryID, pr.Number)
+	if err != nil {
+		return false, fmt.Errorf("reading the pull request before the create: %w", err)
+	}
+	return now.State == model.PullRequestOpen && now.GitHubNumber == nil, nil
 }
 
 // findOpen lists the open GitHub pull requests of pr's branch into its base
@@ -495,8 +514,10 @@ func (s *PullRequestGitHubService) findOpen(ctx context.Context, run *pullSyncRu
 
 // opened stores the GitHub pull request on pr with a github_opened event and
 // a server log entry. A number another pull request of the repository holds
-// is not adopted: it is stored as a refusal.
-func (s *PullRequestGitHubService) opened(ctx context.Context, pr *model.PullRequest, pull model.GitHubPull, adopted bool) error {
+// is not adopted: it is stored as a refusal. A pull request closed in Weaver
+// while the run worked stores nothing; one the run created is closed on
+// GitHub again (see closeCreated).
+func (s *PullRequestGitHubService) opened(ctx context.Context, run *pullSyncRun, pr *model.PullRequest, pull model.GitHubPull, adopted bool) error {
 	head := pull.HeadSHA
 	if head == "" {
 		head = *pr.HeadCommit
@@ -510,6 +531,12 @@ func (s *PullRequestGitHubService) opened(ctx context.Context, pr *model.PullReq
 	if errors.Is(err, model.ErrAlreadyExists) {
 		return s.openFailed(ctx, pr, keyPullGitHubRefused, fmt.Sprintf(pullSyncNumberTakenText, pull.Number))
 	}
+	if errors.Is(err, model.ErrPullRequestNotOpen) {
+		if !adopted {
+			s.closeCreated(ctx, run, pull.Number)
+		}
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("storing the GitHub pull request: %w", err)
 	}
@@ -519,6 +546,20 @@ func (s *PullRequestGitHubService) opened(ctx context.Context, pr *model.PullReq
 		recordActivity(ctx, s.log, e)
 	}
 	return nil
+}
+
+// closeCreated closes the GitHub pull request number, which this run created
+// for a pull request closed in Weaver during the create, so that the person's
+// Close holds on GitHub too. It is best effort: a failure is logged and the
+// run goes on, leaving an open GitHub pull request no Weaver pull request
+// holds (an accepted gap). An adopted pull request is never closed: the run
+// did not make it.
+func (s *PullRequestGitHubService) closeCreated(ctx context.Context, run *pullSyncRun, number int) {
+	if err := run.gh.Close(ctx, number); err != nil {
+		log.Ctx(ctx).Warn().Err(err).Str("repository_id", run.repo.ID.String()).Str("repository_url", run.repo.URL).
+			Int("github_number", number).
+			Msg("pull sync: closing a GitHub pull request created for a pull request closed meanwhile failed")
+	}
 }
 
 // githubFailed stores the failure of a GitHub call of the open step. A call

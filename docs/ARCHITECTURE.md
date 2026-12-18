@@ -1641,10 +1641,15 @@ agent that asks shows none there (its pane has one), and a closing one leaves th
   - **Backoff and limit.** After a failed try the next waits 15 s, 30 s, 1 min, 2 min, then 5 min each
     time (`queuedStartBackoff`, lower bounds, as the task runs every 15 s). The give-up time is fixed
     once, `queuedStartRetryLimit` (one hour) after the first transient failure, and never moves; a
-    start waiting for `ready` has it one hour after the move. At that time the start fails with its
-    last transient reason (`loom_unreachable`, `loom_unauthorized`; for a `ready` start that never
-    failed, `agent_session_starting` or `agent_session_paused`), and only then is its kept row
-    discarded, so a crash between the two leaves a row the sweep handles. The first transient failure,
+    start waiting for `ready` has it one hour after the move (`queueNotReady`), a fixed hour that
+    includes any close the start waits for: `advanceOne` checks the give-up time before it waits on
+    a closing session, so a close that outlasts the hour fails the start, and the close's end moves
+    nothing. Before it fails, a start whose kept row loom never confirmed gets one last lookup
+    (`giveUp`): a session found is adopted and the start finishes. Otherwise it fails with
+    its last transient reason (`loom_unreachable`, `loom_unauthorized`; for a `ready` start that
+    never failed, or whose last try reached loom, `agent_session_starting` or `agent_session_paused`,
+    the second when the session it waits on is stored Paused or Recoverable), and only then is its
+    kept row discarded, so a crash between the two leaves a row the sweep handles. The first transient failure,
     at the move or in the worker, records the `transition_action_failed` event with
     `queued_start_retrying` (parameter `until`, RFC 3339 UTC) once; later failed tries record nothing.
     A session found past the limit still finishes the start.

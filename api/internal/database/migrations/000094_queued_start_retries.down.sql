@@ -1,3 +1,8 @@
+-- Dropping pending_key_ids does not revoke the agent keys it lists: each stays
+-- valid until it expires (30 days after it was minted). To revoke them, run
+-- this before rolling back:
+--   DELETE FROM api_keys WHERE id IN
+--       (SELECT unnest(pending_key_ids) FROM loom_sessions);
 DROP INDEX IF EXISTS idx_loom_sessions_queued_start;
 ALTER TABLE loom_sessions
     DROP COLUMN pending_key_ids,

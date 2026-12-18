@@ -225,10 +225,15 @@ func (s *RepoSendService) Relation(ctx context.Context, repo *model.SourceRepo, 
 // refusal of Request. A send already pending or sending for the branch is not an
 // error: it answers (nil, nil), as does a create that loses the race to one.
 // A pull request of another repository is an error: it never sends repo's
-// branch.
+// branch. A head branch that is the pull request's base or the repository's
+// default branch is refused with pull_request_already_on_base: this path never
+// pushes a base, whatever the stored row says.
 func (s *RepoSendService) RequestForPullRequest(ctx context.Context, repo *model.SourceRepo, pr *model.PullRequest) (*model.RepoSend, error) {
 	if pr.RepositoryID != repo.ID {
 		return nil, fmt.Errorf("pull request %s belongs to repository %s, not %s", pr.ID, pr.RepositoryID, repo.ID)
+	}
+	if pr.HeadBranch == pr.BaseBranch || (repo.DefaultBranch != nil && pr.HeadBranch == *repo.DefaultBranch) {
+		return nil, pullRequestAlreadyOnBase(pr.HeadBranch)
 	}
 	if s.reader == nil {
 		return nil, errSendMirrorUnavailable()

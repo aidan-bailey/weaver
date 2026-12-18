@@ -889,12 +889,55 @@ func TestRepoSend_Request_Creates(t *testing.T) {
 	})
 }
 
-// rsPullRequest is a pull request whose head branch is the fixture's "main", at
-// Weaver's tip.
+// rsPullRequest is a pull request from weaver/feature into main, at Weaver's
+// tip of the branch.
 func rsPullRequest(f *rsFixture) *model.PullRequest {
 	head := f.reader.local
 	author := uuid.New()
-	return &model.PullRequest{ID: uuid.New(), RepositoryID: f.repoID, HeadBranch: "main", AuthorID: &author, HeadCommit: &head}
+	return &model.PullRequest{ID: uuid.New(), RepositoryID: f.repoID, HeadBranch: "weaver/feature", BaseBranch: "main", AuthorID: &author, HeadCommit: &head}
+}
+
+// The send for a pull request never pushes its base or the repository's
+// default branch, whatever the stored row says.
+func TestRepoSend_RequestForPullRequest_NeverSendsTheBase(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name  string
+		setup func(f *rsFixture, pr *model.PullRequest)
+		base  string // the base param of the refusal
+	}{
+		{"the head is the base", func(_ *rsFixture, pr *model.PullRequest) { pr.HeadBranch = "main" }, "main"},
+		{"the head is the default branch", func(f *rsFixture, pr *model.PullRequest) {
+			trunk := "trunk"
+			f.repo.DefaultBranch = &trunk
+			pr.HeadBranch = "trunk"
+		}, "trunk"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newRSFixture()
+			pr := rsPullRequest(f)
+			tt.setup(f, pr)
+			got, err := f.svc().RequestForPullRequest(ctx, f.repo, pr)
+			if got != nil {
+				t.Errorf("send = %+v, want none", got)
+			}
+			wantRefusal(t, f, err, model.ErrConflict, "pull_request_already_on_base")
+			if _, params := model.ErrorKey(err); params["base"] != tt.base {
+				t.Errorf("params = %v, want base %s", params, tt.base)
+			}
+			if f.reader.tipsCalls != 0 {
+				t.Errorf("the branch was read %d times, want none", f.reader.tipsCalls)
+			}
+		})
+	}
+	t.Run("a default branch that is not the head sends", func(t *testing.T) {
+		f := newRSFixture()
+		trunk := "main"
+		f.repo.DefaultBranch = &trunk
+		if got, err := f.svc().RequestForPullRequest(ctx, f.repo, rsPullRequest(f)); err != nil || got == nil {
+			t.Errorf("got %+v, %v; want a send", got, err)
+		}
+	})
 }
 
 func TestRepoSend_RequestForPullRequest_Creates(t *testing.T) {
@@ -909,7 +952,7 @@ func TestRepoSend_RequestForPullRequest_Creates(t *testing.T) {
 		if got == nil || len(f.store.created) != 1 || got.ID != f.store.created[0].ID {
 			t.Fatalf("created %d sends, returned %+v", len(f.store.created), got)
 		}
-		if got.RepositoryID != f.repoID || got.Branch != "main" || got.State != model.RepoSendPending {
+		if got.RepositoryID != f.repoID || got.Branch != "weaver/feature" || got.State != model.RepoSendPending {
 			t.Errorf("send = %+v", got)
 		}
 		if got.PullRequestID == nil || *got.PullRequestID != pr.ID {

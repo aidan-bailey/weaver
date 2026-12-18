@@ -566,9 +566,7 @@ func (s *PullRequestService) openSession(ctx context.Context, info *model.AuthIn
 		return nil, err
 	}
 	if tip.OnBase {
-		return nil, model.NewKeyedError(model.ErrConflict, "pull_request_already_on_base",
-			fmt.Sprintf("this branch is already on %s; there is nothing to review", base),
-			map[string]string{"base": base})
+		return nil, pullRequestAlreadyOnBase(base)
 	}
 
 	pr := &model.PullRequest{
@@ -1047,6 +1045,14 @@ func (s *PullRequestService) setState(ctx context.Context, info *model.AuthInfo,
 		s.forgetReopenBlock(ctx, pr)
 	}
 	return s.get(ctx, repoID, number, true)
+}
+
+// pullRequestAlreadyOnBase refuses a pull request whose branch is already
+// on base: there is nothing to review, and nothing of it to send.
+func pullRequestAlreadyOnBase(base string) error {
+	return model.NewKeyedError(model.ErrConflict, "pull_request_already_on_base",
+		fmt.Sprintf("this branch is already on %s; there is nothing to review", base),
+		map[string]string{"base": base})
 }
 
 // forgetReopenBlock clears pr's stored pull_request_reopen_blocked once a

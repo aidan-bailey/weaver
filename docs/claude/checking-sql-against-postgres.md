@@ -30,6 +30,13 @@ Copy the query out of its Go constant, write each parameter as `$N` with an expl
 - **To check what a query returns, a `TestDB_*` test beats an E2E build, but its database holds the schema only.** `dbtest.Migrated(t)` gives each test its own migrated database (`make test-db` runs them), and the rows the services seed at startup are missing: the built-in Task and Ticket workflows come from `WorkflowService.SeedDefaultWorkflows`, not a migration. A test that needs them calls the seed itself; model: `TestDB_ListAllStatuses_EverySystemWorkflowBuiltInWins` (`api/internal/repository/workflow_db_test.go`).
 - **A both-ways item finding is stored in UUID order.** `item_findings` keeps a `duplicate`, `overlap` or `conflict` with its two items as `item_a_id < item_b_id`, so a test or query that finds one by `item_a_id` (or `row.A`) equal to the reporting item misses it whenever the other item's UUID is lower: a `TestDB_*` test that dismissed a duplicate that way passed or failed by UUID order. Select it by kind and both sides.
 
+## Rules to read a new query against
+
+`PREPARE` checks none of these two rules of `api/CLAUDE.md`; read the query against them before you run it.
+
+- **Soft-deleted rows.** Every query on a soft-deletable table filters `WHERE deleted_at IS NULL`, and on the right side of a `LEFT JOIN` the filter goes in the `ON` clause. `source_repositories` and `work_items` are such tables: deleting one only sets `deleted_at`, so a foreign key's `ON DELETE` action toward it never fires, and the filter in `WHERE` turns the outer join into an inner one.
+- **`FOR UPDATE` that may wait.** The statement selects only the locked row's own columns, and a joined value (a current version, a counter) is read in a second statement after the lock. Under read committed, a statement that waited re-checks only the locked row, so a check on the joined value (an unchanged-write skip, a limit) fails only under concurrent writes. Model: `lockFileQuery` (`api/internal/repository/memory.go`), pinned by `TestMemoryPut_HashReadAfterLock`.
+
 ## What the gates won't tell you
 
 `PREPARE` proves a statement is valid, not that it returns the right rows: a join that drops a row, or a `deleted_at` filter in the wrong clause, still prepares. Only a `TestDB_*` test or an E2E spec with data does that.

@@ -2469,6 +2469,14 @@ project unless their `hide_non_member_projects` preference is on, as `ProjectSer
 and the repositories page then also lists every namespace's catalog. It is resolved on every
 request and never cached, so removing a member takes effect on the next request.
 
+Per-namespace data a page needs (GitHub App installations, namespace slugs) is looked up for the
+whole page at once, in one query with `namespace_id = ANY($1)` or from one listing, never once per
+namespace or project: `SourceRepoAuthSources.AuthSourcesFor` does it for the repositories page, and
+`TestListAcross_AuthSourcesBatched` pins that. A first segment that `r.Route` or `r.Mount` registers
+at the top of `/api/v1` must also be in `reservedSlugs` (`api/internal/service/namespace.go`), or a
+namespace of that slug loses its project routes: `TestCreateNamespace_ReservedSlug` loops over that
+map, though nothing checks the map against the router.
+
 **Web scope.** The web app's scope is a namespace (`default` is Global, URL segment `d`) and a
 project or All, read from the URL: `/d/<page>`, `/<ns>/<page>`, `/<ns>/projects/<KEY>/<page>`
 (`web/src/utils/scope.ts` maps paths and scopes both ways, with the pages each level has).

@@ -363,11 +363,13 @@ export function DockProvider({ children }: { children: ReactNode }) {
   }, [anyHalf, assistantHalf, routeKey, reportedHere, commit, lookUp, chatIdFor])
 
   // A chat that appears for the draft's item (a run's, made after the lookup answered none) replaces
-  // the draft.
+  // the draft. The draft is a dependency too: a chat listed before the lookup's draft commits comes back
+  // in an equal list, which keeps the same array, so only the draft's own commit runs this again. That
+  // run commits a state with no draft, and the run after it changes nothing.
   useEffect(() => {
     const next = onTabsListed(stateRef.current, tabs)
     if (next !== stateRef.current) commit(next)
-  }, [tabs, commit])
+  }, [tabs, tabState.draft, commit])
 
   // The assistant view asks for a bare item's chat when it shows it ("Asking for a chat"); the agent
   // view asks for nothing.

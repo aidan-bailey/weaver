@@ -3462,6 +3462,8 @@
   "pullRequests.event.merged": "将 {{commit}} 合并到了 {{base}}",
   "pullRequests.event.github_opened": "打开了 GitHub 拉取请求 #{{number}}",
   "pullRequests.event.mergedOnGitHub": "在 GitHub 上合并为 {{commit}}",
+  "pullRequests.event.closedOnGitHub": "此拉取请求已在 GitHub 上关闭",
+  "pullRequests.event.reopenedOnGitHub": "此拉取请求已在 GitHub 上重新打开",
   "pullRequests.event.item_linked": "关联了 {{item}}",
   "pullRequests.event.item_unlinked": "取消关联了 {{item}}",
   "pullRequests.event.pushed": "推送了 {{from}} → {{to}}",

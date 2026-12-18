@@ -245,6 +245,7 @@ test.describe('Pull requests on GitHub', () => {
     await page.goto(pr.path);
     await reloadUntil(page, () => page.getByRole('button', { name: 'Reopen', exact: true }));
     await expect(page.getByText('Closed', { exact: true }).first()).toBeVisible();
+    await expect(page.getByTestId('pull-request-event').filter({ hasText: 'This pull request was closed on GitHub' })).toHaveCount(1);
     await expect(page.getByTestId('pull-request-merge')).toHaveCount(0);
     expect((await readPull(request, testUser, testProject.key, pr.repoId, pr.number))?.state).toBe('closed');
   });

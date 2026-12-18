@@ -3462,6 +3462,8 @@
   "pullRequests.event.merged": "님이 {{commit}}을(를) {{base}}에 병합했습니다",
   "pullRequests.event.github_opened": "님이 GitHub 풀 리퀘스트 #{{number}}을(를) 열었습니다",
   "pullRequests.event.mergedOnGitHub": "님이 GitHub에서 {{commit}}(으)로 병합했습니다",
+  "pullRequests.event.closedOnGitHub": "이 풀 리퀘스트는 GitHub에서 닫혔습니다",
+  "pullRequests.event.reopenedOnGitHub": "이 풀 리퀘스트는 GitHub에서 다시 열렸습니다",
   "pullRequests.event.item_linked": "님이 {{item}}을(를) 연결했습니다",
   "pullRequests.event.item_unlinked": "님이 {{item}} 연결을 해제했습니다",
   "pullRequests.event.pushed": "님이 {{from}} → {{to}}을(를) 푸시했습니다",

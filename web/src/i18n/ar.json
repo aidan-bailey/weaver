@@ -3462,6 +3462,8 @@
   "pullRequests.event.merged": "دمج {{commit}} في {{base}}",
   "pullRequests.event.github_opened": "فتح طلب السحب #{{number}} على GitHub",
   "pullRequests.event.mergedOnGitHub": "دمج على GitHub باسم {{commit}}",
+  "pullRequests.event.closedOnGitHub": "أُغلق طلب السحب هذا على GitHub",
+  "pullRequests.event.reopenedOnGitHub": "أُعيد فتح طلب السحب هذا على GitHub",
   "pullRequests.event.item_linked": "ربط {{item}}",
   "pullRequests.event.item_unlinked": "أزال ربط {{item}}",
   "pullRequests.event.pushed": "دفع {{from}} ← {{to}}",

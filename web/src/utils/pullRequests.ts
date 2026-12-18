@@ -300,11 +300,15 @@ function metaHash(value: unknown): string {
   return typeof value === 'string' ? shortHash(value) : ''
 }
 
+/** A timeline event's line: its i18n key and params, and `sentence` when it is a whole sentence drawn without the actor. */
+export type EventLine = { key: string; params: Record<string, string>; sentence?: true }
+
 /**
  * The i18n key and params of a timeline event's line, after the actor's name. Hashes are shortened. A merged event's
  * `base` is the branch loom merged into; an event that has none (or an empty one) reads `baseBranch`, the pull request's.
+ * A close or reopen made on GitHub has no actor, so its line is a sentence of its own.
  */
-export function eventLine(event: PullRequestEvent, projectKey: string, baseBranch: string): { key: string; params: Record<string, string> } {
+export function eventLine(event: PullRequestEvent, projectKey: string, baseBranch: string): EventLine {
   const meta = event.metadata ?? {}
   switch (event.event_type) {
     case 'pushed': {
@@ -329,10 +333,12 @@ export function eventLine(event: PullRequestEvent, projectKey: string, baseBranc
       const base = typeof meta.base === 'string' && meta.base !== '' ? meta.base : baseBranch
       return { key: 'pullRequests.event.merged', params: { commit: metaHash(meta.commit), base } }
     }
-    case 'opened':
-    case 'edited':
     case 'closed':
     case 'reopened':
+      if (meta.via === 'github') return { key: `pullRequests.event.${event.event_type}OnGitHub`, params: {}, sentence: true }
+      return { key: `pullRequests.event.${event.event_type}`, params: {} }
+    case 'opened':
+    case 'edited':
     case 'branch_deleted':
       return { key: `pullRequests.event.${event.event_type}`, params: {} }
     default:

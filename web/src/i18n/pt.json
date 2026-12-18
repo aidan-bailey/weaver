@@ -3462,6 +3462,8 @@
   "pullRequests.event.merged": "mesclou {{commit}} em {{base}}",
   "pullRequests.event.github_opened": "abriu o pull request #{{number}} do GitHub",
   "pullRequests.event.mergedOnGitHub": "mesclou no GitHub como {{commit}}",
+  "pullRequests.event.closedOnGitHub": "Este pull request foi fechado no GitHub",
+  "pullRequests.event.reopenedOnGitHub": "Este pull request foi reaberto no GitHub",
   "pullRequests.event.item_linked": "vinculou {{item}}",
   "pullRequests.event.item_unlinked": "desvinculou {{item}}",
   "pullRequests.event.pushed": "enviou {{from}} → {{to}}",

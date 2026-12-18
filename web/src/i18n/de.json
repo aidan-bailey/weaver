@@ -3462,6 +3462,8 @@
   "pullRequests.event.merged": "hat {{commit}} in {{base}} zusammengeführt",
   "pullRequests.event.github_opened": "hat den GitHub-Pull-Request #{{number}} geöffnet",
   "pullRequests.event.mergedOnGitHub": "hat auf GitHub als {{commit}} zusammengeführt",
+  "pullRequests.event.closedOnGitHub": "Dieser Pull Request wurde auf GitHub geschlossen",
+  "pullRequests.event.reopenedOnGitHub": "Dieser Pull Request wurde auf GitHub wieder geöffnet",
   "pullRequests.event.item_linked": "hat {{item}} verknüpft",
   "pullRequests.event.item_unlinked": "hat die Verknüpfung mit {{item}} entfernt",
   "pullRequests.event.pushed": "hat gepusht: {{from}} → {{to}}",

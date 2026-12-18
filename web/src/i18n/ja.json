@@ -3462,6 +3462,8 @@
   "pullRequests.event.merged": "が {{commit}} を {{base}} にマージしました",
   "pullRequests.event.github_opened": "が GitHub のプルリクエスト #{{number}} を作成しました",
   "pullRequests.event.mergedOnGitHub": "が GitHub で {{commit}} としてマージしました",
+  "pullRequests.event.closedOnGitHub": "このプルリクエストは GitHub でクローズされました",
+  "pullRequests.event.reopenedOnGitHub": "このプルリクエストは GitHub で再オープンされました",
   "pullRequests.event.item_linked": "が {{item}} をリンクしました",
   "pullRequests.event.item_unlinked": "が {{item}} のリンクを解除しました",
   "pullRequests.event.pushed": "が {{from}} → {{to}} をプッシュしました",

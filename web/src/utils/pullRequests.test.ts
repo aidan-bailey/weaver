@@ -541,6 +541,16 @@ describe('eventLine', () => {
     }))
   it('keeps the Weaver line for via weaver', () =>
     expect(eventLine(event('merged', { commit: HEAD, base: 'main', via: 'weaver' }), 'ADEVT', 'main').key).toBe('pullRequests.event.merged'))
+  it.each([
+    ['closed', 'pullRequests.event.closedOnGitHub'],
+    ['reopened', 'pullRequests.event.reopenedOnGitHub'],
+  ])('says a %s made on GitHub as a sentence of its own, without the actor', (type, key) =>
+    expect(eventLine(event(type, { via: 'github' }), 'ADEVT', 'main')).toEqual({ key, params: {}, sentence: true }))
+  it.each(['closed', 'reopened'])('keeps the actor\'s %s line for via weaver', (type) => {
+    const line = eventLine(event(type, { via: 'weaver' }), 'ADEVT', 'main')
+    expect(line.key).toBe(`pullRequests.event.${type}`)
+    expect(line.sentence).toBeUndefined()
+  })
 })
 
 describe('compareView', () => {

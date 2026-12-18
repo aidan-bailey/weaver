@@ -1900,7 +1900,7 @@
   "assistant.autoApproval.reasons.unknown_field": "{{field}} não está na lista da execução",
   "assistant.autoApproval.reasons.comment_edit": "uma execução sem supervisão não pode editar comentários existentes",
   "assistant.autoApproval.reasons.tool": "uma execução sem supervisão não pode usar {{tool}}",
-  "assistant.autoApproval.reasons.input": "a chamada era grande demais para ser verificada",
+  "assistant.autoApproval.reasons.input": "a entrada de {{tool}} está em falta ou é grande demais para ser verificada",
   "assistant.autoApproval.reasons.malformed": "a entrada de {{tool}} não está numa forma que uma execução sem supervisão possa verificar",
   "assistant.autoApproval.reasons.read_only": "este agente só pode ler, então não pode usar {{tool}}",
   "assistant.autoApproval.reasons.other_item": "esta execução só pode escrever no seu próprio item, {{item}}, então não pode usar {{tool}} em outro",

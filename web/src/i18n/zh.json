@@ -1900,7 +1900,7 @@
   "assistant.autoApproval.reasons.unknown_field": "{{field}} 不在该运行的列表中",
   "assistant.autoApproval.reasons.comment_edit": "无人值守的运行不能编辑已有评论",
   "assistant.autoApproval.reasons.tool": "无人值守的运行不能使用 {{tool}}",
-  "assistant.autoApproval.reasons.input": "该调用过大，无法检查",
+  "assistant.autoApproval.reasons.input": "{{tool}} 的输入缺失或过大，无法检查",
   "assistant.autoApproval.reasons.malformed": "{{tool}} 的输入不是无人值守的运行能够检查的格式",
   "assistant.autoApproval.reasons.read_only": "该代理只能读取，因此不能使用 {{tool}}",
   "assistant.autoApproval.reasons.other_item": "本次运行只能写入它自己的事项 {{item}}，因此不能对其他事项使用 {{tool}}",

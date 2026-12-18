@@ -1900,7 +1900,7 @@
   "assistant.autoApproval.reasons.unknown_field": "{{field}} غير موجود في قائمة التشغيل",
   "assistant.autoApproval.reasons.comment_edit": "لا يجوز لتشغيل غير مراقب تعديل التعليقات الموجودة",
   "assistant.autoApproval.reasons.tool": "لا يجوز لتشغيل غير مراقب استخدام {{tool}}",
-  "assistant.autoApproval.reasons.input": "كان الاستدعاء أكبر من أن يُفحص",
+  "assistant.autoApproval.reasons.input": "مُدخل {{tool}} مفقود أو أكبر من أن يُفحص",
   "assistant.autoApproval.reasons.malformed": "مُدخل {{tool}} ليس بصيغة يستطيع تشغيل غير مراقب فحصها",
   "assistant.autoApproval.reasons.read_only": "هذا الوكيل مخصص للقراءة فقط، لذا لا يجوز له استخدام {{tool}}",
   "assistant.autoApproval.reasons.other_item": "لا يجوز لهذا التشغيل الكتابة إلا في عنصره الخاص، {{item}}، لذا لا يجوز له استخدام {{tool}} على عنصر آخر",

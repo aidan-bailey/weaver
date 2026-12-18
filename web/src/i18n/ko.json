@@ -1900,7 +1900,7 @@
   "assistant.autoApproval.reasons.unknown_field": "{{field}}은(는) 실행의 목록에 없습니다",
   "assistant.autoApproval.reasons.comment_edit": "무인 실행은 기존 댓글을 수정할 수 없습니다",
   "assistant.autoApproval.reasons.tool": "무인 실행은 {{tool}}을(를) 사용할 수 없습니다",
-  "assistant.autoApproval.reasons.input": "호출이 너무 커서 확인할 수 없었습니다",
+  "assistant.autoApproval.reasons.input": "{{tool}}의 입력이 없거나 너무 커서 확인할 수 없습니다",
   "assistant.autoApproval.reasons.malformed": "{{tool}}의 입력은 무인 실행이 확인할 수 있는 형식이 아닙니다",
   "assistant.autoApproval.reasons.read_only": "이 에이전트는 읽기만 할 수 있으므로 {{tool}}을(를) 사용할 수 없습니다",
   "assistant.autoApproval.reasons.other_item": "이 실행은 자신의 항목 {{item}}에만 쓸 수 있으므로 다른 항목에는 {{tool}}을(를) 사용할 수 없습니다",

@@ -1423,7 +1423,7 @@
   "assistant.autoApproval.reasons.unknown_field": "{{field}} is not on the run's list",
   "assistant.autoApproval.reasons.comment_edit": "an unattended run may not edit existing comments",
   "assistant.autoApproval.reasons.tool": "an unattended run may not use {{tool}}",
-  "assistant.autoApproval.reasons.input": "the call was too large to check",
+  "assistant.autoApproval.reasons.input": "the input of {{tool}} is missing or too large to check",
   "assistant.autoApproval.reasons.malformed": "the input of {{tool}} is not in a form an unattended run can check",
   "assistant.autoApproval.reasons.read_only": "this agent may only read, so it may not use {{tool}}",
   "assistant.autoApproval.reasons.other_item": "this run may only write to its own item, {{item}}, so it may not use {{tool}} on another",

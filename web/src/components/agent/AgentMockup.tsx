@@ -3,7 +3,7 @@ import type { Mockup } from '@/api/loomTypes'
 import { Spinner } from '@/components/ui/Spinner'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useAgentMockup } from '@/hooks/useAgentSession'
-import { mockupFrameProps } from '@/utils/agentMockup'
+import { mockupBodyState, mockupFrameProps } from '@/utils/agentMockup'
 import { paneNamespace, type DockItem } from '@/utils/agentDock'
 import { getLocalizedError } from '@/utils/apiError'
 import { formatRelativeTime } from '@/utils/duration'
@@ -24,6 +24,7 @@ export function AgentMockupBody({ item, mockup }: AgentMockupBodyProps) {
   const { activeNamespace } = useNamespaceContext()
   const ns = paneNamespace(item.namespace, activeNamespace?.slug)
   const { data, error, isFetching } = useAgentMockup(item.projectKey, item.itemNumber, { screen: mockup.screen, changed: mockup.changed, namespace: ns })
+  const state = mockupBodyState({ data, error, isFetching })
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -32,20 +33,22 @@ export function AgentMockupBody({ item, mockup }: AgentMockupBodyProps) {
         <span className={`shrink-0 text-xs ${MUTED}`}>{formatRelativeTime(mockup.changed)}</span>
       </div>
       <div className="min-h-0 flex-1">
-        {isFetching && (!data || error) ? (
+        {state === 'spinner' ? (
           <div className="flex justify-center py-8">
             <Spinner />
           </div>
-        ) : error ? (
+        ) : state === 'error' ? (
           <p className={`text-sm ${ERROR_TEXT}`}>{getLocalizedError(error, t, 'agentMockup.loadFailed')}</p>
-        ) : data ? (
-          <iframe
-            {...mockupFrameProps(data.html)}
-            key={`${mockup.screen}@${mockup.changed}`}
-            title={t('agentMockup.frameTitle', { screen: mockup.screen })}
-            className="h-full w-full border-0 bg-white"
-          />
-        ) : null}
+        ) : (
+          data && (
+            <iframe
+              {...mockupFrameProps(data.html)}
+              key={`${mockup.screen}@${mockup.changed}`}
+              title={t('agentMockup.frameTitle', { screen: mockup.screen })}
+              className="h-full w-full border-0 bg-white"
+            />
+          )
+        )}
       </div>
     </div>
   )

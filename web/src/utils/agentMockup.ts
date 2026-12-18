@@ -42,3 +42,18 @@ export function mockupOf(view: AgentSessionView | null | undefined): Mockup | nu
   const mockup = view.loom?.mockup
   return mockup && mockup.screen ? mockup : null
 }
+
+/** What the Mockup tab's body draws: a spinner, the read's error, or the page in its frame. */
+export type MockupBodyState = 'spinner' | 'error' | 'frame'
+
+/**
+ * mockupBodyState picks the body from the page's query. A read that runs with no page, or after an error, spins; a
+ * failed read shows its error; a read page shows its frame, through a background read too. A query with neither a
+ * page nor an error (paused while the browser is offline) spins as well, so the body is never left empty.
+ */
+export function mockupBodyState({ data, error, isFetching }: { data: unknown; error: unknown; isFetching: boolean }): MockupBodyState {
+  if (isFetching && (!data || error)) return 'spinner'
+  if (error) return 'error'
+  if (data) return 'frame'
+  return 'spinner'
+}

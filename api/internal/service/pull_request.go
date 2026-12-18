@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -94,12 +93,27 @@ type PullRequestMirror interface {
 	MergeBase(ctx context.Context, repoID uuid.UUID, a, b string) (string, error)
 }
 
-// PullRequestLander lands a session's branch through loom
-// (AgentSessionService.LandSession), which answers loom_not_configured itself
-// when loom is off, so the server always sets it. A service built without one
-// (as in tests) answers loom_not_configured from Merge.
-type PullRequestLander interface {
-	LandSession(ctx context.Context, row *model.LoomSession, head string) (json.RawMessage, error)
+// PullRequestGitHub reads, merges and changes a repository's pull requests on
+// GitHub (github.RepoPulls), resolving the repository's credential itself.
+// Its errors carry the vcs sentinels and GitHub's message (github.PullMessage).
+type PullRequestGitHub interface {
+	Get(ctx context.Context, repo *model.SourceRepo, number int) (model.GitHubPull, error)
+	Merge(ctx context.Context, repo *model.SourceRepo, number int, sha, commitTitle string) (string, error)
+	Patch(ctx context.Context, repo *model.SourceRepo, number int, patch model.GitHubPullPatch) (model.GitHubPull, error)
+}
+
+// PullRequestBranches compares a branch of Weaver's copy with GitHub's
+// (RepoSendService.Relation): relation is a model.SendRelation*, "" when
+// Weaver has no such branch.
+type PullRequestBranches interface {
+	Relation(ctx context.Context, repo *model.SourceRepo, branch string) (relation, blocked string, err error)
+}
+
+// PullRequestPullSync asks the worker's repository.pulls task to read the
+// repositories' pull requests from GitHub soon
+// (repository.GitHubPullSyncRepository).
+type PullRequestPullSync interface {
+	RequestSync(ctx context.Context, repoIDs []uuid.UUID, minAge time.Duration) (int64, error)
 }
 
 // PullRequestItemMover moves a linked item at the merge (WorkItemService).
@@ -115,9 +129,9 @@ type PullRequestItemWorkflows interface {
 }
 
 // PullRequestDeps groups PullRequestService's dependencies. Mirror is nil
-// when mirroring is off. Lander is the agent session service, set whether or
-// not loom is configured (LandSession answers loom_not_configured itself).
-// Code is the repository code service, which reads the compare. BaseURL is
+// when mirroring is off. GitHub and Branches let Merge merge on GitHub; with
+// either nil it refuses. PullSync is optional: without it no pull sync is
+// requested. Code is the repository code service, which reads the compare. BaseURL is
 // Weaver's web URL, for the link an agent's open returns; "" leaves the link
 // out. ItemMover and ItemWorkflows together let a merge move the linked items
 // to their workflows' merged status; with either nil no item moves. Log is
@@ -135,7 +149,9 @@ type PullRequestDeps struct {
 	ItemEvents   PullRequestItemEvents
 	MirrorSync   PullRequestMirrorSync
 	Mirror       PullRequestMirror
-	Lander       PullRequestLander
+	GitHub       PullRequestGitHub
+	Branches     PullRequestBranches
+	PullSync     PullRequestPullSync
 	Code         PullRequestCode
 	BaseURL      string
 
@@ -159,7 +175,9 @@ type PullRequestService struct {
 	itemEvents   PullRequestItemEvents
 	mirrorSync   PullRequestMirrorSync
 	mirror       PullRequestMirror
-	lander       PullRequestLander
+	github       PullRequestGitHub
+	branches     PullRequestBranches
+	pullSync     PullRequestPullSync
 	code         PullRequestCode
 	baseURL      string
 
@@ -182,7 +200,9 @@ func NewPullRequestService(d PullRequestDeps) *PullRequestService {
 		itemEvents:   d.ItemEvents,
 		mirrorSync:   d.MirrorSync,
 		mirror:       d.Mirror,
-		lander:       d.Lander,
+		github:       d.GitHub,
+		branches:     d.Branches,
+		pullSync:     d.PullSync,
 		code:         d.Code,
 		baseURL:      d.BaseURL,
 
@@ -190,6 +210,12 @@ func NewPullRequestService(d PullRequestDeps) *PullRequestService {
 		itemWorkflows: d.ItemWorkflows,
 		log:           d.Log,
 	}
+}
+
+// GitHubEnabled says whether pull requests reach GitHub: the mirror and the
+// GitHub client are both configured.
+func (s *PullRequestService) GitHubEnabled() bool {
+	return s.mirror != nil && s.github != nil
 }
 
 var (

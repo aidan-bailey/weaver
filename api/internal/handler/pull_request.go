@@ -220,6 +220,11 @@ func handlePullRequestError(w http.ResponseWriter, r *http.Request, err error, l
 		}
 		writeError(w, http.StatusNotFound, CodeNotFound, "not found")
 	case errors.Is(err, model.ErrForbidden):
+		if key, _ := model.ErrorKey(err); key != "" {
+			// A key says why (an API key may not merge); a bare forbidden stays generic.
+			writeErrorFromService(w, http.StatusForbidden, CodeForbidden, err)
+			return
+		}
 		writeError(w, http.StatusForbidden, CodeForbidden, "insufficient permissions")
 	case errors.Is(err, model.ErrValidation):
 		writeErrorFromService(w, http.StatusBadRequest, CodeValidationError, err)
@@ -501,9 +506,9 @@ func (h *PullRequestHandler) Reopen(w http.ResponseWriter, r *http.Request) {
 	h.changeState(w, r, h.svc.Reopen, "failed to reopen pull request")
 }
 
-// mergePullRequestResponse is the pull request after a merge, with loom's
-// answer to the land unchanged. Land is null when the pull request was already
-// merged, so nothing was landed. ItemMoves is what the merge did with the
+// mergePullRequestResponse is the pull request after a merge. Land is always
+// null: the key stays, from when loom landed merges, so no client breaks on
+// its absence. ItemMoves is what the merge did with the
 // linked items whose workflow names a merged status; it is an empty array,
 // never null, when there were none.
 type mergePullRequestResponse struct {
@@ -538,7 +543,8 @@ func toMergePullRequestResponse(res *service.PullRequestMerge) mergePullRequestR
 }
 
 // Merge handles POST /api/v1/{namespace}/projects/{projectKey}/pull-requests/{repoId}/{number}/merge.
-// The body is {"head": "<commit>"}, the head the caller reviewed; it is required.
+// The body is {"head": "<commit>"}, the head the caller reviewed; it is
+// required. The merge is GitHub's, and only a signed-in person may ask for it.
 func (h *PullRequestHandler) Merge(w http.ResponseWriter, r *http.Request) {
 	info := model.AuthInfoFromContext(r.Context())
 	if info == nil {

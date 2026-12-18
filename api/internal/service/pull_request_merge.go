@@ -13,11 +13,12 @@ import (
 	"github.com/aidan-bailey/weaver/internal/model"
 )
 
-// PullRequestMerge is Merge's answer: the pull request, and loom's answer to
-// the land, unchanged. Land is nil when the pull request was already merged.
-// ItemMoves is what this call did with the linked items whose workflow names a
-// merged status; it is empty when nothing moved, and always empty for a call
-// that did not record the merge.
+// PullRequestMerge is Merge's answer: the pull request and the moves of its
+// linked items. Land is always nil: it stays so the response keeps its land
+// key, which loom's land filled before merges went through GitHub. ItemMoves
+// is what this call did with the linked items whose workflow names a merged
+// status; it is empty when nothing moved, and always empty for a call that did
+// not record the merge.
 type PullRequestMerge struct {
 	Detail    *PullRequestDetail
 	Land      json.RawMessage
@@ -42,6 +43,11 @@ const (
 	itemMoveFailed       = "failed"
 )
 
+// pullRequestNotOnGitHubPending is the reason of pull_request_not_on_github
+// while the worker has not created the GitHub pull request and has stored no
+// failure.
+const pullRequestNotOnGitHubPending = "pending"
+
 func pullRequestClosed() error {
 	return model.NewKeyedError(model.ErrConflict, "pull_request_closed",
 		"this pull request is closed; reopen it to merge", nil)
@@ -52,25 +58,70 @@ func pullRequestHeadMoved() error {
 		"the pull request's head moved since the page loaded", nil)
 }
 
-func pullRequestSessionEnded() error {
-	return model.NewKeyedError(model.ErrConflict, "pull_request_session_ended",
-		"the session has ended, and Merge needs a live session", nil)
+func pullRequestMergeRequiresSignIn() error {
+	return model.NewKeyedError(model.ErrForbidden, "pull_request_merge_requires_sign_in",
+		"merging a pull request needs a signed-in person; an API key cannot merge", nil)
 }
 
-// Merge lands an open pull request's own session through loom and records the
-// merge. head is the commit the caller reviewed; it must be the stored head,
-// and loom lands exactly it. Merging a merged pull request answers it
-// unchanged, landing nothing. Owners, admins and members may merge.
+func pullRequestNotOnGitHub(reason string) error {
+	return model.NewKeyedError(model.ErrConflict, "pull_request_not_on_github",
+		"the pull request is not on GitHub yet", map[string]string{"reason": reason})
+}
+
+func pullRequestBaseAhead() error {
+	return model.NewKeyedError(model.ErrConflict, "pull_request_base_ahead",
+		"Weaver's base branch has commits GitHub's lacks; send the base branch first", nil)
+}
+
+// mergeCommitTitle is the title of the merge commit GitHub makes:
+// "[KEY-N] Merge branch '<branch>'", where KEY-N is the session item's
+// display ID, else the first linked item's, and the prefix is left out when
+// no item has one. The branch is kept verbatim, quotes included.
+func mergeCommitTitle(items []model.PullRequestItem, branch string) string {
+	id := ""
+	for _, it := range items {
+		if it.SessionItem && it.DisplayID != "" {
+			id = it.DisplayID
+			break
+		}
+	}
+	if id == "" {
+		for _, it := range items {
+			if it.DisplayID != "" {
+				id = it.DisplayID
+				break
+			}
+		}
+	}
+	title := "Merge branch '" + branch + "'"
+	if id == "" {
+		return title
+	}
+	return "[" + id + "] " + title
+}
+
+// Merge merges an open pull request's GitHub pull request at head, the commit
+// the caller reviewed, and records the merge. Only a signed-in owner, admin
+// or member (or a system administrator) may merge: an API key of any kind is
+// refused first, so an agent cannot merge its own pull request. Merging a
+// merged pull request answers it unchanged.
 //
-// The land is loom's, so a loom error passes through and records nothing. When
-// a concurrent Merge recorded the merge first, the answer is the current row
-// with loom's answer for this call.
+// Before GitHub is asked, Weaver's own checks: the stored head must be head,
+// the pull request must be on GitHub, and Weaver's base branch must not hold
+// commits GitHub's lacks (it could not follow the merge). Then GitHub's pull
+// request is read: one merged there already is recorded as this call's (a
+// repeat press after a lost answer), and one closed there or at another head
+// is refused. Every GitHub refusal, and an outcome nobody knows, requests a
+// pull sync so the page's picture of GitHub is fresh.
 //
-// The call that records the merge then moves each linked item to its
-// workflow's merged status, as the merging user, running the transition's
-// actions. A move that cannot be made never fails the merge: its outcome is an
-// entry of ItemMoves.
+// The call whose record took then moves each linked item to its workflow's
+// merged status, as the merging user, running the transition's actions. A
+// move that cannot be made never fails the merge: its outcome is an entry of
+// ItemMoves. Then a mirror sync is requested, so Weaver's base follows GitHub's.
 func (s *PullRequestService) Merge(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number int, head string) (*PullRequestMerge, error) {
+	if info != nil && info.KeyType != "" {
+		return nil, pullRequestMergeRequiresSignIn()
+	}
 	_, pr, err := s.load(ctx, info, projectKey, repoID, number, true)
 	if err != nil {
 		return nil, err
@@ -91,45 +142,85 @@ func (s *PullRequestService) Merge(ctx context.Context, info *model.AuthInfo, pr
 	if head != *pr.HeadCommit {
 		return nil, pullRequestHeadMoved()
 	}
-	if pr.SessionID == nil {
-		return nil, pullRequestSessionEnded()
+	if !s.GitHubEnabled() || s.branches == nil {
+		return nil, errSendMirrorUnavailable()
 	}
-	row, err := s.sessions.GetByID(ctx, *pr.SessionID)
+	repo, err := s.repos.GetByID(ctx, pr.RepositoryID)
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {
-			return nil, pullRequestSessionEnded()
+			return nil, pullRequestNoRepository()
 		}
-		return nil, fmt.Errorf("loading pull request session: %w", err)
+		return nil, fmt.Errorf("loading the pull request's repository: %w", err)
 	}
-	if row.EndedAt != nil || row.LoomSessionID == nil {
-		return nil, pullRequestSessionEnded()
+	if pr.GitHubNumber == nil {
+		switch {
+		case pr.GitHubErrorKey != nil && *pr.GitHubErrorKey != "":
+			return nil, pullRequestNotOnGitHub(*pr.GitHubErrorKey)
+		case repo.Provider != model.SourceRepoProviderGitHub:
+			return nil, pullRequestNotOnGitHub(model.SendErrProviderUnsupported)
+		default:
+			return nil, pullRequestNotOnGitHub(pullRequestNotOnGitHubPending)
+		}
 	}
-	if s.lander == nil {
-		return nil, errLoomNotConfigured()
-	}
-	raw, err := s.lander.LandSession(ctx, row, head)
+	relation, _, err := s.branches.Relation(ctx, repo, pr.BaseBranch)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("comparing the base branch with GitHub's: %w", err)
 	}
-	// Loom has landed the work. From here the record must not depend on the
-	// request: a client that disconnected while the land ran cancelled ctx, and
-	// a merge that stays unrecorded leaves the work on main under an open pull request.
+	switch relation {
+	case model.SendRelationAhead, model.SendRelationDiverged, model.SendRelationNew:
+		return nil, pullRequestBaseAhead()
+	}
+
+	ghNumber := *pr.GitHubNumber
+	pull, err := s.github.Get(ctx, repo, ghNumber)
+	if err != nil {
+		return nil, s.githubRefused(ctx, pr, err, "pull_request_github_unconfirmed")
+	}
+	landed, mergedAt, mergedHead := pull.MergeCommitSHA, time.Time{}, pull.HeadSHA
+	switch {
+	case pull.Merged:
+		// GitHub merged it already: an earlier press whose answer was lost, or
+		// a merge made on GitHub. This press records it.
+		if pull.MergedAt != nil {
+			mergedAt = *pull.MergedAt
+		}
+		if mergedHead == "" {
+			mergedHead = head
+		}
+		if landed == "" {
+			landed = mergedHead
+		}
+	case pull.State == "closed":
+		s.requestPullSync(ctx, pr.RepositoryID)
+		return nil, pullRequestClosed()
+	case pull.HeadSHA != head:
+		s.requestPullSync(ctx, pr.RepositoryID)
+		return nil, pullRequestHeadMoved()
+	default:
+		items, err := s.prs.Items(ctx, pr.ID)
+		if err != nil {
+			return nil, fmt.Errorf("loading pull request items: %w", err)
+		}
+		landed, err = s.github.Merge(ctx, repo, ghNumber, head, mergeCommitTitle(items, pr.HeadBranch))
+		if err != nil {
+			return nil, s.githubRefused(ctx, pr, err, "pull_request_merge_unconfirmed")
+		}
+		mergedHead = head
+	}
+	// GitHub has merged. From here the record must not depend on the request:
+	// a client that disconnected while GitHub merged cancelled ctx, and a merge
+	// that stays unrecorded leaves the work on GitHub's base under an open pull
+	// request until the worker reads it.
 	ctx = context.WithoutCancel(ctx)
-	var landed struct {
-		Base    string `json:"base"`
-		Already bool   `json:"already"`
-	}
-	_ = json.Unmarshal(raw, &landed) // an answer without them records zero values
 	ev := &model.PullRequestEvent{
 		ID:        uuid.Must(uuid.NewV7()),
 		ActorID:   &info.UserID,
 		EventType: model.PullRequestEventMerged,
-		Metadata:  map[string]any{"commit": head, "base": landed.Base, "already": landed.Already},
+		Metadata:  map[string]any{"commit": landed, "head": mergedHead, "base": pr.BaseBranch, "via": "weaver"},
 	}
-	// false means a concurrent Merge or a close got there first: the answer
-	// below reads whatever the row now is, and the items are not this call's to
-	// move.
-	recorded, err := s.prs.SetMerged(ctx, pr.ID, head, time.Time{}, ev)
+	// false means a concurrent press (or the worker) recorded the merge first:
+	// the answer below reads the row, and the items are not this call's to move.
+	recorded, err := s.prs.SetMerged(ctx, pr.ID, landed, mergedAt, ev)
 	if err != nil {
 		return nil, fmt.Errorf("recording pull request merge: %w", err)
 	}
@@ -137,23 +228,65 @@ func (s *PullRequestService) Merge(ctx context.Context, info *model.AuthInfo, pr
 	if recorded && s.itemMover != nil && s.itemWorkflows != nil {
 		moves = s.moveMergedItems(ctx, info, pr)
 	}
+	s.requestMirrorSync(ctx, pr.RepositoryID)
 	d, err := s.get(ctx, repoID, number)
 	if err != nil {
 		if !recorded {
 			return nil, err
 		}
 		// The merge and its moves happened, so the caller is not told the merge
-		// failed: it gets the pull request this call holds, marked merged at the time of this call
-		// (SetMerged stamps its own now(), which is as close as this can get),
-		// and the moves it made.
+		// failed: it gets the pull request this call holds, marked merged at
+		// GitHub's time, else the time of this call (SetMerged stamps its own
+		// now(), which is as close as this can get), and the moves it made.
 		log.Ctx(ctx).Warn().Err(err).Str("pull_request_id", pr.ID.String()).Int("item_moves", len(moves)).
 			Msg("merge: could not re-read the pull request after recording the merge")
 		merged := *pr
-		now := time.Now().UTC()
-		merged.State, merged.LandedCommit, merged.MergedAt = model.PullRequestMerged, &head, &now
+		at := mergedAt
+		if at.IsZero() {
+			at = time.Now().UTC()
+		}
+		merged.State, merged.LandedCommit, merged.MergedAt = model.PullRequestMerged, &landed, &at
 		d = &PullRequestDetail{PullRequest: merged}
 	}
-	return &PullRequestMerge{Detail: d, Land: raw, ItemMoves: moves}, nil
+	return &PullRequestMerge{Detail: d, ItemMoves: moves}, nil
+}
+
+// githubRefused is the keyed error for a failed GitHub call of Merge, after
+// requesting a pull sync. An outcome nobody knows is logged with its cause.
+func (s *PullRequestService) githubRefused(ctx context.Context, pr *model.PullRequest, err error, unconfirmedKey string) error {
+	s.requestPullSync(ctx, pr.RepositoryID)
+	keyed := githubCallError(err, unconfirmedKey)
+	if key, _ := model.ErrorKey(keyed); key == unconfirmedKey {
+		log.Ctx(ctx).Warn().Err(err).Str("pull_request_id", pr.ID.String()).Str("error_key", key).
+			Msg("merge: GitHub did not answer")
+	}
+	return keyed
+}
+
+// requestPullSync asks the worker to read the repository's pull requests from
+// GitHub at once. Without a PullSync it does nothing; a failure is logged and
+// never fails the caller.
+func (s *PullRequestService) requestPullSync(ctx context.Context, repoID uuid.UUID) {
+	if s.pullSync == nil {
+		return
+	}
+	if _, err := s.pullSync.RequestSync(context.WithoutCancel(ctx), []uuid.UUID{repoID}, 0); err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("repository_id", repoID.String()).
+			Msg("requesting a pull request sync")
+	}
+}
+
+// requestMirrorSync asks the worker to fetch the repository's mirror, so
+// Weaver's base follows a merge made on GitHub. A failure is logged and never
+// fails the caller.
+func (s *PullRequestService) requestMirrorSync(ctx context.Context, repoID uuid.UUID) {
+	if s.mirrorSync == nil {
+		return
+	}
+	if _, err := s.mirrorSync.RequestSync(ctx, repoID); err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("repository_id", repoID.String()).
+			Msg("requesting a mirror sync after a pull request merge")
+	}
 }
 
 // moveMergedItems moves each linked item to its workflow's merged status, as

@@ -31,6 +31,7 @@ type prStore struct {
 	setMergedCalls int
 	mergeRace      bool
 	closeRace      bool
+	reads          int // GetByNumber calls
 	stateErr       error
 	stateRace      bool
 	closedBy       *uuid.UUID
@@ -63,6 +64,7 @@ func (s *prStore) Create(_ context.Context, pr *model.PullRequest, sessionItemID
 }
 
 func (s *prStore) GetByNumber(_ context.Context, repoID uuid.UUID, number int) (*model.PullRequest, error) {
+	s.reads++
 	if s.rereadErr != nil && s.setMergedCalls > 0 {
 		return nil, s.rereadErr
 	}
@@ -148,11 +150,12 @@ func (s *prStore) SetState(_ context.Context, id uuid.UUID, from, to string, by 
 	return true, nil
 }
 
-// SetMerged moves only an open row, like the repository. mergeRace makes it
-// merge the row as a concurrent Merge would, recording no ev, and answer false;
-// closeRace closes the row first as a concurrent Close would, so the move finds
-// it not open. A done context fails it with ctx.Err(), as a database call would.
-func (s *prStore) SetMerged(ctx context.Context, id uuid.UUID, landedCommit string, _ time.Time, ev *model.PullRequestEvent) (bool, error) {
+// SetMerged merges an open or a closed row, like the repository, at mergedAt
+// (the zero time stamps now). mergeRace makes it merge the row as a
+// concurrent Merge would, recording no ev, and answer false; closeRace closes
+// the row first as a concurrent Close would, which the merge still records. A
+// done context fails it with ctx.Err(), as a database call would.
+func (s *prStore) SetMerged(ctx context.Context, id uuid.UUID, landedCommit string, mergedAt time.Time, ev *model.PullRequestEvent) (bool, error) {
 	s.setMergedCalls++
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -161,18 +164,21 @@ func (s *prStore) SetMerged(ctx context.Context, id uuid.UUID, landedCommit stri
 	if p == nil {
 		return false, nil
 	}
-	now := time.Now().UTC()
+	if mergedAt.IsZero() {
+		mergedAt = time.Now().UTC()
+	}
 	if s.mergeRace {
-		p.State, p.LandedCommit, p.MergedAt = model.PullRequestMerged, &landedCommit, &now
+		p.State, p.LandedCommit, p.MergedAt = model.PullRequestMerged, &landedCommit, &mergedAt
 		return false, nil
 	}
 	if s.closeRace {
 		p.State = model.PullRequestClosed
 	}
-	if p.State != model.PullRequestOpen {
+	if p.State == model.PullRequestMerged {
 		return false, nil
 	}
-	p.State, p.LandedCommit, p.MergedAt = model.PullRequestMerged, &landedCommit, &now
+	p.State, p.LandedCommit, p.MergedAt = model.PullRequestMerged, &landedCommit, &mergedAt
+	p.ClosedAt, p.ClosedBy = nil, nil
 	s.events = append(s.events, ev)
 	return true, nil
 }
@@ -354,6 +360,7 @@ type prFixture struct {
 	projRepos  *prProjectRepos
 	itemEvents *prItemEvents
 	sync       *prMirrorSync
+	pullSync   *prPullSync // set by mergeFixture
 	mirror     *prMirror
 	project    *model.Project
 	repo       *model.SourceRepo

@@ -34,6 +34,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/serverlog"
 	"github.com/aidan-bailey/weaver/internal/service"
 	"github.com/aidan-bailey/weaver/internal/storage"
+	vcsgithub "github.com/aidan-bailey/weaver/internal/vcs/github"
 	ghapp "github.com/aidan-bailey/weaver/internal/vcs/github/app"
 	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
 	"github.com/aidan-bailey/weaver/internal/webpush"
@@ -349,12 +350,17 @@ func main() {
 		Namespaces:    namespaceRepo,
 		NSMembers:     namespaceMemberRepo,
 	}
+	// The pull requests' writes to GitHub carry the credential the worker's
+	// fetches do: the repository's own token, else the App's installation token.
+	repoCreds := workers.NewRepoCredentials(encryptor, log.Logger)
 	if ghAppCfg != nil {
 		// Set Client only when configured: a nil *ghapp.Client in the
 		// interface would not be nil.
-		githubAppDeps.Client = ghapp.New(cfg.GitHubAPIURL, ghAppCfg.ClientID, ghAppCfg.Key, &http.Client{Timeout: 15 * time.Second})
+		appClient := ghapp.New(cfg.GitHubAPIURL, ghAppCfg.ClientID, ghAppCfg.Key, &http.Client{Timeout: 15 * time.Second})
+		githubAppDeps.Client = appClient
 		githubAppDeps.Slug = ghAppCfg.Slug
 		repoSendDeps.Installations = repository.NewGitHubInstallationRepository(db)
+		repoCreds.SetGitHubApp(repository.NewGitHubInstallationRepository(db), appClient)
 		log.Info().Str("slug", ghAppCfg.Slug).Msg("GitHub App configured")
 	}
 	githubAppService := service.NewGitHubAppService(githubAppDeps)
@@ -401,6 +407,9 @@ func main() {
 		// A merge moves its linked items to their workflows' merged status.
 		ItemMover:     workItemService,
 		ItemWorkflows: itemWorkflows,
+		// Merge writes to GitHub in the request, with the repository's credential.
+		// PullSync stays unset until the worker's repository.pulls task exists.
+		GitHub: vcsgithub.NewRepoPulls(vcsgithub.NewPullsClient(cfg.GitHubAPIURL, &http.Client{Timeout: 35 * time.Second}), repoCreds),
 	}
 	// The git routes serve the same mirrors. Their Mirror is a nil interface
 	// until a server exists, never a typed nil *gitmirror.Server.
@@ -428,7 +437,9 @@ func main() {
 	repoCodeService := service.NewRepoCodeService(repoCodeDeps)
 	pullRequestDeps.Code = repoCodeService
 	repoCodeHandler := handler.NewRepoCodeHandler(repoCodeService)
-	repoSendHandler := handler.NewRepoSendHandler(service.NewRepoSendService(repoSendDeps))
+	repoSendService := service.NewRepoSendService(repoSendDeps)
+	pullRequestDeps.Branches = repoSendService
+	repoSendHandler := handler.NewRepoSendHandler(repoSendService)
 
 	// Clone, fetch and push over HTTP. GitService authenticates and
 	// authorizes; the handler lifts the server's deadlines for a long
@@ -605,7 +616,6 @@ func main() {
 		Hosting:        mirrorCfg.Enabled(),
 	}))
 	agentSessionService := service.NewAgentSessionService(agentDeps)
-	pullRequestDeps.Lander = agentSessionService
 	pullRequestDeps.Log = activityLog
 	workItemService.SetAgentSessions(agentSessionService)
 

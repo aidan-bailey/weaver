@@ -115,13 +115,18 @@ func (s *prhStore) SetState(_ context.Context, id uuid.UUID, from, to string, _ 
 	return true, nil
 }
 
-func (s *prhStore) SetMerged(_ context.Context, id uuid.UUID, landedCommit string, _ time.Time, ev *model.PullRequestEvent) (bool, error) {
+// SetMerged merges an open or a closed row, like the repository, at mergedAt
+// (the zero time stamps now).
+func (s *prhStore) SetMerged(_ context.Context, id uuid.UUID, landedCommit string, mergedAt time.Time, ev *model.PullRequestEvent) (bool, error) {
 	p := s.find(id)
-	if p == nil || p.State != model.PullRequestOpen {
+	if p == nil || p.State == model.PullRequestMerged {
 		return false, nil
 	}
-	now := time.Now().UTC()
-	p.State, p.LandedCommit, p.MergedAt = model.PullRequestMerged, &landedCommit, &now
+	if mergedAt.IsZero() {
+		mergedAt = time.Now().UTC()
+	}
+	p.State, p.LandedCommit, p.MergedAt = model.PullRequestMerged, &landedCommit, &mergedAt
+	p.ClosedAt, p.ClosedBy = nil, nil
 	s.events = append(s.events, ev)
 	return true, nil
 }
@@ -267,7 +272,9 @@ const (
 	prhHead  = "1111111111111111111111111111111111111111"
 	prhBase  = "2222222222222222222222222222222222222222"
 	prhMerge = "3333333333333333333333333333333333333333"
-	prhToken = "enc-token-do-not-leak"
+	// prhMergeCommit is the merge commit the env's GitHub answers a merge with.
+	prhMergeCommit = "4444444444444444444444444444444444444444"
+	prhToken       = "enc-token-do-not-leak"
 )
 
 // prhCode is a service.PullRequestCode that answers from fn.
@@ -322,9 +329,53 @@ type prhEnv struct {
 	item     *model.WorkItem
 	other    *model.WorkItem // item 9, not linked by Open
 	session  *model.LoomSession
-	loom     *ashLoom
-	landRows *ashSessions // the sessions the real lander records a land on; shares e.session
+	github   *prhGitHub
+	branches *prhBranches
+	pullSync *prhPullSync
 	router   http.Handler
+}
+
+// prhGitHub is the service's GitHub: Get answers pull (or getErr), Merge
+// answers mergeSHA (or mergeErr), and each call is counted.
+type prhGitHub struct {
+	pull     model.GitHubPull
+	getErr   error
+	mergeSHA string
+	mergeErr error
+	gets     int
+	merges   []string // the commit title of each merge
+}
+
+func (g *prhGitHub) Get(context.Context, *model.SourceRepo, int) (model.GitHubPull, error) {
+	g.gets++
+	return g.pull, g.getErr
+}
+
+func (g *prhGitHub) Merge(_ context.Context, _ *model.SourceRepo, _ int, _, commitTitle string) (string, error) {
+	g.merges = append(g.merges, commitTitle)
+	if g.mergeErr != nil {
+		return "", g.mergeErr
+	}
+	return g.mergeSHA, nil
+}
+
+func (g *prhGitHub) Patch(context.Context, *model.SourceRepo, int, model.GitHubPullPatch) (model.GitHubPull, error) {
+	return g.pull, nil
+}
+
+// prhBranches answers relation for every branch.
+type prhBranches struct{ relation string }
+
+func (b *prhBranches) Relation(context.Context, *model.SourceRepo, string) (string, string, error) {
+	return b.relation, "", nil
+}
+
+// prhPullSync counts the pull syncs requested.
+type prhPullSync struct{ n int }
+
+func (p *prhPullSync) RequestSync(context.Context, []uuid.UUID, time.Duration) (int64, error) {
+	p.n++
+	return 1, nil
 }
 
 func newPRHEnv(t *testing.T) *prhEnv {
@@ -339,11 +390,15 @@ func newPRHEnv(t *testing.T) *prhEnv {
 		assigned: &prhAssigned{ok: true},
 		members:  newMockProjectMemberRepo(),
 		project:  &model.Project{ID: uuid.New(), Key: "TEST", Name: "Test"},
-		repo:     &model.SourceRepo{ID: uuid.New(), Name: "api", FullName: &fullName, TokenEnc: &token, DefaultBranch: &branchName},
+		repo: &model.SourceRepo{ID: uuid.New(), Name: "api", URL: "https://github.com/acme/api", Provider: model.SourceRepoProviderGitHub,
+			FullName: &fullName, TokenEnc: &token, DefaultBranch: &branchName},
 		code:     &prhCode{},
 		mover:    &prhMover{},
 		workflow: &prhWorkflows{},
 		mirror:   &prhMirror{refs: map[string]string{"main": prhBase, branch: prhHead}, mergeBase: prhMerge},
+		github:   &prhGitHub{pull: model.GitHubPull{Number: 348, State: "open", HeadSHA: prhHead}, mergeSHA: prhMergeCommit},
+		branches: &prhBranches{relation: model.SendRelationSame},
+		pullSync: &prhPullSync{},
 	}
 	loomID := int64(42)
 	e.item = &model.WorkItem{ID: uuid.New(), ProjectID: e.project.ID, ItemNumber: 7}
@@ -354,8 +409,6 @@ func newPRHEnv(t *testing.T) *prhEnv {
 	}
 	e.sessions = &prhSessions{rows: map[uuid.UUID]*model.LoomSession{e.session.ID: e.session}, byKey: map[uuid.UUID]uuid.UUID{}}
 	e.repos = &prhRepos{repo: e.repo}
-	e.loom = &ashLoom{landRaw: `{"base":"main","head":"` + prhHead + `","already":false,"notices":null}`}
-	e.landRows = &ashSessions{rows: map[uuid.UUID]*model.LoomSession{e.session.ID: e.session}}
 	projects := newMockProjectRepo()
 	if err := projects.Create(context.Background(), e.project); err != nil {
 		t.Fatal(err)
@@ -366,7 +419,7 @@ func newPRHEnv(t *testing.T) *prhEnv {
 		ItemEvents: &prhItemEvents{}, MirrorSync: &prhMirrorSync{}, Mirror: e.mirror, Code: e.code,
 		BaseURL:   "https://w.example",
 		ItemMover: e.mover, ItemWorkflows: e.workflow,
-		Lander: service.NewAgentSessionService(service.AgentSessionDeps{Sessions: e.landRows, Loom: e.loom}),
+		GitHub: e.github, Branches: e.branches, PullSync: e.pullSync,
 	}))
 	r := chi.NewRouter()
 	r.Post("/api/v1/user/"+PathAgentPullRequest, h.OpenForAgentSession)

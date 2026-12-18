@@ -1,0 +1,48 @@
+package service
+
+import (
+	"errors"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/vcs"
+	vcsgithub "github.com/aidan-bailey/weaver/internal/vcs/github"
+)
+
+// githubCallError maps an error from PullRequestGitHub to the keyed error a
+// handler returns. GitHub's message (already cut and scrubbed by the client)
+// travels as the detail param where the key has one. unconfirmedKey names the
+// 503 for an outcome nobody knows: a timeout, a network error, a 5xx, or any
+// error the client does not classify. Its message leaves the cause out, so the
+// caller logs err.
+func githubCallError(err error, unconfirmedKey string) error {
+	detail := func() map[string]string {
+		return map[string]string{"detail": vcsgithub.PullMessage(err)}
+	}
+	switch {
+	case errors.Is(err, vcs.ErrPullNotMergeable):
+		return model.NewKeyedError(model.ErrConflict, "pull_request_not_mergeable",
+			"GitHub will not merge this pull request", detail())
+	case errors.Is(err, vcs.ErrPullHeadMoved):
+		return pullRequestHeadMoved()
+	case errors.Is(err, vcs.ErrPullsForbidden):
+		return model.NewKeyedError(model.ErrConflict, "pull_request_github_forbidden",
+			"the repository's credential cannot write pull requests on GitHub", detail())
+	case errors.Is(err, vcs.ErrPullRefused):
+		return model.NewKeyedError(model.ErrConflict, "pull_request_github_refused",
+			"GitHub refused the change", detail())
+	case errors.Is(err, vcs.ErrNoToken):
+		return sendRefusal(model.ErrConflict, model.SendErrNoCredential)
+	case errors.Is(err, vcs.ErrAuth):
+		return model.NewKeyedError(model.ErrConflict, model.SourceRepoErrAuthFailed,
+			"GitHub refused the repository's credential", nil)
+	case errors.Is(err, vcs.ErrNotFound):
+		return model.NewKeyedError(model.ErrConflict, model.SourceRepoErrNotFound,
+			"GitHub does not find the repository or the pull request", nil)
+	case errors.Is(err, vcs.ErrRateLimited):
+		return model.NewKeyedError(model.ErrUnavailable, model.SourceRepoErrRateLimited,
+			"GitHub's rate limit was reached", nil)
+	default:
+		return model.NewKeyedError(model.ErrUnavailable, unconfirmedKey,
+			"GitHub did not answer, so the outcome is unknown", nil)
+	}
+}

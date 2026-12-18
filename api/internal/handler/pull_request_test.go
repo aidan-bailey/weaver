@@ -382,11 +382,20 @@ func (g *prhGitHub) Patch(_ context.Context, _ *model.SourceRepo, _ int, patch m
 	return g.pull, nil
 }
 
-// prhBranches answers relation for every branch.
-type prhBranches struct{ relation string }
+// prhBranches answers relation for every branch, and records the pull
+// requests whose send was requested.
+type prhBranches struct {
+	relation string
+	sends    []uuid.UUID
+}
 
 func (b *prhBranches) Relation(context.Context, *model.SourceRepo, string) (string, string, error) {
 	return b.relation, "", nil
+}
+
+func (b *prhBranches) RequestForPullRequest(_ context.Context, _ *model.SourceRepo, pr *model.PullRequest) (*model.RepoSend, error) {
+	b.sends = append(b.sends, pr.ID)
+	return &model.RepoSend{ID: uuid.New(), Branch: pr.HeadBranch, State: model.RepoSendPending}, nil
 }
 
 // prhPullSync counts the pull syncs requested.

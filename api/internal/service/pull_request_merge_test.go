@@ -106,16 +106,29 @@ func (g *prGitHub) Patch(ctx context.Context, _ *model.SourceRepo, number int, p
 }
 
 // prBranches is a PullRequestBranches answering relation (or err) for every
-// branch, and recording the branches it was asked about.
+// branch, and recording the branches it was asked about and the pull requests
+// whose send was requested (RequestForPullRequest answers requestErr).
 type prBranches struct {
-	relation string
-	err      error
-	branches []string
+	relation   string
+	err        error
+	branches   []string
+	sends      []model.PullRequest
+	sendRepos  []uuid.UUID
+	requestErr error
 }
 
 func (b *prBranches) Relation(_ context.Context, _ *model.SourceRepo, branch string) (string, string, error) {
 	b.branches = append(b.branches, branch)
 	return b.relation, "", b.err
+}
+
+func (b *prBranches) RequestForPullRequest(_ context.Context, repo *model.SourceRepo, pr *model.PullRequest) (*model.RepoSend, error) {
+	b.sends = append(b.sends, *pr)
+	b.sendRepos = append(b.sendRepos, repo.ID)
+	if b.requestErr != nil {
+		return nil, b.requestErr
+	}
+	return &model.RepoSend{ID: uuid.New(), Branch: pr.HeadBranch, State: model.RepoSendPending}, nil
 }
 
 // prPullSync is a PullRequestPullSync that records each request.

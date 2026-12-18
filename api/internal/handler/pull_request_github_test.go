@@ -200,8 +200,9 @@ func TestPullRequestHandler_RetryGitHub(t *testing.T) {
 	if w := e.do(http.MethodPost, path+"/github/retry", nil, e.user(model.ProjectRoleViewer)); w.Code != http.StatusForbidden {
 		t.Fatalf("viewer: %d %s, want 403", w.Code, w.Body.String())
 	}
-	if pr.GitHubErrorKey == nil || e.pullSync.n != 0 {
-		t.Fatalf("a refused retry changed the error (%v) or asked for a sync (%d)", pr.GitHubErrorKey, e.pullSync.n)
+	if pr.GitHubErrorKey == nil || e.pullSync.n != 0 || len(e.branches.sends) != 0 {
+		t.Fatalf("a refused retry changed the error (%v), asked for a sync (%d) or a send (%v)",
+			pr.GitHubErrorKey, e.pullSync.n, e.branches.sends)
 	}
 
 	w := e.do(http.MethodPost, path+"/github/retry", nil, e.user(model.ProjectRoleMember))
@@ -213,6 +214,9 @@ func TestPullRequestHandler_RetryGitHub(t *testing.T) {
 	}
 	if e.pullSync.n != 1 {
 		t.Errorf("pull syncs requested = %d, want 1", e.pullSync.n)
+	}
+	if len(e.branches.sends) != 1 || e.branches.sends[0] != pr.ID {
+		t.Errorf("sends requested = %v, want one for the pull request", e.branches.sends)
 	}
 	data := decodeMap(t, w)["data"].(map[string]any)
 	g := githubBlock(t, data)
@@ -234,6 +238,9 @@ func TestPullRequestHandler_RetryGitHub(t *testing.T) {
 	}
 	if w := e.do(http.MethodPost, path+"/github/retry", nil, e.user(model.ProjectRoleMember)); w.Code != http.StatusAccepted {
 		t.Errorf("merged: %d %s, want 202", w.Code, w.Body.String())
+	}
+	if len(e.branches.sends) != 2 {
+		t.Errorf("sends requested = %d, want 2: none for the merged pull request", len(e.branches.sends))
 	}
 }
 

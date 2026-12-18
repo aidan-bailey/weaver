@@ -465,9 +465,12 @@ func (s *PullRequestService) recordItemMove(ctx context.Context, info *model.Aut
 
 // RetryGitHub is a writer's Try again: it forgets the pull request's stored
 // GitHub error, so the worker's next run tries the failed step at once, and
-// asks for that run. It changes nothing else, so it is harmless when no error
-// is stored or the pull request is merged. It answers the pull request as it
-// stands after the clear.
+// asks for that run. For an open pull request it also requests a send of its
+// head branch: the sync reads the branch's latest failed send as the failure
+// until a newer send exists, so without one a push refused before someone
+// granted write access would never be tried again. It changes nothing else, so
+// it is harmless when no error is stored or the pull request is merged. It
+// answers the pull request as it stands after the clear.
 func (s *PullRequestService) RetryGitHub(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number int) (*PullRequestDetail, error) {
 	_, pr, err := s.load(ctx, info, projectKey, repoID, number, true)
 	if err != nil {
@@ -481,6 +484,32 @@ func (s *PullRequestService) RetryGitHub(ctx context.Context, info *model.AuthIn
 		}
 		return nil, fmt.Errorf("clearing the pull request's GitHub error: %w", err)
 	}
+	s.requestOwnSend(ctx, pr)
 	s.requestPullSync(ctx, pr.RepositoryID)
 	return s.get(ctx, repoID, number, true)
+}
+
+// requestOwnSend requests a send of an open pull request's head branch at its
+// stored head, for Try again. It never fails the caller: a refusal (nothing to
+// send, a diverged or moved branch, no credential, mirroring off) is the
+// sync's to store, and any other failure is logged.
+func (s *PullRequestService) requestOwnSend(ctx context.Context, pr *model.PullRequest) {
+	if pr.State != model.PullRequestOpen || pr.HeadCommit == nil || !s.GitHubEnabled() || s.branches == nil {
+		return
+	}
+	repo, err := s.repos.GetByID(ctx, pr.RepositoryID)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Str("pull_request_id", pr.ID.String()).
+			Msg("try again: loading the repository to send the branch")
+		return
+	}
+	if _, err := s.branches.RequestForPullRequest(ctx, repo, pr); err != nil {
+		if key, _ := model.ErrorKey(err); key != "" {
+			log.Ctx(ctx).Debug().Str("pull_request_id", pr.ID.String()).Str("error_key", key).
+				Msg("try again: the branch's send was refused")
+			return
+		}
+		log.Ctx(ctx).Warn().Err(err).Str("pull_request_id", pr.ID.String()).
+			Msg("try again: requesting the branch's send")
+	}
 }

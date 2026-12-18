@@ -906,6 +906,69 @@ func TestPullRequestService_RetryGitHub(t *testing.T) {
 		}
 	})
 
+	t.Run("an open pull request's branch is sent again", func(t *testing.T) {
+		fx, pr, _, br := mergeFixture(t)
+		key := model.SendErrNoWriteAccess
+		pr.GitHubErrorKey, pr.GitHubErrorHead = &key, pr.HeadCommit
+		if _, err := fx.svc.RetryGitHub(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number); err != nil {
+			t.Fatalf("RetryGitHub: %v", err)
+		}
+		if len(br.sends) != 1 || br.sends[0].ID != pr.ID || br.sendRepos[0] != fx.repo.ID {
+			t.Errorf("sends requested = %+v, want one for the pull request on its repository", br.sends)
+		}
+		if len(fx.pullSync.repoIDs) != 1 {
+			t.Errorf("pull syncs = %v, want one", fx.pullSync.repoIDs)
+		}
+	})
+
+	t.Run("a refused or failed send is not Try again's failure", func(t *testing.T) {
+		for _, sendErr := range []error{
+			sendRefusal(model.ErrConflict, model.SendErrNothingToSend),
+			sendRefusal(model.ErrConflict, model.SendErrDiverged),
+			errSendMirrorUnavailable(),
+			errors.New("db down"),
+		} {
+			fx, pr, _, br := mergeFixture(t)
+			br.requestErr = sendErr
+			key := model.SendErrRefused
+			pr.GitHubErrorKey = &key
+			d, err := fx.svc.RetryGitHub(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number)
+			if err != nil || d == nil {
+				t.Fatalf("%v: RetryGitHub = %v, want success", sendErr, err)
+			}
+			if len(br.sends) != 1 || len(fx.pullSync.repoIDs) != 1 || pr.GitHubErrorKey != nil {
+				t.Errorf("%v: sends %d, pull syncs %v, key %v; want a send, a sync and the error cleared",
+					sendErr, len(br.sends), fx.pullSync.repoIDs, pr.GitHubErrorKey)
+			}
+		}
+	})
+
+	t.Run("no send for a closed, merged or headless pull request, or without GitHub", func(t *testing.T) {
+		for name, prep := range map[string]func(fx *prFixture, pr *model.PullRequest){
+			"closed":    func(_ *prFixture, pr *model.PullRequest) { pr.State = model.PullRequestClosed },
+			"merged":    func(_ *prFixture, pr *model.PullRequest) { pr.State = model.PullRequestMerged },
+			"no head":   func(_ *prFixture, pr *model.PullRequest) { pr.HeadCommit = nil },
+			"no GitHub": func(fx *prFixture, _ *model.PullRequest) { fx.svc.github = nil },
+			"no mirror": func(fx *prFixture, _ *model.PullRequest) { fx.svc.mirror = nil },
+			"no sends":  func(fx *prFixture, _ *model.PullRequest) { fx.svc.branches = nil },
+			"repo is gone": func(fx *prFixture, _ *model.PullRequest) {
+				fx.repos.repos = map[uuid.UUID]*model.SourceRepo{}
+			},
+		} {
+			fx, pr, _, br := mergeFixture(t)
+			prep(fx, pr)
+			if _, err := fx.svc.RetryGitHub(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number); err != nil {
+				t.Fatalf("%s: RetryGitHub: %v", name, err)
+			}
+			if len(br.sends) != 0 {
+				t.Errorf("%s: sends requested = %+v, want none", name, br.sends)
+			}
+			if len(fx.pullSync.repoIDs) != 1 {
+				t.Errorf("%s: pull syncs = %v, want one", name, fx.pullSync.repoIDs)
+			}
+		}
+	})
+
 	t.Run("without a pull sync it still clears", func(t *testing.T) {
 		fx := newPRFixture(t)
 		pr := fx.seed(model.PullRequestOpen)

@@ -108,9 +108,11 @@ type PullRequestGitHub interface {
 
 // PullRequestBranches compares a branch of Weaver's copy with GitHub's
 // (RepoSendService.Relation): relation is a model.SendRelation*, "" when
-// Weaver has no such branch.
+// Weaver has no such branch. RequestForPullRequest requests a send of a pull
+// request's own head branch (RepoSendService.RequestForPullRequest).
 type PullRequestBranches interface {
 	Relation(ctx context.Context, repo *model.SourceRepo, branch string) (relation, blocked string, err error)
+	RequestForPullRequest(ctx context.Context, repo *model.SourceRepo, pr *model.PullRequest) (*model.RepoSend, error)
 }
 
 // PullRequestPullSync asks the worker's repository.pulls task to read the

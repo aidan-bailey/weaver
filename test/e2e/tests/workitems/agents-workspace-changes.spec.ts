@@ -330,6 +330,43 @@ test.describe('Agents workspace changes', () => {
     }
   });
 
+  test('back from an agent with no changes, the open files start afresh', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    const { repo, item, displayId: idA } = await setUpAgentItem(request, testUser, testProject);
+    try {
+      const key = testProject.key;
+      const b = await api.createWorkItem(request, testUser.token, key, {
+        title: TITLE_B, type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
+      });
+      await startAgentAndWait(request, testUser, key, item.item_number);
+      await startAgentAndWait(request, testUser, key, b.item_number);
+      // One file, so its fold starts open. B's session has no diff, so its panel stays shut and no Changes body mounts.
+      await setStubDiff(request, await loomSessionId(request, testUser, key, item.item_number), { files: [goFile(['+a1'])] });
+
+      await page.goto(`/user/agents/d/${idA}`);
+      const panel = panelOf(page);
+      await expect(panel).toBeVisible({ timeout: 15000 });
+      const row = rowFor(page, GO_FILE);
+      await expect(row).toHaveAttribute('aria-expanded', 'true', { timeout: 15000 });
+      await row.click();
+      await expect(row).toHaveAttribute('aria-expanded', 'false');
+
+      const readB = page.waitForResponse((r) => isSessionGet(r.request(), b.item_number));
+      await rowOf(page, `${key}-${b.item_number}`).click();
+      await expect(page).toHaveURL(new RegExp(`/user/agents/d/${key}-${b.item_number}$`));
+      await readB;
+      await expect(page.getByRole('button', { name: /^Changes/ })).toBeVisible({ timeout: 15000 });
+      await expect(panel).toHaveCount(0);
+
+      await rowOf(page, idA).click();
+      await expect(page).toHaveURL(new RegExp(`/user/agents/d/${idA}$`));
+      await expect(panel).toBeVisible({ timeout: 15000 });
+      await expect(row).toHaveAttribute('aria-expanded', 'true', { timeout: 15000 });
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
   test('a mockup takes the tab, and a pick holds', async ({ page, request, testUser, testProject }) => {
     test.setTimeout(120_000);
     await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {

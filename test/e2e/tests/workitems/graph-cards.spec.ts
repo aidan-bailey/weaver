@@ -445,12 +445,17 @@ test.describe('Graph cards', () => {
     await openGraph(page, testProject.key);
     await selectNode(page, a.display_id);
     const card = graphCard(page, a.display_id);
+    // The title heads the card, and Details' sections sit under it.
+    await expect(card.getByRole('heading', { level: 2, name: 'Card A', exact: true })).toBeVisible();
     await expect(detailsButton(page, a.display_id)).toHaveAttribute('aria-expanded', 'false');
     await expect(card.getByTestId('work-item-graph-card-description')).toHaveCount(0);
 
     const saved = detailsSaved(page);
     await detailsButton(page, a.display_id).click();
     await expect(detailsButton(page, a.display_id)).toHaveAttribute('aria-expanded', 'true');
+    for (const section of ['Description', 'Latest comment', 'People and dates', 'Labels and milestone']) {
+      await expect(card.getByRole('heading', { level: 3, name: section, exact: true })).toBeVisible();
+    }
     const description = card.getByTestId('work-item-graph-card-description');
     await expect(description.getByRole('heading', { name: 'Release notes', exact: true })).toBeVisible();
     const comment = card.getByTestId('work-item-graph-card-comment');

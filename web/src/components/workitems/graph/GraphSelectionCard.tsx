@@ -159,9 +159,9 @@ interface HeaderControls {
 
 function CardTitle({ node, id }: { node: GraphNode; id: string }) {
   return (
-    <p id={id} className="line-clamp-3 break-words font-medium text-gray-900 dark:text-gray-100">
+    <h2 id={id} className="line-clamp-3 break-words font-medium text-gray-900 dark:text-gray-100">
       {node.title}
-    </p>
+    </h2>
   )
 }
 

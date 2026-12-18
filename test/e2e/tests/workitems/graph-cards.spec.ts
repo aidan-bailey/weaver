@@ -94,7 +94,7 @@ async function clickCard(page: Page, displayId: string, title: string) {
       const el = document.elementFromPoint(x, y);
       return !!el && card.contains(el) && !el.closest('button, a, [role="menu"]');
     };
-    const heading = [...card.querySelectorAll('p')].find((p) => p.textContent === text);
+    const heading = [...card.querySelectorAll('h2')].find((h) => h.textContent === text);
     const h = heading?.getBoundingClientRect();
     if (h && free(h.left + 4, h.top + h.height / 2)) return { x: h.left + 4, y: h.top + h.height / 2 };
     const r = card.getBoundingClientRect();

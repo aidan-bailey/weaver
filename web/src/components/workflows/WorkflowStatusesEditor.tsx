@@ -123,7 +123,7 @@ export function WorkflowStatusesEditor({
                   onChange={(e) => change(renameStatus(draft, s.name, e.target.value))}
                   className="min-w-0 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
-                <code className="hidden truncate text-[11px] text-gray-500 dark:text-gray-400 sm:block">{s.name}</code>
+                <code className="hidden break-all text-[11px] text-gray-500 dark:text-gray-400 sm:block">{s.name}</code>
                 <span className="justify-self-start">
                   <Badge color={CATEGORY_COLORS[s.category] ?? 'gray'}>{t(`global.categories.${s.category}`)}</Badge>
                 </span>

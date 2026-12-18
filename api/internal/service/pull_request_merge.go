@@ -11,6 +11,7 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/vcs"
 )
 
 // PullRequestMerge is Merge's answer: the pull request and the moves of its
@@ -171,41 +172,9 @@ func (s *PullRequestService) Merge(ctx context.Context, info *model.AuthInfo, pr
 		return nil, pullRequestBaseAhead()
 	}
 
-	ghNumber := *pr.GitHubNumber
-	pull, err := s.github.Get(ctx, repo, ghNumber)
+	merged, err := s.mergeOnGitHub(ctx, repo, pr, head)
 	if err != nil {
-		return nil, s.githubRefused(ctx, pr, err, "pull_request_github_unconfirmed")
-	}
-	landed, mergedAt, mergedHead := pull.MergeCommitSHA, time.Time{}, pull.HeadSHA
-	switch {
-	case pull.Merged:
-		// GitHub merged it already: an earlier press whose answer was lost, or
-		// a merge made on GitHub. This press records it.
-		if pull.MergedAt != nil {
-			mergedAt = *pull.MergedAt
-		}
-		if mergedHead == "" {
-			mergedHead = head
-		}
-		if landed == "" {
-			landed = mergedHead
-		}
-	case pull.State == "closed":
-		s.requestPullSync(ctx, pr.RepositoryID)
-		return nil, pullRequestClosed()
-	case pull.HeadSHA != head:
-		s.requestPullSync(ctx, pr.RepositoryID)
-		return nil, pullRequestHeadMoved()
-	default:
-		items, err := s.prs.Items(ctx, pr.ID)
-		if err != nil {
-			return nil, fmt.Errorf("loading pull request items: %w", err)
-		}
-		landed, err = s.github.Merge(ctx, repo, ghNumber, head, mergeCommitTitle(items, pr.HeadBranch))
-		if err != nil {
-			return nil, s.githubRefused(ctx, pr, err, "pull_request_merge_unconfirmed")
-		}
-		mergedHead = head
+		return nil, err
 	}
 	// GitHub has merged. From here the record must not depend on the request:
 	// a client that disconnected while GitHub merged cancelled ctx, and a merge
@@ -216,11 +185,11 @@ func (s *PullRequestService) Merge(ctx context.Context, info *model.AuthInfo, pr
 		ID:        uuid.Must(uuid.NewV7()),
 		ActorID:   &info.UserID,
 		EventType: model.PullRequestEventMerged,
-		Metadata:  map[string]any{"commit": landed, "head": mergedHead, "base": pr.BaseBranch, "via": "weaver"},
+		Metadata:  map[string]any{"commit": merged.commit, "head": merged.head, "base": pr.BaseBranch, "via": "weaver"},
 	}
 	// false means a concurrent press (or the worker) recorded the merge first:
 	// the answer below reads the row, and the items are not this call's to move.
-	recorded, err := s.prs.SetMerged(ctx, pr.ID, landed, mergedAt, ev)
+	recorded, err := s.prs.SetMerged(ctx, pr.ID, merged.commit, merged.at, ev)
 	if err != nil {
 		return nil, fmt.Errorf("recording pull request merge: %w", err)
 	}
@@ -240,15 +209,98 @@ func (s *PullRequestService) Merge(ctx context.Context, info *model.AuthInfo, pr
 		// now(), which is as close as this can get), and the moves it made.
 		log.Ctx(ctx).Warn().Err(err).Str("pull_request_id", pr.ID.String()).Int("item_moves", len(moves)).
 			Msg("merge: could not re-read the pull request after recording the merge")
-		merged := *pr
-		at := mergedAt
+		row := *pr
+		at := merged.at
 		if at.IsZero() {
 			at = time.Now().UTC()
 		}
-		merged.State, merged.LandedCommit, merged.MergedAt = model.PullRequestMerged, &landed, &at
-		d = &PullRequestDetail{PullRequest: merged}
+		row.State, row.LandedCommit, row.MergedAt = model.PullRequestMerged, &merged.commit, &at
+		d = &PullRequestDetail{PullRequest: row}
 	}
 	return &PullRequestMerge{Detail: d, ItemMoves: moves}, nil
+}
+
+// githubMerge is a merge GitHub made: its merge commit, the head it merged,
+// and when (the zero time when GitHub did not say, which records now).
+type githubMerge struct {
+	commit, head string
+	at           time.Time
+}
+
+const (
+	// keyGitHubUnconfirmed is the 503 for a read of GitHub that got no answer.
+	keyGitHubUnconfirmed = "pull_request_github_unconfirmed"
+	// keyMergeUnconfirmed is the 503 for a merge whose outcome nobody knows.
+	keyMergeUnconfirmed = "pull_request_merge_unconfirmed"
+)
+
+// mergeOnGitHub reads pr's GitHub pull request and merges it at head, or
+// finds it merged there already. Every failure is the keyed error Merge
+// answers, with a pull sync requested.
+func (s *PullRequestService) mergeOnGitHub(ctx context.Context, repo *model.SourceRepo, pr *model.PullRequest, head string) (githubMerge, error) {
+	number := *pr.GitHubNumber
+	pull, err := s.github.Get(ctx, repo, number)
+	if err != nil {
+		return githubMerge{}, s.githubRefused(ctx, pr, err, keyGitHubUnconfirmed)
+	}
+	switch {
+	case pull.Merged:
+		// GitHub merged it already: an earlier press whose answer was lost, or
+		// a merge made on GitHub. This press records it.
+		return s.mergedOnGitHub(ctx, pr, pull, head)
+	case pull.State == "closed":
+		s.requestPullSync(ctx, pr.RepositoryID)
+		return githubMerge{}, pullRequestClosed()
+	case pull.HeadSHA != head:
+		s.requestPullSync(ctx, pr.RepositoryID)
+		return githubMerge{}, pullRequestHeadMoved()
+	}
+	items, err := s.prs.Items(ctx, pr.ID)
+	if err != nil {
+		return githubMerge{}, fmt.Errorf("loading pull request items: %w", err)
+	}
+	// Once the merge is sent, a client that disconnects must not cut it short:
+	// the outcome would be unknown, and the worker would record a merge made
+	// in this press without its transition actions. The client's own timeout
+	// bounds the call.
+	ctx = context.WithoutCancel(ctx)
+	sha, err := s.github.Merge(ctx, repo, number, head, mergeCommitTitle(items, pr.HeadBranch))
+	switch {
+	case err == nil && sha != "":
+		return githubMerge{commit: sha, head: head}, nil
+	case err == nil:
+		// A 200 without a merge commit: GitHub's pull request says which.
+		if again, gerr := s.github.Get(ctx, repo, number); gerr == nil && again.Merged {
+			return s.mergedOnGitHub(ctx, pr, again, head)
+		}
+		err = errors.New("github answered the merge without a merge commit")
+	case errors.Is(err, vcs.ErrPullNotMergeable), errors.Is(err, vcs.ErrPullHeadMoved):
+		// Another press may have merged it between the read and this merge,
+		// and GitHub then refuses this one. A merged pull request is that
+		// press's merge, which this one records unless the other did first.
+		if again, gerr := s.github.Get(ctx, repo, number); gerr == nil && again.Merged {
+			return s.mergedOnGitHub(ctx, pr, again, head)
+		}
+	}
+	return githubMerge{}, s.githubRefused(ctx, pr, err, keyMergeUnconfirmed)
+}
+
+// mergedOnGitHub is the merge GitHub reports on pull. One without a merge
+// commit is not recorded: the merge is unconfirmed until the worker reads it,
+// rather than recorded at a commit GitHub did not make.
+func (s *PullRequestService) mergedOnGitHub(ctx context.Context, pr *model.PullRequest, pull model.GitHubPull, head string) (githubMerge, error) {
+	if pull.MergeCommitSHA == "" {
+		return githubMerge{}, s.githubRefused(ctx, pr,
+			errors.New("github reports the pull request merged without a merge commit"), keyMergeUnconfirmed)
+	}
+	m := githubMerge{commit: pull.MergeCommitSHA, head: pull.HeadSHA}
+	if m.head == "" {
+		m.head = head
+	}
+	if pull.MergedAt != nil {
+		m.at = *pull.MergedAt
+	}
+	return m, nil
 }
 
 // githubRefused is the keyed error for a failed GitHub call of Merge, after

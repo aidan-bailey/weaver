@@ -42,7 +42,16 @@ func githubCallError(err error, unconfirmedKey string) error {
 		return model.NewKeyedError(model.ErrUnavailable, model.SourceRepoErrRateLimited,
 			"GitHub's rate limit was reached", nil)
 	default:
-		return model.NewKeyedError(model.ErrUnavailable, unconfirmedKey,
-			"GitHub did not answer, so the outcome is unknown", nil)
+		msg, ok := githubUnconfirmedMessages[unconfirmedKey]
+		if !ok {
+			msg = "GitHub did not answer"
+		}
+		return model.NewKeyedError(model.ErrUnavailable, unconfirmedKey, msg, nil)
 	}
+}
+
+// githubUnconfirmedMessages are the English messages of the unconfirmed keys.
+var githubUnconfirmedMessages = map[string]string{
+	keyGitHubUnconfirmed: "GitHub did not answer; nothing was changed",
+	keyMergeUnconfirmed:  "GitHub did not answer, so whether the merge went through is unknown",
 }

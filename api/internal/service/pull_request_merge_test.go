@@ -20,18 +20,28 @@ import (
 // ghMergeSHA is the merge commit the fake GitHub answers a merge with.
 const ghMergeSHA = "cccccccccccccccccccccccccccccccccccccccc"
 
-// prGitHub is a PullRequestGitHub that records each call. Get answers pull
-// (or getErr); Merge answers mergeSHA (or mergeErr).
+// prGitHub is a PullRequestGitHub that records each call. The first Get
+// answers pull (or getErr), and each later one the next of reGets, else the
+// same; Merge answers mergeSHA (or mergeErr). Like a real client, a call on a
+// done context answers the context's error.
 type prGitHub struct {
 	pull     model.GitHubPull
 	getErr   error
+	reGets   []prGetAnswer
 	mergeSHA string
 	mergeErr error
 	gets     []int
 	merges   []prGitHubMerge
 	patches  int
+	// beforeMerge, when set, runs as the merge is sent, before the context is checked.
+	beforeMerge func()
 	// afterMerge, when set, runs once GitHub has merged, before the answer returns.
 	afterMerge func()
+}
+
+type prGetAnswer struct {
+	pull model.GitHubPull
+	err  error
 }
 
 type prGitHubMerge struct {
@@ -39,16 +49,30 @@ type prGitHubMerge struct {
 	sha, title string
 }
 
-func (g *prGitHub) Get(_ context.Context, _ *model.SourceRepo, number int) (model.GitHubPull, error) {
+func (g *prGitHub) Get(ctx context.Context, _ *model.SourceRepo, number int) (model.GitHubPull, error) {
 	g.gets = append(g.gets, number)
+	if err := ctx.Err(); err != nil {
+		return model.GitHubPull{}, err
+	}
+	if len(g.gets) > 1 && len(g.reGets) > 0 {
+		a := g.reGets[0]
+		g.reGets = g.reGets[1:]
+		return a.pull, a.err
+	}
 	if g.getErr != nil {
 		return model.GitHubPull{}, g.getErr
 	}
 	return g.pull, nil
 }
 
-func (g *prGitHub) Merge(_ context.Context, _ *model.SourceRepo, number int, sha, commitTitle string) (string, error) {
+func (g *prGitHub) Merge(ctx context.Context, _ *model.SourceRepo, number int, sha, commitTitle string) (string, error) {
 	g.merges = append(g.merges, prGitHubMerge{number: number, sha: sha, title: commitTitle})
+	if g.beforeMerge != nil {
+		g.beforeMerge()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if g.mergeErr != nil {
 		return "", g.mergeErr
 	}
@@ -339,6 +363,9 @@ func TestPullRequestService_Merge_GitHubReadFails(t *testing.T) {
 			if len(gh.merges) != 0 || fx.store.setMergedCalls != 0 || len(fx.pullSync.repoIDs) != 1 {
 				t.Errorf("merges %v, records %d, pull syncs %v", gh.merges, fx.store.setMergedCalls, fx.pullSync.repoIDs)
 			}
+			if tc.key == "pull_request_github_unconfirmed" && !strings.Contains(err.Error(), "nothing was changed") {
+				t.Errorf("message = %q, want it to say nothing was changed", err.Error())
+			}
 		})
 	}
 }
@@ -483,6 +510,164 @@ func TestPullRequestService_Merge_RecordsAfterTheRequestIsCancelled(t *testing.T
 	}
 	if len(fx.store.events) != 1 || fx.store.events[0].EventType != model.PullRequestEventMerged {
 		t.Errorf("events = %+v, want one merged", fx.store.events)
+	}
+}
+
+// mergedPull is GitHub's pull request #348 merged at cmpHead with ghMergeSHA.
+func mergedPull(at time.Time) model.GitHubPull {
+	return model.GitHubPull{Number: 348, State: "closed", Merged: true, MergeCommitSHA: ghMergeSHA, MergedAt: &at, HeadSHA: cmpHead}
+}
+
+// Two presses both read GitHub's pull request open; GitHub merges the first
+// and refuses the second's merge. The second press reads it again and answers
+// the merged pull request, recording it only if the first has not, so the
+// items move once across both.
+func TestPullRequestService_Merge_ConcurrentPressOnGitHubAnswersMerged(t *testing.T) {
+	at := time.Date(2026, 12, 18, 9, 30, 0, 0, time.UTC)
+	refusals := map[string]error{
+		"not mergeable": &vcsgithub.PullError{Kind: vcs.ErrPullNotMergeable, Message: "Pull Request is not mergeable"},
+		"head moved":    &vcsgithub.PullError{Kind: vcs.ErrPullHeadMoved, Message: "Head branch was modified"},
+	}
+	for name, refusal := range refusals {
+		t.Run(name+", the first press has not recorded", func(t *testing.T) {
+			fx, pr, mover := moveFixture(t)
+			gh := fx.svc.github.(*prGitHub)
+			gh.mergeErr, gh.reGets = refusal, []prGetAnswer{{pull: mergedPull(at)}}
+			res, err := fx.svc.Merge(context.Background(), fx.member, "PROJ", fx.repo.ID, pr.Number, cmpHead)
+			if err != nil {
+				t.Fatalf("Merge: %v, want the merged pull request", err)
+			}
+			if res.Detail.State != model.PullRequestMerged || res.Detail.LandedCommit == nil || *res.Detail.LandedCommit != ghMergeSHA {
+				t.Errorf("detail = %+v, want merged at GitHub's commit", res.Detail.PullRequest)
+			}
+			if len(gh.gets) != 2 || len(fx.store.events) != 1 || len(mover.calls) != 1 {
+				t.Errorf("gets %v, events %d, mover calls %d; want 2, 1, 1", gh.gets, len(fx.store.events), len(mover.calls))
+			}
+		})
+		t.Run(name+", the first press recorded", func(t *testing.T) {
+			fx, pr, mover := moveFixture(t)
+			gh := fx.svc.github.(*prGitHub)
+			gh.mergeErr, gh.reGets = refusal, []prGetAnswer{{pull: mergedPull(at)}}
+			fx.store.mergeRace = true
+			res, err := fx.svc.Merge(context.Background(), fx.member, "PROJ", fx.repo.ID, pr.Number, cmpHead)
+			if err != nil {
+				t.Fatalf("Merge: %v, want the merged pull request", err)
+			}
+			if res.Detail.State != model.PullRequestMerged || len(res.ItemMoves) != 0 || len(mover.calls) != 0 || len(fx.store.events) != 0 {
+				t.Errorf("state %s, moves %+v, mover calls %d, events %d; want merged and nothing moved",
+					res.Detail.State, res.ItemMoves, len(mover.calls), len(fx.store.events))
+			}
+		})
+	}
+	for name, reGet := range map[string]prGetAnswer{
+		"read again fails":       {err: errors.New("EOF")},
+		"read again: not merged": {pull: model.GitHubPull{Number: 348, State: "open", HeadSHA: cmpHead}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx, pr, gh, _ := mergeFixture(t)
+			gh.mergeErr, gh.reGets = refusals["not mergeable"], []prGetAnswer{reGet}
+			_, err := fx.svc.Merge(context.Background(), fx.member, "PROJ", fx.repo.ID, pr.Number, cmpHead)
+			if !errors.Is(err, model.ErrConflict) || keyOf(t, err) != "pull_request_not_mergeable" {
+				t.Fatalf("err = %v, want the original refusal", err)
+			}
+			if fx.store.setMergedCalls != 0 {
+				t.Errorf("recorded %d times", fx.store.setMergedCalls)
+			}
+		})
+	}
+}
+
+// Once the merge is sent, a client that disconnects does not cut it short:
+// the merge GitHub makes is recorded.
+func TestPullRequestService_Merge_SentMergeSurvivesACancelledRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fx, pr, mover := moveFixture(t)
+	gh := fx.svc.github.(*prGitHub)
+	gh.beforeMerge = cancel
+	res, err := fx.svc.Merge(ctx, fx.member, "PROJ", fx.repo.ID, pr.Number, cmpHead)
+	if err != nil {
+		t.Fatalf("Merge: %v, want the merge recorded", err)
+	}
+	if res.Detail.State != model.PullRequestMerged || fx.store.prs[0].State != model.PullRequestMerged || len(fx.store.events) != 1 {
+		t.Errorf("state %s, row %s, events %d; want merged once", res.Detail.State, fx.store.prs[0].State, len(fx.store.events))
+	}
+	if len(mover.calls) != 1 || mover.calls[0].ctxErr != nil {
+		t.Errorf("mover calls = %+v, want one with a live context", mover.calls)
+	}
+}
+
+// A merge commit GitHub does not name is never recorded as some other
+// commit: a 200 without one is read again, and a merged pull request without
+// one leaves the merge unconfirmed.
+func TestPullRequestService_Merge_NeverRecordsAMissingMergeCommit(t *testing.T) {
+	at := time.Date(2026, 12, 18, 9, 30, 0, 0, time.UTC)
+	t.Run("a 200 without a sha, read again", func(t *testing.T) {
+		fx, pr, gh, _ := mergeFixture(t)
+		gh.mergeSHA, gh.reGets = "", []prGetAnswer{{pull: mergedPull(at)}}
+		res, err := fx.svc.Merge(context.Background(), fx.member, "PROJ", fx.repo.ID, pr.Number, cmpHead)
+		if err != nil {
+			t.Fatalf("Merge: %v", err)
+		}
+		if res.Detail.LandedCommit == nil || *res.Detail.LandedCommit != ghMergeSHA || res.Detail.MergedAt == nil || !res.Detail.MergedAt.Equal(at) {
+			t.Errorf("detail = %+v, want GitHub's merge commit and time", res.Detail.PullRequest)
+		}
+	})
+	for name, prep := range map[string]func(gh *prGitHub){
+		"a 200 without a sha, read again without one": func(gh *prGitHub) {
+			p := mergedPull(at)
+			p.MergeCommitSHA = ""
+			gh.mergeSHA, gh.reGets = "", []prGetAnswer{{pull: p}}
+		},
+		"a 200 without a sha, read again fails": func(gh *prGitHub) {
+			gh.mergeSHA, gh.reGets = "", []prGetAnswer{{err: errors.New("EOF")}}
+		},
+		"merged on GitHub without a merge commit": func(gh *prGitHub) {
+			gh.pull = mergedPull(at)
+			gh.pull.MergeCommitSHA = ""
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx, pr, gh, _ := mergeFixture(t)
+			prep(gh)
+			_, err := fx.svc.Merge(context.Background(), fx.member, "PROJ", fx.repo.ID, pr.Number, cmpHead)
+			if !errors.Is(err, model.ErrUnavailable) || keyOf(t, err) != "pull_request_merge_unconfirmed" {
+				t.Fatalf("err = %v, want 503 pull_request_merge_unconfirmed", err)
+			}
+			if fx.store.setMergedCalls != 0 || len(fx.pullSync.repoIDs) != 1 {
+				t.Errorf("recorded %d times, pull syncs %v; want none and one", fx.store.setMergedCalls, fx.pullSync.repoIDs)
+			}
+		})
+	}
+}
+
+// A pull request with no linked items merges with an unprefixed title.
+func TestPullRequestService_Merge_NoItemsHasNoPrefix(t *testing.T) {
+	fx, pr, gh, _ := mergeFixture(t)
+	fx.store.items = nil
+	res, err := fx.svc.Merge(context.Background(), fx.member, "PROJ", fx.repo.ID, pr.Number, cmpHead)
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	if len(gh.merges) != 1 || gh.merges[0].title != "Merge branch 'weaver/feature'" {
+		t.Errorf("merges = %+v, want one titled without a prefix", gh.merges)
+	}
+	if res.Detail.State != model.PullRequestMerged {
+		t.Errorf("state = %s", res.Detail.State)
+	}
+}
+
+// Without a credential the first call, GitHub's read, fails, and the merge is
+// refused with send_no_credential.
+func TestPullRequestService_Merge_ReadWithoutACredential(t *testing.T) {
+	fx, pr, gh, _ := mergeFixture(t)
+	gh.getErr = vcs.ErrNoToken
+	_, err := fx.svc.Merge(context.Background(), fx.member, "PROJ", fx.repo.ID, pr.Number, cmpHead)
+	if !errors.Is(err, model.ErrConflict) || keyOf(t, err) != "send_no_credential" {
+		t.Fatalf("err = %v, want 409 send_no_credential", err)
+	}
+	if len(gh.merges) != 0 || fx.store.setMergedCalls != 0 {
+		t.Errorf("merges %v, records %d", gh.merges, fx.store.setMergedCalls)
 	}
 }
 

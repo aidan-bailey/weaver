@@ -597,9 +597,17 @@ func TestPullSync_Open_ExistsRefusalListsAgain(t *testing.T) {
 	})
 }
 
+// landed makes the fixture's head an ancestor of GitHub's main, for a branch
+// that once had commits of its own (a merge base is stored).
+func (f *pgsFixture) landed() {
+	f.mirror.mergeBases[pgsHash("a")+" "+pgsHash("c")] = pgsHash("a")
+	mb := pgsHash("5")
+	f.pr.MergeBase = &mb
+}
+
 func TestPullSync_Open_HeadAlreadyOnGitHubsBaseIsMerged(t *testing.T) {
 	f := newPGSFixture()
-	f.mirror.mergeBases[pgsHash("a")+" "+pgsHash("c")] = pgsHash("a")
+	f.landed()
 	f.storeError(f.pr.ID, model.SendErrNoWriteAccess, pgsHash("a"), 1, nil)
 	f.sync(t)
 	f.wantNoGitHub(t)
@@ -622,12 +630,26 @@ func TestPullSync_Open_HeadAlreadyOnGitHubsBaseIsMerged(t *testing.T) {
 	}
 	t.Run("a lost race still asks for the mirror", func(t *testing.T) {
 		f := newPGSFixture()
-		f.mirror.mergeBases[pgsHash("a")+" "+pgsHash("c")] = pgsHash("a")
+		f.landed()
 		f.store.mergedLost = true
 		f.sync(t)
 		if len(f.mirrorSync.ids) != 1 {
 			t.Errorf("mirror syncs = %v", f.mirrorSync.ids)
 		}
+	})
+	t.Run("a branch that never left its base is not merged", func(t *testing.T) {
+		f := newPGSFixture()
+		f.landed()
+		f.pr.MergeBase = nil
+		f.gh.createErrs = []error{pgsRefusal("No commits between main and feature")}
+		f.sync(t)
+		if len(f.store.merged) != 0 || len(f.mirrorSync.ids) != 0 {
+			t.Errorf("merged %+v, mirror syncs %v; want neither", f.store.merged, f.mirrorSync.ids)
+		}
+		if len(f.gh.created) != 1 {
+			t.Errorf("creates = %d, want the steps run on", len(f.gh.created))
+		}
+		f.wantError(t, f.pr.ID, "pull_request_nothing_to_merge")
 	})
 }
 
@@ -750,6 +772,58 @@ func TestPullSync_Open_PersonCureWaitsForANewHeadOrTryAgain(t *testing.T) {
 	})
 }
 
+func TestPullSync_Open_SendFailureCuredElsewhereIsCleared(t *testing.T) {
+	for _, key := range []string{model.SendErrNoWriteAccess, model.SendErrNoCredential} {
+		t.Run(key, func(t *testing.T) {
+			f := newPGSFixture()
+			f.storeError(f.pr.ID, key, pgsHash("a"), 1, nil)
+			// GitHub has the head: a Send pressed by hand went through.
+			f.sync(t)
+			if len(f.store.cleared) != 1 || len(f.store.opened) != 1 {
+				t.Errorf("cleared %v, opened %d; want the error cleared and the pull request created", f.store.cleared, len(f.store.opened))
+			}
+		})
+	}
+	t.Run("not while GitHub still lacks the head", func(t *testing.T) {
+		f := newPGSFixture()
+		f.sends.relation["feature"] = model.SendRelationAhead
+		f.storeError(f.pr.ID, model.SendErrNoWriteAccess, pgsHash("a"), 1, nil)
+		f.sync(t)
+		if len(f.store.cleared) != 0 || len(f.sends.requested) != 0 {
+			t.Errorf("cleared %v, requested %d; want the row left alone", f.store.cleared, len(f.sends.requested))
+		}
+	})
+	t.Run("not another step's failure", func(t *testing.T) {
+		f := newPGSFixture()
+		f.storeError(f.pr.ID, "pull_request_github_forbidden", pgsHash("a"), 1, nil)
+		f.sync(t)
+		if len(f.store.cleared) != 0 {
+			t.Errorf("cleared %v, want the row left alone", f.store.cleared)
+		}
+	})
+}
+
+func TestPullSync_Open_KeyedRefusalSkipsThePullRequest(t *testing.T) {
+	t.Run("reading the relation", func(t *testing.T) {
+		f := newPGSFixture()
+		second := f.addPR("b2", pgsHash("a"))
+		f.sends.relErr["feature"] = errSendMirrorUnavailable()
+		f.sync(t)
+		if len(f.store.opened) != 1 || f.store.opened[0].id != second.ID || len(f.store.errorsSet) != 0 {
+			t.Errorf("opened %+v, errors %+v; want only the second created and nothing stored", f.store.opened, f.store.errorsSet)
+		}
+	})
+	t.Run("requesting the send", func(t *testing.T) {
+		f := newPGSFixture()
+		f.sends.relation["feature"] = model.SendRelationAhead
+		f.sends.requestErr = model.NewKeyedError(model.ErrValidation, "invalid_ref", "invalid ref", nil)
+		f.sync(t)
+		if len(f.store.errorsSet) != 0 || len(f.store.cleared) != 0 {
+			t.Errorf("errors %+v, cleared %v; want nothing stored", f.store.errorsSet, f.store.cleared)
+		}
+	})
+}
+
 func TestPullSync_Open_GitHubFailureKeys(t *testing.T) {
 	tests := []struct {
 		err        error
@@ -844,6 +918,20 @@ func TestPullSync_Open_BackoffEndsAtAnHour(t *testing.T) {
 		})
 	}
 
+	t.Run("a new head starts the count again", func(t *testing.T) {
+		f := newPGSFixture()
+		later := f.now.Add(time.Hour)
+		f.storeError(f.pr.ID, model.SourceRepoErrFetchFailed, pgsHash("9"), 5, &later)
+		f.gh.createErrs = []error{errors.New("boom")}
+		f.sync(t)
+		e := f.wantError(t, f.pr.ID, model.SourceRepoErrFetchFailed)
+		if e.next == nil || !e.next.Equal(f.now.Add(time.Minute)) {
+			t.Errorf("next attempt = %v, want a minute on", e.next)
+		}
+		if got := f.stored(f.pr.ID).GitHubAttempts; got != 1 {
+			t.Errorf("attempts = %d, want 1", got)
+		}
+	})
 	t.Run("a rate limit", func(t *testing.T) {
 		f := newPGSFixture()
 		f.gh.createErrs = []error{fmt.Errorf("x: %w", vcs.ErrRateLimited)}
@@ -978,6 +1066,15 @@ func TestPullSync_Update_SendsANewHead(t *testing.T) {
 	}
 	f.wantNoGitHub(t)
 
+	t.Run("new: a branch GitHub deleted is not pushed back", func(t *testing.T) {
+		f := withNumber()
+		f.sends.relation["feature"] = model.SendRelationNew
+		f.sync(t)
+		if len(f.sends.requested) != 0 || len(f.store.errorsSet) != 0 {
+			t.Errorf("requested %+v, errors %+v; want neither", f.sends.requested, f.store.errorsSet)
+		}
+		f.wantNoGitHub(t)
+	})
 	t.Run("same", func(t *testing.T) {
 		f := withNumber()
 		f.sync(t)

@@ -229,8 +229,12 @@ func (s *PullRequestGitHubService) open(ctx context.Context, run *pullSyncRun, p
 	}
 	// Step 0 sends nothing to GitHub, so it runs whatever failure is stored:
 	// work that landed some other way is recorded even while a step waits for
-	// a person.
-	if upstreamBase != "" {
+	// a person. It needs a stored merge base: the heads follower stores one
+	// only once the branch has had commits of its own that the base lacked, so
+	// a branch that never left its base (an empty session branch at the base
+	// tip) is no landed work. Such a pull request goes on through the steps,
+	// and GitHub refuses its create with nothing to merge.
+	if upstreamBase != "" && pr.MergeBase != nil {
 		mergeBase, err := s.mirror.MergeBase(ctx, run.repo.ID, head, upstreamBase)
 		if err != nil {
 			return fmt.Errorf("comparing the head with GitHub's base: %w", err)
@@ -239,10 +243,7 @@ func (s *PullRequestGitHubService) open(ctx context.Context, run *pullSyncRun, p
 			return s.landedOnGitHub(ctx, pr, head)
 		}
 	}
-	if !s.due(pr) {
-		return nil
-	}
-	ready, err := s.sendStep(ctx, run, pr)
+	ready, err := s.sendStep(ctx, run, pr, true)
 	if err != nil || !ready {
 		return err
 	}
@@ -253,12 +254,11 @@ func (s *PullRequestGitHubService) open(ctx context.Context, run *pullSyncRun, p
 }
 
 // update is spec 5's update step for a pull request on GitHub: send a head
-// GitHub lacks.
+// its branch on GitHub lacks. A branch GitHub has none of is not sent: GitHub
+// deletes a pull request's branch on a merge or close, which the mirror step
+// has not read yet when this runs, and a push would only recreate it.
 func (s *PullRequestGitHubService) update(ctx context.Context, run *pullSyncRun, pr *model.PullRequest) error {
-	if !s.due(pr) {
-		return nil
-	}
-	_, err := s.sendStep(ctx, run, pr)
+	_, err := s.sendStep(ctx, run, pr, false)
 	return err
 }
 
@@ -279,13 +279,25 @@ func (s *PullRequestGitHubService) due(pr *model.PullRequest) bool {
 }
 
 // sendStep reads how pr's head branch stands against GitHub's and acts on it:
-// a send is requested when GitHub lacks the head, a diverged branch is stored
-// as a failure, and anything else that is not "same" waits for a later run.
-// ready is true when GitHub has the head.
-func (s *PullRequestGitHubService) sendStep(ctx context.Context, run *pullSyncRun, pr *model.PullRequest) (ready bool, err error) {
+// a send is requested when GitHub's branch is behind (or missing, when
+// sendNew is set), a diverged branch is stored as a failure, and anything else
+// that is not "same" waits for a later run. ready is true when GitHub has the
+// head and the step may go on. The relation reads only the copy, so it is read
+// before the failure gate: a send's failure, stored when GitHub has the head
+// by now (a Send pressed by hand, a credential added), no longer applies and
+// is cleared whatever its key.
+func (s *PullRequestGitHubService) sendStep(ctx context.Context, run *pullSyncRun, pr *model.PullRequest, sendNew bool) (ready bool, err error) {
 	relation, blocked, err := s.sends.Relation(ctx, run.repo, pr.HeadBranch)
 	if err != nil {
-		return false, fmt.Errorf("comparing the head branch with GitHub's: %w", err)
+		return false, s.skipRefused(ctx, pr, err, "comparing the head branch with GitHub's")
+	}
+	if relation == model.SendRelationSame && pr.GitHubErrorKey != nil && isSendKey(*pr.GitHubErrorKey) {
+		if err := s.clear(ctx, pr); err != nil {
+			return false, err
+		}
+	}
+	if !s.due(pr) {
+		return false, nil
 	}
 	if blocked == model.SendErrInProgress {
 		// A send of the branch is under way; its outcome is read next run.
@@ -293,18 +305,19 @@ func (s *PullRequestGitHubService) sendStep(ctx context.Context, run *pullSyncRu
 	}
 	switch relation {
 	case model.SendRelationSame:
-		if pr.GitHubErrorKey != nil && isSendKey(*pr.GitHubErrorKey) {
-			// GitHub has the head: the send that failed has been made since.
-			return true, s.clear(ctx, pr)
-		}
 		return true, nil
 	case model.SendRelationBehind:
 		// GitHub has newer commits; the next mirror sync moves Weaver's branch.
 		return false, nil
 	case model.SendRelationDiverged:
 		return false, s.fail(ctx, pr, model.SendErrDiverged, "")
-	case model.SendRelationNew, model.SendRelationAhead:
+	case model.SendRelationAhead:
 		return false, s.send(ctx, run, pr)
+	case model.SendRelationNew:
+		if sendNew {
+			return false, s.send(ctx, run, pr)
+		}
+		return false, nil
 	}
 	// No relation: the branch is not in the copy, or the repository cannot be
 	// compared. Only a repository that is not GitHub's needs a person.
@@ -337,10 +350,23 @@ func (s *PullRequestGitHubService) send(ctx context.Context, run *pullSyncRun, p
 		case model.SendErrDiverged, model.SendErrNoCredential, model.SendErrProviderUnsupported:
 			return s.fail(ctx, pr, key, "")
 		}
-		return fmt.Errorf("requesting the head branch's send: %w", err)
+		return s.skipRefused(ctx, pr, err, "requesting the head branch's send")
 	}
 	// A nil send means one of the branch is already under way: progress too.
 	return s.progressed(ctx, pr)
+}
+
+// skipRefused is what a step does with an error of the send path: a keyed
+// refusal (mirroring off, a branch name the copy refuses) is this pull
+// request's alone, so it is logged with its key and the pull request skipped
+// while the others sync; any other error is returned, wrapped with what.
+func (s *PullRequestGitHubService) skipRefused(ctx context.Context, pr *model.PullRequest, err error, what string) error {
+	if key, _ := model.ErrorKey(err); key != "" {
+		log.Ctx(ctx).Warn().Str("pull_request_id", pr.ID.String()).Str("error_key", key).
+			Msg("pull sync: " + what + " was refused; skipping the pull request")
+		return nil
+	}
+	return fmt.Errorf("%s: %w", what, err)
 }
 
 // failedSendRead reports whether the failed send is the one pr's stored error
@@ -376,13 +402,20 @@ func (s *PullRequestGitHubService) clear(ctx context.Context, pr *model.PullRequ
 }
 
 // fail stores key and detail on pr as the failure of its step at its stored
-// head. A failure time may cure gets its next attempt from the back-off; one
-// a person must cure gets none, and is not written again while the same key
-// is stored at the same head.
+// head. A failure time may cure gets its next attempt from the back-off,
+// counted from this head's first failure; one a person must cure gets none,
+// and is not written again while the same key is stored at the same head.
 func (s *PullRequestGitHubService) fail(ctx context.Context, pr *model.PullRequest, key, detail string) error {
 	personCure := pullSyncPersonCure[key]
 	if personCure && pr.GitHubErrorKey != nil && *pr.GitHubErrorKey == key && sameCommit(pr.GitHubErrorHead, pr.HeadCommit) {
 		return nil
+	}
+	if pr.GitHubAttempts > 0 && !sameCommit(pr.GitHubErrorHead, pr.HeadCommit) {
+		// The attempts counted were another head's: this head's back-off
+		// starts again.
+		if err := s.clear(ctx, pr); err != nil {
+			return err
+		}
 	}
 	var next *time.Time
 	if !personCure {

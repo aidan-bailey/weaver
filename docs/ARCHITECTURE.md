@@ -2156,15 +2156,14 @@ never passes through a page with no item) beside the shown one, set in the same 
     (`transition_action_needs_admin`), as does the assistant switched off (`assistant_unavailable`) or
     a skill that no longer resolves (`assistant_skill_unknown`). An item that is deleted, or no
     longer in the run's target status, cancels it with no note, and so does an action deleted since
-    the move (`assistant_run_action_deleted`, its `action_id` gone NULL); a disabled action still runs.
-    An agent that is gone
-    (`transition_action_agent_unknown`) or turned `off` (`transition_action_agent_not_unattended`) fails
-    it, checked again here because it can change after the move queued the run, and so does an agent
-    whose tool set the assistant container lacks (`assistant_toolset_unknown`). A chat with a turn in
-    flight, another run of the same mover and agent on the item (the wait is per chat: item, mover and
-    agent), a runner that is unreachable or a full live-chat cap
-    (`assistant_too_many_chats`) leaves it queued for a later pass, and a busy chat never blocks the
-    runs behind it.
+    the move (`assistant_run_action_deleted`, its `action_id` gone NULL); a disabled action still
+    runs. An agent that is gone (`transition_action_agent_unknown`) or turned `off`
+    (`transition_action_agent_not_unattended`) fails it, checked again here because it can change
+    after the move queued the run, and so does an agent whose tool set the assistant container lacks
+    (`assistant_toolset_unknown`). A chat with a turn in flight, another run of the same mover and
+    agent on the item (the wait is per chat: item, mover and agent), a runner that is unreachable or a
+    full live-chat cap (`assistant_too_many_chats`) leaves it queued for a later pass, and a busy chat
+    never blocks the runs behind it.
   - A run's turn (`api/internal/service/assistant_run_turn.go`) is `AssistantService.StartRun`, a
     `send` with a run mark. It always starts a fresh process, stopping a live one first, so an earlier
     "Approve for this chat" never carries over; the next turn resumes the stored Claude session, so
@@ -2172,18 +2171,18 @@ never passes through a page with no item) beside the shown one, set in the same 
     generation) before `SendTurn`, so the turn's first approval is already the run's, and the stored
     user message carries a `run` object beside `text` and `skill`. The row turns `running` just before
     the turn is sent, so a second pass cannot send it too. A run with no skill sends its prompt as
-    typed, never parsed for a skill. If the chat or runner cannot take the turn
-    (a turn in flight, a full live-chat cap, an unreachable runner) the row goes back to `queued`
-    (`requeue`), unless a newer move queued the same action meanwhile (`Requeue` answers a conflict):
-    the run is then `cancelled` (`assistant_run_superseded`). An unreachable runner ends the pass
-    there; any other start error ends the run as `failed`, with the failure comment and event. When
-    the turn ends the consumer calls `RunTurnEnded`: the row is marked `done`, or `failed` with the
-    turn's first error code, and the process is stopped unless the mover is using the chat, even when
-    the run had already ended. A chat reset, closed or
-    stopped mid-run, or taken over by a newer turn, ends the run with the code `chat_stopped`.
-    The timeout and the turn-end hook both end a run with `WHERE state = 'running'`, so whichever
-    writes first wins and the other leaves the row: the timeout marks the run `failed` before it stops
-    the process, which makes the runner end the turn and call a hook that then finds nothing to do.
+    typed, never parsed for a skill. If the chat or runner cannot take the turn (a turn in flight, a
+    full live-chat cap, an unreachable runner) the row goes back to `queued` (`requeue`), unless a
+    newer move queued the same action meanwhile (`Requeue` answers a conflict): the run is then
+    `cancelled` (`assistant_run_superseded`). An unreachable runner ends the pass there; any other
+    start error ends the run as `failed`, with the failure comment and event. When the turn ends the
+    consumer calls `RunTurnEnded`: the row is marked `done`, or `failed` with the turn's first error
+    code, and the process is stopped unless the mover is using the chat, even when the run had already
+    ended. A chat reset, closed or stopped mid-run, or taken over by a newer turn, ends the run with
+    the code `chat_stopped`. The timeout and the turn-end hook both end a run with
+    `WHERE state = 'running'`, so whichever writes first wins and the other leaves the row: the
+    timeout marks the run `failed` before it stops the process, which makes the runner end the turn
+    and call a hook that then finds nothing to do.
   - **The approval rule.** `handle` (`api/internal/service/assistant.go`) decides each
     `approval_requested` event of a run's turn with `assistant.DecideUnattended`
     (`api/internal/assistant/unattended.go`) under the rule recorded on the run, stores the approval

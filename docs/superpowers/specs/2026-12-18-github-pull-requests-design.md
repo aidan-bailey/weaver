@@ -565,3 +565,46 @@ For the owner to act on; this session changes no other item.
     closed in Weaver alone.
 17. A repository stops being polled 30 days after its last pull request with a GitHub number
     closed, so a reopen on GitHub later than that is not seen.
+
+## Changes made while building
+
+Where the build departs from the text above; the code is the truth, and `docs/ARCHITECTURE.md`
+(Pull requests) describes it.
+
+1. **Try again** clears the stored error, also requests a send of the pull request's own head
+   branch (`RequestForPullRequest`; a keyed refusal is ignored), then requests a pull sync. A failed
+   send at the same commit is read as that failure, so without the send a push refused for want of
+   write access could never be pushed again until the head moved.
+2. **Step 0 of the open step** (head already on GitHub's base: record merged) applies only when the
+   pull request has a stored merge base, that is, the branch once held commits of its own. A branch
+   that never left its base falls through to `pull_request_nothing_to_merge`.
+3. **The update step** sends only when the branch is `ahead`. A branch GitHub lacks (`new`) is not
+   pushed back, so a head branch GitHub deleted after a merge or close stays deleted.
+4. **A GitHub pull request found for adoption whose number another Weaver pull request holds** is
+   not adopted; `pull_request_github_refused` is stored.
+5. **The worker files a `pull_request.github_mirror` server log entry** for each merge, close, reopen
+   or blocked reopen it applies from GitHub, besides the `pull_request.item_move` entries.
+6. **Merge:** a refusal of GitHub's merge (405 or 422, or 409) is followed by one more read, and a
+   pull request found merged is recorded, so two presses at once both answer merged. The merge
+   request and its record run detached from the browser's request. An answer without a merge commit
+   is never recorded (503 `pull_request_merge_unconfirmed`). With mirroring or the GitHub client
+   off, Merge answers 503 `mirror_unavailable`. A base branch that is `new` (GitHub has none) is
+   refused with `pull_request_base_ahead`, as `ahead` and `diverged` are.
+7. **Close:** GitHub's 404 or 410 closes Weaver's alone. After GitHub accepted a change and Weaver's
+   own write failed, a pull sync is requested.
+8. **The pulls client never follows a redirect on a write**: a 301 for a renamed repository would
+   turn a `PATCH` into a `GET` that reads as success (`TestPullsClient_WritesNeverFollowARedirect`).
+9. **A new GitHub head in the change feed clears the stored mergeability**, so a skipped single read
+   cannot leave the old head's answer on the page.
+10. **The worker's `WorkItemService` is built with `WithSLA` and `SetSLANotifications`**, because the
+    sync moves item statuses and a status move calls the SLA repository without a nil check
+    (`api/internal/workers/CLAUDE.md`).
+11. **The worker's send service gets the GitHub App installations** when the App is configured, as the
+    server's does, so App-only repositories can push.
+12. **A merge GitHub reports without a merge commit** is not recorded by the mirror step either: the
+    row is read again next run and the feed's old ETag is kept.
+13. **Not built as written:** a repository that is not GitHub's is never claimed, so its pull
+    requests store no `send_provider_unsupported` when they open (Merge's `pull_request_not_on_github`
+    carries it as the `reason`); the page offers no Send button for a base that is `ahead`, the error
+    text says to send it; `AgentSessionService.LandSession` stays, since the Agents workspace's Land
+    calls it.

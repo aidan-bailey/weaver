@@ -3344,6 +3344,7 @@
   "labels.where.project": "プロジェクト · {{owner}}",
   "labels.where.repository": "リポジトリ · {{owner}}",
   "issues.title": "課題",
+  "issues.view.label": "表示",
   "issues.search": "課題を検索",
   "issues.state.open": "オープン",
   "issues.state.closed": "クローズ",

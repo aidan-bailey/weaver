@@ -3448,6 +3448,7 @@
   "labels.where.project": "Project · {{owner}}",
   "labels.where.repository": "Repository · {{owner}}",
   "issues.title": "Issues",
+  "issues.view.label": "View",
   "issues.search": "Search issues",
   "issues.state.open": "Open",
   "issues.state.closed": "Closed",

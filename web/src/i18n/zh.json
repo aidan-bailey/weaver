@@ -3344,6 +3344,7 @@
   "labels.where.project": "项目 · {{owner}}",
   "labels.where.repository": "代码仓库 · {{owner}}",
   "issues.title": "议题",
+  "issues.view.label": "视图",
   "issues.search": "搜索议题",
   "issues.state.open": "开启",
   "issues.state.closed": "已关闭",

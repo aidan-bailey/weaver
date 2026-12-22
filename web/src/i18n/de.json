@@ -3344,6 +3344,7 @@
   "labels.where.project": "Projekt · {{owner}}",
   "labels.where.repository": "Repository · {{owner}}",
   "issues.title": "Vorgänge",
+  "issues.view.label": "Ansicht",
   "issues.search": "Vorgänge durchsuchen",
   "issues.state.open": "Offen",
   "issues.state.closed": "Geschlossen",

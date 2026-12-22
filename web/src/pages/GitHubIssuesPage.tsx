@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
+import { LayoutGrid, LayoutList } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { DataTable, type Column } from '@/components/ui/DataTable'
 import { Input } from '@/components/ui/Input'
 import { Spinner } from '@/components/ui/Spinner'
+import { IssueBoard } from '@/components/issues/IssueBoard'
 import { IssueFilters } from '@/components/issues/IssueFilters'
 import { IssueLabelChips, IssueStateBadge, IssueTime, IssueUsers } from '@/components/issues/IssueBits'
 import { IssueSyncLine } from '@/components/issues/IssueSyncLine'
+import { BOARD_PAGE_CLASS } from '@/components/workitems/WorkItemBoard'
 import type { GitHubIssue, IssueFilter } from '@/api/githubIssues'
 import { useAuth } from '@/contexts/AuthContext'
 import { useDebounce } from '@/hooks/useDebounce'
@@ -15,10 +18,22 @@ import { useIssueList, useIssueSummary, useRefreshIssuesOnSync } from '@/hooks/u
 import { useMembers } from '@/hooks/useProjects'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { getLocalizedError, isNotFound } from '@/utils/apiError'
-import { issueFilterFromParams, issueFilterToParams, issuePagePath, issueRef } from '@/utils/githubIssues'
+import {
+  issueFilterFromParams,
+  issueFilterToParams,
+  issuePagePath,
+  issueRef,
+  issuesViewFromParams,
+  type IssuesView,
+} from '@/utils/githubIssues'
 
 const MANAGE_LINK_CLASS =
   'inline-flex items-center justify-center font-medium rounded-md px-2.5 py-1.5 text-xs bg-white text-gray-700 border border-gray-300 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 dark:bg-gray-800 dark:text-gray-200 dark:border-gray-600 dark:hover:bg-gray-700 dark:focus:ring-offset-gray-900'
+
+const VIEW_BUTTONS = [
+  { view: 'list', labelKey: 'workitems.view.list', Icon: LayoutList },
+  { view: 'board', labelKey: 'workitems.view.board', Icon: LayoutGrid },
+] as const
 
 /** Linked items a row names; the rest are counted. */
 const MAX_ROW_ITEMS = 3
@@ -40,11 +55,17 @@ export function GitHubIssuesPage() {
   const [params, setParams] = useSearchParams()
 
   const filter = useMemo(() => issueFilterFromParams(params), [params])
+  const view = issuesViewFromParams(params)
+  const board = view === 'board'
   const [search, setSearch] = useState(filter.q ?? '')
   const debouncedSearch = useDebounce(search, 300)
 
   function updateFilter(patch: Partial<IssueFilter>) {
-    setParams(issueFilterToParams({ ...filter, ...patch }), { replace: true })
+    setParams(issueFilterToParams({ ...filter, ...patch }, view), { replace: true })
+  }
+
+  function showView(next: IssuesView) {
+    setParams(issueFilterToParams(filter, next), { replace: true })
   }
 
   // The debounced search box writes the q param, and a q that changes from outside (a link to this page)
@@ -54,7 +75,10 @@ export function GitHubIssuesPage() {
     const q = debouncedSearch.trim()
     if (q === knownQ.current) return
     knownQ.current = q
-    setParams((prev) => issueFilterToParams({ ...issueFilterFromParams(prev), q: q || undefined }), { replace: true })
+    setParams(
+      (prev) => issueFilterToParams({ ...issueFilterFromParams(prev), q: q || undefined }, issuesViewFromParams(prev)),
+      { replace: true },
+    )
   }, [debouncedSearch, setParams])
   useEffect(() => {
     const q = filter.q ?? ''
@@ -63,21 +87,28 @@ export function GitHubIssuesPage() {
     setSearch(q)
   }, [filter.q])
 
-  // The counts and the repositories ignore the state, so they stay put when it toggles.
-  const summaryFilter = useMemo<IssueFilter>(() => ({ ...filter, state: undefined }), [filter])
-  const { data: summary, error: summaryError } = useIssueSummary(projectKey, summaryFilter)
+  // The list leaves out the state: its counts and repositories ignore it, so they stay put when it toggles.
+  // The board sends the state, which its column counts follow, and leaves out the work its columns split on.
+  const summaryFilter = useMemo<IssueFilter>(
+    () => (board ? { ...filter, work: undefined } : { ...filter, state: undefined }),
+    [filter, board],
+  )
+  const { data: summary, error: summaryError, isPlaceholderData } = useIssueSummary(projectKey, summaryFilter)
   useRefreshIssuesOnSync(projectKey, summary?.repositories)
 
   // A repository in the address that is not one of the project's makes the summary answer 404: drop it.
   const unknownRepository = isNotFound(summaryError) && !!filter.repository
   useEffect(() => {
     if (!unknownRepository) return
-    setParams((prev) => issueFilterToParams({ ...issueFilterFromParams(prev), repository: undefined }), { replace: true })
+    setParams(
+      (prev) => issueFilterToParams({ ...issueFilterFromParams(prev), repository: undefined }, issuesViewFromParams(prev)),
+      { replace: true },
+    )
   }, [unknownRepository, setParams])
 
   // Nothing to list until the summary says the project has a repository.
   const hasRepository = (summary?.repositories.length ?? 0) > 0
-  const list = useIssueList(projectKey, filter, { enabled: hasRepository })
+  const list = useIssueList(projectKey, filter, { enabled: hasRepository && !board })
 
   const currentUserRole = members?.find((m) => m.user_id === user?.id)?.role ?? (user?.global_role === 'admin' ? 'owner' : null)
   const canManage = currentUserRole === 'owner' || currentUserRole === 'admin' || user?.global_role === 'admin'
@@ -87,6 +118,7 @@ export function GitHubIssuesPage() {
   const issues = list.data?.pages.flatMap((page) => page.data) ?? []
   const projectBase = p(`/projects/${projectKey}`)
   const pagePath = (issue: GitHubIssue) => issuePagePath(projectBase, issue.repository.id, issue.number)
+  const itemPath = (itemNumber: number) => p(`/projects/${projectKey}/items/${itemNumber}`)
   // The issue page's back link restores the filters from this.
   const linkState = { issuesSearch: location.search }
 
@@ -130,7 +162,7 @@ export function GitHubIssuesPage() {
           {issue.items.slice(0, MAX_ROW_ITEMS).map((item) => (
             <Link
               key={item.item_number}
-              to={p(`/projects/${projectKey}/items/${item.item_number}`)}
+              to={itemPath(item.item_number)}
               onClick={(e) => e.stopPropagation()}
               className="text-indigo-600 hover:underline dark:text-indigo-400"
             >
@@ -181,6 +213,20 @@ export function GitHubIssuesPage() {
         </EmptyBox>
       )
     }
+    if (board) {
+      return (
+        <IssueBoard
+          projectKey={projectKey}
+          filter={filter}
+          // The previous filter's counts would not match the cards.
+          counts={isPlaceholderData ? undefined : summary.work_counts}
+          repositories={repositories}
+          issueHref={pagePath}
+          itemHref={itemPath}
+          linkState={linkState}
+        />
+      )
+    }
     if (list.isPending) {
       return (
         <div className="flex justify-center py-12">
@@ -217,10 +263,28 @@ export function GitHubIssuesPage() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className={board ? BOARD_PAGE_CLASS : 'space-y-4'}>
       <div className="sticky-page-header flex items-center gap-4">
         <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100 shrink-0">{t('issues.title')}</h2>
-        <div className="w-full max-w-sm">
+        <div role="group" aria-label={t('issues.view.label')} className="inline-flex shrink-0 rounded-md shadow-sm">
+          {VIEW_BUTTONS.map(({ view: value, labelKey, Icon }) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={view === value}
+              onClick={() => showView(value)}
+              className={`-ml-px flex items-center gap-1.5 border px-3 py-2 text-sm font-medium first:ml-0 first:rounded-l-md last:rounded-r-md focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:z-10 ${
+                view === value
+                  ? 'z-10 border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300'
+                  : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700'
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+              <span className="sr-only sm:not-sr-only">{t(labelKey)}</span>
+            </button>
+          ))}
+        </div>
+        <div className="w-full min-w-0 max-w-sm">
           <Input
             type="text"
             aria-label={t('issues.search')}
@@ -236,7 +300,7 @@ export function GitHubIssuesPage() {
         </p>
       ) : (
         <>
-          <IssueFilters projectKey={projectKey} filter={filter} summary={summary} onChange={updateFilter} />
+          <IssueFilters projectKey={projectKey} filter={filter} summary={summary} onChange={updateFilter} showWork={!board} />
           {repositories.length > 0 && <IssueSyncLine projectKey={projectKey} repositories={repositories} syncEnabled={summary?.sync_enabled ?? true} />}
         </>
       )}

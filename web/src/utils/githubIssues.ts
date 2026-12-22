@@ -91,9 +91,17 @@ export function issueFilterFromParams(params: URLSearchParams): IssueFilter {
   return filter
 }
 
-/** The inverse; omits empty values and `state=open`. */
-export function issueFilterToParams(filter: IssueFilter): URLSearchParams {
+export type IssuesView = 'list' | 'board'
+
+/** `board` only for `view=board`. */
+export function issuesViewFromParams(params: URLSearchParams): IssuesView {
+  return params.get('view') === 'board' ? 'board' : 'list'
+}
+
+/** The inverse of both readers; omits empty values, `state=open` and the list view. */
+export function issueFilterToParams(filter: IssueFilter, view: IssuesView = 'list'): URLSearchParams {
   const params = new URLSearchParams()
+  if (view === 'board') params.set('view', view)
   if (filter.state && filter.state !== 'open') params.set('state', filter.state)
   if (filter.repository) params.set('repository', filter.repository)
   if (filter.label) params.set('label', filter.label)

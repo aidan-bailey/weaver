@@ -19,6 +19,7 @@ import {
   issueEventRef,
   ISSUE_WORK_VALUES,
   issueWorkKey,
+  issuesViewFromParams,
 } from './githubIssues'
 
 const A: IssueRepo = { id: 'a', name: 'api', full_name: 'acme/api' }
@@ -89,6 +90,22 @@ describe('issue filter params', () => {
     expect(issueFilterFromParams(new URLSearchParams('work=started&label=bug'))).toEqual({ label: 'bug' })
     expect(issueFilterFromParams(new URLSearchParams('work='))).toEqual({})
   })
+})
+
+describe('issues view', () => {
+  it.each([['view=board', 'board'], ['view=board&state=all', 'board'], ['', 'list'], ['view=list', 'list'], ['view=graph', 'list'], ['view=Board', 'list']])(
+    'reads %j as %s',
+    (query, view) => expect(issuesViewFromParams(new URLSearchParams(query))).toBe(view),
+  )
+  it('round-trips the board beside the filters', () => {
+    const f: IssueFilter = { state: 'all', repository: UUID, label: 'bug', q: 'login', work: 'done' }
+    const params = issueFilterToParams(f, 'board')
+    expect(issuesViewFromParams(params)).toBe('board')
+    expect(issueFilterFromParams(params)).toEqual(f)
+  })
+  it('writes no view for the list', () => expect(issueFilterToParams({}, 'list').toString()).toBe(''))
+  it("is kept by the issue page's back link", () =>
+    expect(issuesBackSearch({ issuesSearch: '?view=board&state=all' })).toBe('?view=board&state=all'))
 })
 
 describe('issueWorkKey', () => {

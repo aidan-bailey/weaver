@@ -3344,6 +3344,7 @@
   "labels.where.project": "Proyecto · {{owner}}",
   "labels.where.repository": "Repositorio · {{owner}}",
   "issues.title": "Incidencias",
+  "issues.view.label": "Vista",
   "issues.search": "Buscar incidencias",
   "issues.state.open": "Abiertas",
   "issues.state.closed": "Cerradas",

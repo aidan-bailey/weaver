@@ -1,6 +1,7 @@
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { setUpAgentItem, startAgentAndWait } from '../../lib/loom';
+import { withSyncedIssues } from '../../lib/githubIssues';
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
 
 // The window scrolls only when the content needs it, and a wheel over a pinned
@@ -213,6 +214,29 @@ test.describe('On a phone', () => {
   });
 });
 
+/** The board fills the window, and the named column's cards scroll inside it, under its name. */
+async function expectCardsToScrollUnderHeading(page: Page, name: string, count: number) {
+  const column = page.getByRole('region', { name, exact: true });
+  const heading = column.getByRole('heading', { name, exact: true });
+  await expect(column.getByRole('listitem')).toHaveCount(count, { timeout: 15000 });
+
+  expect(await scrollRange(page)).toBe(0);
+  const before = (await heading.boundingBox())!;
+
+  await column.getByRole('listitem').last().scrollIntoViewIfNeeded();
+  await expect(column.getByRole('listitem').last()).toBeInViewport({ ratio: 1 });
+  expect(await scrollY(page)).toBe(0);
+  await expect(heading).toBeInViewport({ ratio: 1 });
+  expect((await heading.boundingBox())!.y).toBeCloseTo(before.y, 0);
+  // Nothing scrolled over it.
+  const onTop = await heading.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return hit !== null && el.contains(hit);
+  });
+  expect(onTop).toBe(true);
+}
+
 test.describe('A long board', () => {
   test.use({ viewport: { width: 1280, height: 720 } });
 
@@ -227,25 +251,22 @@ test.describe('A long board', () => {
     await page.goto(`/d/projects/${testProject.key}/items?view=board`);
     await dismissWelcome(page);
     // New items start in the workflow's first status.
-    const column = page.getByRole('region', { name: 'Backlog', exact: true });
-    const heading = column.getByRole('heading', { name: 'Backlog', exact: true });
-    await expect(column.getByRole('listitem')).toHaveCount(30, { timeout: 15000 });
+    await expectCardsToScrollUnderHeading(page, 'Backlog', 30);
+  });
 
-    // The board fills the window; its cards scroll inside it.
-    expect(await scrollRange(page)).toBe(0);
-    const before = (await heading.boundingBox())!;
-
-    await column.getByRole('listitem').last().scrollIntoViewIfNeeded();
-    await expect(column.getByRole('listitem').last()).toBeInViewport({ ratio: 1 });
-    expect(await scrollY(page)).toBe(0);
-    await expect(heading).toBeInViewport({ ratio: 1 });
-    expect((await heading.boundingBox())!.y).toBeCloseTo(before.y, 0);
-    // Nothing scrolled over it.
-    const onTop = await heading.evaluate((el) => {
-      const r = el.getBoundingClientRect();
-      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-      return hit !== null && el.contains(hit);
-    });
-    expect(onTop).toBe(true);
+  test('the issues board scrolls its cards under the column names, and the page stays put', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90000);
+    await withSyncedIssues(
+      request,
+      testUser.token,
+      testProject.key,
+      async () => {
+        await page.goto(`/d/projects/${testProject.key}/issues?view=board`);
+        await dismissWelcome(page);
+        // The first page of the 60 issues, none of them linked to an item.
+        await expectCardsToScrollUnderHeading(page, 'No item', 50);
+      },
+      { many: true },
+    );
   });
 });

@@ -3344,6 +3344,7 @@
   "labels.where.project": "프로젝트 · {{owner}}",
   "labels.where.repository": "저장소 · {{owner}}",
   "issues.title": "이슈",
+  "issues.view.label": "보기",
   "issues.search": "이슈 검색",
   "issues.state.open": "열림",
   "issues.state.closed": "닫힘",

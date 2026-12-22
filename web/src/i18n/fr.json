@@ -3344,6 +3344,7 @@
   "labels.where.project": "Projet · {{owner}}",
   "labels.where.repository": "Dépôt · {{owner}}",
   "issues.title": "Tickets",
+  "issues.view.label": "Affichage",
   "issues.search": "Rechercher des tickets",
   "issues.state.open": "Ouverts",
   "issues.state.closed": "Fermés",

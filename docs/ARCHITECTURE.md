@@ -1049,6 +1049,16 @@ that writes to GitHub is `PullsClient`, see Pull requests.
   `repository` that is not the project's makes the summary answer 404, and the page then drops it
   from the URL. The list and the filter options are requested only once the summary lists a
   repository, and the previous filter's summary stays on screen while a changed filter loads.
+- **Linked work in the pages**: links are made from either side, the item's Issues tab or the
+  issue's Work items section. The list names each issue's items in a Work items column and filters
+  by `work` (No item, To do, In progress, Done). **Board** (`?view=board`, beside List in the
+  title row) draws the same issues as one column per `work` value (`IssueBoard`): No item (no
+  linked item that counts), To do (a linked item is not started), In progress (none is waiting to
+  start and one is under way) and Done (all are finished). A column is a list request of its own,
+  with its own "Load more", reread every minute; its count is the summary's `work_counts`, so
+  there the summary is asked with `state` and without `work`, and the Work filter is not shown.
+  Nothing is dragged: an issue changes column when its linked items do, and Weaver writes nothing
+  to GitHub.
 - **Sync state in the page**: `useGitHubIssues` polls the summary (`issueSummaryPollMs`): every
   5 s while a repository is pending or syncing, every 15 s during a first sync (a repository
   that has not caught up and did not fail), else every 60 s. When the newest finished sync

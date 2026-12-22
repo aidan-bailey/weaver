@@ -25,14 +25,18 @@ export const issueKeys = {
     [...issueKeys.all(projectKey), 'detail', repoId, number] as const,
 }
 
-/** Pages by cursor: read `data.pages`, call `fetchNextPage` while `hasNextPage`. `enabled` (default true) holds the request back. */
-export function useIssueList(projectKey: string, filter: IssueFilter, opts: { enabled?: boolean } = {}) {
+/**
+ * Pages by cursor: read `data.pages`, call `fetchNextPage` while `hasNextPage`. `enabled` (default true) holds the request back.
+ * `refetchInterval` (ms) rereads every loaded page that often; absent, it doesn't poll.
+ */
+export function useIssueList(projectKey: string, filter: IssueFilter, opts: { enabled?: boolean; refetchInterval?: number } = {}) {
   return useInfiniteQuery({
     queryKey: issueKeys.list(projectKey, filter),
     queryFn: ({ pageParam }) => listIssues(projectKey, filter, pageParam || undefined),
     initialPageParam: '',
     getNextPageParam: (last) => (last.meta.has_more ? last.meta.cursor : undefined),
     enabled: !!projectKey && (opts.enabled ?? true),
+    refetchInterval: opts.refetchInterval,
   })
 }
 

@@ -3344,6 +3344,7 @@
   "labels.where.project": "المشروع · {{owner}}",
   "labels.where.repository": "المستودع · {{owner}}",
   "issues.title": "المشكلات",
+  "issues.view.label": "العرض",
   "issues.search": "البحث في المشكلات",
   "issues.state.open": "مفتوحة",
   "issues.state.closed": "مغلقة",

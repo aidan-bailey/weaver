@@ -4,6 +4,7 @@ import { toUrlSegment } from '@/hooks/useNamespacePath'
 import { Trans, useTranslation } from 'react-i18next'
 import { ChevronUp, ChevronDown, X, Search, BrushCleaning, Inbox, Check, Settings, User, History, Pencil, FolderKanban } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
+import { LoadMoreButton } from '@/components/ui/LoadMoreButton'
 import { NeedsYouFeed } from '@/components/agent/NeedsYouFeed'
 import { CreateWorkItemModal } from '@/components/workitems/CreateWorkItemModal'
 import { PHONE_DIALOG_CLASS } from '@/components/workitems/WorkItemFilters'
@@ -363,7 +364,8 @@ function InboxListPage() {
   const { query, loadMore, isLoadingMore } = useInboxPages({ ...inboxFilter, include_completed: true }, listInterval)
   const { data, isLoading, refetch, isFetching, hasNextPage } = query
   // The pages not loaded yet can hold completed items too, so the heading asks the API for the number without them.
-  const countsOpen = autoRemove && hasNextPage
+  // Read from the pages shown, not from the query: under a new search those are still the old ones, while the query has none.
+  const countsOpen = autoRemove && data?.pages.at(-1)?.has_more === true
   const { data: openItems, refetch: refetchOpenItems } = useInboxItems({ ...inboxFilter, limit: 1 }, listInterval, countsOpen)
   const refresh = () => {
     void refetch()
@@ -922,9 +924,7 @@ function InboxListPage() {
       {/* Load more */}
       {hasNextPage && (
         <div className="flex justify-center pt-4">
-          <Button variant="secondary" disabled={isLoadingMore} onClick={() => void loadMore()}>
-            {t('common.loadMore')}
-          </Button>
+          <LoadMoreButton loading={isLoadingMore} onClick={() => void loadMore()} />
         </div>
       )}
 

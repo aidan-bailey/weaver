@@ -52,11 +52,12 @@ const NAMESPACE_SORT_ACCESSORS: Record<string, (n: AdminNamespace) => string | n
 }
 
 // The headings are longer than what stands under them ("Mitglieder", "Almacenamiento"), so at 1280px each column is
-// about as wide as its longest heading, and one that is wider still breaks. Names take what is left, up to the next column.
-const NAME_COLUMN = 'sm:!ps-3 sm:!pe-2 sm:!whitespace-normal'
-const NUMBER_COLUMN = 'w-24 sm:w-[6.8rem] sm:!ps-3 sm:!pe-0'
-const STORAGE_COLUMN = 'w-24 sm:w-[6.25rem] sm:!ps-3 sm:!pe-1 sm:!whitespace-normal wrap-anywhere'
-const DATE_COLUMN = 'w-28 sm:w-[6.25rem] sm:!ps-3 sm:!pe-1'
+// about as wide as its longest heading with the arrow, and one that is wider still breaks. Names share what is left,
+// which is just enough for "Namensraum" and "Proprietário".
+const NAME_COLUMN = 'sm:!ps-2 sm:!pe-2 sm:!whitespace-normal'
+const NUMBER_COLUMN = 'w-24 sm:w-[6.35rem] sm:!ps-2 sm:!pe-0'
+const STORAGE_COLUMN = 'w-24 sm:w-[5.9rem] sm:!ps-2 sm:!pe-1 sm:!whitespace-normal wrap-anywhere'
+const DATE_COLUMN = 'w-28 sm:w-[5.75rem] sm:!ps-2 sm:!pe-0'
 
 function compareValues(a: string | number, b: string | number, order: 'asc' | 'desc'): number {
   let cmp: number
@@ -136,7 +137,7 @@ export function SystemDirectoryPage() {
       sortKey: 'key',
       header: t('admin.directory.col.key'),
       // As narrow as the German heading allows.
-      className: 'w-[7.5rem]',
+      className: 'w-[7.1rem]',
       render: (row) => <ProjectKeyBadge>{row.key}</ProjectKeyBadge>,
     },
     {
@@ -204,7 +205,7 @@ export function SystemDirectoryPage() {
       key: 'slug',
       sortKey: 'slug',
       header: t('admin.directory.col.slug'),
-      className: 'w-40 sm:w-32 sm:pe-3',
+      className: 'w-40 sm:w-[8.6rem] sm:pe-3',
       render: (row) => (
         // The badge doesn't shrink by itself: as a grid item it is no wider than the cell.
         <div className="grid grid-cols-[minmax(0,max-content)]">
@@ -231,7 +232,7 @@ export function SystemDirectoryPage() {
       key: 'projects',
       sortKey: 'projects',
       header: t('admin.directory.col.projects'),
-      className: NUMBER_COLUMN,
+      className: `${NUMBER_COLUMN} sm:!w-[6.6rem]`,
       render: (row) => <span className="text-gray-600 dark:text-gray-400">{row.project_count}</span>,
     },
     {
@@ -339,10 +340,11 @@ export function SystemDirectoryPage() {
                 <Spinner />
               </div>
             ) : (
-              // Narrower than 53.5rem the fixed columns leave the names no room, so the table scrolls instead. That is
-              // just inside a 1280px window at the normal font size.
+              // Narrower than 53.6rem the fixed columns leave the names no room, so the table scrolls instead. That is
+              // just inside a 1280px window at the normal font size, where the longest headings fit only without the
+              // letter spacing that other tables give theirs.
               <div className="relative overflow-x-auto">
-                <div className="min-w-[28rem] sm:min-w-[53.5rem]">
+                <div className="min-w-[28rem] sm:min-w-[53.6rem] [&_th]:tracking-normal">
                   {activeTab === 'projects' ? (
                     <DataTable
                       columns={projectColumns}

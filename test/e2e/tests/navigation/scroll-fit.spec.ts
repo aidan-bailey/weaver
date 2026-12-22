@@ -256,8 +256,12 @@ test.describe('A long board', () => {
     const heading = column.getByRole('heading', { name: 'Backlog', exact: true });
     await expect(column.getByRole('listitem')).toHaveCount(30, { timeout: 15000 });
 
-    // The board fills the window; its cards scroll inside it.
-    expect(await scrollRange(page)).toBe(0);
+    // The board fills the window; its cards scroll inside it. On a small laptop its least height reaches into the page's
+    // bottom padding, which leaves nothing to scroll to either.
+    for (const [width, height] of [[1366, 665], [1280, 720]]) {
+      await page.setViewportSize({ width, height });
+      expect(await scrollRange(page), `${width}x${height}`).toBe(0);
+    }
     const before = (await heading.boundingBox())!;
 
     await column.getByRole('listitem').last().scrollIntoViewIfNeeded();

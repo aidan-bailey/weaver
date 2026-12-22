@@ -92,7 +92,7 @@ function SortableHeader({
     <button
       type="button"
       onClick={() => onSort(sortKey)}
-      className={`flex items-center gap-1 ${justify} text-xs font-medium uppercase tracking-wider text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 cursor-pointer select-none ${className ?? ''}`}
+      className={`flex items-center gap-1 ${justify} text-xs font-medium uppercase text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 cursor-pointer select-none ${className ?? ''}`}
     >
       <span>{children}</span>
       <SortIndicator active={active} direction={active ? order : undefined} />
@@ -407,17 +407,19 @@ export function DirectoryUsersTab() {
         <p className="text-sm text-gray-500 dark:text-gray-400">{t('admin.users.noUsers')}</p>
       ) : (
         (() => {
-          // The role column is the widest after the name: its select holds words like "Administrateur".
-          const limitCols = namespacesEnabled ? 2 : 1
+          // The role column is the widest after the name: its select holds words like "Administrateur". The namespace
+          // limit takes a little from the date at the end, for a heading like "Max. Namensräume".
+          const limitCols = namespacesEnabled ? 'minmax(0, 1fr) minmax(0, 1.12fr)' : 'minmax(0, 1fr)'
           const gridStyle: React.CSSProperties = {
-            gridTemplateColumns: `24% repeat(${limitCols}, minmax(0, 1fr)) minmax(6.25rem, 1.2fr) repeat(3, minmax(0, 1fr)) 2rem`,
+            gridTemplateColumns: `24% ${limitCols} minmax(6.25rem, 1.2fr) repeat(2, minmax(0, 1fr)) minmax(0, ${namespacesEnabled ? 0.88 : 1}fr) 2rem`,
           }
           return (
         <div className="@container border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden">
           {/* Column headers. Under 51rem the table's controls would touch each other, so it goes by the list's
-              own width: beside the sidebar a 1280px window has 53rem, and 47rem at the Large font size. */}
+              own width: beside the sidebar a 1280px window has 53rem, and 47rem at the Large font size. A touch
+              screen's fields have larger text (index.css), so there the table needs 59rem. */}
           <div
-            className="hidden @min-[51rem]:grid items-center gap-3 px-3 py-2 bg-gray-50 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700"
+            className="hidden @min-[59rem]:grid pointer-fine:@min-[51rem]:grid items-center gap-3 px-3 py-2 bg-gray-50 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700"
             style={gridStyle}
           >
             <SortableHeader sortKey="name" active={sortBy === 'name'} order={sortOrder} onSort={handleSort}>
@@ -454,7 +456,7 @@ export function DirectoryUsersTab() {
               <div key={u.id}>
                 {/* Wide row */}
                 <div
-                  className="hidden @min-[51rem]:grid items-center gap-3 px-3 py-3 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50"
+                  className="hidden @min-[59rem]:grid pointer-fine:@min-[51rem]:grid items-center gap-3 px-3 py-3 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50"
                   style={gridStyle}
                   onClick={() => setExpandedUserId(isExpanded ? null : u.id)}
                 >
@@ -596,7 +598,7 @@ export function DirectoryUsersTab() {
 
                 {/* Narrow row */}
                 <div
-                  className="@min-[51rem]:hidden p-3 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50"
+                  className="@min-[59rem]:hidden pointer-fine:@min-[51rem]:hidden p-3 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50"
                   onClick={() => setExpandedUserId(isExpanded ? null : u.id)}
                 >
                   <div className="flex items-center gap-3 min-w-0">
@@ -883,7 +885,7 @@ function UserProjectsPanel({
   return (
     <div className="px-3 pb-3 pl-12 space-y-3">
       {mobileProjectLimit && (
-        <div className="@min-[51rem]:hidden border border-gray-200 dark:border-gray-700 rounded-lg p-3">
+        <div className="@min-[59rem]:hidden pointer-fine:@min-[51rem]:hidden border border-gray-200 dark:border-gray-700 rounded-lg p-3">
           <label className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
             {t('admin.general.projectLimit.label')}
           </label>
@@ -913,7 +915,7 @@ function UserProjectsPanel({
         </div>
       )}
       {mobileNamespaceLimit && (
-        <div className="@min-[51rem]:hidden border border-gray-200 dark:border-gray-700 rounded-lg p-3">
+        <div className="@min-[59rem]:hidden pointer-fine:@min-[51rem]:hidden border border-gray-200 dark:border-gray-700 rounded-lg p-3">
           <label className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
             {t('admin.general.namespaceLimit.label')}
           </label>

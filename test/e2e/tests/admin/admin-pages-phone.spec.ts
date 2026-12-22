@@ -143,19 +143,26 @@ test.describe('Admin pages beside the sidebar on a tablet', () => {
 });
 
 test.describe('Names and languages on the admin pages', () => {
-  test('the sign-in switches and the buttons of a user row say what they are', async ({ page, testUser }) => {
+  test('the sign-in switches and the buttons of a user row say what they are', async ({ page, request, testUser }) => {
     await page.goto('/admin/authentication');
     for (const name of ['Email/Password Login', 'Email Registration', 'OAuth Sign-up']) {
       await expect(page.getByRole('switch', { name, exact: true })).toBeVisible({ timeout: 15000 });
     }
 
-    await findUser(page, testUser.displayName);
-    await expect(page.getByRole('button', { name: 'Reset Password', exact: true })).toBeVisible();
-    const open = page.getByRole('button', { name: testUser.displayName, exact: true });
-    await expect(open).toHaveAttribute('aria-expanded', 'false');
-    await open.press('Enter');
-    await expect(open).toHaveAttribute('aria-expanded', 'true');
-    await expect(page.getByRole('combobox', { name: 'Add to project', exact: true })).toBeVisible();
+    // The panel offers projects only while there is one that the person is not in, and a new database has none.
+    const key = `S${randomUUID().slice(0, 4).toUpperCase()}`;
+    await api.createProject(request, getAdminToken(), key, `Someone else's ${key}`);
+    try {
+      await findUser(page, testUser.displayName);
+      await expect(page.getByRole('button', { name: 'Reset Password', exact: true })).toBeVisible();
+      const open = page.getByRole('button', { name: testUser.displayName, exact: true });
+      await expect(open).toHaveAttribute('aria-expanded', 'false');
+      await open.press('Enter');
+      await expect(open).toHaveAttribute('aria-expanded', 'true');
+      await expect(page.getByRole('combobox', { name: 'Add to project', exact: true })).toBeVisible();
+    } finally {
+      await api.deleteProject(request, getAdminToken(), key).catch(() => {});
+    }
   });
 
   test('the last sign-in follows the language', async ({ page, testUser }) => {
@@ -181,14 +188,16 @@ test.describe('Admin pages that cut or ran together', () => {
     return { role, row: page.locator('div').filter({ has: name }).filter({ has: role }).last() };
   }
 
-  test("a user's role is whole in French and clear of the controls beside it, in the table and in the stacked rows", async ({ page, testUser }) => {
-    test.setTimeout(60_000);
-    // A header row stands only over the table. Where its controls would touch each other, the rows stack instead.
+  /**
+   * A person's role in French at each width of each font size: whole, and clear of the controls beside it. A header row
+   * stands only over the table; where its controls would touch each other, the rows stack instead (`table` is false).
+   */
+  async function expectRoleClear(page: Page, displayName: string, fonts: [font: string, sizes: [width: number, table: boolean][]][]) {
     const heading = page.getByRole('main').getByText('Rôle', { exact: true }).filter({ visible: true });
-    for (const [font, sizes] of [['normal', [[1280, true], [1180, false]]], ['large', [[1366, true], [1280, false]]]] as const) {
+    for (const [font, sizes] of fonts) {
       await inLanguage(page, 'fr', font);
       await page.setViewportSize({ width: 1280, height: 900 });
-      const { role, row } = await frenchRow(page, testUser.displayName);
+      const { role, row } = await frenchRow(page, displayName);
       for (const [width, table] of sizes) {
         await page.setViewportSize({ width, height: 900 });
         const at = `at ${width}, ${font} font`;
@@ -211,6 +220,23 @@ test.describe('Admin pages that cut or ran together', () => {
         expect(overlap, `controls drawn over each other ${at}`).toBeLessThanOrEqual(0);
       }
     }
+  }
+
+  test("a user's role is whole in French and clear of the controls beside it, in the table and in the stacked rows", async ({ page, testUser }) => {
+    test.setTimeout(60_000);
+    await expectRoleClear(page, testUser.displayName, [['normal', [[1280, true], [1180, false]]], ['large', [[1366, true], [1280, false]]]]);
+  });
+
+  test.describe('on a touch screen, whose fields have larger text', () => {
+    test.use({ hasTouch: true });
+
+    test("a user's role is whole in French and clear of the controls beside it, and stacked rows keep the limits", async ({ page, testUser }) => {
+      test.setTimeout(60_000);
+      await expectRoleClear(page, testUser.displayName, [['normal', [[1440, true], [1280, false]]], ['large', [[1536, true], [1366, false]]]]);
+      // At a width where a mouse has the table, with the limits in its row.
+      await page.getByRole('button', { name: testUser.displayName, exact: true }).filter({ visible: true }).click();
+      await expect(page.getByRole('spinbutton').filter({ visible: true }).first()).toBeVisible();
+    });
   });
 
   test("a change in a user's row is answered with a tick that can be seen", async ({ page, testUser }) => {
@@ -260,9 +286,9 @@ test.describe('Admin pages that cut or ran together', () => {
     expect(await sidewaysRange(page)).toBeLessThanOrEqual(0);
   });
 
-  test("the directory's headings stay apart in German and Spanish, on a small laptop and at the Large font size too", async ({ page }) => {
-    test.setTimeout(90_000);
-    for (const [language, last] of [['de', 'Erstellt'], ['es', 'Creado']]) {
+  test("the directory's headings are whole and stay apart in the longest languages, on a small laptop and at the Large font size too", async ({ page }) => {
+    test.setTimeout(120_000);
+    for (const [language, last] of [['de', 'Erstellt'], ['es', 'Creado'], ['pt', 'Criado'], ['fr', 'Créé']]) {
       for (const font of ['normal', 'large']) {
         await inLanguage(page, language, font);
         for (const tab of ['projects', 'namespaces']) {
@@ -270,22 +296,42 @@ test.describe('Admin pages that cut or ran together', () => {
           await expect(page.getByRole('columnheader', { name: last })).toBeVisible({ timeout: 15000 });
           for (const width of [1180, 1280]) {
             await page.setViewportSize({ width, height: 900 });
-            const words = await page.locator('thead th').evaluateAll((cells) =>
-              cells.map((cell) => {
-                const text = document.createRange();
-                text.selectNodeContents([...cell.querySelector('span')!.childNodes].find((n) => n.nodeType === Node.TEXT_NODE)!);
-                const { left, right } = text.getBoundingClientRect();
-                return { word: cell.textContent, left, right };
-              }));
-            for (let i = 1; i < words.length; i++) {
-              expect(
-                words[i].left - words[i - 1].right,
-                `${words[i - 1].word} runs into ${words[i].word} at ${width}, ${font} font`,
-              ).toBeGreaterThan(4);
-            }
+            const faults = await page.getByRole('columnheader').evaluateAll((cells) => {
+              const found: string[] = [];
+              let before: { word: string; end: number } | undefined;
+              for (const cell of cells) {
+                const label = cell.querySelector('span span')!;
+                const word = label.textContent!;
+                const end = cell.querySelector('svg')!.getBoundingClientRect().right;
+                if (label.scrollWidth > label.clientWidth) found.push(`${word} is cut`);
+                if (end > cell.getBoundingClientRect().right + 0.5) found.push(`the arrow of ${word} leaves its cell`);
+                if (before && label.getBoundingClientRect().left - before.end < 4) found.push(`${before.word} runs into ${word}`);
+                before = { word, end };
+              }
+              return found;
+            });
+            expect(faults, `${language}, ${tab} at ${width}, ${font} font`).toEqual([]);
           }
         }
       }
+    }
+
+    // The users' headings break onto a second line, and the longest word there was still wider than its column. The
+    // limit on namespaces has a column only where namespaces are on, which this answers without changing the setting.
+    await page.route('**/api/v1/settings/public', async (route) => {
+      const answer = await route.fetch();
+      const body = await answer.json();
+      await route.fulfill({ response: answer, json: { ...body, data: { ...body.data, namespaces_enabled: true } } });
+    });
+    for (const [font, width] of [['normal', 1280], ['large', 1366]] as const) {
+      await inLanguage(page, 'de', font);
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto('/admin/directory');
+      const projects = page.getByRole('button', { name: 'Max. Projekte', exact: true });
+      await expect(projects).toBeVisible({ timeout: 15000 });
+      const arrow = (await projects.locator('svg').boundingBox())!;
+      const namespaces = (await page.getByRole('button', { name: 'Max. Namensräume', exact: true }).locator('span').boundingBox())!;
+      expect(namespaces.x - (arrow.x + arrow.width), `Projekte runs into Namensräume, ${font} font`).toBeGreaterThan(4);
     }
   });
 

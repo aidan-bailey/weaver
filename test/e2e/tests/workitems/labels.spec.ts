@@ -276,7 +276,7 @@ test.describe('Item labels', () => {
 
   test('in a wide Title cell the chips are tinted pills with their text', async ({ page, request, testUser, testProject }) => {
     await seedListRows(request, testUser.token, testProject.key);
-    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.setViewportSize({ width: 1720, height: 900 });
     await page.goto(`/d/projects/${testProject.key}/items`);
     const row = page.getByRole('table').getByRole('row').filter({ hasText: 'Has three labels' });
     await expect(row).toBeVisible({ timeout: 10000 });

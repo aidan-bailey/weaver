@@ -250,6 +250,35 @@ test.describe('GitHub issues page', () => {
     });
   });
 
+  test('beside the open dock, and in German at the Large font size, a laptop shows the title', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(60_000);
+    await withSyncedIssues(request, testUser.token, testProject.key, async () => {
+      const path = `/d/projects/${testProject.key}/issues`;
+      const title = page.getByRole('link', { name: 'Login returns 500 on expired token', exact: true });
+      const isWhole = () => title.evaluate((el) => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1);
+
+      // The dock takes its room from the table, which the window's width doesn't tell: the title had none left.
+      await api.setPreference(request, testUser.token, 'agent_dock_open', true);
+      await page.goto(path);
+      await expect(page.getByRole('complementary', { name: 'Agents', exact: true })).toBeVisible({ timeout: 15000 });
+      await expect(title).toBeAttached({ timeout: 15000 });
+      for (const width of [1100, 1280, 1366, 1440, 1536]) {
+        await page.setViewportSize({ width, height: 900 });
+        expect((await title.boundingBox())!.width, `the title at ${width}`).toBeGreaterThan(120);
+        expect(await isWhole(), `the title is cut at ${width}`).toBe(true);
+      }
+
+      await api.setPreference(request, testUser.token, 'agent_dock_open', false);
+      await api.setPreference(request, testUser.token, 'fontSize', 'large');
+      await page.addInitScript(() => localStorage.setItem('weaver_language', 'de'));
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.goto(path);
+      await expect(page.getByRole('columnheader', { name: 'Status', exact: true })).toBeVisible({ timeout: 15000 });
+      await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).fontSize)).toBe('19.4px');
+      expect((await title.boundingBox())!.width).toBeGreaterThan(200);
+    });
+  });
+
   test('on a phone and a tablet each row shows the number, the whole title and the state', async ({ page, request, testUser, testProject }) => {
     await withSyncedIssues(request, testUser.token, testProject.key, async (repo) => {
       await page.goto(`/d/projects/${testProject.key}/issues`);

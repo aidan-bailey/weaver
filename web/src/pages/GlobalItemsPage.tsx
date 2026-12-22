@@ -15,7 +15,7 @@ import { useRefreshInterval } from '@/hooks/useRefreshInterval'
 import { useWatchedItemIDs } from '@/hooks/useWorkItems'
 import { graphLayoutKey, useWorkItemGraph, type GraphSource } from '@/hooks/useWorkItemGraph'
 import { NamespaceBadge } from '@/components/NamespaceBadge'
-import { Button } from '@/components/ui/Button'
+import { LoadMoreButton } from '@/components/ui/LoadMoreButton'
 import { DataTable } from '@/components/ui/DataTable'
 import { MultiSelect } from '@/components/ui/MultiSelect'
 import { RefreshButton } from '@/components/ui/RefreshButton'
@@ -23,7 +23,7 @@ import { Spinner } from '@/components/ui/Spinner'
 import { CreateWorkItemModal } from '@/components/workitems/CreateWorkItemModal'
 import { ItemsPageHeader } from '@/components/workitems/ItemsPageHeader'
 import { WorkItemBoard } from '@/components/workitems/WorkItemBoard'
-import { PAGED_BOARD_CLASS, PAGED_BOARD_PAGE_CLASS } from '@/components/workitems/pagedBoard'
+import { PAGED_BOARD_CLASS, boardPageClass } from '@/components/workitems/pagedBoard'
 import { WorkItemGraphView } from '@/components/workitems/graph/WorkItemGraphView'
 import { WorkItemFilters } from '@/components/workitems/WorkItemFilters'
 import { WorkItemMobileCard } from '@/components/workitems/WorkItemMobileCard'
@@ -156,7 +156,7 @@ export function GlobalItemsPage() {
   )
 
   return (
-    <div className={params.view === 'board' ? PAGED_BOARD_PAGE_CLASS : 'space-y-4'}>
+    <div className={params.view === 'board' ? boardPageClass(itemsQuery.hasNextPage) : 'space-y-4'}>
       <ItemsPageHeader
         title={
           <>
@@ -284,9 +284,7 @@ export function GlobalItemsPage() {
           )}
           {itemsQuery.hasNextPage && (
             <div className="flex justify-center pt-2">
-              <Button variant="secondary" disabled={isLoadingMore} onClick={() => void loadMore()}>
-                {t('common.loadMore')}
-              </Button>
+              <LoadMoreButton loading={isLoadingMore} onClick={() => void loadMore()} />
             </div>
           )}
         </>

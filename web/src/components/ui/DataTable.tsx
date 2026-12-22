@@ -180,12 +180,13 @@ export function DataTable<T>({
                 <th
                   key={col.key}
                   style={getColStyle(col)}
-                  className={`px-3 sm:px-6 py-3 text-left rtl:text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider whitespace-nowrap ${columnWidths?.[col.key] ? '' : (col.className ?? '')} ${isSortable ? 'cursor-pointer select-none hover:text-gray-700 dark:hover:text-gray-200' : ''} ${colResizable ? 'relative' : ''} ${mobileHideClass(col)}`}
+                  className={`px-3 sm:px-6 py-3 text-left rtl:text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider whitespace-nowrap ${columnWidths?.[col.key] ? '' : (col.className ?? '')} ${isSortable ? '[&&]:!pe-0 cursor-pointer select-none hover:text-gray-700 dark:hover:text-gray-200' : ''} ${colResizable ? 'relative' : ''} ${mobileHideClass(col)}`}
                   onClick={isSortable ? () => onSort!(col.sortKey!) : undefined}
                 >
-                  {/* A sortable header ends with its cell, the end padding included: its label shortens before the arrow
-                      leaves, or wraps in a column whose class lets it (so no `truncate`, which would forbid that). */}
-                  <span className={`inline-flex items-center gap-1 ${isSortable ? 'max-w-[calc(100%+0.75rem)] sm:max-w-[calc(100%+1.5rem)]' : ''}`}>
+                  {/* A sortable header gives its end padding to the label, whatever a column's class says of it (`[&&]`
+                      outweighs that class). The label shortens before the arrow leaves the cell, or wraps in a column
+                      whose class lets it (so no `truncate`, which would forbid that). */}
+                  <span className="inline-flex max-w-full items-center gap-1">
                     {isSortable ? <span className="overflow-hidden text-ellipsis">{col.header}</span> : col.header}
                     {isSortable && <SortIndicator active={isActive} direction={isActive ? sortOrder : undefined} />}
                   </span>

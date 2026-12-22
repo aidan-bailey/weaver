@@ -31,7 +31,9 @@ const COLUMN_WIDTH = 304 // 288px (w-72) + 16px gap (gap-4 = 1rem)
  */
 export const BOARD_PAGE_CLASS = 'space-y-4 lg:flex lg:h-(--app-fill-h) lg:flex-col'
 
-const BOARD_ROOT_CLASS = 'relative lg:flex lg:min-h-0 lg:flex-1 lg:flex-col'
+// `basis-0`, not `flex-1`, whose 0% counts as the content's height where the page asks how tall the board must be: the
+// answer is then the banner and the columns' least height, and not every card.
+const BOARD_ROOT_CLASS = 'relative lg:flex lg:grow lg:basis-0 lg:flex-col'
 
 const categoryDot: Record<string, string> = {
   todo: 'bg-gray-400',
@@ -207,7 +209,7 @@ export function WorkItemBoard<T extends WorkItem>({
           </button>
         </div>
       )}
-      <div ref={scrollContainerRef} className="overflow-x-auto pb-4 lg:min-h-80 lg:flex-1">
+      <div ref={scrollContainerRef} className="overflow-x-auto pb-4 lg:min-h-80 lg:grow lg:basis-0">
         {/* At least as tall as the scrolling box, so a short column is a drop target all the way down. */}
         <div className="flex min-h-full gap-4">
           {columns.map((column, index) => {

@@ -17,6 +17,7 @@ import { useProjectRole } from '@/hooks/useProjectRole'
 import { useRefreshInterval } from '@/hooks/useRefreshInterval'
 import { DataTable } from '@/components/ui/DataTable'
 import { Button } from '@/components/ui/Button'
+import { LoadMoreButton } from '@/components/ui/LoadMoreButton'
 import { Select } from '@/components/ui/Select'
 import { Spinner } from '@/components/ui/Spinner'
 import { Modal } from '@/components/ui/Modal'
@@ -25,7 +26,7 @@ import { RefreshButton } from '@/components/ui/RefreshButton'
 import { CreateWorkItemModal } from '@/components/workitems/CreateWorkItemModal'
 import { WorkItemGraphView } from '@/components/workitems/graph/WorkItemGraphView'
 import { BoardView } from '@/components/workitems/BoardView'
-import { PAGED_BOARD_CLASS, PAGED_BOARD_PAGE_CLASS } from '@/components/workitems/pagedBoard'
+import { PAGED_BOARD_CLASS, boardPageClass } from '@/components/workitems/pagedBoard'
 import { useProjectAgentSessions } from '@/hooks/useAgentSession'
 import { formatBulkUpdateErrors } from '@/utils/subItems'
 import { WorkItemMobileCard } from '@/components/workitems/WorkItemMobileCard'
@@ -323,7 +324,7 @@ export function WorkItemListPage() {
   })
 
   return (
-    <div className={viewMode === 'board' ? PAGED_BOARD_PAGE_CLASS : 'space-y-4'}>
+    <div className={viewMode === 'board' ? boardPageClass(hasNextPage) : 'space-y-4'}>
       {startBlockedDialog}
       <ItemsPageHeader
         title={
@@ -565,9 +566,7 @@ export function WorkItemListPage() {
       )}
       {!isGraph && hasNextPage && (
         <div className="flex justify-center pt-2">
-          <Button variant="secondary" disabled={isLoadingMore} onClick={() => void loadMore()}>
-            {t('common.loadMore')}
-          </Button>
+          <LoadMoreButton loading={isLoadingMore} onClick={() => void loadMore()} />
         </div>
       )}
 

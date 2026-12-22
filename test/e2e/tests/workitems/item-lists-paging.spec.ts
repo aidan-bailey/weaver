@@ -80,6 +80,39 @@ test.describe('Item lists: more than one page', () => {
     await page.unrouteAll({ behavior: 'wait' });
   });
 
+  test('Load more keeps the keyboard focus while the next page loads', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    const key = testProject.key;
+    const queue = await api.createQueue(request, testUser.token, key, { name: 'Keyboard queue', queue_type: 'support' });
+    for (const n of [1, 2, 3]) {
+      const item = await api.createWorkItem(request, testUser.token, key, { title: `Keyboard item ${n}`, type: 'ticket', queue_id: queue.id });
+      await api.addToInbox(request, testUser.token, item.id);
+      expect((await api.toggleWatch(request, testUser.token, key, item.item_number)).is_watching).toBe(true);
+    }
+    const rows = page.getByRole('table').locator('tbody tr');
+    const more = page.getByRole('button', { name: 'Load more', exact: true });
+    const lists = [
+      { path: `/d/projects/${key}/items`, list: `/projects/${key}/items` },
+      { path: `/d/projects/${key}/queues/${queue.id}/items`, list: `/projects/${key}/items` },
+      { path: '/d/items', list: '/api/v1/items' },
+      { path: '/user/watchlist', list: '/user/watchlist' },
+      { path: '/user/inbox', list: '/user/inbox' },
+    ];
+    for (const list of new Set(lists.map((l) => l.list))) await twoOnFirstPage(page, list);
+
+    for (const { path, list } of lists) {
+      await page.goto(path);
+      await expect(rows, path).toHaveCount(2, { timeout: 15000 });
+      const letGo = await holdList(page, list);
+      await more.press('Enter');
+      await expect(more, path).toBeDisabled();
+      await expect(more, path).toBeFocused();
+      letGo();
+      await expect(rows, path).toHaveCount(3, { timeout: 10000 });
+    }
+    await page.unrouteAll({ behavior: 'wait' });
+  });
+
   test('a bulk change shows on every row it changed, those of a later page too', async ({ page, request, testUser, testProject }) => {
     test.setTimeout(90_000);
     const key = testProject.key;
@@ -148,9 +181,11 @@ test.describe('Item lists: more than one page', () => {
     const key = testProject.key;
     const queue = await api.createQueue(request, testUser.token, key, { name: 'Board queue', queue_type: 'support' });
     for (const n of [1, 2, 3]) {
-      await api.createWorkItem(request, testUser.token, key, { title: `Board card ${n}`, type: 'ticket', queue_id: queue.id });
+      await api.createWorkItem(request, testUser.token, key, { title: `Board card ${n}`, type: 'task', queue_id: queue.id });
     }
     for (const path of [`/projects/${key}/items`, '/api/v1/items']) await twoOnFirstPage(page, path);
+    await page.route((url) => /\/items\/\d+$/.test(url.pathname), (route) =>
+      route.request().method() === 'PATCH' ? route.fulfill({ status: 409, json: { error: { code: 'CONFLICT', message: 'Refused' } } }) : route.fallback());
 
     // Too short for the board's least height, the rows above it and the button at once.
     await page.setViewportSize({ width: 1280, height: 620 });
@@ -160,6 +195,12 @@ test.describe('Item lists: more than one page', () => {
       await page.goto(path);
       if (path.includes('/queues/')) await page.getByRole('button', { name: 'Board', exact: true }).filter({ visible: true }).click();
       await expect(cards, path).toHaveCount(2, { timeout: 15000 });
+      if (path.startsWith('/d/projects/')) {
+        // A refused move puts a banner above the columns, which moves the button down with them. All items has no moves.
+        await cards.first().getByRole('button', { name: '…', exact: true }).click();
+        await cards.first().getByRole('button', { name: 'Open', exact: true }).click();
+        await expect(page.getByRole('alert').getByRole('button', { name: 'Close', exact: true }), path).toBeVisible({ timeout: 10000 });
+      }
       await more.click({ timeout: 10000 });
       await expect(cards, path).toHaveCount(3, { timeout: 10000 });
       await expect(more, path).toHaveCount(0);
@@ -184,6 +225,16 @@ test.describe('Item lists: more than one page', () => {
     const more = page.getByRole('button', { name: 'Load more', exact: true });
     await expect(rows).toHaveCount(2, { timeout: 15000 });
     await expect(more).toBeVisible();
+    await expect(heading).toContainText('(2)');
+
+    // The rows stay until a search is answered, and so does their number.
+    const letGo = await holdList(page, '/user/inbox');
+    await page.getByPlaceholder('Search inbox...').filter({ visible: true }).fill('Counted');
+    await expect(more).toHaveCount(0);
+    await expect(rows).toHaveCount(2);
+    await expect(heading).toContainText('(2)');
+    letGo();
+    await expect(more).toBeVisible({ timeout: 10000 });
     await expect(heading).toContainText('(2)');
     await more.click();
     await expect(more).toHaveCount(0);

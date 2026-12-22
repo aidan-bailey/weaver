@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { X, Search, Bookmark, FolderKanban, Eraser } from 'lucide-react'
 import { RefreshButton, type RefreshInterval } from '@/components/ui/RefreshButton'
 import { Button } from '@/components/ui/Button'
+import { LoadMoreButton } from '@/components/ui/LoadMoreButton'
 import { Modal } from '@/components/ui/Modal'
 import { Input } from '@/components/ui/Input'
 import { Spinner } from '@/components/ui/Spinner'
@@ -563,9 +564,7 @@ export default function WatchlistPage() {
 
           {hasNextPage && (
             <div className="flex justify-center pt-2">
-              <Button variant="secondary" disabled={isLoadingMore} onClick={() => void loadMore()}>
-                {t('common.loadMore')}
-              </Button>
+              <LoadMoreButton loading={isLoadingMore} onClick={() => void loadMore()} />
             </div>
           )}
         </>

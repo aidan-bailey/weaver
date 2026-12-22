@@ -15,6 +15,7 @@ import { useAuth } from '@/contexts/AuthContext'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { DataTable, type Column } from '@/components/ui/DataTable'
 import { Button } from '@/components/ui/Button'
+import { LoadMoreButton } from '@/components/ui/LoadMoreButton'
 import { Select } from '@/components/ui/Select'
 import { Spinner } from '@/components/ui/Spinner'
 import { Badge } from '@/components/ui/Badge'
@@ -26,7 +27,7 @@ import { StatusBadge } from '@/components/workitems/StatusBadge'
 import { BulkLabelControl } from '@/components/labels/BulkLabelControl'
 import { WorkItemFilters } from '@/components/workitems/WorkItemFilters'
 import { BoardView } from '@/components/workitems/BoardView'
-import { PAGED_BOARD_CLASS, PAGED_BOARD_PAGE_CLASS } from '@/components/workitems/pagedBoard'
+import { PAGED_BOARD_CLASS, boardPageClass } from '@/components/workitems/pagedBoard'
 import { SLAIndicator } from '@/components/SLAIndicator'
 import { WorkItemMobileCard } from '@/components/workitems/WorkItemMobileCard'
 import { ITEM_COLUMN_CLASS } from '@/components/workitems/useWorkItemColumns'
@@ -368,7 +369,7 @@ export function QueueWorkItemsPage() {
   }
 
   return (
-    <div className={viewMode === 'board' ? PAGED_BOARD_PAGE_CLASS : 'space-y-4'}>
+    <div className={viewMode === 'board' ? boardPageClass(hasNextPage) : 'space-y-4'}>
       {startBlockedDialog}
       {/* Header: back link + title + view toggle + search. The toggle's words show by the row's own width, which beside the sidebar is no more at 640px than on a phone. */}
       <div className="sticky-page-header @container flex items-center gap-2 lg:gap-4">
@@ -563,9 +564,7 @@ export function QueueWorkItemsPage() {
       )}
       {hasNextPage && (
         <div className="flex justify-center pt-2">
-          <Button variant="secondary" disabled={isLoadingMore} onClick={() => void loadMore()}>
-            {t('common.loadMore')}
-          </Button>
+          <LoadMoreButton loading={isLoadingMore} onClick={() => void loadMore()} />
         </div>
       )}
     </div>

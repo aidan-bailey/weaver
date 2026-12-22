@@ -160,8 +160,8 @@ export function GitHubIssuesPage() {
       className: 'w-28',
       hiddenOnMobile: true,
       render: (issue) => (
-        // The IDs may use the cell's right padding; one longer than that wraps instead of being clipped.
-        <div className="-mr-6 flex flex-wrap items-center gap-x-2 whitespace-normal">
+        // The IDs may use the cell's end padding; one longer than that wraps instead of being clipped.
+        <div className="-me-6 flex flex-wrap items-center gap-x-2 whitespace-normal">
           {issue.items.slice(0, MAX_ROW_ITEMS).map((item) => (
             <Link
               key={item.item_number}

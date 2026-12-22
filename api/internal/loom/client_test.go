@@ -1491,3 +1491,119 @@ func TestOriginCalls_SendThroughTheirOwnClient(t *testing.T) {
 		t.Errorf("SetWorkspaceOrigin used the default client: %v", err)
 	}
 }
+
+func TestClient_SendMessage(t *testing.T) {
+	cases := []struct {
+		name, mode, answer, wantBody, wantID string
+	}{
+		{"no mode", "", `{"id":"00000000000000ab","notices":null}`, `{"text":"hi"}`, "00000000000000ab"},
+		{"a mode", "next_step", `{"id":"00000000000000ab","notices":null}`, `{"text":"hi","mode":"next_step"}`, "00000000000000ab"},
+		{"an answer without an id", "", `{"notices":null}`, `{"text":"hi"}`, ""},
+		{"an empty answer", "", ``, `{"text":"hi"}`, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, c := newStub(t)
+			s.on("POST", "/api/v1/sessions/7/send", 200, tc.answer)
+			id, err := c.SendMessage(context.Background(), 7, "hi", tc.mode)
+			if err != nil || id != tc.wantID {
+				t.Fatalf("got %q, %v, want %q", id, err, tc.wantID)
+			}
+			if s.lastBody != tc.wantBody {
+				t.Fatalf("body %s, want %s", s.lastBody, tc.wantBody)
+			}
+		})
+	}
+
+	s, c := newStub(t)
+	s.on("POST", "/api/v1/sessions/7/send", 409, `{"error":"now is not available yet"}`)
+	var rej *RejectedError
+	if _, err := c.SendMessage(context.Background(), 7, "hi", "now"); !errors.As(err, &rej) || rej.Status != 409 {
+		t.Fatalf("409: %v", err)
+	}
+}
+
+func TestClient_Interrupt(t *testing.T) {
+	ctx := context.Background()
+	s, c := newStub(t)
+	// The stub answers any other method or path with a 404.
+	s.on("POST", "/api/v1/sessions/7/interrupt", 200, `{"interrupted":true,"notices":null}`)
+	cut, err := c.Interrupt(ctx, 7)
+	if err != nil || !cut || s.lastBody != "" {
+		t.Fatalf("interrupt: %v, %v, body %q", cut, err, s.lastBody)
+	}
+
+	s.on("POST", "/api/v1/sessions/7/interrupt", 200, `{"interrupted":false,"notices":null}`)
+	if cut, err := c.Interrupt(ctx, 7); err != nil || cut {
+		t.Fatalf("no turn: %v, %v", cut, err)
+	}
+
+	s.on("POST", "/api/v1/sessions/7/interrupt", 200, `not json`)
+	if cut, err := c.Interrupt(ctx, 7); !errors.Is(err, ErrInvalidBody) || cut {
+		t.Fatalf("unreadable: %v, %v", cut, err)
+	}
+
+	s.on("POST", "/api/v1/sessions/7/interrupt", 409, `{"error":"an ask is open"}`)
+	var rej *RejectedError
+	if _, err := c.Interrupt(ctx, 7); !errors.As(err, &rej) || rej.Status != 409 || rej.Message != "an ask is open" {
+		t.Fatalf("409: %v", err)
+	}
+
+	s.on("POST", "/api/v1/sessions/7/interrupt", 404, `{"error":"not found"}`)
+	if _, err := c.Interrupt(ctx, 7); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("404: %v", err)
+	}
+}
+
+func TestClient_CancelMessage(t *testing.T) {
+	ctx := context.Background()
+	s, c := newStub(t)
+	s.on("POST", "/api/v1/sessions/7/messages/00000000000000ab/cancel", 200, `{"notices":null}`)
+	if err := c.CancelMessage(ctx, 7, "00000000000000ab"); err != nil || s.lastBody != "" {
+		t.Fatalf("cancel: %v, body %q", err, s.lastBody)
+	}
+
+	s.on("POST", "/api/v1/sessions/7/messages/00000000000000ab/cancel", 409, `{"error":"the message is no longer held"}`)
+	var rej *RejectedError
+	if err := c.CancelMessage(ctx, 7, "00000000000000ab"); !errors.As(err, &rej) || rej.Status != 409 || rej.Message != "the message is no longer held" {
+		t.Fatalf("409: %v", err)
+	}
+
+	// An id is one path segment whatever it holds.
+	var path string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.EscapedPath()
+	}))
+	t.Cleanup(srv.Close)
+	if err := New(srv.URL, "secret").CancelMessage(ctx, 7, "a/b?c"); err != nil {
+		t.Fatalf("escaped cancel: %v", err)
+	}
+	if want := "/api/v1/sessions/7/messages/a%2Fb%3Fc/cancel"; path != want {
+		t.Fatalf("path %s, want %s", path, want)
+	}
+}
+
+func TestSessionUndelivered(t *testing.T) {
+	cases := []struct {
+		name, raw string
+		want      []Undelivered
+		has       bool
+	}{
+		{"an older loom", `{"id":1}`, nil, false},
+		{"null", `{"undelivered":null}`, nil, true},
+		{"entries", `{"undelivered":[{"id":"a","text":"t","mode":"next_step","queued":"x","held":false},{"id":"b","mode":"when_finished","held":true,"failed":"lost"}]}`,
+			[]Undelivered{{ID: "a", Mode: "next_step"}, {ID: "b", Mode: "when_finished", Held: true, Failed: "lost"}}, true},
+		{"not json", `not json`, nil, false},
+		{"not an object", `[1]`, nil, false},
+		{"not an array", `{"undelivered":"soon"}`, nil, false},
+		{"an unreadable entry", `{"undelivered":[1]}`, nil, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			list, has := SessionUndelivered(json.RawMessage(tc.raw))
+			if has != tc.has || !reflect.DeepEqual(list, tc.want) {
+				t.Fatalf("got %#v, %v, want %#v, %v", list, has, tc.want, tc.has)
+			}
+		})
+	}
+}

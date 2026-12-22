@@ -691,6 +691,84 @@ func (c *Client) Send(ctx context.Context, id int64, body json.RawMessage) error
 	return err
 }
 
+// SendMessage queues text as the person's message, in mode when it is set, and
+// returns the id loom gave the message. An older loom refuses a mode and
+// answers no id. The id is "" when loom's answer has none or cannot be read:
+// loom took the message either way.
+func (c *Client) SendMessage(ctx context.Context, id int64, text, mode string) (string, error) {
+	body, err := json.Marshal(struct {
+		Text string `json:"text"`
+		Mode string `json:"mode,omitempty"`
+	}{text, mode})
+	if err != nil {
+		return "", fmt.Errorf("encoding the send request: %w", err)
+	}
+	data, err := c.do(ctx, c.http, http.MethodPost, sessionPath(id, "/send"), nil, body)
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(data, &out) != nil {
+		return "", nil
+	}
+	return out.ID, nil
+}
+
+// Interrupt stops the session's running turn and reports whether one was
+// running. A refusal is a RejectedError (409); a 503, loom's answer past 30 s,
+// is ErrUnreachable; an unreadable answer is ErrInvalidBody.
+func (c *Client) Interrupt(ctx context.Context, id int64) (bool, error) {
+	path := sessionPath(id, "/interrupt")
+	data, err := c.do(ctx, c.http, http.MethodPost, path, nil, nil)
+	if err != nil {
+		return false, err
+	}
+	var out struct {
+		Interrupted bool `json:"interrupted"`
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return false, fmt.Errorf("%w: POST %s", ErrInvalidBody, path)
+	}
+	return out.Interrupted, nil
+}
+
+// CancelMessage drops the message msg that loom still holds. One it no longer
+// holds is a RejectedError (409).
+func (c *Client) CancelMessage(ctx context.Context, id int64, msg string) error {
+	_, err := c.do(ctx, c.http, http.MethodPost, sessionPath(id, "/messages/"+url.PathEscape(msg)+"/cancel"), nil, nil)
+	return err
+}
+
+// Undelivered is a message in a session's undelivered list: sent, and not yet
+// part of a turn. Held means loom still holds it, so it can be cancelled;
+// Failed is loom's reason when it could not be delivered.
+type Undelivered struct {
+	ID     string `json:"id"`
+	Mode   string `json:"mode"`
+	Held   bool   `json:"held"`
+	Failed string `json:"failed"`
+}
+
+// SessionUndelivered reads the undelivered list of loom's Session object. has
+// is true when the object carries the key, as null or an array: that is a loom
+// with send modes. An unreadable array is a nil list.
+func SessionUndelivered(raw json.RawMessage) (list []Undelivered, has bool) {
+	var session map[string]json.RawMessage
+	if json.Unmarshal(raw, &session) != nil {
+		return nil, false
+	}
+	value, ok := session["undelivered"]
+	if !ok || !(bytes.HasPrefix(value, []byte("[")) || string(value) == "null") {
+		return nil, false
+	}
+	if json.Unmarshal(value, &list) != nil {
+		return nil, true
+	}
+	return list, true
+}
+
 // Answer answers one of the session's asks with body (loom's AnswerBody).
 func (c *Client) Answer(ctx context.Context, id int64, ask string, body json.RawMessage) error {
 	_, err := c.do(ctx, c.http, http.MethodPost, sessionPath(id, "/asks/"+url.PathEscape(ask)+"/answer"), nil, body)

@@ -9,6 +9,9 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
+// countUsersQuery counts people: agent users are left out.
+const countUsersQuery = "SELECT COUNT(*) FROM users WHERE kind = 'person'"
+
 // ResourceCollector collects resource count metrics from the database.
 // On each Prometheus scrape it runs COUNT queries (excluding soft-deleted rows).
 type ResourceCollector struct {
@@ -67,7 +70,7 @@ func (c *ResourceCollector) Collect(ch chan<- prometheus.Metric) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	c.collectSimpleCount(ctx, ch, "SELECT COUNT(*) FROM users", c.usersDesc)
+	c.collectSimpleCount(ctx, ch, countUsersQuery, c.usersDesc)
 	c.collectSimpleCount(ctx, ch, "SELECT COUNT(*) FROM namespaces", c.namespacesDesc)
 	c.collectSimpleCount(ctx, ch, "SELECT COUNT(*) FROM projects WHERE deleted_at IS NULL", c.projectsDesc)
 	c.collectSimpleCount(ctx, ch, "SELECT COUNT(*) FROM milestones", c.milestonesDesc)

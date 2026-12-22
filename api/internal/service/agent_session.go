@@ -904,6 +904,11 @@ func (s *AgentSessionService) planStart(ctx context.Context, info *model.AuthInf
 
 // planStartFor is planStart for the project and item startTarget resolved.
 func (s *AgentSessionService) planStartFor(ctx context.Context, info *model.AuthInfo, project *model.Project, item *model.WorkItem, in StartAgentInput) (*startPlan, error) {
+	// An agent user starts no session, plain or not: a hands-on session is a
+	// person's.
+	if err := agentCallerNotAllowed(info); err != nil {
+		return nil, err
+	}
 	// The agent bot may start a session (on an item it assigned itself) but
 	// never choose its variables: it gets the repository's defaults, so a
 	// prompt-injected session can't hand a sibling a variable nobody picked.

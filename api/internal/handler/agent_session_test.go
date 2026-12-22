@@ -2461,6 +2461,28 @@ func TestAgentSessionStart_AgentBotCantPickEnv(t *testing.T) {
 	}
 }
 
+// An agent user starts no session, whatever it asks for and whether or not the
+// item is assigned to it: the refusal comes before the other checks.
+func TestPlanStartFor_AgentUserRefused(t *testing.T) {
+	e := newASHEnv(t, true)
+	e.seedEnv(t)
+	e.withAgents(ashSessionAgent("implementer", "Implementer"))
+	agent := e.user(model.ProjectRoleMember)
+	agent.Kind, agent.KeyType = model.UserKindAgent, model.KeyTypeUser
+
+	refused := func(body string) {
+		t.Helper()
+		w := e.serve(http.MethodPost, ashBase+"/", body, agent)
+		assertRefused(t, w, http.StatusBadRequest, "agent_user_not_allowed")
+		e.nothingCreated(t)
+	}
+	refused(`{}`) // not the assignee
+	e.item.AssigneeID = &agent.UserID
+	refused(`{}`)
+	refused(`{"env":["R_ONLY"]}`)
+	refused(`{"agent":"implementer"}`)
+}
+
 // --- mockup ---
 
 const ashMockupPage = `{"screen":"layout.html","changed":"2026-12-11T10:00:00Z","html":"<h2>hi</h2>"}`

@@ -174,9 +174,12 @@ func (s *MemoryService) canWrite(ctx context.Context, info *model.AuthInfo, repo
 	return nil
 }
 
-// author says who a write is by: the Loom Agent user writes as Claude,
-// everyone else as a human.
+// author says who a write is by: an agent user and the Loom Agent user write
+// as Claude, everyone else as a human.
 func (s *MemoryService) author(ctx context.Context, info *model.AuthInfo) (string, error) {
+	if info.IsAgent() {
+		return model.MemoryAuthorClaude, nil
+	}
 	if s.agentEmail == "" || s.users == nil {
 		return model.MemoryAuthorHuman, nil
 	}

@@ -1184,12 +1184,14 @@ func (s *NamespaceService) backfillProjects(ctx context.Context, namespaceID uui
 	return nil
 }
 
-// findAdminUser returns the ID of any admin user.
+// findAdminUser returns the ID of an admin, or else of the first person by
+// name. It never returns an agent user.
 func (s *NamespaceService) findAdminUser(ctx context.Context) (uuid.UUID, error) {
 	users, err := s.users.ListAll(ctx)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("listing users: %w", err)
 	}
+	users = slices.DeleteFunc(users, func(u model.User) bool { return u.IsAgent() })
 	for _, u := range users {
 		if u.GlobalRole == model.RoleAdmin {
 			return u.ID, nil

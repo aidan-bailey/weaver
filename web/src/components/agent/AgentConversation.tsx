@@ -105,6 +105,16 @@ export function AgentConversation({ sessionKey, projectKey, itemNumber, namespac
     el.scrollTop = el.scrollHeight
     metrics.current = measure(el)
   }, [sends.sent, covered])
+  // A row grows when its send fails, by the reason and its buttons: a reader at the end stays there.
+  const drawnRows = sends.rows.map((row) => `${row.key} ${row.kind} ${row.why}`).join('\n')
+  const seenRows = useRef(drawnRows)
+  useLayoutEffect(() => {
+    const el = pane.current
+    if (el === null || covered || drawnRows === seenRows.current) return
+    seenRows.current = drawnRows
+    if (metrics.current.atBottom) el.scrollTop = el.scrollHeight
+    metrics.current = measure(el)
+  }, [drawnRows, covered])
 
   return (
     <section className="flex min-h-0 flex-1 flex-col gap-3">

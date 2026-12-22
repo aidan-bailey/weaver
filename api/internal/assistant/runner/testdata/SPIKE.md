@@ -234,9 +234,10 @@ P, and SIGKILL after the third `text_delta`; then a new process with `--resume <
 "What did you last write?" (`turn_interrupt_kill_resumed.jsonl` is the second process).
 
 - **The new `system/init` came 185 to 338 ms after the kill**, with the same `session_id`; the reply's first text 2.2 to 2.5 s
-  after it. The starting script's own time is in those figures.
-- **The cut text is lost.** In all three runs the model said its last reply was "No response requested.", words that no stdout line
-  of the first process holds, and offered to write the paragraph.
+  after the kill. The starting script's own time is in those figures.
+- **The model no longer knew the cut text.** In all three runs it said its last reply was "No response requested.", words that no
+  stdout line of the first process holds, and offered to write the paragraph. This rests on its replies: the saved conversation was
+  not read.
 - The killed process wrote no `result`.
 
 ### On 2.1.334
@@ -252,39 +253,46 @@ P, and SIGKILL after the third `text_delta`; then a new process with `--resume <
 | I during text; I while an approval waits | none | the same |
 | I with `cancel_queued`, F waiting mid-call | `turn_interrupt_cancel_queued_2_1_334.jsonl` | the same |
 
-- "The same" means the same kinds of line, the same outcome and the same values in the fields named above. Two differences showed:
-  a stopped call's `tool_result_meta` lacks `call_ended` on 2.1.334, and a few lines around an aborted reply swap places.
+- "The same" means the same kinds of line, the same outcome and the same values in the fields named above. Three differences
+  showed, and no verdict rests on them: on 2.1.334 a stopped call's `tool_result_meta` lacks `call_ended`, a `tool_use` block's
+  `assistant` line lacks `wire_tool_inputs`, and a few lines around an aborted reply swap places.
 - The raw `system/init` (the scrub cuts it) has a `capabilities` list; both versions list `interrupt_receipt_v1`,
   `interrupt_cancel_queued_v1` and `msg_lifecycle_v1`.
-- Not run on 2.1.334: a plain interrupt with a line waiting, an interrupt with no turn running, `now` during text or an
-  approval, and kill and resume.
+- Not run on 2.1.334: a plain interrupt mid-call, with or without a line waiting; an interrupt with no turn running; `now` during
+  text or an approval; and kill and resume.
 
 ### Verdicts
 
-All four are a **go, on 2.1.334 as on 2.1.355: the pin need not move.** Every run used Haiku; what a model *says or does* after a
-stop (calling a tool again, mentioning the cut reply) is not confirmed for the model the runner uses. The points about Weaver's
-code are read from it, not run.
+All four are a **go, and the pin need not move**: each mode's line and both interrupt lines behaved on 2.1.334 as on 2.1.355, in one
+run per arrangement, with the gaps listed above. Every run used Haiku; what a model *says or does* after a stop (calling a tool
+again, mentioning the cut reply) is not confirmed for the model the runner uses. The points about Weaver's code are read from it,
+not run.
 
 **For all four:**
 
 - Write every user line with a `uuid` that Weaver keeps with the message, and follow each line by its `command_lifecycle`:
   `queued`, `started`, then `completed` or `cancelled`.
-- A `result` ends one turn, not the conversation's work: another line may be waiting, and `queued_turn_count` doesn't say so. The
-  process is free when every line written has reached `completed` or `cancelled`, or the process has exited. `Manager`'s single `inFlight` flag, cleared on the
-  first `result`, can't carry this.
+- A `result` ends one turn, not the conversation's work: another line may be waiting, and `queued_turn_count` doesn't say so.
+  `Manager`'s single `inFlight` flag, cleared on the first `result`, can't carry this.
+- Inferred: the process is free when every line written has reached `completed` or `cancelled`. Every line with a `uuid` did in these
+  runs, except where the process was killed. But no run had a failed turn (an API error, a usage limit, not signed in), so what
+  such a turn's line reports is unknown. Don't rely on every line reaching one of the two states: a runner that waits only for them
+  could stay busy forever, so it needs another way out.
 - Read `terminal_reason` before `is_error`. `aborted_streaming` and `aborted_tools` are stops, whatever `subtype` and `is_error`
   say; today's `Parser` would report an interrupt's `result` as `turn_failed`.
 - **Close the waiting approval card yourself** on Stop and on `now`. The CLI cancels its `approve` call, but `mcp-go` v0.44.0, which
-  serves it in the runner, has no handler for `notifications/cancelled` and the runner adds none, so the card would stay until `ApprovalTimeout`.
+  serves it in the runner, has no handler for `notifications/cancelled` and the runner adds none, so the card
+  would stay until it is answered, `ApprovalTimeout` passes or the process ends.
 
 **Next step: go.**
 
-- Write: `{"type":"user","message":{"role":"user","content":"…"},"uuid":"…"}`, at any time.
+- Write: `{"type":"user","message":{"role":"user","content":"…"},"uuid":"…"}`. Tried mid-call, at the `tool_use` line, during
+  text, and with no turn running.
 - Read: `started` says a turn took it in. If a turn was running and goes on to another model request, that is after the
   `tool_result`, with no new `system/init`, and one `result` lists both lines. Otherwise the line gets its own turn after the
   `result`.
-- Weaver: show the message as waiting until `started`; expect one reply for two messages.
-- Not confirmed: two or more lines waiting at once.
+- Weaver: show the message as waiting until `started`; one reply can answer two messages.
+- Not confirmed: a line written while an approval waits; two or more lines waiting at once.
 
 **Now: go.**
 
@@ -292,11 +300,19 @@ code are read from it, not run.
 - Read: a `result` with `aborted_streaming` or `aborted_tools` that lists the stopped line, its `cancelled`, the new line's
   `started`, `system/init`, and later the new line's `result`. During text the stopped `result` says `success` and holds the cut
   text (one run, `turn_midturn_now_text.jsonl`).
-- Weaver: mark the earlier message as stopped and keep its partial text. **A stopped tool may run a second time:** `read_thing`
-  did in all five mid-call runs. A write cut off *while it ran* was not tried; one still waiting for approval was not asked for again.
-- The alternative is a plain line, then a plain interrupt: the line runs next and the stopped request is dropped. So `now` means
-  "read this first, then carry on", and the alternative means "drop that, do this". Recommended: `now`, as one line can't be
-  separated from its stop.
+- What became of the stopped request differed by where `now` came:
+
+  | `now` written | The new turn | Runs | Fixture |
+  |---|---|---|---|
+  | while `read_thing` ran | called it again and answered both lines | all five mid-call, and one at the `tool_use` line whose call had just started | `turn_midturn_now.jsonl`, `turn_midturn_uuid_now.jsonl`, `turn_midturn_uuid_now_2_1_334.jsonl` |
+  | at the `tool_use` line, before the call started | answered F, and did not call it | two | `turn_midturn_now_streaming.jsonl` |
+  | during text | answered F alone | one | `turn_midturn_now_text.jsonl` |
+  | while an approval waited | answered F, and did not ask for the write again | one | `turn_midturn_now_approval.jsonl` |
+
+- Weaver: mark the earlier message as stopped, keep its partial text, and don't promise that its request is carried on or that it is
+  dropped. **A stopped tool may run a second time**, as `read_thing` did; a write cut off *while it ran* was not tried.
+- The alternative is a plain line, then a plain interrupt. Mid-call, the only place tried, the line ran next and `read_thing` was not
+  called again (four runs, `turn_interrupt_queued.jsonl`). Recommended: `now`, as one line can't be separated from its stop.
 - Not confirmed: a second `now` while the first one's turn runs, or `now` with other lines waiting. Until tried, refuse or hold a
   second `now` until the first has `completed`.
 
@@ -304,23 +320,31 @@ code are read from it, not run.
 
 - Write: the same line with `"priority":"later"`.
 - Read: the running turn's `result`, its line's `completed`, then this line's `started` and a new `system/init`.
-- Weaver: nothing to hold for the order. It must hold the message itself if the user can edit or withdraw it while it waits, or if it
-  must outlive the process: a control request `cancel_async_message` with a `message_uuid` is in the SDK's types, but not confirmed,
-  and what becomes of a waiting line when the process dies was not tried.
-- Not confirmed: the order of two waiting lines, and `later` during text.
+- Weaver: with one message waiting, the CLI keeps it until the turn ends, and Weaver need not. It must hold the message itself if
+  the user can edit or withdraw it while it waits, or if it must outlive the process: a control request `cancel_async_message` with
+  a `message_uuid` is in the SDK's types, but not confirmed, and what becomes of a waiting line when the process dies was not tried.
+- Not confirmed: two or more waiting lines and their order (Weaver would have to hold all but one to be sure of it), `later` during
+  text, and `later` while an approval waits.
 
 **Stop: go, with the interrupt, not with `now` and not with a kill.**
 
-- Write: `{"type":"control_request","request_id":"<fresh id>","request":{"subtype":"interrupt","cancel_queued":true}}`. Without
-  `cancel_queued` a waiting message starts the moment the turn stops, which is not what a Stop button promises.
-- Read: the `control_response` with that `request_id`: `cancelled` names the waiting messages that were dropped. Then the running
-  turn's `result` with `aborted_streaming` or `aborted_tools`, and its line's `cancelled`. If the turn had just ended, the response
-  comes and **no `result` follows**: don't wait for one.
+- Write, with no message waiting, the plain interrupt:
+  `{"type":"control_request","request_id":"<fresh id>","request":{"subtype":"interrupt"}}`. It ran three times each during text,
+  mid-call and while an approval waited, and on 2.1.334 once during text and once while an approval waited.
+- Write, with a message waiting, the same with `"cancel_queued":true` in `request`. It ran mid-call with one line waiting: four times,
+  one of them with `later`, and once on 2.1.334. Without it the waiting message starts the moment the turn stops, which is not what a
+  Stop button promises.
+- Read: the `control_response` with that `request_id`; with `cancel_queued`, `cancelled` names the messages that were dropped (a plain
+  interrupt's response has no `cancelled`: read that as none). Then the running turn's `result` with `aborted_streaming` or
+  `aborted_tools`, and its line's `cancelled`. In the one run where the turn had already ended (a plain interrupt, 0.5 s after the
+  `result`), the response came and **no `result` followed**: don't wait for one without a limit.
 - Weaver: show the turn as stopped, not failed; keep the partial text; give the dropped messages back to the user or mark them
   not sent. The process and the session stay, so the next message needs no resume.
-- Keep the kill as the fallback when no `control_response` comes within a few seconds (the slowest took 395 ms). It costs the cut
-  text, and the resumed model believes it never answered.
-- `now` can't be Stop: it needs a message, and it always starts a turn.
+- Keep the kill as the fallback when no `control_response` comes within a few seconds (the slowest took 395 ms). After it, the
+  resumed model no longer knew the cut text (three runs).
+- `now` can't be Stop: it needs a message, and it started a turn in every run.
+- Not confirmed: `cancel_queued` with nothing waiting, during text, while an approval waits, or with no turn running. A Stop can meet
+  the first when the waiting message starts just before it. Also a Stop while a write runs, and with two or more messages waiting.
 
 ## Fixtures
 

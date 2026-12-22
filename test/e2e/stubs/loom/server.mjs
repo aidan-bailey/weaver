@@ -14,6 +14,13 @@
 //     a session finished before its question was answered still holds it (an
 //     Inbox entry and the dock's pin then show the ask, not Approve);
 //   - an unknown session is 404, a closed ask 409, a taken title 409;
+//   - sends (ADEVT-610): POST /sessions/{id}/send takes a `mode` of none, '', `when_finished` or `next_step` (400
+//     for any other; `now` is 409 `now is not available yet`, as loom answers), records {text, mode} and answers
+//     {id, notices} with an `id` of 16 hex digits. While the state hook's `hold` is set, a text that doesn't start with
+//     "[e2e]" becomes no turn: it joins the session's `undelivered` list as {id, text, mode (none is `when_finished`),
+//     queued, held (all but `next_step`)} until the deliver hook takes it. A session reports `undelivered` (null when
+//     empty). With the hook's `legacy` set it is a loom without send modes: no `undelivered` key, and the send takes
+//     any mode and answers no `id`;
 //   - closing: POST /pause sets the session Paused at once, GET /chats lists
 //     one conversation and one subagent, GET /turns?of=<conversation> pages
 //     the transcript (two pages; ?agent=agent-1 is the subagent's one turn),
@@ -50,7 +57,8 @@
 // answer 503, as loom does when its call runs out of time while it carries on); GET /__stub/workspace-calls lists the calls both routes received, in order, as
 // [{route: "workspace"|"origin", repository_id, body}].
 // GET /__stub/sessions (no auth) returns what Weaver sent, for assertions; it
-// still lists a killed session, flagged killed, and reports paused and the git branch the session reports.
+// still lists a killed session, flagged killed, and reports paused, the git branch the session reports, every send it
+// received as `sends` and the list it holds as `undelivered`.
 // PUT /__stub/create-faults (no auth) with {drop_before, drop_after, title_prefix?} makes creates fail as a dropped
 // connection does: the next `drop_before` creates destroy the socket without creating, and the `drop_after` after
 // those create the session, then destroy the socket without answering. Only a create whose title starts with
@@ -129,8 +137,12 @@
 // session that was killed, and `ping {}` every 20 s. `session` carries the session as GET /sessions/{id} answers it.
 // POST /__stub/sessions/{id}/turns (no auth) with {text} adds a turn "Pushed: <text>" and changes nothing else (not the
 // status, last message or since), so a session waiting on its question gets a turn only the stream announces.
-// PUT /__stub/sessions/{id}/state (no auth) with {status?, group?, verdict?, ask?} sets whichever of them it names;
-// `ask: true` reopens `ask-1` with the stub's question, `ask: false` clears the asks. 404 for an unknown session.
+// PUT /__stub/sessions/{id}/state (no auth) with {status?, group?, verdict?, ask?, hold?, legacy?} sets whichever of
+// them it names; `ask: true` reopens `ask-1` with the stub's question, `ask: false` clears the asks; `hold` and `legacy`
+// change how a send is taken (see sends above). 404 for an unknown session.
+// POST /__stub/sessions/{id}/deliver (no auth) with {id, as} takes that message off the session's undelivered list:
+// `as: 'turn'` adds it as a turn "<text>" answered "Noted: <text>", `as: 'step'` adds nothing (read mid-turn). 404 for
+// an unknown session or message.
 import crypto from 'node:crypto'
 import http from 'node:http'
 
@@ -364,6 +376,7 @@ function view(s) {
     remote_url: '', asks: s.asks, claude: true, mockup: s.mockup ? { screen: s.mockup.screen, changed: s.mockup.changed, fresh: true } : null, jobs: s.jobs?.list ?? [], jobs_label: '', jobs_focus: s.jobs?.focus ?? 0,
     verdict: s.verdict, flows: flowSummaries(s), diff, usage: usage(s),
     ...(s.pushState ? { push: { ...s.pushState } } : {}),
+    ...(s.legacy ? {} : { undelivered: s.undelivered.length > 0 ? s.undelivered : null }),
   }
 }
 
@@ -375,6 +388,7 @@ function inspect(s) {
   return {
     id: s.id, title: s.title, branch: s.branch, status: s.status, group: s.group, label: labelOf(s), created: s.created, answers: s.answers, replies: s.replies,
     paused: s.paused, killed: killed.has(s.id), resumes: s.resumes, created_at: s.createdAt,
+    sends: s.sends, undelivered: s.undelivered,
   }
 }
 
@@ -798,6 +812,7 @@ function create(req, res, body) {
     asks: [{ id: 'ask-1', kind: 'question', agent: '', opened: now(), answering: false, questions: [QUESTION] }],
     turns: [], nextTurn: 100, created: body, answers: [], replies: [],
     convId: crypto.randomUUID(), paused: false, resumes: 0, createdAt: now(), usageAt: now(),
+    undelivered: [], sends: [], hold: false, legacy: false,
   }
   addTurn(s, body.prompt.split('\n')[0], 'I read the item and have a question before I start.')
   sessions.set(id, s)
@@ -884,31 +899,52 @@ function answer(res, s, ask, body) {
   send(res, 200, { notices: null })
 }
 
-function reply(res, s, body) {
+// sendMessage answers POST /send: loom's check of the mode, then a turn at once, or, while the session holds sends, an
+// entry in its undelivered list. A legacy session is a loom without modes, whose answer has no id.
+function sendMessage(res, s, body) {
   if (!body || typeof body.text !== 'string' || body.text.trim() === '') return send(res, 400, { error: 'text is required' })
-  s.replies.push(body.text)
+  const mode = body.mode
+  if (!s.legacy) {
+    if (mode === 'now') return send(res, 409, { error: 'now is not available yet' })
+    if (![undefined, '', 'when_finished', 'next_step'].includes(mode)) {
+      return send(res, 400, { error: 'mode must be when_finished, next_step or now' })
+    }
+  }
+  s.sends.push({ text: body.text, mode })
+  if (s.legacy) return reply(res, s, body.text, {})
+  const id = crypto.randomBytes(8).toString('hex')
+  if (s.hold && !body.text.startsWith('[e2e]')) {
+    s.undelivered.push({ id, text: body.text, mode: mode || 'when_finished', queued: now(), held: mode !== 'next_step' })
+    return send(res, 200, { id, notices: null })
+  }
+  reply(res, s, body.text, { id })
+}
+
+// reply runs the turn a message starts, then answers with `answered` and no notices.
+function reply(res, s, text, answered) {
+  s.replies.push(text)
   s.usageAt = now()
-  if (body.text.trim() === '[e2e] finish') {
-    addTurn(s, body.text, 'Finished: PR is up')
+  if (text.trim() === '[e2e] finish') {
+    addTurn(s, text, 'Finished: PR is up')
     s.status = 'Ready'
     s.group = 'your_turn'
     s.verdict = 'done'
     s.since = now()
     s.lastMessage = 'Finished: PR is up'
-    return send(res, 200, { notices: null })
+    return send(res, 200, { ...answered, notices: null })
   }
-  addTurn(s, body.text, `Noted: ${body.text}`)
-  s.lastMessage = `Noted: ${body.text}`
-  if (body.text.trim() === '[e2e] busy') {
+  addTurn(s, text, `Noted: ${text}`)
+  s.lastMessage = `Noted: ${text}`
+  if (text.trim() === '[e2e] busy') {
     s.status = 'Running'
     s.group = 'working'
     s.since = now()
-    return send(res, 200, { notices: null })
+    return send(res, 200, { ...answered, notices: null })
   }
   s.status = 'Ready'
   s.group = 'your_turn'
   s.since = now()
-  send(res, 200, { notices: null })
+  send(res, 200, { ...answered, notices: null })
 }
 
 // streams are the open GET /api/v1/integration/stream responses. sent is what the flush last sent each of them, by
@@ -990,6 +1026,27 @@ async function stubState(req, res, id) {
   if (typeof body?.label === 'string' || body?.label === null) s.label = body.label
   if (body?.ask === true) s.asks = [{ id: 'ask-1', kind: 'question', agent: '', opened: now(), answering: false, questions: [QUESTION] }]
   if (body?.ask === false) s.asks = []
+  for (const k of ['hold', 'legacy']) {
+    if (typeof body?.[k] === 'boolean') s[k] = body[k]
+  }
+  send(res, 200, {})
+}
+
+// stubDeliver is the stub's own hook: POST takes a held message off the list, as a turn or as one read mid-turn.
+async function stubDeliver(req, res, id) {
+  const s = sessions.get(id)
+  if (!s) return send(res, 404, { error: 'no such session' })
+  let body
+  try {
+    body = await readBody(req)
+  } catch {
+    return send(res, 400, { error: 'invalid JSON' })
+  }
+  if (body?.as !== 'turn' && body?.as !== 'step') return send(res, 400, { error: 'as must be turn or step' })
+  const message = s.undelivered.find((m) => m.id === body.id)
+  if (!message) return send(res, 404, { error: 'no such message' })
+  s.undelivered = s.undelivered.filter((m) => m !== message)
+  if (body.as === 'turn') addTurn(s, message.text, `Noted: ${message.text}`)
   send(res, 200, {})
 }
 
@@ -1047,6 +1104,8 @@ const server = http.createServer(async (req, res) => {
   if (turnsHook && req.method === 'POST') return stubTurns(req, res, Number(turnsHook[1]))
   const stateHook = path.match(/^\/__stub\/sessions\/(\d+)\/state$/)
   if (stateHook && req.method === 'PUT') return stubState(req, res, Number(stateHook[1]))
+  const deliverHook = path.match(/^\/__stub\/sessions\/(\d+)\/deliver$/)
+  if (deliverHook && req.method === 'POST') return stubDeliver(req, res, Number(deliverHook[1]))
   if (!path.startsWith('/api/v1/')) return send(res, 404, { error: 'not found' })
   if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(res, 401, { error: 'unknown integration token' })
 
@@ -1083,7 +1142,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'POST' && rest === '/land') return land(res, s, body)
   if (req.method === 'POST' && rest === '/push') return push(res, s)
   if (req.method === 'GET' && rest === '/turns') return turns(res, s, url.searchParams)
-  if (req.method === 'POST' && rest === '/send') return reply(res, s, body)
+  if (req.method === 'POST' && rest === '/send') return sendMessage(res, s, body)
   const a = rest.match(/^\/asks\/([^/]+)\/answer$/)
   if (req.method === 'POST' && a) return answer(res, s, decodeURIComponent(a[1]), body)
   if (req.method === 'POST' && rest === '/resume') return resume(res, s)

@@ -70,6 +70,10 @@ export interface StubSession {
   /** How many times loom was asked to resume the session. */
   resumes: number;
   created_at: string;
+  /** Every send loom received, in order, as sent; a send with no mode has no `mode` key. */
+  sends: { text: string; mode?: string }[];
+  /** The messages the stub holds (`setStubState`'s `hold`) until `deliverStubMessage`. */
+  undelivered: { id: string; text: string; mode: string; queued: string; held: boolean }[];
 }
 
 /** What Weaver sent the stub, session by session. */
@@ -417,15 +421,26 @@ export async function pushStubTurn(request: APIRequestContext, id: number, text:
 }
 
 /**
+ * Delivers a message the stub session holds (`setStubState`'s `hold`), taking it off the undelivered list: `turn` adds
+ * it as a turn, as loom does for one the agent reads when its turn ends; `step` adds none, as for one read mid-turn.
+ */
+export async function deliverStubMessage(request: APIRequestContext, id: number, msg: string, as: 'turn' | 'step'): Promise<void> {
+  const res = await request.post(`${LOOM_STUB_URL}/__stub/sessions/${id}/deliver`, { data: { id: msg, as } });
+  if (!res.ok()) throw new Error(`Stub deliver failed (${res.status()}): ${await res.text()}`);
+}
+
+/**
  * Sets whichever of the stub session's status, group and verdict it is given; `ask: true` reopens its question and
  * `ask: false` clears its asks. A reply never clears an open ask, so a test that needs none clears it here. The stub
  * sends the `label` loom would for the status, group and verdict; `label` overrides it: a string is sent as is, and
- * `null` makes the session send no label at all (a loom that has none).
+ * `null` makes the session send no label at all (a loom that has none). `hold: true` makes the stub hold each later
+ * send in its undelivered list instead of turning it into a turn, and `legacy: true` makes the session a loom without
+ * that list, whose send answers no id.
  */
 export async function setStubState(
   request: APIRequestContext,
   id: number,
-  state: { status?: string; group?: string; verdict?: string; ask?: boolean; label?: string | null },
+  state: { status?: string; group?: string; verdict?: string; ask?: boolean; label?: string | null; hold?: boolean; legacy?: boolean },
 ): Promise<void> {
   const res = await request.put(`${LOOM_STUB_URL}/__stub/sessions/${id}/state`, { data: state });
   if (!res.ok()) throw new Error(`Stub state set failed (${res.status()}): ${await res.text()}`);

@@ -172,32 +172,34 @@ test.describe('Project pages on a phone', () => {
 
 test.describe('The on-call page and the invites at other widths and in other languages', () => {
   /** A team of the test user's with an on-call rotation that started on 1 January 2026. */
-  async function teamOnCall(request: APIRequestContext, token: string, projectKey: string, userId: string) {
+  async function teamOnCall(request: APIRequestContext, token: string, projectKey: string, ...userIds: string[]) {
     const team = await api.createTeam(request, token, projectKey, { name: 'Wide team' });
-    await api.addTeamMember(request, token, projectKey, team.id, userId);
+    for (const userId of userIds) await api.addTeamMember(request, token, projectKey, team.id, userId);
     await api.createOncallRotation(request, token, projectKey, team.id, {
       period_days: 7,
       rotation_time: '12:00:00',
       timezone: 'UTC',
       start_date: '2026-01-01',
-      member_ids: [userId],
+      member_ids: userIds,
     });
     return team;
   }
 
+  /** Moves the rotation's start to each of these days in January. Each restarts it, which writes one entry of the history; a page of that is 10. */
+  async function restartRotation(request: APIRequestContext, token: string, projectKey: string, teamId: string, firstDay: number, lastDay: number, memberIds?: string[]) {
+    for (let day = firstDay; day <= lastDay; day++) {
+      const moved = await request.patch(`${BASE_URL}/api/v1/default/projects/${projectKey}/teams/${teamId}/oncall`, {
+        headers: { Authorization: `Bearer ${token}` },
+        data: { start_date: `2026-01-${String(day).padStart(2, '0')}`, ...(memberIds && { member_ids: memberIds }) },
+      });
+      expect(moved.ok(), `PATCH start_date: ${moved.status()}`).toBe(true);
+    }
+  }
+
   test('Load more adds to the rotation history and keeps the entries already shown', async ({ page, request, testUser, testProject }) => {
-    // A page that fails is asked for four times before the app gives up, which takes about 8 seconds.
-    test.setTimeout(90_000);
     const team = await teamOnCall(request, testUser.token, testProject.key, testUser.id);
-    // Each new start date restarts the rotation, which writes one entry; a page of the history is 10.
-    const oncall = `${BASE_URL}/api/v1/default/projects/${testProject.key}/teams/${team.id}/oncall`;
-    const headers = { Authorization: `Bearer ${testUser.token}` };
-    const restart = async (firstDay: number, lastDay: number) => {
-      for (let day = firstDay; day <= lastDay; day++) {
-        const moved = await request.patch(oncall, { headers, data: { start_date: `2026-01-${String(day).padStart(2, '0')}` } });
-        expect(moved.ok(), `PATCH start_date: ${moved.status()}`).toBe(true);
-      }
-    };
+    const restart = (firstDay: number, lastDay: number) =>
+      restartRotation(request, testUser.token, testProject.key, team.id, firstDay, lastDay);
 
     await restart(2, 10);
     await page.goto(`/d/projects/${testProject.key}/teams/${team.id}?tab=oncall`);
@@ -215,19 +217,52 @@ test.describe('The on-call page and the invites at other widths and in other lan
     await expect(more).toBeVisible({ timeout: 15000 });
     await expect(entries).toHaveCount(10);
 
-    // The next page fails: the page says so, and keeps the entries and the button.
+    // The next page fails, and again when it is asked for once more a second later: the page says so, and keeps the
+    // entries and the button.
     let failing = true;
     await page.route(/\/oncall\/history\?.*offset=10/, (route) => (failing ? route.fulfill({ status: 500 }) : route.continue()));
     await more.click();
-    await expect(page.getByRole('alert')).toHaveText("Couldn't load the history", { timeout: 30000 });
+    await expect(page.getByRole('alert')).toHaveText("Couldn't load the history", { timeout: 15000 });
     await expect(entries).toHaveCount(10);
 
     failing = false;
     await more.click();
-    await expect.poll(() => entries.count()).toBeGreaterThanOrEqual(12);
+    // One entry from making the rotation and one from each restart, none lost or shown twice where the pages meet.
+    await expect(entries).toHaveCount(13);
     await expect(current).toHaveCount(1);
     await expect(more).toHaveCount(0);
     await expect(page.getByRole('alert')).toHaveCount(0);
+  });
+
+  test('Load more pressed while the history refetches waits for it, and the newest entry shows', async ({ page, request, testUser, testProject }) => {
+    const name = `Next On Call ${randomUUID().slice(0, 4)}`;
+    const next = await addPerson(request, testUser.token, testProject.key, name);
+    const team = await teamOnCall(request, testUser.token, testProject.key, testUser.id);
+    await api.addTeamMember(request, testUser.token, testProject.key, team.id, next.id);
+    await restartRotation(request, testUser.token, testProject.key, team.id, 2, 12);
+    await page.goto(`/d/projects/${testProject.key}/teams/${team.id}?tab=oncall`);
+    // The entry that runs, with its person's name above its dates.
+    const current = page.getByText(/^\d+\/\d+\/\d{4} - Current$/).locator('..');
+    await expect(current).toContainText(testUser.displayName, { timeout: 15000 });
+    const more = page.getByRole('button', { name: 'Load more', exact: true });
+    await expect(more).toBeVisible();
+
+    // The other person takes over, and the page, looked at again, waits for the first page of the new history.
+    await restartRotation(request, testUser.token, testProject.key, team.id, 13, 13, [next.id]);
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    await page.route(/\/oncall\/history\?.*offset=0/, async (route) => {
+      await held;
+      await route.fallback();
+    });
+    const refetch = page.waitForRequest(/\/oncall\/history\?.*offset=0/);
+    await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+    await refetch;
+    await more.click();
+    answer();
+    await expect(more).toHaveCount(0);
+    await expect(current).toHaveCount(1);
+    await expect(current).toContainText(name);
   });
 
   test('the page fits in German, and an override keeps its buttons inside its card', async ({ page, request, testUser, testProject }) => {
@@ -255,7 +290,9 @@ test.describe('The on-call page and the invites at other widths and in other lan
   });
 
   test("in Arabic the calendar names its month in Arabic, keeps the month's buttons at the row's end and mirrors its bars", async ({ page, request, testUser, testProject }) => {
-    const team = await teamOnCall(request, testUser.token, testProject.key, testUser.id);
+    // Two people in turn: the shifts of one person alone join into one bar.
+    const other = await addPerson(request, testUser.token, testProject.key, 'Second Person');
+    const team = await teamOnCall(request, testUser.token, testProject.key, testUser.id, other.id);
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.addInitScript(() => localStorage.setItem('weaver_language', 'ar'));
     await page.goto(`/d/projects/${testProject.key}/teams/${team.id}?tab=oncall`);
@@ -269,7 +306,7 @@ test.describe('The on-call page and the invites at other widths and in other lan
 
     // A shift lasts from Thursday to Thursday, so its bar begins inside a week and goes on past the week's last day,
     // on the left: it is round where it begins and square where it goes on. A Latin name reads from its own start.
-    const bars = () => page.getByText(testUser.displayName, { exact: true }).evaluateAll((names) =>
+    const bars = () => page.getByText(testUser.displayName, { exact: true }).or(page.getByText('Second Person', { exact: true })).evaluateAll((names) =>
       names.filter((name) => name.parentElement!.style.gridColumn !== '').map((name) => {
         const bar = name.parentElement!;
         const week = bar.parentElement!.getBoundingClientRect();

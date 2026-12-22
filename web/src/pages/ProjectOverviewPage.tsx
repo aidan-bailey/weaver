@@ -1,4 +1,3 @@
-import { useMemo } from 'react'
 import { NavLink, useNavigate, useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
@@ -14,19 +13,49 @@ import {
 } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
-import { useProject, useMembers } from '@/hooks/useProjects'
+import { useProject, useMembers, useTypeWorkflows } from '@/hooks/useProjects'
 import { useWorkItems } from '@/hooks/useWorkItems'
-import { useProjectWorkflow } from '@/hooks/useWorkflows'
+import { useProjectWorkflows } from '@/hooks/useWorkflows'
+import { openStatusNames } from '@/utils/projectItemsParams'
+import { pickDefaultWorkflow } from '@/utils/workflowSettings'
 import { Avatar } from '@/components/ui/Avatar'
 import { Spinner } from '@/components/ui/Spinner'
 import { StatsTimelineChart } from '@/components/stats/StatsTimelineChart'
 
-const closedCategories = new Set(['done', 'cancelled'])
-const primaryTypes = new Set(['task', 'ticket', 'bug'])
+/** The item types each card counts. */
+const cardTypes = {
+  task: ['task'],
+  ticket: ['ticket'],
+  bug: ['bug'],
+  other: ['feedback', 'epic'],
+  total: ['task', 'ticket', 'bug', 'feedback', 'epic'],
+}
 
-/** How many open items a project has, of one type or of all: the list's own total, since it answers with 100 rows at most. */
-function useOpenCount(projectKey: string, status: string[], type?: string) {
-  const { data, isLoading } = useWorkItems(projectKey, { limit: 1, status, ...(type && { type: [type] }) }, undefined, status.length > 0)
+/**
+ * Gives the statuses in which an item of a type is open. The type's workflow decides, which may be the project's own and
+ * may close items in a status that another leaves open; an item left in a status that workflow lacks goes by the others.
+ * None until the workflows load, or when they can't.
+ */
+function useOpenStatuses(projectKey: string, defaultWorkflowId?: string) {
+  const { data: workflows, isLoading: workflowsLoading } = useProjectWorkflows(projectKey)
+  const { data: typeWorkflows, isLoading: typesLoading } = useTypeWorkflows(projectKey)
+  const isLoading = workflowsLoading || typesLoading
+
+  function openStatuses(type: string): string[] {
+    if (isLoading || !workflows) return []
+    const id = typeWorkflows?.find((m) => m.work_item_type === type)?.workflow_id
+      ?? defaultWorkflowId
+      ?? pickDefaultWorkflow(workflows)?.id
+    const own = workflows.find((w) => w.id === id)?.statuses ?? []
+    const known = new Set(own.map((s) => s.name))
+    return openStatusNames([...own, ...workflows.flatMap((w) => w.statuses.filter((s) => !known.has(s.name)))]) ?? []
+  }
+  return { openStatuses, isLoading }
+}
+
+/** How many items of a type are in one of these statuses: the list's own total, since it answers with 100 rows at most. */
+function useOpenCount(projectKey: string, type: string, status: string[]) {
+  const { data, isLoading } = useWorkItems(projectKey, { limit: 1, status, type: [type] }, undefined, status.length > 0)
   return { count: data?.meta.total, isLoading }
 }
 
@@ -39,7 +68,7 @@ export function ProjectOverviewPage() {
   const { guardRef, guardedNavigate } = useNavigationGuard()
   const { data: project } = useProject(projectKey ?? '')
   const { data: members, totalCount: membersTotalCount, isLoading: membersLoading } = useMembers(projectKey ?? '')
-  const { statuses } = useProjectWorkflow(projectKey ?? '')
+  const { openStatuses, isLoading: statusesLoading } = useOpenStatuses(projectKey ?? '', project?.default_workflow_id)
 
   const panels = [
     { key: 'task', label: t('projects.overview.tasks'), color: 'text-blue-700 dark:text-blue-400', iconBg: 'bg-blue-100 dark:bg-blue-900/30' },
@@ -47,44 +76,32 @@ export function ProjectOverviewPage() {
     { key: 'bug', label: t('projects.overview.bugs'), color: 'text-red-700 dark:text-red-400', iconBg: 'bg-red-100 dark:bg-red-900/30' },
     { key: 'other', label: t('projects.overview.other'), color: 'text-yellow-700 dark:text-yellow-400', iconBg: 'bg-yellow-100 dark:bg-yellow-900/30' },
     { key: 'total', label: t('projects.overview.total'), color: 'text-gray-900 dark:text-gray-100', iconBg: 'bg-gray-200 dark:bg-gray-600' },
-  ]
+  ] as const
 
-  const openStatusNames = useMemo(
-    () => statuses.filter((s) => !closedCategories.has(s.category)).map((s) => s.name),
-    [statuses],
-  )
-
-  const total = useOpenCount(projectKey ?? '', openStatusNames)
-  const task = useOpenCount(projectKey ?? '', openStatusNames, 'task')
-  const ticket = useOpenCount(projectKey ?? '', openStatusNames, 'ticket')
-  const bug = useOpenCount(projectKey ?? '', openStatusNames, 'bug')
-  const known = [total, task, ticket, bug]
-  const counts: Record<string, number | undefined> = {
-    task: task.count,
-    ticket: ticket.count,
-    bug: bug.count,
-    // Several requests can see the project a moment apart, hence never below zero.
-    other: known.some((c) => c.count === undefined) ? undefined : Math.max(0, total.count! - task.count! - ticket.count! - bug.count!),
-    total: total.count,
+  const counts: Record<string, ReturnType<typeof useOpenCount>> = {
+    task: useOpenCount(projectKey ?? '', 'task', openStatuses('task')),
+    ticket: useOpenCount(projectKey ?? '', 'ticket', openStatuses('ticket')),
+    bug: useOpenCount(projectKey ?? '', 'bug', openStatuses('bug')),
+    feedback: useOpenCount(projectKey ?? '', 'feedback', openStatuses('feedback')),
+    epic: useOpenCount(projectKey ?? '', 'epic', openStatuses('epic')),
   }
 
-  const allTypes = ['task', 'ticket', 'bug', 'feedback', 'epic']
-  const otherTypes = allTypes.filter((tp) => !primaryTypes.has(tp))
+  function cardCount(types: string[]) {
+    return types.reduce<number | undefined>((sum, type) => {
+      const { count } = counts[type]
+      return sum === undefined || count === undefined ? undefined : sum + count
+    }, 0)
+  }
 
-  function navigateToItems(panelKey: string) {
+  function navigateToItems(types: string[]) {
     const params = new URLSearchParams()
-    if (openStatusNames.length) params.set('status', openStatusNames.join(','))
-    if (primaryTypes.has(panelKey)) {
-      params.set('type', panelKey)
-    } else if (panelKey === 'other') {
-      params.set('type', otherTypes.join(','))
-    } else {
-      params.set('type', allTypes.join(','))
-    }
+    const status = [...new Set(types.flatMap(openStatuses))]
+    if (status.length) params.set('status', status.join(','))
+    params.set('type', types.join(','))
     navigate(p(`/projects/${projectKey}/items?${params.toString()}`))
   }
 
-  const loading = !statuses.length || known.some((c) => c.isLoading)
+  const loading = statusesLoading || Object.values(counts).some((c) => c.isLoading)
 
   const base = p(`/projects/${projectKey}`)
   const navItems = [
@@ -138,7 +155,7 @@ export function ProjectOverviewPage() {
             {panels.map((panel) => (
               <button
                 key={panel.key}
-                onClick={() => navigateToItems(panel.key)}
+                onClick={() => navigateToItems(cardTypes[panel.key])}
                 className="rounded-lg border border-gray-200 dark:border-gray-700 p-3 text-start hover:border-indigo-300 dark:hover:border-indigo-600 hover:shadow-md transition-all cursor-pointer"
               >
                 <div className="flex items-center gap-1.5 mb-1">
@@ -147,7 +164,7 @@ export function ProjectOverviewPage() {
                     {panel.label}
                   </span>
                 </div>
-                <p className={`text-2xl font-bold ${panel.color}`}>{counts[panel.key] ?? '–'}</p>
+                <p className={`text-2xl font-bold ${panel.color}`}>{cardCount(cardTypes[panel.key]) ?? '–'}</p>
               </button>
             ))}
           </div>

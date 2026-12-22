@@ -12,10 +12,12 @@ import {
 } from '@/hooks/useOncall'
 import { useTeamMembers } from '@/hooks/useTeams'
 import { useMembers } from '@/hooks/useProjects'
+import { useLoadMore } from '@/hooks/useItemPages'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { Modal } from '@/components/ui/Modal'
+import { LoadMoreButton } from '@/components/ui/LoadMoreButton'
 import { Spinner } from '@/components/ui/Spinner'
 import { Avatar } from '@/components/ui/Avatar'
 import { Badge } from '@/components/ui/Badge'
@@ -950,12 +952,15 @@ function HistoryLog({
   teamId: string
 }) {
   const { t } = useTranslation()
-  const { data, error, isLoading, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = useInfiniteQuery({
-    queryKey: ['projects', projectKey, 'teams', teamId, 'oncall', 'history', 'pages'],
+  const queryKey = ['projects', projectKey, 'teams', teamId, 'oncall', 'history', 'pages']
+  const query = useInfiniteQuery({
+    queryKey,
     queryFn: ({ pageParam }) => getOncallHistory(projectKey, teamId, HISTORY_PAGE, pageParam),
     initialPageParam: 0,
     getNextPageParam: (last, pages) => (pages.length * HISTORY_PAGE < last.total ? pages.length * HISTORY_PAGE : undefined),
   })
+  const { data, error, isLoading, hasNextPage, isFetchNextPageError } = query
+  const { loadMore, isLoadingMore } = useLoadMore(query, queryKey)
   const history = data?.pages.flatMap((page) => page.entries) ?? []
 
   if (isLoading) {
@@ -990,9 +995,7 @@ function HistoryLog({
       )}
       {hasNextPage && (
         <div className="flex justify-center">
-          <Button variant="ghost" size="sm" disabled={isFetchingNextPage} onClick={() => fetchNextPage()}>
-            {t('common.loadMore')}
-          </Button>
+          <LoadMoreButton loading={isLoadingMore} onClick={() => void loadMore()} />
         </div>
       )}
     </div>

@@ -44,7 +44,16 @@ const ROLE_BADGE_COLORS: Record<string, 'indigo' | 'blue' | 'green' | 'gray' | '
   member: 'green',
 }
 
+/** A page of its own for each namespace: what is typed in one's settings never shows in the next one's. */
 export function NamespaceSettingsPage() {
+  const { namespace } = useParams<{ namespace: string }>()
+  // Kept above the namespace's page, which a new slug replaces: that save shows its check mark on the page it opens.
+  const [savedSlug, setSavedSlug] = useState<string | null>(null)
+  return <NamespaceSettings key={namespace} savedSlug={savedSlug} onSaved={setSavedSlug} />
+}
+
+/** `savedSlug` is the namespace whose general settings were saved a moment ago; `onSaved` sets it, and clears it with null. */
+function NamespaceSettings({ savedSlug, onSaved }: { savedSlug: string | null; onSaved: (slug: string | null) => void }) {
   const { t } = useTranslation()
   const { namespace: urlNamespace } = useParams<{ namespace: string }>()
   const slug = fromUrlSegment(urlNamespace ?? 'd')
@@ -151,7 +160,8 @@ export function NamespaceSettingsPage() {
         setSlugInput(null)
         setIconInput(null)
         setColorInput(null)
-        showSaved('general')
+        onSaved(updated.slug)
+        setTimeout(() => onSaved(null), 2000)
         if (updated.slug !== slug) {
           navigate(`/${toUrlSegment(updated.slug)}/settings`, { replace: true })
         }
@@ -352,7 +362,7 @@ export function NamespaceSettingsPage() {
                 <Button type="submit" disabled={!hasChanges || updateMutation.isPending}>
                   {updateMutation.isPending ? t('common.saving') : t('common.save')}
                 </Button>
-                {saved.general && (
+                {savedSlug === slug && (
                   <Check className="h-5 w-5 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
                 )}
               </div>

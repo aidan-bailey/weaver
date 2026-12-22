@@ -108,10 +108,12 @@ export function ProjectListPage() {
       && projects
       && projects.length === 1
       && projects[0].member_role === 'customer'
+      // Just after a switch the list is still the last namespace's, whose project would undo the switch.
+      && (isGlobal || (projects[0].namespace_slug || 'default') === activeSlug)
     ) {
       navigate(projectUrl(projects[0]), { replace: true })
     }
-  }, [projects, location.state, navigate, projectUrl])
+  }, [projects, location.state, navigate, projectUrl, isGlobal, activeSlug])
 
   const { namespaces, activeNamespace, showSwitcher } = useNamespaceContext()
 

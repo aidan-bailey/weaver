@@ -22,7 +22,13 @@ import { getLocalizedError, isClientError, isNotFound } from '@/utils/apiError'
 
 type Tab = 'comments' | 'attachments'
 
+/** A page of its own for each ticket: what is typed on one never shows on the next, where Save would write it. */
 export function PortalTicketDetailPage() {
+  const { itemNumber } = useParams<{ itemNumber: string }>()
+  return <PortalTicket key={itemNumber} />
+}
+
+function PortalTicket() {
   const { t } = useTranslation()
   const { user } = useAuth()
   const { namespace = 'default', projectKey = '', itemNumber } = useParams<{
@@ -35,7 +41,9 @@ export function PortalTicketDetailPage() {
   const { data: ticket, isLoading, error: loadError } = usePortalTicket(namespace, projectKey, num)
   const { data: comments } = usePortalComments(namespace, projectKey, num)
   const addComment = useAddPortalComment(namespace, projectKey, num)
-  const updateTicket = useUpdatePortalTicket(namespace, projectKey, num)
+  // One each, so that a save, its lock and its error belong to one field.
+  const titleUpdate = useUpdatePortalTicket(namespace, projectKey, num)
+  const descUpdate = useUpdatePortalTicket(namespace, projectKey, num)
   const { data: attachments } = usePortalAttachments(namespace, projectKey, num)
   const uploadMutation = useUploadPortalAttachment(namespace, projectKey, num)
   const updateCommentMutation = useUpdatePortalAttachmentComment(namespace, projectKey, num)
@@ -68,48 +76,58 @@ export function PortalTicketDetailPage() {
   const saveError = (err: unknown, fallbackKey: string) =>
     isClientError(err) ? getLocalizedError(err, t, fallbackKey) : t(fallbackKey)
 
-  // The title and the description save through one mutation; what it sent says whose error it holds.
-  const failedUpdate = updateTicket.isError ? updateTicket.variables : undefined
+  // Set at once, where isPending waits for a render: a key pressed twice sends one request.
+  const savingTitle = useRef(false)
+  const savingDesc = useRef(false)
+  const commenting = useRef(false)
 
   function startEditTitle() {
-    updateTicket.reset()
+    // Clears the last save's error. A save under way is left alone: forgotten, it could not say that it failed.
+    if (!savingTitle.current) titleUpdate.reset()
     setTitleDraft(ticket?.title ?? '')
     setEditingTitle(true)
   }
 
   async function saveTitle() {
     const value = titleDraft.trim()
-    if (!value) return
+    if (!value || savingTitle.current) return
+    savingTitle.current = true
     try {
-      await updateTicket.mutateAsync({ title: value })
+      await titleUpdate.mutateAsync({ title: value })
       setEditingTitle(false)
       setTitleSaved(true)
       setTimeout(() => setTitleSaved(false), 2000)
-    } catch { /* the form shows updateTicket's error */ }
+    } catch { /* the form shows titleUpdate's error */ }
+    savingTitle.current = false
   }
 
   function startEditDesc() {
-    updateTicket.reset()
+    if (!savingDesc.current) descUpdate.reset()
     setDescDraft(ticket?.description ?? '')
     setEditingDesc(true)
   }
 
   async function saveDesc() {
+    if (savingDesc.current) return
     const value = descDraft.trim() || null
+    savingDesc.current = true
     try {
-      await updateTicket.mutateAsync({ description: value })
+      await descUpdate.mutateAsync({ description: value })
       setEditingDesc(false)
       setDescSaved(true)
       setTimeout(() => setDescSaved(false), 2000)
-    } catch { /* the form shows updateTicket's error */ }
+    } catch { /* the form shows descUpdate's error */ }
+    savingDesc.current = false
   }
 
   const handleAddComment = async () => {
-    if (!commentBody.trim()) return
+    if (!commentBody.trim() || commenting.current) return
+    commenting.current = true
     try {
       await addComment.mutateAsync(commentBody.trim())
       setCommentBody('')
     } catch { /* the form shows addComment's error */ }
+    commenting.current = false
   }
 
   function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
@@ -264,6 +282,7 @@ export function PortalTicketDetailPage() {
             <input
               type="text"
               value={titleDraft}
+              readOnly={titleUpdate.isPending}
               onChange={(e) => setTitleDraft(e.target.value)}
               className="w-full text-xl font-semibold rounded-md border border-gray-300 dark:border-gray-600 px-2 py-1 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:bg-gray-800 dark:text-gray-100"
               autoFocus
@@ -272,12 +291,12 @@ export function PortalTicketDetailPage() {
                 if (e.key === 'Escape' && !e.nativeEvent.isComposing) setEditingTitle(false)
               }}
             />
-            {failedUpdate && 'title' in failedUpdate && (
-              <p role="alert" className="text-sm text-red-600 dark:text-red-400">{saveError(updateTicket.error, 'workitems.detail.updateError')}</p>
+            {titleUpdate.isError && (
+              <p role="alert" className="text-sm text-red-600 dark:text-red-400">{saveError(titleUpdate.error, 'workitems.detail.updateError')}</p>
             )}
             <div className="flex gap-2">
-              <Button size="sm" onClick={saveTitle} disabled={updateTicket.isPending}>
-                {updateTicket.isPending ? t('common.saving') : t('common.save')}
+              <Button size="sm" onClick={saveTitle} disabled={titleUpdate.isPending}>
+                {titleUpdate.isPending ? t('common.saving') : t('common.save')}
               </Button>
               <Button size="sm" variant="secondary" onClick={() => setEditingTitle(false)}>
                 {t('common.cancel')}
@@ -314,6 +333,7 @@ export function PortalTicketDetailPage() {
             <div className="space-y-2">
               <textarea
                 value={descDraft}
+                readOnly={descUpdate.isPending}
                 onChange={(e) => setDescDraft(e.target.value)}
                 rows={4}
                 className="block w-full rounded-md border border-gray-300 dark:border-gray-600 px-3 py-2 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 dark:bg-gray-800 dark:text-gray-100"
@@ -323,12 +343,12 @@ export function PortalTicketDetailPage() {
                   if (e.key === 'Escape' && !e.nativeEvent.isComposing) setEditingDesc(false)
                 }}
               />
-              {failedUpdate && 'description' in failedUpdate && (
-                <p role="alert" className="text-sm text-red-600 dark:text-red-400">{saveError(updateTicket.error, 'workitems.detail.updateError')}</p>
+              {descUpdate.isError && (
+                <p role="alert" className="text-sm text-red-600 dark:text-red-400">{saveError(descUpdate.error, 'workitems.detail.updateError')}</p>
               )}
               <div className="flex gap-2">
-                <Button size="sm" onClick={saveDesc} disabled={updateTicket.isPending}>
-                  {updateTicket.isPending ? t('common.saving') : t('common.save')}
+                <Button size="sm" onClick={saveDesc} disabled={descUpdate.isPending}>
+                  {descUpdate.isPending ? t('common.saving') : t('common.save')}
                 </Button>
                 <Button size="sm" variant="secondary" onClick={() => setEditingDesc(false)}>
                   {t('common.cancel')}
@@ -388,6 +408,7 @@ export function PortalTicketDetailPage() {
           <div className="mb-6">
             <textarea
               value={commentBody}
+              readOnly={addComment.isPending}
               onChange={(e) => setCommentBody(e.target.value)}
               rows={3}
               placeholder={t('portal.commentPlaceholder')}

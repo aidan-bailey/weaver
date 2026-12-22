@@ -1,7 +1,8 @@
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
+import { entityRows, paletteInput } from '../../lib/palette';
 import type { TestProject, TestUser } from '../../lib/fixtures';
-import type { APIRequestContext, Page, Route } from '@playwright/test';
+import type { APIRequestContext, Locator, Page, Route } from '@playwright/test';
 import { randomUUID } from 'crypto';
 
 // The support portal a customer sees, on a phone and a tablet: titles and buttons that stay in reach,
@@ -114,6 +115,93 @@ test.describe('Support portal on a phone', () => {
     await expect(updateFailed).toHaveCount(0);
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(updateFailed).toBeVisible();
+  });
+
+  test('what is typed on one ticket does not show on the next', async ({ page, request, testUser, testProject }) => {
+    const token = await signInCustomer(page, request, testUser, testProject);
+    const first = await api.createPortalTicket(request, token, testProject.key, { title: 'Printer jams' });
+    const second = await api.createPortalTicket(request, token, testProject.key, { title: 'Scanner offline' });
+    await page.goto(`/d/projects/${testProject.key}/support/${first.item_number}`);
+    await page.getByRole('heading', { level: 1, name: 'Printer jams' }).click({ timeout: 15000 });
+    await page.getByRole('main').getByRole('textbox').first().fill('Printer jams on page two');
+    const message = page.getByPlaceholder('Type your message...');
+    await message.fill('It is the printer in the hall.');
+
+    // The palette goes straight to the other ticket, on the same route.
+    await page.getByRole('button', { name: 'Search', exact: true }).filter({ visible: true }).click();
+    await paletteInput(page).fill('Scanner offline');
+    await entityRows(page).filter({ hasText: 'Scanner offline' }).click();
+    await expect(page).toHaveURL(new RegExp(`/support/${second.item_number}$`));
+    // The title is a heading, not a field that holds the first ticket's text.
+    await expect(page.getByRole('heading', { level: 1, name: 'Scanner offline' })).toBeVisible();
+    await expect(message).toHaveValue('');
+  });
+
+  test('a comment, a title or a description sent twice is saved once, and its field takes no text meanwhile', async ({ page, request, testUser, testProject }) => {
+    const token = await signInCustomer(page, request, testUser, testProject);
+    const ticket = await api.createPortalTicket(request, token, testProject.key, { title: 'Slow ticket', description: 'As sent.' });
+    const sent: unknown[] = [];
+    let answer = () => {};
+    await page.route('**/api/v1/portal/**', async (route) => {
+      if (route.request().method() === 'GET') return route.fallback();
+      sent.push(route.request().postDataJSON());
+      await new Promise<void>((resolve) => { answer = resolve; });
+      await route.fallback();
+    });
+    const sendTwice = async (field: Locator, text: string, key: string) => {
+      await field.fill(text);
+      await field.press(key);
+      await field.press(key);
+      await expect(field).not.toBeEditable();
+      await field.pressSequentially(' and more');
+      await expect(field).toHaveValue(text);
+      await expect.poll(() => sent.length).toBeGreaterThan(0);
+      answer();
+    };
+
+    await page.goto(`/d/projects/${testProject.key}/support/${ticket.item_number}`);
+    const heading = page.getByRole('heading', { level: 1 });
+    await expect(heading).toHaveText('Slow ticket', { timeout: 15000 });
+    const message = page.getByPlaceholder('Type your message...');
+    await sendTwice(message, 'Any news?', 'Control+Enter');
+    await expect(message).toHaveValue('');
+    await expect(page.getByText('Any news?', { exact: true })).toHaveCount(1);
+    expect(sent.splice(0)).toEqual([{ body: 'Any news?' }]);
+
+    const field = page.getByRole('main').getByRole('textbox').first();
+    await heading.click();
+    await sendTwice(field, 'Slower ticket', 'Enter');
+    await expect(heading).toHaveText('Slower ticket');
+    expect(sent.splice(0)).toEqual([{ title: 'Slower ticket' }]);
+
+    await page.getByText('As sent.', { exact: true }).click();
+    await sendTwice(field, 'As changed.', 'Control+Enter');
+    await expect(page.locator('p').filter({ hasText: 'As changed.' })).toBeVisible();
+    expect(sent).toEqual([{ description: 'As changed.' }]);
+  });
+
+  test('a description sent while the title still saves is saved too', async ({ page, request, testUser, testProject }) => {
+    const token = await signInCustomer(page, request, testUser, testProject);
+    const ticket = await api.createPortalTicket(request, token, testProject.key, { title: 'Two fields', description: 'As sent.' });
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    await page.route('**/api/v1/portal/**', async (route) => {
+      if (route.request().method() !== 'GET' && 'title' in route.request().postDataJSON()) await held;
+      await route.fallback();
+    });
+    await page.goto(`/d/projects/${testProject.key}/support/${ticket.item_number}`);
+    const heading = page.getByRole('heading', { level: 1 });
+    await expect(heading).toHaveText('Two fields', { timeout: 15000 });
+    await heading.click();
+    await page.getByRole('main').getByRole('textbox').first().fill('Two fields, both new');
+    await page.keyboard.press('Enter');
+    await page.getByText('As sent.', { exact: true }).click();
+    await page.keyboard.press('Control+A');
+    await page.keyboard.type('As changed.');
+    await page.keyboard.press('Control+Enter');
+    await expect(page.locator('p').filter({ hasText: 'As changed.' })).toBeVisible();
+    answer();
+    await expect(heading).toHaveText('Two fields, both new');
   });
 
   test('an attachment\'s description or deletion that could not be saved says so', async ({ page, request, testUser, testProject }) => {

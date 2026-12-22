@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/aidan-bailey/weaver/internal/model"
 )
 
@@ -328,7 +330,8 @@ func serveThroughGate(auth Authenticator, gate AgentGate, bearer string) (*httpt
 
 func agentKeyAuthenticator() *mockAuthenticator {
 	return &mockAuthenticator{apiKeyInfo: &model.AuthInfo{
-		GlobalRole: model.RoleUser, KeyType: model.KeyTypeUser, Kind: model.UserKindAgent,
+		UserID: uuid.New(), GlobalRole: model.RoleUser, Kind: model.UserKindAgent,
+		KeyType: model.KeyTypeUser, KeyID: uuid.New(),
 	}}
 }
 
@@ -367,8 +370,23 @@ func TestAuth_AgentKey_OpenRoutePasses(t *testing.T) {
 }
 
 func TestAuth_AgentKey_ClosedRouteIs403WithKey(t *testing.T) {
-	w, reached := serveThroughGate(agentKeyAuthenticator(), func(*http.Request) bool { return false }, "wvk_agent")
+	auth := agentKeyAuthenticator()
+	closed := func(*http.Request) bool { return false }
+	w, reached := serveThroughGate(auth, closed, "wvk_agent")
 	assertAgentRouteClosed(t, w, reached)
+
+	// The server log says who was refused.
+	rec := &fakeRecorder{}
+	r := newActivityRouter(rec)
+	r.With(Auth(auth, closed)).Get("/me", ok200)
+	req := httptest.NewRequest(http.MethodGet, "/me", nil)
+	req.Header.Set("Authorization", "Bearer wvk_agent")
+	r.ServeHTTP(httptest.NewRecorder(), req)
+	e := rec.only(t)
+	if e.Status != http.StatusForbidden || e.ActorType != model.ServerLogActorAPIKey ||
+		e.UserID == nil || *e.UserID != auth.apiKeyInfo.UserID || e.KeyID == nil || *e.KeyID != auth.apiKeyInfo.KeyID {
+		t.Errorf("logged entry = %+v; want a 403 by the agent's user and key", e)
+	}
 }
 
 func TestAuth_AgentKey_NilGateRefuses(t *testing.T) {

@@ -70,6 +70,9 @@ func TestAgentRoutes_OpenListIsTheDesigns(t *testing.T) {
 	}
 }
 
+// The gate's own answers, asked directly. In the router it runs only for a
+// request that matched a route, since chi runs a group's middleware on its
+// endpoints alone; TestAgentKey_ThroughTheRealRouter shows what a client gets.
 func TestAgentGate(t *testing.T) {
 	gate := agentGate(unservedRouter())
 	const (
@@ -163,7 +166,7 @@ func TestAgentGate_FindsEveryRouteAsWalked(t *testing.T) {
 	}
 }
 
-// gatedUsers and gatedKeys hold what ValidateAPIKey and the routes below read.
+// The fakes hold what ValidateAPIKey and the handlers reached below read.
 type gatedUsers struct {
 	service.UserRepository
 	byID map[uuid.UUID]*model.User
@@ -174,6 +177,10 @@ func (g gatedUsers) GetByID(_ context.Context, id uuid.UUID) (*model.User, error
 		return u, nil
 	}
 	return nil, model.ErrNotFound
+}
+
+func (gatedUsers) Search(context.Context, uuid.UUID, string) ([]model.UserWithNamespaces, error) {
+	return nil, nil
 }
 
 type gatedKeys struct {
@@ -190,15 +197,19 @@ func (g gatedKeys) GetByKeyHash(_ context.Context, hash string) (*model.APIKey, 
 
 func (gatedKeys) UpdateLastUsed(context.Context, uuid.UUID) error { return nil }
 
-func (gatedKeys) ListByUserID(context.Context, uuid.UUID) ([]model.APIKey, error) { return nil, nil }
+type noSettings struct{ service.UserSettingRepository }
+
+func (noSettings) ListGlobal(context.Context, uuid.UUID) ([]model.UserSetting, error) {
+	return nil, nil
+}
 
 type discardLogs struct{}
 
 func (discardLogs) Write(context.Context, []model.ServerLogEntry) error { return nil }
 
-// The whole router, with real keys: both places newRouter puts Auth have the
-// gate, and it holds an agent user's key only.
-func TestRouter_AgentKeyReachesOnlyOpenRoutes(t *testing.T) {
+// Requests with real keys through the whole router, so an agent user's key is
+// shown to reach no handler but an open route's.
+func TestAgentKey_ThroughTheRealRouter(t *testing.T) {
 	const agentKey, personKey = "wvk_agent", "wvk_person"
 	users := gatedUsers{byID: map[uuid.UUID]*model.User{}}
 	keys := gatedKeys{byHash: map[string]*model.APIKey{}}
@@ -209,40 +220,62 @@ func TestRouter_AgentKeyReachesOnlyOpenRoutes(t *testing.T) {
 	}
 	authService := service.NewAuthService(users, keys, nil, "test-secret-that-is-at-least-32!", time.Hour, nil)
 	r := newRouter(routerDeps{
-		cfg:         &config.Config{},
-		activityLog: serverlog.NewPipeline(serverlog.Options{Sink: discardLogs{}}),
-		authService: authService,
-		auth:        handler.NewAuthHandler(authService, nil, nil, nil, "http://localhost:3000"),
-		gitHandler:  handler.NewGitHandler(nil, nil, handler.GitHandlerOptions{}),
+		cfg:          &config.Config{},
+		activityLog:  serverlog.NewPipeline(serverlog.Options{Sink: discardLogs{}}),
+		authService:  authService,
+		auth:         handler.NewAuthHandler(authService, nil, nil, nil, "http://localhost:3000"),
+		userSettings: handler.NewUserSettingHandler(service.NewUserSettingService(noSettings{}, nil, nil)),
+		gitHandler:   handler.NewGitHandler(nil, nil, handler.GitHandlerOptions{}),
 	})
 
+	const closed = "agent_route_closed"
 	for _, tc := range []struct {
-		key, method, path string
-		status            int
-		errorKey          string
+		name, key, method, target string
+		status                    int
+		errorKey                  string
 	}{
-		{agentKey, "GET", "/api/v1/auth/me", http.StatusOK, ""},
-		{agentKey, "GET", "/api/v1/user/api-keys", http.StatusForbidden, "agent_route_closed"},
-		{agentKey, "POST", "/api/v1/acme/projects/WEAV/items/12/agent-session/send", http.StatusForbidden, "agent_route_closed"},
-		{agentKey, "GET", "/metrics", http.StatusForbidden, "agent_route_closed"},
-		{personKey, "GET", "/api/v1/user/api-keys", http.StatusOK, ""},
-	} {
-		req := httptest.NewRequest(tc.method, tc.path, nil)
-		req.Header.Set("Authorization", "Bearer "+tc.key)
-		w := httptest.NewRecorder()
-		r.ServeHTTP(w, req)
+		{"open", agentKey, "GET", "/api/v1/users", 200, ""},
 
-		var body struct {
-			Error struct {
-				Key string `json:"error_key"`
-			} `json:"error"`
-		}
-		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-			t.Errorf("%s %s with %s: body %q: %v", tc.method, tc.path, tc.key, w.Body, err)
-			continue
-		}
-		if w.Code != tc.status || body.Error.Key != tc.errorKey {
-			t.Errorf("%s %s with %s = %d %q, want %d %q", tc.method, tc.path, tc.key, w.Code, body.Error.Key, tc.status, tc.errorKey)
-		}
+		{"closed", agentKey, "GET", "/api/v1/users/search", 403, closed},
+		{"closed", agentKey, "POST", "/api/v1/user/api-keys", 403, closed},
+		{"closed, nested", agentKey, "POST", "/api/v1/acme/projects/WEAV/items/12/agent-session/send", 403, closed},
+		{"closed, trailing slash", agentKey, "GET", "/api/v1/user/preferences/", 403, closed},
+		{"closed, outside /api/v1", agentKey, "GET", "/metrics", 403, closed},
+
+		// The same requests from a person pass the gate. The 400 is the
+		// handler's, for the missing body.
+		{"person", personKey, "GET", "/api/v1/users/search", 200, ""},
+		{"person", personKey, "POST", "/api/v1/user/api-keys", 400, ""},
+		{"person, trailing slash", personKey, "GET", "/api/v1/user/preferences/", 200, ""},
+
+		// The router answers these itself, before Auth runs and for every
+		// caller alike, so no handler is reached. A change that makes one of
+		// them reach a handler must fail here.
+		{"no route", agentKey, "GET", "/api/v1/nope", 404, ""},
+		{"no route, encoded slash", agentKey, "GET", "/api/v1/users%2Fsearch", 404, ""},
+		{"no route, trailing slash", agentKey, "GET", "/api/v1/users/", 404, ""},
+		{"no such method", agentKey, "POST", "/api/v1/users", 405, ""},
+		{"no such method", agentKey, "HEAD", "/api/v1/users", 405, ""},
+		{"no route, no key", "", "GET", "/api/v1/nope", 404, ""},
+		{"no such method, no key", "", "POST", "/api/v1/users", 405, ""},
+	} {
+		t.Run(tc.name+" "+tc.method+" "+tc.target, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.target, nil)
+			if tc.key != "" {
+				req.Header.Set("Authorization", "Bearer "+tc.key)
+			}
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+
+			var body struct {
+				Error struct {
+					Key string `json:"error_key"`
+				} `json:"error"`
+			}
+			_ = json.Unmarshal(w.Body.Bytes(), &body) // the router's own 404 and 405 are not JSON
+			if w.Code != tc.status || body.Error.Key != tc.errorKey {
+				t.Errorf("answer = %d %q, want %d %q (body %s)", w.Code, body.Error.Key, tc.status, tc.errorKey, w.Body)
+			}
+		})
 	}
 }

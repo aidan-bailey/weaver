@@ -72,6 +72,7 @@ func Auth(authenticator Authenticator, gate AgentGate) func(http.Handler) http.H
 					return
 				}
 				if authInfo.IsAgent() && (gate == nil || !gate(r)) {
+					NoteAuth(r.Context(), authInfo) // the log says which agent was refused
 					writeAgentRouteClosed(w)
 					return
 				}

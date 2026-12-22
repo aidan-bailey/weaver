@@ -66,6 +66,12 @@ interface WorkItemFiltersProps {
   showComplexityFilter?: boolean
 }
 
+/**
+ * The place of a phone dialog opened from a list's filter row: under that row. `--modal-gap` is the same
+ * room plus 1rem below, which keeps the dialog's end on the screen (`Modal` caps the panel by it).
+ */
+export const PHONE_DIALOG_CLASS = '!pt-[10.3rem] [--modal-gap:11.3rem]!'
+
 const NO_LABELS: Label[] = []
 const closedCategories = new Set(['done', 'cancelled'])
 
@@ -342,7 +348,7 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
           >
             <ArrowUpDown className="h-5 w-5" />
             {!isDefaultSort && (
-              <span className="absolute -top-1.5 -right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-indigo-600 text-[10px] font-bold text-white">
+              <span className="absolute -top-0.5 -right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-indigo-600 text-[10px] font-bold text-white">
                 !
               </span>
             )}
@@ -355,7 +361,7 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
         >
           <SlidersHorizontal className="h-5 w-5" />
           {activeFilterCount > 0 && (
-            <span className="absolute -top-1.5 -right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-indigo-600 text-[10px] font-bold text-white">
+            <span className="absolute -top-0.5 -right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-indigo-600 text-[10px] font-bold text-white">
               {activeFilterCount}
             </span>
           )}
@@ -376,7 +382,7 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
 
       {/* Mobile sort modal */}
       {onSort && onOrderChange && (
-        <Modal open={sortOpen} onClose={() => setSortOpen(false)} title={t('workitems.sort.title')} position="top" containerClassName="!pt-[10.3rem]">
+        <Modal open={sortOpen} onClose={() => setSortOpen(false)} title={t('workitems.sort.title')} position="top" containerClassName={PHONE_DIALOG_CLASS}>
           <div className="space-y-1">
             {sortOptions.map((opt) => {
               const isActive = sort === opt.key
@@ -429,7 +435,7 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
 
       {/* Mobile settings modal */}
       {onShowDatesChange && (
-        <Modal open={settingsOpen} onClose={() => setSettingsOpen(false)} title={t('workitems.settings.title')} position="top" containerClassName="!pt-[10.3rem]">
+        <Modal open={settingsOpen} onClose={() => setSettingsOpen(false)} title={t('workitems.settings.title')} position="top" containerClassName={PHONE_DIALOG_CLASS}>
           <label className="flex items-center justify-between cursor-pointer">
             <span className="text-sm font-medium text-gray-700 dark:text-gray-300">{t('workitems.settings.showDates')}</span>
             <button
@@ -450,7 +456,7 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
       )}
 
       {/* Mobile filter modal */}
-      <Modal open={filtersOpen} onClose={() => setFiltersOpen(false)} position="top" containerClassName="!pt-[10.3rem]" title={
+      <Modal open={filtersOpen} onClose={() => setFiltersOpen(false)} position="top" containerClassName={PHONE_DIALOG_CLASS} title={
         <span className="flex items-center flex-1">
           <span>{t('workitems.filters.title')}</span>
           <span className="flex items-center justify-center gap-2 flex-1">

@@ -5,6 +5,7 @@ import { ChevronDown, ChevronUp, Pencil, Trash2, Search, FolderSearch, ArrowUpDo
 import { Modal } from '@/components/ui/Modal'
 import { Input } from '@/components/ui/Input'
 import { Button } from '@/components/ui/Button'
+import { PHONE_DIALOG_CLASS } from '@/components/workitems/WorkItemFilters'
 import { shouldAlignDropdownRight } from '@/utils/dropdownAlign'
 import type { SavedSearch } from '@/api/savedSearches'
 
@@ -242,7 +243,7 @@ export function SavedSearchSelector({
             )}
           </button>
 
-          <Modal open={open} onClose={handleMobileClose} title={mobileTitle} position="top" containerClassName="!pt-[10.3rem]" className="!h-[60dvh] !flex !flex-col !overflow-hidden">
+          <Modal open={open} onClose={handleMobileClose} title={mobileTitle} position="top" containerClassName={PHONE_DIALOG_CLASS} className="!h-[60dvh] !flex !flex-col !overflow-hidden">
             <div className="flex flex-col flex-1 min-h-0">
               {searchInput}
               <div className="flex-1 overflow-y-auto">
@@ -344,6 +345,7 @@ function SearchEntry({
   onMoveUp: () => void
   onMoveDown: () => void
 }) {
+  const { t } = useTranslation()
   return (
     <div
       className={`group flex items-center gap-1 px-3 py-1.5 cursor-pointer overflow-hidden ${
@@ -367,6 +369,7 @@ function SearchEntry({
               <button
                 onClick={(e) => { e.stopPropagation(); onMoveUp() }}
                 disabled={isFirst}
+                aria-label={t('inbox.moveUp')}
                 className="p-1 rounded text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 disabled:opacity-30 disabled:cursor-default"
               >
                 <ChevronUp className="h-[18px] w-[18px]" />
@@ -374,6 +377,7 @@ function SearchEntry({
               <button
                 onClick={(e) => { e.stopPropagation(); onMoveDown() }}
                 disabled={isLast}
+                aria-label={t('inbox.moveDown')}
                 className="p-1 rounded text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 disabled:opacity-30 disabled:cursor-default"
               >
                 <ChevronDown className="h-[18px] w-[18px]" />
@@ -384,12 +388,14 @@ function SearchEntry({
             <>
               <button
                 onClick={(e) => { e.stopPropagation(); onRename() }}
+                aria-label={t('savedSearches.renameTitle')}
                 className="p-1 rounded text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
               >
                 <Pencil className="h-3 w-3" />
               </button>
               <button
                 onClick={(e) => { e.stopPropagation(); onDelete() }}
+                aria-label={t('savedSearches.deleteConfirmTitle')}
                 className="p-1 rounded text-gray-400 hover:text-red-500 dark:hover:text-red-400"
               >
                 <Trash2 className="h-3 w-3" />

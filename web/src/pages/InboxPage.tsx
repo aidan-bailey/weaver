@@ -6,6 +6,7 @@ import { ChevronUp, ChevronDown, X, Search, BrushCleaning, Inbox, Check, Setting
 import { Button } from '@/components/ui/Button'
 import { NeedsYouFeed } from '@/components/agent/NeedsYouFeed'
 import { CreateWorkItemModal } from '@/components/workitems/CreateWorkItemModal'
+import { PHONE_DIALOG_CLASS } from '@/components/workitems/WorkItemFilters'
 import { Modal } from '@/components/ui/Modal'
 import { Input } from '@/components/ui/Input'
 import { Spinner } from '@/components/ui/Spinner'
@@ -138,11 +139,11 @@ function InboxRow({ item, isCompleted, isFirst, isLast, isActive, onRemove, onMo
         <PriorityBadge priority={item.priority} />
       </td>
       {/* SLA */}
-      <td style={columnWidths.sla ? { width: columnWidths.sla } : undefined} className={`px-3 py-3 whitespace-nowrap overflow-hidden ${isCompleted && !isRemoving ? 'opacity-40' : ''} ${columnWidths.sla ? '' : 'w-[110px]'}`}>
+      <td style={columnWidths.sla ? { width: columnWidths.sla } : undefined} className={`hidden xl:table-cell px-3 py-3 whitespace-nowrap overflow-hidden ${isCompleted && !isRemoving ? 'opacity-40' : ''} ${columnWidths.sla ? '' : 'w-[110px]'}`}>
         <SLAIndicator sla={item.sla} />
       </td>
       {/* Updated */}
-      <td style={columnWidths.updated ? { width: columnWidths.updated } : undefined} className={`px-3 py-3 whitespace-nowrap text-sm text-right ${isCompleted && !isRemoving ? 'text-gray-300 dark:text-gray-600' : 'text-gray-500 dark:text-gray-400'} ${columnWidths.updated ? '' : 'w-[130px]'}`}>
+      <td style={columnWidths.updated ? { width: columnWidths.updated } : undefined} className={`hidden xl:table-cell px-3 py-3 whitespace-nowrap text-sm text-right text-gray-500 dark:text-gray-400 ${columnWidths.updated ? '' : 'w-[130px]'}`}>
         {new Date(item.updated_at).toLocaleDateString()}
       </td>
       {/* Remove button */}
@@ -152,7 +153,7 @@ function InboxRow({ item, isCompleted, isFirst, isLast, isActive, onRemove, onMo
         ) : (
           <button
             onClick={() => onRemove(item.id)}
-            className="lg:opacity-0 lg:group-hover:opacity-100 text-gray-400 hover:text-red-500 transition-opacity"
+            className="can-hover:opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-gray-400 hover:text-red-500 transition-opacity"
             aria-label={t('inbox.removeFromInbox')}
           >
             <X className="h-4 w-4" />
@@ -215,7 +216,7 @@ function InboxCard({ item, isCompleted, isFirst, isLast, isActive, editing, onRe
           <span className={`shrink-0 inline-flex ${dimmed ? 'opacity-40' : ''}`}><PriorityBadge priority={item.priority} /></span>
         </div>
         {/* Line 2: Assignee, Updated, SLA */}
-        <div className={`flex items-center gap-3 mt-1.5 text-xs overflow-x-auto scrollbar-none ${dimmed ? 'text-gray-300 dark:text-gray-600' : 'text-gray-400 dark:text-gray-500'}`}>
+        <div className="flex items-center gap-3 mt-1.5 text-xs overflow-x-auto scrollbar-none text-gray-500 dark:text-gray-400">
           <span className="shrink-0 inline-flex items-center gap-1">
             <User className="h-3 w-3" />
             <span className="truncate max-w-[8rem]">{assigneeName}</span>
@@ -232,7 +233,7 @@ function InboxCard({ item, isCompleted, isFirst, isLast, isActive, editing, onRe
         </p>
         {/* Line 4: Description (first line) */}
         {item.description && (
-          <p className={`mt-0.5 text-xs truncate ${dimmed ? 'text-gray-300 dark:text-gray-600' : 'text-gray-500 dark:text-gray-400'}`}>
+          <p className="mt-0.5 text-xs truncate text-gray-500 dark:text-gray-400">
             {item.description}
           </p>
         )}
@@ -253,7 +254,7 @@ function InboxCard({ item, isCompleted, isFirst, isLast, isActive, editing, onRe
             <button
               onClick={() => onMoveUp(item)}
               disabled={isFirst}
-              className={`p-0.5 rounded text-indigo-400 hover:text-indigo-600 hover:bg-indigo-100 dark:text-indigo-400 dark:hover:text-indigo-300 dark:hover:bg-indigo-800/40 ${isFirst ? 'invisible' : ''}`}
+              className={`p-1 rounded text-indigo-400 hover:text-indigo-600 hover:bg-indigo-100 dark:text-indigo-400 dark:hover:text-indigo-300 dark:hover:bg-indigo-800/40 ${isFirst ? 'invisible' : ''}`}
               aria-label={t('inbox.moveUp')}
             >
               <ChevronUp className="h-4 w-4" />
@@ -261,7 +262,7 @@ function InboxCard({ item, isCompleted, isFirst, isLast, isActive, editing, onRe
             <button
               onClick={() => onMoveDown(item)}
               disabled={isLast}
-              className={`p-0.5 rounded text-indigo-400 hover:text-indigo-600 hover:bg-indigo-100 dark:text-indigo-400 dark:hover:text-indigo-300 dark:hover:bg-indigo-800/40 ${isLast ? 'invisible' : ''}`}
+              className={`p-1 rounded text-indigo-400 hover:text-indigo-600 hover:bg-indigo-100 dark:text-indigo-400 dark:hover:text-indigo-300 dark:hover:bg-indigo-800/40 ${isLast ? 'invisible' : ''}`}
               aria-label={t('inbox.moveDown')}
             >
               <ChevronDown className="h-4 w-4" />
@@ -409,6 +410,7 @@ function InboxListPage() {
   const addToInboxMutation = useAddToInbox()
 
   const [loadedPages, setLoadedPages] = useState<InboxItem[][]>([])
+  const [loadedHasMore, setLoadedHasMore] = useState(false)
   const [prevSearch, setPrevSearch] = useState(debouncedSearch)
   const [prevProjects, setPrevProjects] = useState(selectedProjects)
   if (debouncedSearch !== prevSearch || selectedProjects !== prevProjects) {
@@ -433,9 +435,8 @@ function InboxListPage() {
     [allLoadedItems, autoRemove],
   )
 
-  const hasMore = loadedPages.length > 0
-    ? loadedPages[loadedPages.length - 1].length > 0 // approximate
-    : (data?.has_more ?? false)
+  // Whether the newest page loaded says there is another.
+  const hasMore = loadedPages.length > 0 ? loadedHasMore : (data?.has_more ?? false)
 
   const removeMutation = useRemoveFromInbox()
   const reorderMutation = useReorderInboxItem()
@@ -745,8 +746,8 @@ function InboxListPage() {
       </div>
 
       {/* Mobile: Search + project filter + icons */}
-      <div className="flex lg:hidden items-center gap-2 mb-4">
-        <div className="relative flex-1 min-w-0">
+      <div className="flex flex-wrap lg:hidden items-center gap-2 mb-4">
+        <div className="relative flex-1 min-w-44">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
           <Input
             value={searchInput}
@@ -779,7 +780,7 @@ function InboxListPage() {
         >
           <FolderKanban className="h-5 w-5" />
           {selectedProjects.length > 0 && (
-            <span className="absolute -top-1.5 -right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-indigo-600 text-[10px] font-bold text-white">
+            <span className="absolute -top-0.5 -right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-indigo-600 text-[10px] font-bold text-white">
               {selectedProjects.length}
             </span>
           )}
@@ -797,7 +798,7 @@ function InboxListPage() {
         >
           <BrushCleaning className="h-5 w-5" />
           {completedItems.length > 0 && (
-            <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
+            <span className="absolute -top-0.5 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
               {completedItems.length}
             </span>
           )}
@@ -835,7 +836,7 @@ function InboxListPage() {
       </div>
 
       {/* Mobile: Project filter modal */}
-      <Modal open={projectFilterOpen} onClose={() => setProjectFilterOpen(false)} title={t('inbox.filterByProject')} position="top" containerClassName="!pt-[10.3rem]">
+      <Modal open={projectFilterOpen} onClose={() => setProjectFilterOpen(false)} title={t('inbox.filterByProject')} position="top" containerClassName={PHONE_DIALOG_CLASS}>
         <MobileProjectFilterContent
           projectOptions={projectOptions}
           selectedProjects={selectedProjects}
@@ -845,11 +846,13 @@ function InboxListPage() {
         />
       </Modal>
 
-      {allItems.length === 0 ? (
+      {allItems.length === 0 && (debouncedSearch || selectedProjects.length > 0) ? (
+        <p className="text-center text-sm text-gray-500 dark:text-gray-400 py-12">{t('workitems.empty')}</p>
+      ) : allItems.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-16 text-gray-500 dark:text-gray-400">
           <Inbox className="h-16 w-16 mb-4 opacity-30" />
           <p className="text-lg font-medium">{t('inbox.empty')}</p>
-          <p className="text-sm mt-1">{t('inbox.emptyHint')}</p>
+          <p className="text-sm mt-1 text-center">{t('inbox.emptyHint')}</p>
         </div>
       ) : (
         <>
@@ -876,11 +879,11 @@ function InboxListPage() {
                     {t('workitems.table.priority')}
                     <div className="absolute right-0.5 top-0 bottom-0 w-1.5 cursor-col-resize opacity-0 group-hover/thead:opacity-100 bg-indigo-300/40 hover:!bg-indigo-400/60 active:!bg-indigo-500/60 dark:bg-indigo-500/30 dark:hover:!bg-indigo-400/50 dark:active:!bg-indigo-500/50 transition-opacity z-10" onMouseDown={(e) => handleResizeStart(e, 'priority')} onDoubleClick={(e) => { e.stopPropagation(); resetColumnWidth('priority') }} />
                   </th>
-                  <th style={columnWidths.sla ? { width: columnWidths.sla } : undefined} className={`relative px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase ${columnWidths.sla ? '' : 'w-[110px]'}`}>
+                  <th style={columnWidths.sla ? { width: columnWidths.sla } : undefined} className={`relative hidden xl:table-cell px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase ${columnWidths.sla ? '' : 'w-[110px]'}`}>
                     {t('sla.columnHeader')}
                     <div className="absolute right-0.5 top-0 bottom-0 w-1.5 cursor-col-resize opacity-0 group-hover/thead:opacity-100 bg-indigo-300/40 hover:!bg-indigo-400/60 active:!bg-indigo-500/60 dark:bg-indigo-500/30 dark:hover:!bg-indigo-400/50 dark:active:!bg-indigo-500/50 transition-opacity z-10" onMouseDown={(e) => handleResizeStart(e, 'sla')} onDoubleClick={(e) => { e.stopPropagation(); resetColumnWidth('sla') }} />
                   </th>
-                  <th style={columnWidths.updated ? { width: columnWidths.updated } : undefined} className={`relative px-3 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase ${columnWidths.updated ? '' : 'w-[130px]'}`}>
+                  <th style={columnWidths.updated ? { width: columnWidths.updated } : undefined} className={`relative hidden xl:table-cell px-3 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase ${columnWidths.updated ? '' : 'w-[130px]'}`}>
                     {t('workitems.table.updated')}
                     <div className="absolute right-0.5 top-0 bottom-0 w-1.5 cursor-col-resize opacity-0 group-hover/thead:opacity-100 bg-indigo-300/40 hover:!bg-indigo-400/60 active:!bg-indigo-500/60 dark:bg-indigo-500/30 dark:hover:!bg-indigo-400/50 dark:active:!bg-indigo-500/50 transition-opacity z-10" onMouseDown={(e) => handleResizeStart(e, 'updated')} onDoubleClick={(e) => { e.stopPropagation(); resetColumnWidth('updated') }} />
                   </th>
@@ -942,7 +945,8 @@ function InboxListPage() {
           <Button
             variant="secondary"
             onClick={async () => {
-              const lastItem = allItems[allItems.length - 1]
+              // The last item loaded, which hiding completed items may keep out of allItems.
+              const lastItem = allLoadedItems[allLoadedItems.length - 1]
               if (!lastItem) return
               const next = await listInboxItems({
                 search: debouncedSearch || undefined,
@@ -951,6 +955,7 @@ function InboxListPage() {
                 cursor: lastItem.id,
               })
               setLoadedPages((prev) => [...prev, next.items])
+              setLoadedHasMore(next.has_more)
             }}
           >
             {t('common.loadMore')}

@@ -38,6 +38,7 @@ import { ItemsPageHeader } from '@/components/workitems/ItemsPageHeader'
 import { useWorkItemColumns } from '@/components/workitems/useWorkItemColumns'
 import { useListKeyboardNav } from '@/hooks/useListKeyboardNav'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
+import { useAuth } from '@/contexts/AuthContext'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { graphLayoutKey, useWorkItemGraph, type GraphSource } from '@/hooks/useWorkItemGraph'
 import { itemPath } from '@/utils/globalView'
@@ -48,6 +49,7 @@ import type { WorkflowStatus } from '@/api/workflows'
 import type { GraphNode } from '@/utils/workItemGraph'
 import { useWatchedItemIDs } from '@/hooks/useWorkItems'
 import { useAssistantPageExtras } from '@/hooks/useDock'
+import { assigneeName } from '@/utils/assigneeName'
 import { countNeedingStartConfirm } from '@/utils/dependencies'
 import { useStartBlockedConfirm } from '@/components/workitems/StartBlockedConfirm'
 import { TransitionWarningsBanner } from '@/components/workitems/TransitionWarningsBanner'
@@ -64,6 +66,7 @@ function isItemCompleted(status: string, statuses: WorkflowStatus[]): boolean {
 
 export function WorkItemListPage() {
   const { t, i18n } = useTranslation()
+  const { user } = useAuth()
   const { projectKey } = useParams<{ projectKey: string }>()
   const agentSessions = useProjectAgentSessions(projectKey ?? '')
   const navigate = useNavigate()
@@ -144,10 +147,10 @@ export function WorkItemListPage() {
   }
 
   function toggleSelectAll() {
-    if (selected.size === items.length) {
+    if (selected.size === allItems.length) {
       setSelected(new Set())
     } else {
-      setSelected(new Set(items.map((i) => i.item_number)))
+      setSelected(new Set(allItems.map((i) => i.item_number)))
     }
   }
 
@@ -234,6 +237,9 @@ export function WorkItemListPage() {
   }
 
   const [loadedPages, setLoadedPages] = useState<WorkItem[][]>([])
+  const [loadedHasMore, setLoadedHasMore] = useState(false)
+  // Whether the newest page loaded says there is another.
+  const hasMore = loadedPages.length > 0 ? loadedHasMore : (result?.meta.has_more ?? false)
 
   const allItems = useMemo(() => {
     if (loadedPages.length === 0) return items
@@ -496,13 +502,13 @@ export function WorkItemListPage() {
       ) : viewMode === 'list' ? (
         <>
           {/* Desktop: table view */}
-          <div className="hidden lg:block border dark:border-gray-700 rounded-lg overflow-hidden">
+          <div className="hidden lg:block border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden">
             {!readOnly && (
-              <div className="bg-gray-50 dark:bg-gray-800 px-6 py-2 border-b dark:border-gray-700">
+              <div className="bg-gray-50 dark:bg-gray-800 px-6 py-2 border-b border-gray-200 dark:border-gray-700">
                 <label className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
                   <input
                     type="checkbox"
-                    checked={items.length > 0 && selected.size === items.length}
+                    checked={allItems.length > 0 && selected.size === allItems.length}
                     onChange={toggleSelectAll}
                   />
                   {t('common.selectAll')}
@@ -531,30 +537,25 @@ export function WorkItemListPage() {
             {allItems.length === 0 ? (
               <p className="text-center text-sm text-gray-500 dark:text-gray-400 py-12">{t('workitems.empty')}</p>
             ) : (
-              allItems.map((item) => {
-                const assigneeName = item.assignee_id
-                  ? members?.find(m => m.user_id === item.assignee_id)?.display_name ?? t('userPicker.unassigned')
-                  : t('userPicker.unassigned')
-                return (
-                  <WorkItemMobileCard
-                    key={item.id}
-                    item={item}
-                    statuses={allStatuses ?? statuses}
-                    showDates={showDates}
-                    assigneeName={assigneeName}
-                    inboxItemId={inboxByWorkItemId.get(item.id)}
-                    isWatching={watchedItemIdSet.has(item.id)}
-                    agentSession={agentSessions.get(item.id)}
-                    isCompleted={strikethroughEnabled && isItemCompleted(item.status, allStatuses ?? statuses)}
-                    onClick={() => openItem(item)}
-                    onMiddleClick={() => openInNewWindow(itemHref(item))}
-                  />
-                )
-              })
+              allItems.map((item) => (
+                <WorkItemMobileCard
+                  key={item.id}
+                  item={item}
+                  statuses={allStatuses ?? statuses}
+                  showDates={showDates}
+                  assigneeName={assigneeName(item.assignee_id, members, user, t)}
+                  inboxItemId={inboxByWorkItemId.get(item.id)}
+                  isWatching={watchedItemIdSet.has(item.id)}
+                  agentSession={agentSessions.get(item.id)}
+                  isCompleted={strikethroughEnabled && isItemCompleted(item.status, allStatuses ?? statuses)}
+                  onClick={() => openItem(item)}
+                  onMiddleClick={() => openInNewWindow(itemHref(item))}
+                />
+              ))
             )}
           </div>
 
-          {result?.meta.has_more && (
+          {hasMore && (
             <div className="flex justify-center pt-2">
               <Button
                 variant="secondary"
@@ -563,6 +564,7 @@ export function WorkItemListPage() {
                   if (!lastItem) return
                   const next = await listWorkItems(projectKey ?? '', { ...activeFilter, cursor: lastItem.id })
                   setLoadedPages((prev) => [...prev, next.data])
+                  setLoadedHasMore(next.meta.has_more)
                 }}
               >
                 {t('common.loadMore')}

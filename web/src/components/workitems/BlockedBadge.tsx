@@ -6,6 +6,8 @@ import { isBlocked, type BlockerSummary } from '@/utils/dependencies'
 interface BlockedBadgeProps {
   summary?: BlockerSummary | null
   className?: string
+  /** Below 20rem of the nearest `@container` the pill keeps only its icon; the word stays for assistive technology. */
+  collapsible?: boolean
 }
 
 /**
@@ -13,7 +15,7 @@ interface BlockedBadgeProps {
  * count includes blockers the viewer can't open, whose names never reach the
  * client.
  */
-export function BlockedBadge({ summary, className = '' }: BlockedBadgeProps) {
+export function BlockedBadge({ summary, className = '', collapsible = false }: BlockedBadgeProps) {
   const { t } = useTranslation()
   if (!summary || !isBlocked({ blocker_summary: summary })) return null
 
@@ -24,7 +26,7 @@ export function BlockedBadge({ summary, className = '' }: BlockedBadgeProps) {
         className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-xs font-medium bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300 shrink-0 ${className}`}
       >
         <Ban className="h-3 w-3" aria-hidden="true" />
-        {t('workitems.blocked.badge')}
+        <span className={collapsible ? '@max-[20rem]:sr-only' : undefined}>{t('workitems.blocked.badge')}</span>
       </span>
     </Tooltip>
   )

@@ -414,7 +414,7 @@ function BoardCard<T extends WorkItem>({
         </a>
       </p>
       {item.description && (
-        <p className={`text-xs line-clamp-1 mt-0.5 ${isCompleted ? 'text-gray-300 dark:text-gray-600' : 'text-gray-500 dark:text-gray-400'}`}>{descriptionPreview(item.description)}</p>
+        <p className="text-xs line-clamp-1 mt-0.5 text-gray-500 dark:text-gray-400">{descriptionPreview(item.description)}</p>
       )}
       {(agentSession || isBlocked(item) || item.parent || (item.sub_item_summary && item.sub_item_summary.total > 0) || (item.repositories && item.repositories.length > 0) || item.label_details.length > 0) && (
         <div className="mt-1.5 flex items-center gap-1 flex-wrap">

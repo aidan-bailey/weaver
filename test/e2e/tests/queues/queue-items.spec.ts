@@ -18,6 +18,49 @@ test.describe('Queue Items Page Redesign', () => {
     await expect(page).toHaveURL(new RegExp(`/queues/${queue.id}/items`), { timeout: 10000 });
   });
 
+  test('the whole queue card is one link, with no control nested in it', async ({ request, testUser, testProject, page }) => {
+    const queue = await api.createQueue(request, testUser.token, testProject.key, {
+      name: 'One Link Queue',
+      queue_type: 'support',
+    });
+
+    await page.goto(`/d/projects/${testProject.key}/queues`);
+    await expect(page.getByText('One Link Queue')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('a a, a button')).toHaveCount(0);
+
+    // Halfway between the name and the gear, where the card shows nothing
+    const name = (await page.getByRole('link', { name: 'One Link Queue', exact: true }).boundingBox())!;
+    const gear = (await page.getByRole('link', { name: 'Queue Settings', exact: true }).boundingBox())!;
+    await page.mouse.click((name.x + name.width + gear.x) / 2, name.y + name.height / 2);
+    await expect(page).toHaveURL(new RegExp(`/queues/${queue.id}/items`), { timeout: 10000 });
+  });
+
+  test('a refused queue or category says so in its dialog', async ({ request, testUser, testProject, page }) => {
+    const queue = await api.createQueue(request, testUser.token, testProject.key, {
+      name: 'Refusal Queue',
+      queue_type: 'support',
+    });
+    const refusal = 'This name is already taken.';
+    await page.route(/\/queues(\/[^/]+\/categories)?$/, (route) =>
+      route.request().method() === 'POST'
+        ? route.fulfill({ status: 409, json: { error: { code: 'CONFLICT', message: refusal } } })
+        : route.fallback());
+    const dialog = page.getByRole('dialog');
+
+    await page.goto(`/d/projects/${testProject.key}/queues`);
+    await page.getByRole('button', { name: 'Create queue', exact: true }).click();
+    await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill('Refusal Queue');
+    await dialog.getByRole('button', { name: 'Create', exact: true }).click();
+    await expect(dialog.getByText(refusal, { exact: true })).toBeInViewport({ ratio: 1 });
+
+    await page.goto(`/d/projects/${testProject.key}/queues/${queue.id}`);
+    await page.getByRole('button', { name: 'Categories', exact: true }).click();
+    await page.getByRole('button', { name: 'Add category', exact: true }).click();
+    await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill('Billing');
+    await dialog.getByRole('button', { name: 'Create', exact: true }).click();
+    await expect(dialog.getByText(refusal, { exact: true })).toBeInViewport({ ratio: 1 });
+  });
+
   test('queue list card does not show delete button', async ({ request, testUser, testProject, page }) => {
     await api.createQueue(request, testUser.token, testProject.key, {
       name: 'No Delete Queue',
@@ -41,9 +84,8 @@ test.describe('Queue Items Page Redesign', () => {
     await page.goto(`/d/projects/${testProject.key}/queues`);
     await expect(page.getByText('Settings Queue')).toBeVisible({ timeout: 10000 });
 
-    // Click the settings gear (stop propagation should prevent navigating to items)
-    const card = page.locator('a').filter({ hasText: 'Settings Queue' });
-    await card.locator('button').filter({ has: page.locator('svg') }).first().click();
+    // The gear is a link of its own, drawn over the card's link to the items
+    await page.getByRole('link', { name: 'Queue Settings', exact: true }).click();
 
     // Should navigate to queue settings page (not items)
     await expect(page).toHaveURL(new RegExp(`/queues/${queue.id}$`), { timeout: 10000 });

@@ -10,7 +10,7 @@ import { Spinner } from '@/components/ui/Spinner'
 import { PriorityBadge } from '@/components/workitems/PriorityBadge'
 import { TypeBadge } from '@/components/workitems/TypeBadge'
 import { StatusBadge } from '@/components/workitems/StatusBadge'
-import { WorkItemFilters } from '@/components/workitems/WorkItemFilters'
+import { PHONE_DIALOG_CLASS, WorkItemFilters } from '@/components/workitems/WorkItemFilters'
 import { CreateWorkItemModal } from '@/components/workitems/CreateWorkItemModal'
 import { InboxButton } from '@/components/workitems/InboxButton'
 import { WatchButton } from '@/components/workitems/WatchButton'
@@ -19,6 +19,7 @@ import { DataTable, type Column } from '@/components/ui/DataTable'
 import { MultiSelect, type MultiSelectOption } from '@/components/ui/MultiSelect'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { SLAIndicator } from '@/components/SLAIndicator'
+import { useAuth } from '@/contexts/AuthContext'
 import { useInboxItems } from '@/hooks/useInbox'
 import { usePreference, useSetPreference } from '@/hooks/usePreferences'
 import { useColumnWidths } from '@/hooks/useColumnWidths'
@@ -30,6 +31,7 @@ import { useWatchedItems, useWatchedItemIDs } from '@/hooks/useWorkItems'
 import { useProjectWorkflow, useAvailableStatuses } from '@/hooks/useWorkflows'
 import { useMilestones } from '@/hooks/useMilestones'
 import { listWatchedItems, type WorkItem, type WorkItemFilter } from '@/api/workitems'
+import { assigneeName } from '@/utils/assigneeName'
 import { openInNewWindow } from '@/utils/middleClick'
 import { shownSort, sortOptionKeys } from '@/utils/workItemSort'
 import type { WorkflowStatus } from '@/api/workflows'
@@ -77,6 +79,7 @@ function WatchlistSearchBar({ search, onSearchChange }: { search: string; onSear
 export default function WatchlistPage() {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const { user } = useAuth()
   const itemUrl = (item: WorkItem) =>
     `/${toUrlSegment(item.namespace_slug ?? 'default')}/projects/${item.project_key}/items/${item.item_number}`
   const { data: projects } = useProjects()
@@ -193,6 +196,9 @@ export default function WatchlistPage() {
 
   // Pagination
   const [loadedPages, setLoadedPages] = useState<WorkItem[][]>([])
+  const [loadedHasMore, setLoadedHasMore] = useState(false)
+  // Whether the newest page loaded says there is another.
+  const hasMore = loadedPages.length > 0 ? loadedHasMore : (result?.meta.has_more ?? false)
   const allItems = useMemo(() => {
     if (loadedPages.length === 0) return items
     return [...items, ...loadedPages.flat()]
@@ -317,10 +323,10 @@ export default function WatchlistPage() {
               </span>
             </Tooltip>
             <span className="shrink-0 ml-auto flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-              <span className={`${watchedItemIdSet.has(row.id) ? 'opacity-100' : 'lg:opacity-0 lg:group-hover:opacity-100'} transition-opacity`}>
+              <span className={`${watchedItemIdSet.has(row.id) ? 'opacity-100' : 'can-hover:opacity-0 group-hover:opacity-100 focus-within:opacity-100'} transition-opacity`}>
                 <WatchButton projectKey={row.project_key} itemNumber={row.item_number} isWatching={watchedItemIdSet.has(row.id)} />
               </span>
-              <span className={`${inboxByWorkItemId.get(row.id) ? 'opacity-100' : 'lg:opacity-0 lg:group-hover:opacity-100'} transition-opacity`}>
+              <span className={`${inboxByWorkItemId.get(row.id) ? 'opacity-100' : 'can-hover:opacity-0 group-hover:opacity-100 focus-within:opacity-100'} transition-opacity`}>
                 <InboxButton workItemId={row.id} inboxItemId={inboxByWorkItemId.get(row.id)} />
               </span>
             </span>
@@ -349,6 +355,7 @@ export default function WatchlistPage() {
       key: 'sla',
       header: t('sla.columnHeader'),
       className: 'w-[110px]',
+      hiddenBelow: 'xl',
       sortKey: 'sla_target_at',
       render: (row) => {
         const done = strikethroughEnabled && isItemCompleted(row.status, allStatuses ?? statuses)
@@ -359,11 +366,9 @@ export default function WatchlistPage() {
       key: 'updated',
       header: t('workitems.table.updated'),
       className: 'w-[130px]',
+      hiddenBelow: 'xl',
       sortKey: 'updated_at',
-      render: (row) => {
-        const done = strikethroughEnabled && isItemCompleted(row.status, allStatuses ?? statuses)
-        return <span className={done ? 'text-gray-300 dark:text-gray-600' : 'text-gray-500 dark:text-gray-400'}>{new Date(row.updated_at).toLocaleDateString()}</span>
-      },
+      render: (row) => <span className="text-gray-500 dark:text-gray-400">{new Date(row.updated_at).toLocaleDateString()}</span>,
     },
   ]
 
@@ -450,12 +455,12 @@ export default function WatchlistPage() {
             >
               <FolderKanban className="h-5 w-5" />
               {selectedProjects.length > 0 && (
-                <span className="absolute -top-1.5 -right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-indigo-600 text-[10px] font-bold text-white">
+                <span className="absolute -top-0.5 -right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-indigo-600 text-[10px] font-bold text-white">
                   {selectedProjects.length}
                 </span>
               )}
             </button>
-            <Modal open={projectModalOpen} onClose={() => { setProjectModalOpen(false); setProjectSearch('') }} position="top" containerClassName="!pt-[10.3rem]" className="!h-[60dvh] !flex !flex-col !overflow-hidden" title={
+            <Modal open={projectModalOpen} onClose={() => { setProjectModalOpen(false); setProjectSearch('') }} position="top" containerClassName={PHONE_DIALOG_CLASS} className="!h-[60dvh] !flex !flex-col !overflow-hidden" title={
               <span className="flex items-center flex-1 min-w-0">
                 <span className="truncate">{t('watchlist.filterByProject')}</span>
                 <span className="flex items-center ml-auto shrink-0">
@@ -524,7 +529,7 @@ export default function WatchlistPage() {
       ) : (
         <>
           {/* Desktop: table view */}
-          <div className="hidden lg:block border dark:border-gray-700 rounded-lg overflow-hidden">
+          <div className="hidden lg:block border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden">
             <DataTable
               columns={columns}
               data={allItems}
@@ -544,28 +549,27 @@ export default function WatchlistPage() {
 
           {/* Mobile: card view */}
           <div className="lg:hidden space-y-2">
-            {allItems.map((item) => {
-              const assigneeName = item.assignee_id
-                ? members?.find(m => m.user_id === item.assignee_id)?.display_name ?? t('userPicker.unassigned')
-                : t('userPicker.unassigned')
-              return (
+            {allItems.length === 0 ? (
+              <p className="text-center text-sm text-gray-500 dark:text-gray-400 py-12">{t('workitems.empty')}</p>
+            ) : (
+              allItems.map((item) => (
                 <WorkItemMobileCard
                   key={item.id}
                   item={item}
                   statuses={allStatuses ?? statuses}
                   showDates={showDates}
-                  assigneeName={assigneeName}
+                  assigneeName={assigneeName(item.assignee_id, members, user, t)}
                   inboxItemId={inboxByWorkItemId.get(item.id)}
                   isWatching={watchedItemIdSet.has(item.id)}
                   isCompleted={strikethroughEnabled && isItemCompleted(item.status, allStatuses ?? statuses)}
                   onClick={() => { sessionStorage.setItem(activeRowStorageKey, item.id); navigate(itemUrl(item), { state: { from: 'watchlist' } }) }}
                   onMiddleClick={() => openInNewWindow(itemUrl(item))}
                 />
-              )
-            })}
+              ))
+            )}
           </div>
 
-          {result?.meta.has_more && (
+          {hasMore && (
             <div className="flex justify-center pt-2">
               <Button
                 variant="secondary"
@@ -574,6 +578,7 @@ export default function WatchlistPage() {
                   if (!lastItem) return
                   const next = await listWatchedItems(selectedProjects, { ...activeFilter, cursor: lastItem.id })
                   setLoadedPages((prev) => [...prev, next.data])
+                  setLoadedHasMore(next.meta.has_more)
                 }}
               >
                 {t('common.loadMore')}

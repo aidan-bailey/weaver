@@ -1,7 +1,7 @@
 import { useState, useMemo, useCallback, useRef } from 'react'
 import { useNavigate, useParams, Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { useWorkItems, useBulkUpdateWorkItems, type BulkUpdateResult } from '@/hooks/useWorkItems'
+import { useWatchedItemIDs, useWorkItems, useBulkUpdateWorkItems, type BulkUpdateResult } from '@/hooks/useWorkItems'
 import { useQueue } from '@/hooks/useQueues'
 import { useMembers } from '@/hooks/useProjects'
 import { useProjectLabels } from '@/hooks/useLabels'
@@ -9,6 +9,7 @@ import { useProjectWorkflow, useAvailableStatuses } from '@/hooks/useWorkflows'
 import { useColumnWidths } from '@/hooks/useColumnWidths'
 import { usePreference } from '@/hooks/usePreferences'
 import { useDebounce } from '@/hooks/useDebounce'
+import { useInboxItems } from '@/hooks/useInbox'
 import { useAuth } from '@/contexts/AuthContext'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { DataTable, type Column } from '@/components/ui/DataTable'
@@ -31,6 +32,7 @@ import { ArrowLeft, X, LayoutList, LayoutGrid } from 'lucide-react'
 import type { LabelChange } from '@/api/labelTypes'
 import { formatBulkUpdateErrors } from '@/utils/subItems'
 import { listWorkItems, type WorkItem, type WorkItemFilter } from '@/api/workitems'
+import { assigneeName } from '@/utils/assigneeName'
 import { openInNewWindow } from '@/utils/middleClick'
 import { shownSort, sortOptionKeys } from '@/utils/workItemSort'
 import { countNeedingStartConfirm } from '@/utils/dependencies'
@@ -129,6 +131,9 @@ export function QueueWorkItemsPage() {
 
   // Pagination
   const [loadedPages, setLoadedPages] = useState<WorkItem[][]>([])
+  const [loadedHasMore, setLoadedHasMore] = useState(false)
+  // Whether the newest page loaded says there is another.
+  const hasMore = loadedPages.length > 0 ? loadedHasMore : (result?.meta.has_more ?? false)
   const allItems = useMemo(() => {
     if (loadedPages.length === 0) return items
     return [...items, ...loadedPages.flat()]
@@ -144,6 +149,16 @@ export function QueueWorkItemsPage() {
     setActiveRow(-1)
   }
 
+  // Inbox and watch state for the cards' icons
+  const { data: inboxData } = useInboxItems()
+  const inboxByWorkItemId = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const item of inboxData?.items ?? []) map.set(item.work_item_id, item.id)
+    return map
+  }, [inboxData])
+  const { data: watchedIds } = useWatchedItemIDs(projectKey)
+  const watchedItemIdSet = useMemo(() => new Set(watchedIds ?? []), [watchedIds])
+
   function toggleSelect(itemNumber: number) {
     setSelected((prev) => {
       const next = new Set(prev)
@@ -154,10 +169,10 @@ export function QueueWorkItemsPage() {
   }
 
   function toggleSelectAll() {
-    if (selected.size === items.length) {
+    if (selected.size === allItems.length) {
       setSelected(new Set())
     } else {
-      setSelected(new Set(items.map((i) => i.item_number)))
+      setSelected(new Set(allItems.map((i) => i.item_number)))
     }
   }
 
@@ -337,6 +352,7 @@ export function QueueWorkItemsPage() {
       key: 'sla',
       header: t('sla.columnHeader'),
       className: 'w-[110px]',
+      hiddenBelow: 'xl',
       sortKey: 'sla_target_at',
       render: (row) => {
         const done = strikethroughEnabled && isItemCompleted(row.status, allStatuses ?? statuses)
@@ -347,11 +363,9 @@ export function QueueWorkItemsPage() {
       key: 'updated',
       header: t('workitems.table.updated'),
       className: 'w-[130px]',
+      hiddenBelow: 'xl',
       sortKey: 'updated_at',
-      render: (row) => {
-        const done = strikethroughEnabled && isItemCompleted(row.status, allStatuses ?? statuses)
-        return <span className={done ? 'text-gray-300 dark:text-gray-600' : 'text-gray-500 dark:text-gray-400'}>{new Date(row.updated_at).toLocaleDateString()}</span>
-      },
+      render: (row) => <span className="text-gray-500 dark:text-gray-400">{new Date(row.updated_at).toLocaleDateString()}</span>,
     },
   ]
 
@@ -489,13 +503,13 @@ export function QueueWorkItemsPage() {
       ) : viewMode === 'list' ? (
         <>
           {/* Desktop: table view */}
-          <div className="hidden lg:block border dark:border-gray-700 rounded-lg overflow-hidden">
+          <div className="hidden lg:block border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden">
             {!readOnly && (
-              <div className="bg-gray-50 dark:bg-gray-800 px-6 py-2 border-b dark:border-gray-700">
+              <div className="bg-gray-50 dark:bg-gray-800 px-6 py-2 border-b border-gray-200 dark:border-gray-700">
                 <label className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
                   <input
                     type="checkbox"
-                    checked={items.length > 0 && selected.size === items.length}
+                    checked={allItems.length > 0 && selected.size === allItems.length}
                     onChange={toggleSelectAll}
                   />
                   {t('common.selectAll')}
@@ -524,29 +538,25 @@ export function QueueWorkItemsPage() {
             {allItems.length === 0 ? (
               <p className="text-center text-sm text-gray-500 dark:text-gray-400 py-12">{t('queues.noItems')}</p>
             ) : (
-              allItems.map((item) => {
-                const assigneeName = item.assignee_id
-                  ? members?.find(m => m.user_id === item.assignee_id)?.display_name ?? t('userPicker.unassigned')
-                  : t('userPicker.unassigned')
-                return (
-                  <WorkItemMobileCard
-                    key={item.id}
-                    item={item}
-                    statuses={allStatuses ?? statuses}
-                    showDates
-                    assigneeName={assigneeName}
-                    isWatching={false}
-                    isCompleted={strikethroughEnabled && isItemCompleted(item.status, allStatuses ?? statuses)}
-                    onClick={() => navigateToItem(item)}
-                    onMiddleClick={() => openItemInNewWindow(item)}
-                  />
-                )
-              })
+              allItems.map((item) => (
+                <WorkItemMobileCard
+                  key={item.id}
+                  item={item}
+                  statuses={allStatuses ?? statuses}
+                  showDates
+                  assigneeName={assigneeName(item.assignee_id, members, user, t)}
+                  inboxItemId={inboxByWorkItemId.get(item.id)}
+                  isWatching={watchedItemIdSet.has(item.id)}
+                  isCompleted={strikethroughEnabled && isItemCompleted(item.status, allStatuses ?? statuses)}
+                  onClick={() => navigateToItem(item)}
+                  onMiddleClick={() => openItemInNewWindow(item)}
+                />
+              ))
             )}
           </div>
 
           {/* Load more */}
-          {result?.meta.has_more && (
+          {hasMore && (
             <div className="flex justify-center pt-2">
               <Button
                 variant="secondary"
@@ -555,6 +565,7 @@ export function QueueWorkItemsPage() {
                   if (!lastItem) return
                   const next = await listWorkItems(projectKey, { ...activeFilter, cursor: lastItem.id })
                   setLoadedPages((prev) => [...prev, next.data])
+                  setLoadedHasMore(next.meta.has_more)
                 }}
               >
                 {t('common.loadMore')}

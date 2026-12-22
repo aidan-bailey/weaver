@@ -218,7 +218,7 @@ export function GlobalItemsPage() {
           {params.view === 'list' ? (
             <>
               {/* Desktop: table view */}
-              <div className="hidden lg:block border dark:border-gray-700 rounded-lg overflow-hidden">
+              <div className="hidden lg:block border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden">
                 <DataTable
                   columns={columns}
                   data={items}

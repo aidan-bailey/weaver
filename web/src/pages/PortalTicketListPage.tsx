@@ -41,7 +41,7 @@ export function PortalTicketListPage() {
     if (refreshIntervalPref != null) setRefreshInterval(refreshIntervalPref as RefreshInterval)
   }, [refreshIntervalPref])
 
-  const { data, isLoading, refetch, isFetching } = usePortalTickets(namespace, projectKey, {
+  const { data, isLoading, isError, refetch, isFetching } = usePortalTickets(namespace, projectKey, {
     search: debouncedSearch || undefined,
     hide_completed: hideCompleted || undefined,
   }, refreshInterval)
@@ -91,8 +91,8 @@ export function PortalTicketListPage() {
 
   return (
     <div>
-      {/* Mobile header */}
-      <div className="sticky-page-header [--page-header-gap:1.5rem] flex sm:hidden items-center justify-between">
+      {/* Phone and tablet header: beside the sidebar the single row fits only from xl */}
+      <div className="sticky-page-header [--page-header-gap:1.5rem] flex xl:hidden items-center justify-between">
         <h1 className="text-xl font-semibold text-gray-900 dark:text-gray-100">
           {t('portal.myTickets')}
         </h1>
@@ -152,7 +152,7 @@ export function PortalTicketListPage() {
       </Modal>
 
       {/* Desktop header + toolbar (single row) */}
-      <div className="sticky-page-header hidden sm:flex items-center gap-3">
+      <div className="sticky-page-header hidden xl:flex items-center gap-3">
         <h1 className="text-xl font-semibold text-gray-900 dark:text-gray-100 whitespace-nowrap">
           {t('portal.myTickets')}
         </h1>
@@ -198,8 +198,8 @@ export function PortalTicketListPage() {
         )}
       </div>
 
-      {/* Mobile toolbar */}
-      <div className="flex sm:hidden items-stretch gap-2 mb-4">
+      {/* Phone and tablet toolbar */}
+      <div className="flex xl:hidden items-stretch gap-2 mb-4">
         <div className="relative flex-1">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
           <Input
@@ -227,7 +227,7 @@ export function PortalTicketListPage() {
         />
       </div>
 
-      {/* Mobile settings modal */}
+      {/* Phone and tablet settings modal */}
       <Modal open={settingsOpen} onClose={() => setSettingsOpen(false)} title={t('workitems.settings.title')} position="top" containerClassName="!pt-[10.5rem]">
         <label className="flex items-center justify-between cursor-pointer">
           <span className="text-sm font-medium text-gray-700 dark:text-gray-300">{t('portal.hideCompleted')}</span>
@@ -251,9 +251,13 @@ export function PortalTicketListPage() {
         <div className="flex justify-center py-12">
           <Spinner size="lg" />
         </div>
+      ) : isError && !data ? (
+        <p className="text-sm text-red-600 dark:text-red-400 py-8 text-center">
+          {t('portal.loadError')}
+        </p>
       ) : tickets.length === 0 ? (
         <p className="text-sm text-gray-500 dark:text-gray-400 py-8 text-center">
-          {t('portal.noTickets')}
+          {debouncedSearch || hideCompleted ? t('portal.noMatch') : t('portal.noTickets')}
         </p>
       ) : (
         <div className="space-y-2">
@@ -266,11 +270,11 @@ export function PortalTicketListPage() {
                 className="block rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-4 hover:border-indigo-300 dark:hover:border-indigo-600 transition-colors"
               >
                 {/* Desktop: single row */}
-                <div className="hidden sm:flex sm:items-center sm:gap-4">
+                <div className="hidden xl:flex xl:items-center xl:gap-4">
                   <span className={`shrink-0 font-mono text-sm font-semibold ${isCompleted ? 'text-gray-400 dark:text-gray-500' : 'text-gray-700 dark:text-gray-300'}`}>
                     {ticket.display_id}
                   </span>
-                  <p className={`flex-1 min-w-0 truncate text-sm ${!isCompleted && ticket.description ? 'text-gray-400 dark:text-gray-500' : ''}`}>
+                  <p className={`flex-1 min-w-0 truncate text-sm ${!isCompleted && ticket.description ? 'text-gray-500 dark:text-gray-400' : ''}`}>
                     <span className={isCompleted ? 'line-through text-gray-400 dark:text-gray-500' : 'font-medium text-gray-900 dark:text-gray-100'}>
                       {ticket.title}
                     </span>
@@ -280,7 +284,7 @@ export function PortalTicketListPage() {
                   </p>
                   <span className="shrink-0 inline-flex"><StatusBadge status={ticket.status} /></span>
                   <span className={`shrink-0 inline-flex ${isCompleted ? 'opacity-40' : ''}`}><PriorityBadge priority={ticket.priority} /></span>
-                  <div className={`shrink-0 flex items-center gap-3 text-xs ${isCompleted ? 'text-gray-300 dark:text-gray-600' : 'text-gray-400 dark:text-gray-500'}`}>
+                  <div className="shrink-0 flex items-center gap-3 text-xs text-gray-500 dark:text-gray-400">
                     <span className="inline-flex items-center gap-1" title={new Date(ticket.created_at).toLocaleString()}>
                       <CalendarPlus className="h-3.5 w-3.5" />
                       {new Date(ticket.created_at).toLocaleDateString()}
@@ -292,8 +296,8 @@ export function PortalTicketListPage() {
                   </div>
                 </div>
 
-                {/* Mobile: stacked layout */}
-                <div className="sm:hidden">
+                {/* Phone and tablet: stacked layout */}
+                <div className="xl:hidden">
                   {/* Row 1: Display ID + badges */}
                   <ScrollableRow contentClassName="gap-2" gradientFrom="from-white dark:from-gray-800">
                     <span className={`shrink-0 font-mono text-sm font-semibold ${isCompleted ? 'text-gray-400 dark:text-gray-500' : 'text-gray-700 dark:text-gray-300'}`}>{ticket.display_id}</span>
@@ -301,7 +305,7 @@ export function PortalTicketListPage() {
                     <span className={`shrink-0 inline-flex ${isCompleted ? 'opacity-40' : ''}`}><PriorityBadge priority={ticket.priority} /></span>
                   </ScrollableRow>
                   {/* Row 2: Dates */}
-                  <ScrollableRow className="mt-1.5" contentClassName={`gap-4 text-xs ${isCompleted ? 'text-gray-300 dark:text-gray-600' : 'text-gray-400 dark:text-gray-500'}`} gradientFrom="from-white dark:from-gray-800">
+                  <ScrollableRow className="mt-1.5" contentClassName="gap-4 text-xs text-gray-500 dark:text-gray-400" gradientFrom="from-white dark:from-gray-800">
                     <span className="inline-flex items-center gap-1 shrink-0">
                       <CalendarPlus className="h-3.5 w-3.5" />
                       {new Date(ticket.created_at).toLocaleString()}
@@ -317,7 +321,7 @@ export function PortalTicketListPage() {
                   </p>
                   {/* Row 4: Description preview */}
                   {ticket.description && (
-                    <p className={`mt-0.5 text-xs truncate ${isCompleted ? 'text-gray-300 dark:text-gray-600' : 'text-gray-500 dark:text-gray-400'}`}>
+                    <p className="mt-0.5 text-xs truncate text-gray-500 dark:text-gray-400">
                       {ticket.description}
                     </p>
                   )}

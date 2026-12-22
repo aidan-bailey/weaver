@@ -3,6 +3,7 @@ import type { UseQueryResult } from '@tanstack/react-query'
 import type { AgentSession } from '@/api/agentSessions'
 import type { WorkflowStatus } from '@/api/workflows'
 import type { TFunction } from 'i18next'
+import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { TransitionWarningsBanner } from '@/components/workitems/TransitionWarningsBanner'
@@ -265,7 +266,8 @@ function ShapeSwatch({ shape, color }: { shape: NodeShape; color: string }) {
 
 /**
  * What a node's fill, ring, halo, shape and agent mark, and a line's style, mean. Sits over a corner of the
- * canvas. The agent marks show only while loom is on (`showAgents`): the canvas draws none otherwise.
+ * canvas, and under the canvas on a phone, where it would cover most of the graph. The agent marks show
+ * only while loom is on (`showAgents`): the canvas draws none otherwise.
  */
 function Legend({ colors, showAgents }: { colors: WorkItemGraphColors; showAgents: boolean }) {
   const { t } = useTranslation()
@@ -280,7 +282,7 @@ function Legend({ colors, showAgents }: { colors: WorkItemGraphColors; showAgent
   return (
     <div
       data-testid="work-item-graph-legend"
-      className="pointer-events-none absolute bottom-2 left-2 right-2 flex flex-wrap gap-x-3 gap-y-1 rounded-md bg-white/85 px-2 py-1 text-xs text-gray-700 dark:bg-gray-900/85 dark:text-gray-300 sm:right-auto sm:max-w-md"
+      className="flex flex-wrap gap-x-3 gap-y-1 rounded-md px-3 py-2 text-xs text-gray-700 dark:text-gray-300 sm:pointer-events-none sm:absolute sm:bottom-2 sm:left-2 sm:max-w-md sm:bg-white/85 sm:px-2 sm:py-1 sm:dark:bg-gray-900/85"
     >
       {fills.map((f) => (
         <LegendItem key={f.key} swatch={<span className={DOT} style={{ background: f.color }} />}>
@@ -513,6 +515,8 @@ export function WorkItemGraphView({
   // The node IDs the canvas draws as cards (zoomed in), sorted; it reports only a change of set.
   const [zoomed, setZoomed] = useState<readonly string[]>(NO_ZOOMED)
   const stageRef = useRef<HTMLDivElement>(null)
+  // Where the legend is drawn: beside the stage, so that on a phone, where it is under the canvas, no card or ring reaches it.
+  const [legendSlot, setLegendSlot] = useState<HTMLDivElement | null>(null)
   // The card layer, which the canvas's frames and Shift-clicks reach without a render.
   const layerRef = useRef<GraphCardLayerHandle>(null)
   // The canvas, which the small cards hand the wheel turns, presses and clicks that land on them.
@@ -646,7 +650,8 @@ export function WorkItemGraphView({
               onFrame={(locate) => layerRef.current?.place(locate)}
               onCards={setZoomed}
             />
-            <Legend colors={colors} showAgents={loomEnabled} />
+            {/* Drawn from here, so that it waits for the canvas with it. */}
+            {legendSlot && createPortal(<Legend colors={colors} showAgents={loomEnabled} />, legendSlot)}
           </Suspense>
         </ChunkErrorBoundary>
         <GraphCardLayer
@@ -739,11 +744,12 @@ export function WorkItemGraphView({
       <div
         className={
           fill
-            ? 'min-w-0 rounded-lg border border-gray-200 dark:border-gray-700 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col'
-            : 'min-w-0 rounded-lg border border-gray-200 dark:border-gray-700'
+            ? 'relative min-w-0 rounded-lg border border-gray-200 dark:border-gray-700 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col'
+            : 'relative min-w-0 rounded-lg border border-gray-200 dark:border-gray-700'
         }
       >
         {body}
+        <div ref={setLegendSlot} />
       </div>
     </div>
   )

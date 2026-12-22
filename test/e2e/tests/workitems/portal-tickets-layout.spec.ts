@@ -1,0 +1,146 @@
+import { test, expect, getAdminToken } from '../../lib/fixtures';
+import * as api from '../../lib/api';
+import type { TestProject, TestUser } from '../../lib/fixtures';
+import type { APIRequestContext, Page, Route } from '@playwright/test';
+import { randomUUID } from 'crypto';
+
+// The support portal a customer sees, on a phone and a tablet: titles and buttons that stay in reach,
+// long texts that stay in the page, and failures that say so (ADEVT-1808).
+
+const TEST_PASSWORD = 'TestPass123!';
+const LONG_LINK = 'https://billing.example.com/invoices/2026/11/download?customer=8f3c2a9e41b74d0c9a7e&token=eyJhbGciOiJIUzI1NiJ9';
+
+/** How far the window can pan sideways. */
+const sidewaysRange = (page: Page) =>
+  page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+
+/** A customer of the project, signed in on the page, and a public queue so that they can create tickets. */
+async function signInCustomer(page: Page, request: APIRequestContext, owner: TestUser, project: TestProject): Promise<string> {
+  await api.createQueue(request, owner.token, project.key, { name: 'Portal Support', queue_type: 'support', is_public: true });
+  const id = randomUUID().slice(0, 8);
+  const email = `customer-${id}@test.local`;
+  const created = await api.createUser(request, getAdminToken(), email, `Customer ${id}`);
+  const first = await api.login(request, email, created.temporary_password);
+  await api.changePassword(request, first.token, created.temporary_password, TEST_PASSWORD);
+  const { token, user } = await api.login(request, email, TEST_PASSWORD);
+  await api.setPreference(request, token, 'welcome_dismissed', true);
+  await api.addMember(request, owner.token, project.key, user.id, 'customer');
+  // Runs after the fixture's stored token is in place, so it replaces the owner's on every load.
+  await page.addInitScript((t) => localStorage.setItem('weaver_token', t), token);
+  return token;
+}
+
+const fail = (route: Route) =>
+  route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: 'internal server error' } } });
+
+test.describe('Support portal on a tablet', () => {
+  test.use({ viewport: { width: 768, height: 1024 }, hasTouch: true });
+
+  test('the list shows ticket titles and Create Ticket, and neither page pans sideways', async ({ page, request, testUser, testProject }) => {
+    const token = await signInCustomer(page, request, testUser, testProject);
+    const ticket = await api.createPortalTicket(request, token, testProject.key, { title: 'Invoice download fails', priority: 'critical' });
+
+    await page.goto(`/d/projects/${testProject.key}/support`);
+    const title = page.getByText('Invoice download fails', { exact: true }).filter({ visible: true });
+    // In view means drawn, not only placed: a title squeezed to nothing is clipped away.
+    await expect(title).toBeInViewport({ ratio: 0.99, timeout: 15000 });
+    await expect(page.getByRole('button', { name: 'Create Ticket' })).toBeInViewport({ ratio: 0.99 });
+    expect((await page.getByPlaceholder('Search...').filter({ visible: true }).boundingBox())!.width).toBeGreaterThan(150);
+    expect(await sidewaysRange(page)).toBeLessThanOrEqual(0);
+
+    await page.setViewportSize({ width: 640, height: 800 });
+    await page.goto(`/d/projects/${testProject.key}/support/${ticket.item_number}`);
+    await expect(page.getByRole('heading', { level: 1, name: 'Invoice download fails' })).toBeVisible();
+    expect(await sidewaysRange(page)).toBeLessThanOrEqual(0);
+  });
+});
+
+test.describe('Support portal on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test('a long link and a long file name stay inside the page', async ({ page, request, testUser, testProject }) => {
+    const token = await signInCustomer(page, request, testUser, testProject);
+    const ticket = await api.createPortalTicket(request, token, testProject.key, {
+      title: 'The link in your mail', description: `It does not work:\n${LONG_LINK}`,
+    });
+    await api.addCommentWithVisibility(request, testUser.token, testProject.key, ticket.item_number, `Please try ${LONG_LINK} instead.`, 'public');
+    const filename = 'Screenshot 2026-12-20 at 10.41.22 invoice download error page.txt';
+    await api.uploadPortalAttachment(request, token, testProject.key, ticket.item_number, filename, Buffer.from('shot'), 'text/plain');
+
+    await page.goto(`/d/projects/${testProject.key}/support/${ticket.item_number}`);
+    await expect(page.getByText('It does not work:')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText('Please try')).toBeVisible();
+    expect(await sidewaysRange(page)).toBeLessThanOrEqual(0);
+
+    await page.getByRole('button', { name: /^Attachments/ }).click();
+    const file = page.getByRole('button', { name: filename, exact: true });
+    await expect(file).toBeVisible();
+    expect(await sidewaysRange(page)).toBeLessThanOrEqual(0);
+    // The name scrolls in a box that ends before the row's buttons, so it isn't drawn over them.
+    const nameEnd = await file.evaluate((el) => {
+      let right = el.getBoundingClientRect().right;
+      for (let p = el.parentElement; p; p = p.parentElement) {
+        if (getComputedStyle(p).overflowX !== 'visible') right = Math.min(right, p.getBoundingClientRect().right);
+      }
+      return right;
+    });
+    const edit = page.getByRole('button', { name: 'Edit description', exact: true });
+    expect(nameEnd).toBeLessThanOrEqual((await edit.boundingBox())!.x);
+    await expect(page.getByRole('button', { name: 'Download', exact: true })).toBeInViewport({ ratio: 0.99 });
+  });
+
+  test('a comment or an edit that could not be saved says so and keeps the text', async ({ page, request, testUser, testProject }) => {
+    const token = await signInCustomer(page, request, testUser, testProject);
+    const ticket = await api.createPortalTicket(request, token, testProject.key, { title: 'Unsaved ticket' });
+    await page.route('**/api/v1/portal/**', (route) => (route.request().method() === 'GET' ? route.fallback() : fail(route)));
+    await page.goto(`/d/projects/${testProject.key}/support/${ticket.item_number}`);
+    const heading = page.getByRole('heading', { level: 1, name: 'Unsaved ticket' });
+    await expect(heading).toBeVisible({ timeout: 15000 });
+
+    const message = page.getByPlaceholder('Type your message...');
+    await message.fill('Any news?');
+    await page.getByRole('button', { name: 'Add Comment', exact: true }).click();
+    await expect(page.getByText('Failed to add your comment. Please try again.')).toBeVisible();
+    await expect(message).toHaveValue('Any news?');
+
+    const updateFailed = page.getByText('Failed to update. Please try again.');
+    await heading.click();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(updateFailed).toBeVisible();
+    // The next edit starts without the last one's error.
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.getByText('No description. Click to add one.').click();
+    await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeVisible();
+    await expect(updateFailed).toHaveCount(0);
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(updateFailed).toBeVisible();
+  });
+
+  test('the list tells a failed load and a search without a match from having no tickets', async ({ page, request, testUser, testProject }) => {
+    const token = await signInCustomer(page, request, testUser, testProject);
+    await api.createPortalTicket(request, token, testProject.key, { title: 'Open ticket' });
+    const none = page.getByText('No tickets yet.');
+    const listUrl = /\/api\/v1\/portal\/.*\/tickets(\?|$)/;
+
+    await page.route(listUrl, fail);
+    await page.goto(`/d/projects/${testProject.key}/support`);
+    await expect(page.getByText('Could not load your tickets.')).toBeVisible({ timeout: 15000 });
+    await expect(none).toHaveCount(0);
+
+    await page.unroute(listUrl);
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await expect(page.getByText('Open ticket', { exact: true }).filter({ visible: true })).toBeVisible();
+    await page.getByPlaceholder('Search...').filter({ visible: true }).fill('zzqqzz');
+    await expect(page.getByText('No tickets match these filters.')).toBeVisible();
+    await expect(none).toHaveCount(0);
+  });
+
+  test('Back to tickets opens the list from a ticket opened by its link', async ({ page, request, testUser, testProject }) => {
+    const token = await signInCustomer(page, request, testUser, testProject);
+    const ticket = await api.createPortalTicket(request, token, testProject.key, { title: 'Linked ticket' });
+    await page.goto(`/d/projects/${testProject.key}/support/${ticket.item_number}`);
+    await page.getByText('Back to tickets', { exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/d/projects/${testProject.key}/support$`));
+    await expect(page.getByRole('heading', { level: 1, name: 'My Tickets' })).toBeVisible();
+  });
+});

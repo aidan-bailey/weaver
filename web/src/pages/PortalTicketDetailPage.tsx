@@ -1,5 +1,5 @@
 import { useState, useRef } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
+import { useParams, Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '@/contexts/AuthContext'
 import { usePortalTicket, usePortalComments, useAddPortalComment, useUpdatePortalTicket, usePortalAttachments, useUploadPortalAttachment, useUpdatePortalAttachmentComment, useDeletePortalAttachment } from '@/hooks/usePortal'
@@ -18,12 +18,12 @@ import { getToken } from '@/api/client'
 import type { PortalComment, PortalAttachment } from '@/api/portal'
 import type { Attachment } from '@/api/workitems'
 import { formatFileSize } from '@/utils/fileSize'
+import { getLocalizedError, isClientError } from '@/utils/apiError'
 
 type Tab = 'comments' | 'attachments'
 
 export function PortalTicketDetailPage() {
   const { t } = useTranslation()
-  const navigate = useNavigate()
   const { user } = useAuth()
   const { namespace = 'default', projectKey = '', itemNumber } = useParams<{
     namespace: string
@@ -63,7 +63,15 @@ export function PortalTicketDetailPage() {
   const [editCommentDraft, setEditCommentDraft] = useState('')
   const [deleteTarget, setDeleteTarget] = useState<PortalAttachment | null>(null)
 
+  // A server fault's own message ("internal server error") tells a customer nothing; a refusal's says what to change.
+  const saveError = (err: unknown, fallbackKey: string) =>
+    isClientError(err) ? getLocalizedError(err, t, fallbackKey) : t(fallbackKey)
+
+  // The title and the description save through one mutation; what it sent says whose error it holds.
+  const failedUpdate = updateTicket.isError ? updateTicket.variables : undefined
+
   function startEditTitle() {
+    updateTicket.reset()
     setTitleDraft(ticket?.title ?? '')
     setEditingTitle(true)
   }
@@ -76,10 +84,11 @@ export function PortalTicketDetailPage() {
       setEditingTitle(false)
       setTitleSaved(true)
       setTimeout(() => setTitleSaved(false), 2000)
-    } catch { /* mutation state shows failure */ }
+    } catch { /* the form shows updateTicket's error */ }
   }
 
   function startEditDesc() {
+    updateTicket.reset()
     setDescDraft(ticket?.description ?? '')
     setEditingDesc(true)
   }
@@ -91,7 +100,7 @@ export function PortalTicketDetailPage() {
       setEditingDesc(false)
       setDescSaved(true)
       setTimeout(() => setDescSaved(false), 2000)
-    } catch { /* mutation state shows failure */ }
+    } catch { /* the form shows updateTicket's error */ }
   }
 
   const handleAddComment = async () => {
@@ -99,7 +108,7 @@ export function PortalTicketDetailPage() {
     try {
       await addComment.mutateAsync(commentBody.trim())
       setCommentBody('')
-    } catch { /* mutation state shows failure */ }
+    } catch { /* the form shows addComment's error */ }
   }
 
   function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
@@ -200,35 +209,35 @@ export function PortalTicketDetailPage() {
 
   return (
     <div>
-      <button
-        onClick={() => navigate(-1)}
-        className="flex items-center gap-1.5 text-sm text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 mb-4"
+      <Link
+        to={`/${namespace}/projects/${projectKey}/support`}
+        className="flex w-fit items-center gap-1.5 -mt-1 mb-3 py-1 text-sm text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
       >
         <ArrowLeft className="h-4 w-4" />
         {t('portal.backToTickets')}
-      </button>
+      </Link>
 
       {/* Header row */}
       <div className="mb-6">
         <div className="flex items-center gap-3 mb-2">
-          <span className="text-base font-bold font-mono text-gray-600 dark:text-gray-400">{ticket.display_id}</span>
+          <span className="shrink-0 whitespace-nowrap text-base font-bold font-mono text-gray-600 dark:text-gray-400">{ticket.display_id}</span>
           <StatusBadge status={ticket.status} />
           <PriorityBadge priority={ticket.priority} />
           <Tooltip content={t('portal.created')}>
-            <span className="hidden sm:inline-flex items-center gap-1 text-xs text-gray-400 dark:text-gray-500 ml-auto shrink-0">
+            <span className="hidden lg:inline-flex items-center gap-1 text-xs text-gray-500 dark:text-gray-400 ml-auto shrink-0">
               <CalendarPlus className="h-3.5 w-3.5" />
               {new Date(ticket.created_at).toLocaleString()}
             </span>
           </Tooltip>
           <Tooltip content={t('portal.updated')}>
-            <span className="hidden sm:inline-flex items-center gap-1 text-xs text-gray-400 dark:text-gray-500 shrink-0">
+            <span className="hidden lg:inline-flex items-center gap-1 text-xs text-gray-500 dark:text-gray-400 shrink-0">
               <History className="h-3.5 w-3.5" />
               {new Date(ticket.updated_at).toLocaleString()}
             </span>
           </Tooltip>
         </div>
-        {/* Mobile metadata line */}
-        <ScrollableRow className="sm:hidden mb-2" contentClassName="gap-3 text-xs text-gray-400 dark:text-gray-500" gradientFrom="from-gray-50 dark:from-gray-900">
+        {/* Phone and tablet metadata line */}
+        <ScrollableRow className="lg:hidden mb-2" contentClassName="gap-3 text-xs text-gray-500 dark:text-gray-400" gradientFrom="from-gray-50 dark:from-gray-900">
           <span className="inline-flex items-center gap-1 shrink-0">
             <CalendarPlus className="h-3.5 w-3.5" />
             {new Date(ticket.created_at).toLocaleString()}
@@ -253,6 +262,9 @@ export function PortalTicketDetailPage() {
                 if (e.key === 'Escape') setEditingTitle(false)
               }}
             />
+            {failedUpdate && 'title' in failedUpdate && (
+              <p role="alert" className="text-sm text-red-600 dark:text-red-400">{saveError(updateTicket.error, 'workitems.detail.updateError')}</p>
+            )}
             <div className="flex gap-2">
               <Button size="sm" onClick={saveTitle} disabled={updateTicket.isPending}>
                 {updateTicket.isPending ? t('common.saving') : t('common.save')}
@@ -264,7 +276,7 @@ export function PortalTicketDetailPage() {
           </div>
         ) : (
           <h1
-            className="text-xl font-semibold text-gray-900 dark:text-gray-100 rounded px-1 -mx-1 cursor-pointer border border-transparent hover:border-gray-300 dark:hover:border-gray-600"
+            className="text-xl font-semibold text-gray-900 dark:text-gray-100 break-words rounded px-1 -mx-1 cursor-pointer border border-transparent hover:border-gray-300 dark:hover:border-gray-600"
             onClick={startEditTitle}
             onDoubleClick={startEditTitle}
           >
@@ -281,6 +293,7 @@ export function PortalTicketDetailPage() {
             {!editingDesc && (
               <button
                 className="inline-flex items-center justify-center w-7 h-7 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:text-gray-500 dark:hover:text-gray-300 dark:hover:bg-gray-700 transition-colors can-hover:opacity-0 group-hover/desc:opacity-100"
+                aria-label={t('common.edit')}
                 onClick={startEditDesc}
               >
                 <Pencil className="h-3.5 w-3.5" />
@@ -300,6 +313,9 @@ export function PortalTicketDetailPage() {
                   if (e.key === 'Escape') setEditingDesc(false)
                 }}
               />
+              {failedUpdate && 'description' in failedUpdate && (
+                <p role="alert" className="text-sm text-red-600 dark:text-red-400">{saveError(updateTicket.error, 'workitems.detail.updateError')}</p>
+              )}
               <div className="flex gap-2">
                 <Button size="sm" onClick={saveDesc} disabled={updateTicket.isPending}>
                   {updateTicket.isPending ? t('common.saving') : t('common.save')}
@@ -315,7 +331,7 @@ export function PortalTicketDetailPage() {
               onClick={startEditDesc}
             >
               {ticket.description ? (
-                <p className="text-sm text-gray-700 dark:text-gray-300 whitespace-pre-wrap">
+                <p className="text-sm text-gray-700 dark:text-gray-300 whitespace-pre-wrap break-words">
                   {ticket.description}
                 </p>
               ) : (
@@ -370,6 +386,9 @@ export function PortalTicketDetailPage() {
                 if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) handleAddComment()
               }}
             />
+            {addComment.isError && (
+              <p role="alert" className="mt-2 text-sm text-red-600 dark:text-red-400">{saveError(addComment.error, 'portal.commentError')}</p>
+            )}
             <div className="mt-2">
               <Button size="sm" onClick={handleAddComment} disabled={addComment.isPending || !commentBody.trim()}>
                 {addComment.isPending ? t('comments.adding') : t('comments.add')}
@@ -387,9 +406,9 @@ export function PortalTicketDetailPage() {
                 <div key={c.id} className="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-4">
                   <div className="flex items-center gap-2 mb-2">
                     <span className="text-sm font-medium text-gray-900 dark:text-gray-100">{c.author_name}</span>
-                    <span className="text-xs text-gray-400 dark:text-gray-500">{new Date(c.created_at).toLocaleString()}</span>
+                    <span className="text-xs text-gray-500 dark:text-gray-400">{new Date(c.created_at).toLocaleString()}</span>
                   </div>
-                  <p className="text-sm text-gray-700 dark:text-gray-300 whitespace-pre-wrap">{c.body}</p>
+                  <p className="text-sm text-gray-700 dark:text-gray-300 whitespace-pre-wrap break-words">{c.body}</p>
                 </div>
               ))}
             </div>
@@ -418,7 +437,7 @@ export function PortalTicketDetailPage() {
               <input
                 ref={fileInputRef}
                 type="file"
-                className="text-sm text-gray-500 file:mr-2 file:py-1 file:px-3 file:rounded-md file:border-0 file:text-sm file:bg-indigo-50 file:text-indigo-600 dark:file:bg-indigo-900/30 dark:file:text-indigo-400 hover:file:bg-indigo-100"
+                className="flex-1 min-w-0 text-sm text-gray-500 file:mr-2 file:py-1 file:px-3 file:rounded-md file:border-0 file:text-sm file:bg-indigo-50 file:text-indigo-600 dark:file:bg-indigo-900/30 dark:file:text-indigo-400 hover:file:bg-indigo-100"
                 onChange={handleFileSelect}
                 disabled={uploadMutation.isPending}
               />
@@ -433,17 +452,19 @@ export function PortalTicketDetailPage() {
           {(sortOrder === 'desc' ? [...(attachments ?? [])].reverse() : (attachments ?? [])).map((a: PortalAttachment) => (
             <div key={a.id} className="flex items-start gap-3 border-b border-gray-100 dark:border-gray-700 pb-3">
               <div className="flex-1 min-w-0">
-                <button
-                  onClick={() => handleAttachmentClick(a)}
-                  className="text-sm font-medium text-indigo-600 dark:text-indigo-400 hover:underline whitespace-nowrap text-left cursor-pointer"
-                >
-                  {a.filename}
-                </button>
+                <ScrollableRow gradientFrom="from-gray-50 dark:from-gray-900">
+                  <button
+                    onClick={() => handleAttachmentClick(a)}
+                    className="shrink-0 text-sm font-medium text-indigo-600 dark:text-indigo-400 hover:underline whitespace-nowrap text-left cursor-pointer"
+                  >
+                    {a.filename}
+                  </button>
+                </ScrollableRow>
                 {editingCommentId === a.id ? (
-                  <div className="flex items-center gap-1 mt-0.5">
+                  <div className="flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-1 sm:gap-1 mt-0.5">
                     <input
                       type="text"
-                      className="text-xs border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 rounded px-1.5 py-0.5 flex-1"
+                      className="text-xs border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 rounded px-1.5 py-0.5 min-w-0 basis-full sm:basis-0 grow"
                       value={editCommentDraft}
                       onChange={(e) => setEditCommentDraft(e.target.value)}
                       onKeyDown={(e) => {
@@ -464,7 +485,7 @@ export function PortalTicketDetailPage() {
                   </div>
                 ) : a.comment ? (
                   <p
-                    className={`text-xs text-gray-500 dark:text-gray-400 mt-0.5 rounded ${isOwnUpload(a) ? 'hover:bg-gray-100 dark:hover:bg-gray-700 cursor-default' : ''}`}
+                    className={`text-xs text-gray-500 dark:text-gray-400 mt-0.5 break-words rounded ${isOwnUpload(a) ? 'hover:bg-gray-100 dark:hover:bg-gray-700 cursor-default' : ''}`}
                     onDoubleClick={() => {
                       if (isOwnUpload(a)) {
                         setEditingCommentId(a.id)
@@ -475,7 +496,7 @@ export function PortalTicketDetailPage() {
                     {a.comment}
                   </p>
                 ) : null}
-                <p className="text-xs text-gray-400 dark:text-gray-500 mt-0.5">
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
                   {formatFileSize(a.size_bytes)} &middot; {new Date(a.created_at).toLocaleString()}
                 </p>
               </div>
@@ -494,6 +515,7 @@ export function PortalTicketDetailPage() {
                 <Tooltip content={t('preview.download')}>
                   <button
                     className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
+                    aria-label={t('preview.download')}
                     onClick={() => handleDownload(a.download_url, a.filename)}
                   >
                     <svg className="w-4 h-4" fill="none" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5">
@@ -524,7 +546,7 @@ export function PortalTicketDetailPage() {
 
           {/* Delete confirmation modal */}
           <Modal open={!!deleteTarget} onClose={() => setDeleteTarget(null)} title={t('attachments.deleteTitle')}>
-            <p className="text-sm text-gray-600 dark:text-gray-300 mb-4">
+            <p className="text-sm text-gray-600 dark:text-gray-300 mb-4 break-words">
               {t('attachments.deleteConfirm')} <strong>{deleteTarget?.filename}</strong>
             </p>
             <div className="flex justify-end gap-3">

@@ -123,12 +123,13 @@ export function useWorkItemColumns<T extends WorkItem>(opts: WorkItemColumnOptio
                 )}
               </span>
             </Tooltip>
-            <AgentIndicator session={agentSessions.get(row.id)} />
-            <BlockedBadge summary={row.blocker_summary} />
+            <AgentIndicator session={agentSessions.get(row.id)} collapsible />
+            <BlockedBadge summary={row.blocker_summary} collapsible />
             <ProblemsBadge count={row.open_findings_count} />
-            <ParentChip parent={row.parent} isCompleted={done} namespaceSlug={namespaceOf?.(row)} />
+            {/* In a narrow cell only the chip's arrow has room; its tooltip names the parent. */}
+            <ParentChip parent={row.parent} isCompleted={done} namespaceSlug={namespaceOf?.(row)} className="@max-[20rem]:w-5 @max-[20rem]:overflow-hidden" />
             <SubItemRollup summary={row.sub_item_summary} isCompleted={done} />
-            <RepoTags repositories={row.repositories} maxVisible={2} isCompleted={done} className="shrink-0" />
+            <RepoTags repositories={row.repositories} maxVisible={2} isCompleted={done} className="shrink-0" collapsible />
             {row.label_details.length > 0 && (
               // Capped so chips never take all of the title's width: in a cell narrower than 20rem (the row is an `@container`) they collapse to colour dots, and wider they shrink and ellipsise inside the cap, down to a few letters each.
               <span className="flex min-w-0 max-w-[40%] shrink overflow-hidden">
@@ -136,10 +137,10 @@ export function useWorkItemColumns<T extends WorkItem>(opts: WorkItemColumnOptio
               </span>
             )}
             <span className="shrink-0 ml-auto flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-              <span className={`${watching ? 'opacity-100' : 'lg:opacity-0 lg:group-hover:opacity-100'} transition-opacity`}>
+              <span className={`${watching ? 'opacity-100' : 'can-hover:opacity-0 group-hover:opacity-100 focus-within:opacity-100'} transition-opacity`}>
                 <WatchButton projectKey={row.project_key} itemNumber={row.item_number} namespaceSlug={namespaceOf?.(row)} isWatching={watching} />
               </span>
-              <span className={`${inboxItemId ? 'opacity-100' : 'lg:opacity-0 lg:group-hover:opacity-100'} transition-opacity`}>
+              <span className={`${inboxItemId ? 'opacity-100' : 'can-hover:opacity-0 group-hover:opacity-100 focus-within:opacity-100'} transition-opacity`}>
                 <InboxButton workItemId={row.id} inboxItemId={inboxItemId} />
               </span>
             </span>
@@ -187,6 +188,8 @@ export function useWorkItemColumns<T extends WorkItem>(opts: WorkItemColumnOptio
       key: 'sla',
       header: t('sla.columnHeader'),
       className: 'w-[110px]',
+      // At 1024px with the sidebar open the fixed columns would leave Title no width at all; Updated the same.
+      hiddenBelow: 'xl',
       sortKey: 'sla_target_at',
       render: (row) => <span className={isCompleted(row) ? 'opacity-40' : ''}><SLAIndicator sla={row.sla} /></span>,
     },
@@ -194,9 +197,10 @@ export function useWorkItemColumns<T extends WorkItem>(opts: WorkItemColumnOptio
       key: 'updated',
       header: t('workitems.table.updated'),
       className: 'w-[130px]',
+      hiddenBelow: 'xl',
       sortKey: 'updated_at',
       render: (row) => (
-        <span className={isCompleted(row) ? 'text-gray-300 dark:text-gray-600' : 'text-gray-500 dark:text-gray-400'}>{new Date(row.updated_at).toLocaleDateString()}</span>
+        <span className="text-gray-500 dark:text-gray-400">{new Date(row.updated_at).toLocaleDateString()}</span>
       ),
     },
   )

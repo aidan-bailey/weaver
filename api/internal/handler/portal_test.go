@@ -669,6 +669,24 @@ func TestPortalHandler_DeleteAttachment_OwnUpload(t *testing.T) {
 	}
 }
 
+// The elevated identity keeps the caller's kind, so the project's delete switch
+// still stops an agent user here.
+func TestPortalHandler_DeleteAttachment_AgentRefusedByTheSwitch(t *testing.T) {
+	s := newPortalTestSetup(t)
+	itemNumber, ownAttID, _ := createPortalTicketWithAttachments(t, s)
+	s.info.Kind = model.UserKindAgent
+
+	w := httptest.NewRecorder()
+	s.portal.DeleteAttachment(w, portalAttachmentRequest(s, http.MethodDelete, itemNumber, ownAttID, ""))
+
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d: %s", w.Code, w.Body.String())
+	}
+	if _, ok := s.attachRepo.attachments[ownAttID]; !ok {
+		t.Fatal("the agent's delete went through the portal")
+	}
+}
+
 func TestPortalHandler_DeleteAttachment_StaffUploadForbidden(t *testing.T) {
 	s := newPortalTestSetup(t)
 	itemNumber, _, staffAttID := createPortalTicketWithAttachments(t, s)

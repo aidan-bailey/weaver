@@ -176,13 +176,18 @@ func (r *ProjectRepository) ListScope(ctx context.Context, userID uuid.UUID, all
 	return result, nil
 }
 
+// updateProjectQuery keeps the row's own value of each agent wall whose
+// parameter is null, so a wall turned on since the project was read stays on.
 const updateProjectQuery = `UPDATE projects SET name = $1, key = $2, description = $3, default_workflow_id = $4, business_hours = $5,
-		agent_wall_merge = $6, agent_wall_push = $7, agent_wall_done = $8, agent_wall_delete = $9, updated_at = now()
+		agent_wall_merge = COALESCE($6, agent_wall_merge), agent_wall_push = COALESCE($7, agent_wall_push),
+		agent_wall_done = COALESCE($8, agent_wall_done), agent_wall_delete = COALESCE($9, agent_wall_delete), updated_at = now()
 	WHERE id = $10 AND deleted_at IS NULL`
 
-// Update modifies a project's mutable fields. It refuses a project whose
-// agent walls were never read, which it would otherwise write as all off.
-func (r *ProjectRepository) Update(ctx context.Context, project *model.Project) error {
+// Update modifies a project's mutable fields. Its agent walls are changed only
+// by walls, and only those it names (nil names none): project.AgentWalls is
+// never written, nor brought up to date. It refuses a project that wasn't read
+// from the database, whose empty fields would overwrite the stored ones.
+func (r *ProjectRepository) Update(ctx context.Context, project *model.Project, walls *model.AgentWallsPatch) error {
 	if !project.AgentWallsLoaded {
 		return fmt.Errorf("updating project %s: its agent walls were not loaded", project.ID)
 	}
@@ -191,7 +196,9 @@ func (r *ProjectRepository) Update(ctx context.Context, project *model.Project) 
 		return fmt.Errorf("marshaling business hours: %w", err)
 	}
 
-	walls := project.AgentWalls
+	if walls == nil {
+		walls = &model.AgentWallsPatch{}
+	}
 	result, err := r.db.ExecContext(ctx, updateProjectQuery,
 		project.Name, project.Key, project.Description, project.DefaultWorkflowID, businessHoursJSON,
 		walls.Merge, walls.Push, walls.Done, walls.Delete, project.ID)

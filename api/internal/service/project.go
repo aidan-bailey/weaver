@@ -32,7 +32,9 @@ type ProjectRepository interface {
 	// a project without a configuration maps to nil.
 	GetBusinessHours(ctx context.Context, projectIDs []uuid.UUID) (map[uuid.UUID]*model.BusinessHoursConfig, error)
 	CountByOwner(ctx context.Context, userID uuid.UUID) (int, error)
-	Update(ctx context.Context, project *model.Project) error
+	// Update writes the project's fields, and of its agent walls only the ones
+	// walls names (nil names none).
+	Update(ctx context.Context, project *model.Project, walls *model.AgentWallsPatch) error
 	Delete(ctx context.Context, id uuid.UUID) error
 	ResolveNamespaces(ctx context.Context, projectKeys []string) (map[string]model.ProjectNamespaceInfo, error)
 	ResolveNamespacesByIDs(ctx context.Context, projectIDs []uuid.UUID) (map[uuid.UUID]model.ProjectNamespaceInfo, error)
@@ -487,9 +489,8 @@ func (s *ProjectService) Update(ctx context.Context, info *model.AuthInfo, proje
 		}
 		project.BusinessHours = businessHours
 	}
-	project.AgentWalls = walls.Apply(project.AgentWalls)
 
-	if err := s.projects.Update(ctx, project); err != nil {
+	if err := s.projects.Update(ctx, project, walls); err != nil {
 		return nil, fmt.Errorf("updating project: %w", err)
 	}
 

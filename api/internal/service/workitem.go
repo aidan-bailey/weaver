@@ -1644,6 +1644,7 @@ func (s *WorkItemService) UpdatePortalTicket(ctx context.Context, info *model.Au
 	return s.Update(ctx, &model.AuthInfo{
 		UserID:     info.UserID,
 		GlobalRole: model.RoleAdmin, // bypass role check in Update — we already validated
+		Kind:       info.Kind,       // an agent stays one: the walls still apply
 	}, projectKey, itemNumber, updateInput)
 }
 
@@ -1879,6 +1880,10 @@ func (s *WorkItemService) DeleteComment(ctx context.Context, info *model.AuthInf
 	comment, err := s.comments.GetByID(ctx, commentID)
 	if err != nil {
 		return err
+	}
+
+	if comment.WorkItemID != item.ID {
+		return model.ErrNotFound
 	}
 
 	isAuthor := comment.AuthorID != nil && *comment.AuthorID == info.UserID

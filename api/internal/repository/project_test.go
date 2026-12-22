@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -17,17 +18,16 @@ func TestProjectQueries_CarryTheAgentWalls(t *testing.T) {
 		if !strings.Contains(projectColumns, "p."+col+",") {
 			t.Errorf("projectColumns lacks p.%s", col)
 		}
-		if want := col + " = $" + string(rune('6'+i)); !strings.Contains(updateProjectQuery, want) {
+		if want := fmt.Sprintf("%s = COALESCE($%d, %s)", col, 6+i, col); !strings.Contains(updateProjectQuery, want) {
 			t.Errorf("updateProjectQuery lacks %q", want)
 		}
 	}
 }
 
-// A project whose switches were never read has them all false, which is off;
-// saving it would open every wall. It is refused before any query, so no
-// database is needed.
+// A project that wasn't read from the database is refused before any query, so
+// no database is needed.
 func TestProjectUpdate_RefusesUnreadAgentWalls(t *testing.T) {
-	err := NewProjectRepository(nil).Update(context.Background(), &model.Project{ID: uuid.New(), Name: "P", Key: "P"})
+	err := NewProjectRepository(nil).Update(context.Background(), &model.Project{ID: uuid.New(), Name: "P", Key: "P"}, nil)
 	if err == nil || !strings.Contains(err.Error(), "agent walls were not loaded") {
 		t.Fatalf("error = %v, want the refusal", err)
 	}

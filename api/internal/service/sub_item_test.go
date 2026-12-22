@@ -29,7 +29,7 @@ func setupSubItemWorkflow(t *testing.T, s *testWorkItemSetup, project *model.Pro
 		t.Fatalf("creating workflow: %v", err)
 	}
 	project.DefaultWorkflowID = &wf.ID
-	if err := s.projectRepo.Update(context.Background(), project); err != nil {
+	if err := s.projectRepo.Update(context.Background(), project, nil); err != nil {
 		t.Fatalf("updating project default workflow: %v", err)
 	}
 	return wf

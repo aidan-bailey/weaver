@@ -100,7 +100,7 @@ func (m *mockProjectRepo) ListAll(_ context.Context) ([]model.Project, error) {
 	return result, nil
 }
 
-func (m *mockProjectRepo) Update(_ context.Context, project *model.Project) error {
+func (m *mockProjectRepo) Update(_ context.Context, project *model.Project, walls *model.AgentWallsPatch) error {
 	existing, ok := m.projects[project.ID]
 	if !ok || existing.DeletedAt != nil {
 		return model.ErrNotFound
@@ -111,9 +111,30 @@ func (m *mockProjectRepo) Update(_ context.Context, project *model.Project) erro
 	}
 	now := time.Now()
 	project.UpdatedAt = now
+	project.AgentWalls = existing.AgentWalls
+	patchWalls(&project.AgentWalls, walls)
 	m.projects[project.ID] = project
 	m.byKey[project.Key] = project
 	return nil
+}
+
+// patchWalls changes the walls p names, as the UPDATE's COALESCE does.
+func patchWalls(walls *model.AgentWalls, p *model.AgentWallsPatch) {
+	if p == nil {
+		return
+	}
+	if p.Merge != nil {
+		walls.Merge = *p.Merge
+	}
+	if p.Push != nil {
+		walls.Push = *p.Push
+	}
+	if p.Done != nil {
+		walls.Done = *p.Done
+	}
+	if p.Delete != nil {
+		walls.Delete = *p.Delete
+	}
 }
 
 func (m *mockProjectRepo) Delete(_ context.Context, id uuid.UUID) error {

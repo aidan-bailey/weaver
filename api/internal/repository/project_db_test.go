@@ -14,7 +14,8 @@ import (
 )
 
 // Every read of a project carries its four agent walls, all on for a new
-// project, and Update writes each to its own column.
+// project, and Update writes only the ones its patch names, each to its own
+// column.
 func TestDB_ProjectAgentWalls_ReadAndUpdate(t *testing.T) {
 	ctx := context.Background()
 	db := dbtest.Migrated(t)
@@ -70,15 +71,43 @@ func TestDB_ProjectAgentWalls_ReadAndUpdate(t *testing.T) {
 	}
 
 	check(model.AgentWalls{Merge: true, Push: true, Done: true, Delete: true})
-	for _, walls := range []model.AgentWalls{{Merge: true}, {Push: true}, {Done: true}, {Delete: true}, {}} {
+	on, off := true, false
+	read := func() *model.Project {
+		t.Helper()
 		p, err := repo.GetByID(ctx, project.ID)
 		if err != nil {
 			t.Fatalf("GetByID: %v", err)
 		}
-		p.AgentWalls = walls
-		if err := repo.Update(ctx, p); err != nil {
-			t.Fatalf("Update to %+v: %v", walls, err)
-		}
-		check(walls)
+		return p
 	}
+	update := func(p *model.Project, walls *model.AgentWallsPatch, want model.AgentWalls) {
+		t.Helper()
+		if err := repo.Update(ctx, p, walls); err != nil {
+			t.Fatalf("Update with %+v: %v", walls, err)
+		}
+		check(want)
+	}
+	for _, tc := range []struct {
+		to   func(v *bool) *model.AgentWallsPatch
+		want model.AgentWalls // with that one off
+	}{
+		{func(v *bool) *model.AgentWallsPatch { return &model.AgentWallsPatch{Merge: v} }, model.AgentWalls{Push: true, Done: true, Delete: true}},
+		{func(v *bool) *model.AgentWallsPatch { return &model.AgentWallsPatch{Push: v} }, model.AgentWalls{Merge: true, Done: true, Delete: true}},
+		{func(v *bool) *model.AgentWallsPatch { return &model.AgentWallsPatch{Done: v} }, model.AgentWalls{Merge: true, Push: true, Delete: true}},
+		{func(v *bool) *model.AgentWallsPatch { return &model.AgentWallsPatch{Delete: v} }, model.AgentWalls{Merge: true, Push: true, Done: true}},
+	} {
+		update(read(), tc.to(&off), tc.want)
+		update(read(), tc.to(&on), model.AgentWalls{Merge: true, Push: true, Done: true, Delete: true})
+	}
+
+	// A rename from a read made while every wall was off must not turn off the
+	// walls someone has turned on since.
+	stale := read()
+	stale.AgentWalls = model.AgentWalls{}
+	stale.Name = "Renamed"
+	update(stale, nil, model.AgentWalls{Merge: true, Push: true, Done: true, Delete: true})
+	if got := read().Name; got != "Renamed" {
+		t.Errorf("name after the rename = %q", got)
+	}
+	update(stale, &model.AgentWallsPatch{Push: &off}, model.AgentWalls{Merge: true, Done: true, Delete: true})
 }

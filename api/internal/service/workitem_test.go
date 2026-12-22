@@ -3811,7 +3811,7 @@ func TestCreate_FallsBackToDefaultWorkflow(t *testing.T) {
 	}, nil)
 	s.workflowRepo.Create(context.Background(), wf)
 	project.DefaultWorkflowID = &wf.ID
-	s.projectRepo.Update(context.Background(), project)
+	s.projectRepo.Update(context.Background(), project, nil)
 
 	// Create an item — no type mapping exists, should fall back to project default
 	item, err := s.svc.Create(context.Background(), info, "TEST", CreateWorkItemInput{
@@ -3836,7 +3836,7 @@ func setupWorkflowForStatusOnCreate(t *testing.T, s *testWorkItemSetup, project 
 	}, nil)
 	s.workflowRepo.Create(context.Background(), wf)
 	project.DefaultWorkflowID = &wf.ID
-	s.projectRepo.Update(context.Background(), project)
+	s.projectRepo.Update(context.Background(), project, nil)
 }
 
 func TestCreate_WithOpenStatus(t *testing.T) {

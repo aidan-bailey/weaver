@@ -68,24 +68,6 @@ type AgentWallsPatch struct {
 	Delete *bool `json:"delete"`
 }
 
-// Apply returns walls with p's changes made. A nil patch changes nothing.
-func (p *AgentWallsPatch) Apply(walls AgentWalls) AgentWalls {
-	if p == nil {
-		return walls
-	}
-	for _, c := range []struct {
-		to   *bool
-		wall *bool
-	}{
-		{p.Merge, &walls.Merge}, {p.Push, &walls.Push}, {p.Done, &walls.Done}, {p.Delete, &walls.Delete},
-	} {
-		if c.to != nil {
-			*c.wall = *c.to
-		}
-	}
-	return walls
-}
-
 // ProjectNamespaceInfo maps a project key to its namespace slug, display name, icon, and color.
 type ProjectNamespaceInfo struct {
 	ProjectKey     string `json:"project_key"`

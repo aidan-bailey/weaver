@@ -60,6 +60,7 @@ func newWallEnv(t *testing.T) *wallEnv {
 			r.Delete("/", h.Delete)
 			r.Get("/events", h.ListEvents)
 			r.Post("/comments", h.CreateComment)
+			r.Patch("/comments/{commentId}", h.UpdateComment)
 			r.Delete("/comments/{commentId}", h.DeleteComment)
 			r.Post("/attachments", h.UploadAttachment)
 			r.Delete("/attachments/{attachmentId}", h.DeleteAttachment)
@@ -164,6 +165,64 @@ func TestAgentWalls_OutsiderLearnsNothing(t *testing.T) {
 		if w := e.do(http.MethodDelete, path, e.agentKey, ""); w.Code != http.StatusNotFound {
 			t.Errorf("DELETE %s: %d %s, want 404", path, w.Code, w.Body.String())
 		}
+	}
+}
+
+// commentInOtherProject makes a second project, whose switches are all on and
+// which the agent is a member of and the person is not, and returns the id and
+// path of the agent's own comment on an item there.
+func (e *wallEnv) commentInOtherProject() (id, path string) {
+	e.t.Helper()
+	ctx := context.Background()
+	other := &model.Project{ID: uuid.New(), Name: "Other", Key: "OTHER"}
+	if err := e.env.projectRepo.Create(ctx, other); err != nil {
+		e.t.Fatal(err)
+	}
+	e.env.itemRepo.projectKeys[other.ID] = other.Key
+	if err := e.env.memberRepo.Add(ctx, &model.ProjectMember{
+		ID: uuid.New(), ProjectID: other.ID, UserID: e.agentID, Role: model.ProjectRoleMember}); err != nil {
+		e.t.Fatal(err)
+	}
+	items := "/api/v1/default/projects/OTHER/items/"
+	item := e.data(e.do(http.MethodPost, items, e.agentKey, `{"type":"task","title":"Elsewhere"}`), http.StatusCreated)
+	comments := items + strconv.Itoa(int(item["item_number"].(float64))) + "/comments"
+	id = e.data(e.do(http.MethodPost, comments, e.agentKey, `{"body":"elsewhere"}`), http.StatusCreated)["id"].(string)
+	return id, comments + "/" + id
+}
+
+// eventCount is the number of events on every item.
+func (e *wallEnv) eventCount() int {
+	n := 0
+	for _, events := range e.env.eventRepo.events {
+		n += len(events)
+	}
+	return n
+}
+
+// A comment is deleted only through its own item's URL. Through another's, the
+// switch and the roles read would be the wrong project's.
+func TestAgentWalls_DeleteCommentThroughAnotherProject(t *testing.T) {
+	for _, who := range []string{"the agent who wrote it", "the owner of the project in the URL"} {
+		t.Run(who, func(t *testing.T) {
+			e := newWallEnv(t)
+			e.joinAgent()
+			e.project().AgentWalls = model.AgentWalls{}
+			id, own := e.commentInOtherProject()
+			token := e.agentKey
+			if who != "the agent who wrote it" {
+				token = e.personKey
+			}
+			before := e.eventCount()
+
+			if w := e.do(http.MethodDelete, e.itemPath("/comments/"+id), token, ""); w.Code != http.StatusNotFound {
+				t.Errorf("status %d: %s, want 404", w.Code, w.Body.String())
+			}
+			e.stored(id) // fails the test when the comment is gone
+			if n := e.eventCount() - before; n != 0 {
+				t.Errorf("the refused delete recorded %d events", n)
+			}
+			assertRefused(t, e.do(http.MethodDelete, own, e.agentKey, ""), http.StatusForbidden, "agent_delete_needs_person")
+		})
 	}
 }
 

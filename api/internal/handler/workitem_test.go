@@ -1853,7 +1853,7 @@ func workItemTestSetupWithWorkflow(t *testing.T) (*WorkItemHandler, *model.AuthI
 		t.Fatalf("setup: getting project: %v", err)
 	}
 	project.DefaultWorkflowID = &wf.ID
-	projectRepo.Update(context.Background(), project)
+	projectRepo.Update(context.Background(), project, nil)
 
 	return h, info, projectKey
 }

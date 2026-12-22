@@ -245,16 +245,16 @@ export function OncallCalendar({ members, projectKey, teamId }: OncallCalendarPr
   return (
     <div className="space-y-4">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-y-2">
         <h3 className="text-sm font-medium text-gray-700 dark:text-gray-300">{t('teams.oncall.calendar.title')}</h3>
-        <div className="flex items-center gap-2">
-          <Button variant="ghost" size="sm" onClick={prevMonth}>
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-1 sm:gap-2">
+          <Button variant="ghost" size="sm" onClick={prevMonth} aria-label={t('teams.oncall.calendar.previousMonth')}>
             <ChevronLeft className="h-4 w-4" />
           </Button>
-          <span className="text-sm font-medium text-gray-900 dark:text-gray-100 min-w-[140px] text-center">
+          <span className="text-sm font-medium text-gray-900 dark:text-gray-100 whitespace-nowrap sm:min-w-[140px] text-center">
             {monthLabel}
           </span>
-          <Button variant="ghost" size="sm" onClick={nextMonth}>
+          <Button variant="ghost" size="sm" onClick={nextMonth} aria-label={t('teams.oncall.calendar.nextMonth')}>
             <ChevronRight className="h-4 w-4" />
           </Button>
           <Button variant="ghost" size="sm" onClick={goToday}>
@@ -323,7 +323,7 @@ export function OncallCalendar({ members, projectKey, teamId }: OncallCalendarPr
                       className={`h-6 flex items-center px-1.5 text-[0.65rem] font-medium leading-none truncate ${barColor} ${rl} ${rr}`}
                       style={{ gridColumn: `${span.startCol + 1} / ${span.endCol + 2}`, gridRow: 1 }}
                     >
-                      {span.isOverride ? `\u26A1 ${span.memberName}` : span.memberName}
+                      <span className="min-w-0 truncate leading-normal">{span.isOverride ? `\u26A1 ${span.memberName}` : span.memberName}</span>
                     </Tooltip>
                   )
                 })}
@@ -339,7 +339,7 @@ export function OncallCalendar({ members, projectKey, teamId }: OncallCalendarPr
                       className={`h-6 flex items-center px-1.5 text-[0.65rem] font-medium leading-none truncate ${barColor} rounded-md mt-0.5`}
                       style={{ gridColumn: `${span.startCol + 1} / ${span.endCol + 2}`, gridRow: 2 }}
                     >
-                      {span.isOverride ? `\u26A1 ${span.memberName}` : span.memberName}
+                      <span className="min-w-0 truncate leading-normal">{span.isOverride ? `\u26A1 ${span.memberName}` : span.memberName}</span>
                     </Tooltip>
                   )
                 })}

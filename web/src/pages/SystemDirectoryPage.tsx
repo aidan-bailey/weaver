@@ -267,32 +267,36 @@ export function SystemDirectoryPage() {
 
   return (
     <div>
-      <div className="sticky-page-header [--page-header-gap:1.5rem] flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">{t('admin.directory.title')}</h2>
-          <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('admin.directory.description')}</p>
-        </div>
-        {/* Mobile: single bordered row with horizontal scroll */}
-        <ScrollableRow className="sm:hidden rounded-lg border border-gray-200 dark:border-gray-700 px-3 py-2" gradientFrom="from-white dark:from-gray-900">
-          {statCards.map((card, i) => (
-            <div key={card.label} className={`flex items-center gap-1.5 shrink-0 ${i < statCards.length - 1 ? 'pr-3 border-r border-gray-200 dark:border-gray-700' : ''}`}>
-              <card.icon className="h-3.5 w-3.5 text-indigo-400" />
-              <span className="text-sm font-bold text-gray-900 dark:text-gray-100">{card.value}</span>
-              <span className="text-xs text-gray-500 dark:text-gray-400">{card.label}</span>
-            </div>
-          ))}
-        </ScrollableRow>
-        {/* Desktop: individual cards */}
-        <div className="hidden sm:grid grid-cols-4 gap-3">
-          {statCards.map((card) => (
-            <div key={card.label} className="rounded-lg border border-gray-200 dark:border-gray-700 p-3 text-center min-w-[100px]">
-              <div className="flex items-center justify-center gap-2">
-                <card.icon className="h-4 w-4 text-indigo-400" />
-                <span className="text-xl font-bold text-gray-900 dark:text-gray-100">{card.value}</span>
+      {/* The cards, as the users table below, go by the page's own width: the sidebar and an open dock
+          leave a laptop screen less room than its size says. */}
+      <div className="sticky-page-header @container [--page-header-gap:1.5rem]">
+        <div className="flex flex-col gap-4 @3xl:flex-row @3xl:items-start @3xl:justify-between">
+          <div>
+            <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">{t('admin.directory.title')}</h2>
+            <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('admin.directory.description')}</p>
+          </div>
+          {/* Narrow: single bordered row with horizontal scroll */}
+          <ScrollableRow className="@3xl:hidden rounded-lg border border-gray-200 dark:border-gray-700 px-3 py-2" gradientFrom="from-white dark:from-gray-900">
+            {statCards.map((card, i) => (
+              <div key={card.label} className={`flex items-center gap-1.5 shrink-0 ${i < statCards.length - 1 ? 'pr-3 border-r border-gray-200 dark:border-gray-700' : ''}`}>
+                <card.icon className="h-3.5 w-3.5 text-indigo-400" />
+                <span className="text-sm font-bold text-gray-900 dark:text-gray-100">{card.value}</span>
+                <span className="text-xs text-gray-500 dark:text-gray-400">{card.label}</span>
               </div>
-              <div className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">{card.label}</div>
-            </div>
-          ))}
+            ))}
+          </ScrollableRow>
+          {/* Wide: individual cards */}
+          <div className="hidden @3xl:grid grid-cols-4 gap-3">
+            {statCards.map((card) => (
+              <div key={card.label} className="rounded-lg border border-gray-200 dark:border-gray-700 p-3 text-center min-w-[100px]">
+                <div className="flex items-center justify-center gap-2">
+                  <card.icon className="h-4 w-4 text-indigo-400" />
+                  <span className="text-xl font-bold text-gray-900 dark:text-gray-100">{card.value}</span>
+                </div>
+                <div className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">{card.label}</div>
+              </div>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -579,6 +583,7 @@ function ReservedListSection({
                 {item}
                 <button
                   onClick={() => handleRemove(item)}
+                  aria-label={t('common.remove')}
                   className="ml-0.5 rounded p-0.5 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 transition-colors"
                 >
                   <X className="h-3 w-3" />

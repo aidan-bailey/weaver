@@ -326,7 +326,7 @@ test.describe('System API Keys — UI', () => {
     await attach(page, testInfo, '02-delete-modal');
 
     // Confirm deletion
-    await page.getByRole('button', { name: 'Delete' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
 
     // Wait for modal to close, then verify key is gone from the list
     await expect(page.getByRole('heading', { name: 'Delete System API Key' })).not.toBeVisible();

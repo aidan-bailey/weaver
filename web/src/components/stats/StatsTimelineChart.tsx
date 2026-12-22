@@ -155,6 +155,7 @@ export function StatsTimelineChart({ projectKey }: Props) {
               type="number"
               min={1}
               max={customUnit === 'd' ? 365 : 8760}
+              aria-label={t('projects.overview.customRangeValue')}
               value={customValue}
               onChange={(e) => handleCustomValueChange(e.target.value)}
               className={`w-12 text-xs font-medium text-center border rounded px-1 py-0.5 bg-white dark:bg-gray-800 border-gray-300 dark:border-gray-600 ${
@@ -165,6 +166,7 @@ export function StatsTimelineChart({ projectKey }: Props) {
               data-testid="custom-range-value"
             />
             <select
+              aria-label={t('projects.overview.customRangeUnit')}
               value={customUnit}
               onChange={(e) => handleCustomUnitChange(e.target.value as 'h' | 'd')}
               className={`text-xs font-medium border rounded px-1 py-0.5 bg-white dark:bg-gray-800 border-gray-300 dark:border-gray-600 ${

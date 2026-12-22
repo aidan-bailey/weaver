@@ -107,7 +107,7 @@ function formatCreated(iso: string): string {
 }
 
 export function DirectoryUsersTab() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { user: currentUser } = useAuth()
   const { data: users, isLoading } = useAdminUsers()
   const updateUserMutation = useUpdateUser()
@@ -359,10 +359,9 @@ export function DirectoryUsersTab() {
     const date = new Date(lastLogin)
     const now = new Date()
     const diffMs = now.getTime() - date.getTime()
-    const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24))
-    if (diffDays === 0) return 'Today'
-    if (diffDays === 1) return 'Yesterday'
-    if (diffDays < 30) return `${diffDays}d ago`
+    // A sign-in can be ahead of this device's clock; that is still today.
+    const diffDays = Math.max(0, Math.floor(diffMs / (1000 * 60 * 60 * 24)))
+    if (diffDays < 30) return new Intl.RelativeTimeFormat(i18n.language, { numeric: 'auto' }).format(-diffDays, 'day')
     return date.toLocaleDateString()
   }
 
@@ -413,10 +412,11 @@ export function DirectoryUsersTab() {
             gridTemplateColumns: `25% repeat(${dataCols}, minmax(0, 1fr)) 2rem`,
           }
           return (
-        <div className="border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden">
-          {/* Desktop column headers */}
+        <div className="@container border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden">
+          {/* Column headers. The table needs about 48rem for its controls, so it goes by the list's own
+              width: beside the sidebar or an open dock a laptop screen has less than that. */}
           <div
-            className="hidden sm:grid items-center gap-3 px-3 py-2 bg-gray-50 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700"
+            className="hidden @3xl:grid items-center gap-3 px-3 py-2 bg-gray-50 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700"
             style={gridStyle}
           >
             <SortableHeader sortKey="name" active={sortBy === 'name'} order={sortOrder} onSort={handleSort}>
@@ -451,14 +451,14 @@ export function DirectoryUsersTab() {
 
             return (
               <div key={u.id}>
-                {/* Desktop row */}
+                {/* Wide row */}
                 <div
-                  className="hidden sm:grid items-center gap-3 px-3 py-3 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50"
+                  className="hidden @3xl:grid items-center gap-3 px-3 py-3 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50"
                   style={gridStyle}
                   onClick={() => setExpandedUserId(isExpanded ? null : u.id)}
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <button className="text-gray-400 shrink-0" type="button">
+                    <button className="text-gray-400 shrink-0" type="button" aria-label={u.display_name} aria-expanded={isExpanded}>
                       {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
                     </button>
                     <Avatar name={u.display_name} avatarUrl={u.avatar_url} size="sm" />
@@ -478,6 +478,7 @@ export function DirectoryUsersTab() {
                             type="number"
                             min={0}
                             className="w-14 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-1 py-1 text-xs text-center shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                            aria-label={t('admin.directory.col.maxProjects')}
                             placeholder={t('admin.users.maxProjectsDefault')}
                             value={getUserLimitDisplay(u)}
                             onChange={(e) => handleUserLimitChange(u.id, e.target.value)}
@@ -487,6 +488,7 @@ export function DirectoryUsersTab() {
                             className={`px-1 py-1 rounded-md border ${isUserLimitDirty(u) ? 'border-indigo-400 text-indigo-600 hover:bg-indigo-50 dark:border-indigo-500 dark:text-indigo-400 dark:hover:bg-indigo-900/30' : 'border-gray-300 text-gray-300 cursor-default dark:border-gray-600 dark:text-gray-600'}`}
                             onClick={() => isUserLimitDirty(u) && handleUserLimitSave(u.id, u.max_projects)}
                             disabled={!isUserLimitDirty(u)}
+                            aria-label={t('common.save')}
                           >
                             <Save className="h-3.5 w-3.5" />
                           </button>
@@ -506,6 +508,7 @@ export function DirectoryUsersTab() {
                               type="number"
                               min={0}
                               className="w-14 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-1 py-1 text-xs text-center shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                              aria-label={t('admin.directory.col.maxNamespaces')}
                               placeholder={t('admin.users.maxNamespacesDefault')}
                               value={getUserNsLimitDisplay(u)}
                               onChange={(e) => handleUserNsLimitChange(u.id, e.target.value)}
@@ -515,6 +518,7 @@ export function DirectoryUsersTab() {
                               className={`px-1 py-1 rounded-md border ${isUserNsLimitDirty(u) ? 'border-indigo-400 text-indigo-600 hover:bg-indigo-50 dark:border-indigo-500 dark:text-indigo-400 dark:hover:bg-indigo-900/30' : 'border-gray-300 text-gray-300 cursor-default dark:border-gray-600 dark:text-gray-600'}`}
                               onClick={() => isUserNsLimitDirty(u) && handleUserNsLimitSave(u.id, u.max_namespaces)}
                               disabled={!isUserNsLimitDirty(u)}
+                              aria-label={t('common.save')}
                             >
                               <Save className="h-3.5 w-3.5" />
                             </button>
@@ -529,7 +533,8 @@ export function DirectoryUsersTab() {
                   <div className="flex items-center justify-center gap-1 min-w-0" onClick={(e) => e.stopPropagation()}>
                     {!isSelf ? (
                       <select
-                        className="rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        className="max-w-full rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        aria-label={t('admin.directory.col.role')}
                         value={u.global_role}
                         onChange={(e) => handleRoleChange(u.id, e.target.value)}
                         disabled={updateUserMutation.isPending}
@@ -564,7 +569,7 @@ export function DirectoryUsersTab() {
                       <Check className="h-4 w-4 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
                     )}
                   </div>
-                  <div className="text-right text-xs text-gray-400 truncate min-w-0">
+                  <div className="text-right text-xs text-gray-400 truncate first-letter:uppercase min-w-0">
                     {formatLastLogin(u.last_login_at)}
                   </div>
                   <div className="text-right text-xs text-gray-400 truncate min-w-0">
@@ -576,6 +581,7 @@ export function DirectoryUsersTab() {
                         <button
                           className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
                           onClick={() => setResetTarget(u)}
+                          aria-label={t('admin.users.resetPasswordButton')}
                         >
                           <KeyRound className="h-4 w-4" />
                         </button>
@@ -584,13 +590,13 @@ export function DirectoryUsersTab() {
                   </div>
                 </div>
 
-                {/* Mobile row */}
+                {/* Narrow row */}
                 <div
-                  className="sm:hidden p-3 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50"
+                  className="@3xl:hidden p-3 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50"
                   onClick={() => setExpandedUserId(isExpanded ? null : u.id)}
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <button className="text-gray-400 shrink-0" type="button">
+                    <button className="text-gray-400 shrink-0" type="button" aria-label={u.display_name} aria-expanded={isExpanded}>
                       {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
                     </button>
                     <Avatar name={u.display_name} avatarUrl={u.avatar_url} size="sm" />
@@ -609,6 +615,7 @@ export function DirectoryUsersTab() {
                     {!isSelf ? (
                       <select
                         className="rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        aria-label={t('admin.directory.col.role')}
                         value={u.global_role}
                         onChange={(e) => handleRoleChange(u.id, e.target.value)}
                         disabled={updateUserMutation.isPending}
@@ -638,6 +645,7 @@ export function DirectoryUsersTab() {
                       <button
                         className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
                         onClick={() => setResetTarget(u)}
+                        aria-label={t('admin.users.resetPasswordButton')}
                       >
                         <KeyRound className="h-4 w-4" />
                       </button>
@@ -750,6 +758,7 @@ export function DirectoryUsersTab() {
           <button
             className="p-1 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
             onClick={handleCopyPassword}
+            aria-label={copied ? t('common.copied') : t('common.copyToClipboard')}
           >
             {copied ? <Check className="h-4 w-4 text-green-500" /> : <Copy className="h-4 w-4" />}
           </button>
@@ -870,7 +879,7 @@ function UserProjectsPanel({
   return (
     <div className="px-3 pb-3 pl-12 space-y-3">
       {mobileProjectLimit && (
-        <div className="sm:hidden border border-gray-200 dark:border-gray-700 rounded-lg p-3">
+        <div className="@3xl:hidden border border-gray-200 dark:border-gray-700 rounded-lg p-3">
           <label className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
             {t('admin.general.projectLimit.label')}
           </label>
@@ -878,7 +887,8 @@ function UserProjectsPanel({
             <input
               type="number"
               min={0}
-              className="w-14 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-1 py-1 text-xs text-center shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-20 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-1 py-1 text-xs text-center shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              aria-label={t('admin.general.projectLimit.label')}
               placeholder={t('admin.users.maxProjectsDefault')}
               value={mobileProjectLimit.value}
               onChange={(e) => mobileProjectLimit.onChange(e.target.value)}
@@ -888,6 +898,7 @@ function UserProjectsPanel({
               className={`px-1 py-1 rounded-md border ${mobileProjectLimit.dirty ? 'border-indigo-400 text-indigo-600 hover:bg-indigo-50 dark:border-indigo-500 dark:text-indigo-400 dark:hover:bg-indigo-900/30' : 'border-gray-300 text-gray-300 cursor-default dark:border-gray-600 dark:text-gray-600'}`}
               onClick={() => mobileProjectLimit.dirty && mobileProjectLimit.onSave()}
               disabled={!mobileProjectLimit.dirty}
+              aria-label={t('common.save')}
             >
               <Save className="h-3.5 w-3.5" />
             </button>
@@ -898,7 +909,7 @@ function UserProjectsPanel({
         </div>
       )}
       {mobileNamespaceLimit && (
-        <div className="sm:hidden border border-gray-200 dark:border-gray-700 rounded-lg p-3">
+        <div className="@3xl:hidden border border-gray-200 dark:border-gray-700 rounded-lg p-3">
           <label className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
             {t('admin.general.namespaceLimit.label')}
           </label>
@@ -906,7 +917,8 @@ function UserProjectsPanel({
             <input
               type="number"
               min={0}
-              className="w-14 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-1 py-1 text-xs text-center shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-20 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-1 py-1 text-xs text-center shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              aria-label={t('admin.general.namespaceLimit.label')}
               placeholder={t('admin.users.maxNamespacesDefault')}
               value={mobileNamespaceLimit.value}
               onChange={(e) => mobileNamespaceLimit.onChange(e.target.value)}
@@ -916,6 +928,7 @@ function UserProjectsPanel({
               className={`px-1 py-1 rounded-md border ${mobileNamespaceLimit.dirty ? 'border-indigo-400 text-indigo-600 hover:bg-indigo-50 dark:border-indigo-500 dark:text-indigo-400 dark:hover:bg-indigo-900/30' : 'border-gray-300 text-gray-300 cursor-default dark:border-gray-600 dark:text-gray-600'}`}
               onClick={() => mobileNamespaceLimit.dirty && mobileNamespaceLimit.onSave()}
               disabled={!mobileNamespaceLimit.dirty}
+              aria-label={t('common.save')}
             >
               <Save className="h-3.5 w-3.5" />
             </button>
@@ -941,18 +954,19 @@ function UserProjectsPanel({
             {userProjects.map((p) => {
               const isLastOwner = p.role === 'owner' && p.owner_count <= 1
               return (
-                <div key={p.project_id} className="flex items-center justify-between py-1.5">
+                <div key={p.project_id} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
                   <div className="flex items-center gap-2 min-w-0">
                     <ProjectKeyBadge>{p.project_key}</ProjectKeyBadge>
-                    <span className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">{p.project_name}</span>
+                    <span className="min-w-0 break-words text-sm font-medium text-gray-900 dark:text-gray-100">{p.project_name}</span>
                   </div>
-                  <div className="flex items-center gap-2 flex-shrink-0">
+                  <div className="flex items-center gap-2 flex-shrink-0 ml-auto">
                     {saved[`role:${p.project_id}`] && (
                       <Check className="h-5 w-5 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
                     )}
                     <Tooltip content={isLastOwner ? t('projects.settings.lastOwnerTooltip') : undefined}>
                       <select
                         className="rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed"
+                        aria-label={t('admin.users.projectRole')}
                         value={p.role}
                         onChange={(e) => {
                           setError(null)
@@ -978,6 +992,7 @@ function UserProjectsPanel({
                         className={`p-1 ${isLastOwner ? 'text-gray-300 dark:text-gray-600 cursor-not-allowed' : 'text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300'}`}
                         onClick={() => !isLastOwner && setRemoveTarget({ projectId: p.project_id, projectName: p.project_name })}
                         disabled={isLastOwner}
+                        aria-label={t('common.remove')}
                       >
                         <Trash2 className="h-4 w-4" />
                       </button>
@@ -991,9 +1006,11 @@ function UserProjectsPanel({
 
         {/* Add to project form */}
         {availableProjects.length > 0 && (
-          <div className="flex gap-2 items-center pt-2 border-t border-gray-100 dark:border-gray-700">
+          <div className="flex flex-wrap gap-2 items-center pt-2 border-t border-gray-100 dark:border-gray-700">
+            {/* With no room for a project's name beside the role and the button, it takes a line of its own. */}
             <select
-              className="min-w-0 flex-1 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="min-w-0 flex-1 basis-56 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              aria-label={t('admin.users.addToProject')}
               value={selectedProjectId}
               onChange={(e) => setSelectedProjectId(e.target.value)}
             >
@@ -1002,21 +1019,26 @@ function UserProjectsPanel({
                 <option key={p.id} value={p.id}>{p.key} — {p.name}</option>
               ))}
             </select>
-            <select
-              className="rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              value={selectedRole}
-              onChange={(e) => setSelectedRole(e.target.value)}
-            >
-              {addRoles.map((role) => (
-                <option key={role} value={role}>{t(`projects.settings.roles.${role}`)}</option>
-              ))}
-            </select>
-            <Button size="sm" disabled={!selectedProjectId || addMutation.isPending} onClick={handleAdd}>
-              {addMutation.isPending ? t('common.saving') : t('common.add')}
-            </Button>
-            {saved.addProject && (
-              <Check className="h-5 w-5 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {addRoles.length > 0 && (
+                <select
+                  className="rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  aria-label={t('admin.users.projectRole')}
+                  value={selectedRole}
+                  onChange={(e) => setSelectedRole(e.target.value)}
+                >
+                  {addRoles.map((role) => (
+                    <option key={role} value={role}>{t(`projects.settings.roles.${role}`)}</option>
+                  ))}
+                </select>
+              )}
+              <Button size="sm" disabled={!selectedProjectId || addMutation.isPending} onClick={handleAdd}>
+                {addMutation.isPending ? t('common.saving') : t('common.add')}
+              </Button>
+              {saved.addProject && (
+                <Check className="h-5 w-5 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
+              )}
+            </div>
           </div>
         )}
       </div>

@@ -1,10 +1,9 @@
 import { NavLink, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { Palette, Lock, Bell, User, Settings, Sparkles } from 'lucide-react'
 import { useSidebar } from '@/contexts/SidebarContext'
 import { useLayout } from '@/contexts/LayoutContext'
 import { useAuth } from '@/contexts/AuthContext'
-import { isSystemAdmin } from '@/utils/sidebarNav'
+import { isSystemAdmin, preferencesNavItems } from '@/utils/sidebarNav'
 import { PreferencesSidebar } from '@/components/PreferencesSidebar'
 import { ScrollableRow } from '@/components/ui/ScrollableRow'
 import { ProfilePage } from './ProfilePage'
@@ -22,14 +21,7 @@ export function PreferencesPage() {
   const showAssistantSkills = isSystemAdmin(user)
   const { pathname } = useLocation()
 
-  const navItems = [
-    { to: 'profile', label: t('preferences.sidebar.profile'), icon: User },
-    { to: 'general', label: t('preferences.sidebar.general'), icon: Settings },
-    { to: 'appearance', label: t('preferences.sidebar.appearance'), icon: Palette },
-    { to: 'notifications', label: t('preferences.sidebar.notifications'), icon: Bell },
-    { to: 'authentication', label: t('preferences.sidebar.authentication'), icon: Lock },
-    ...(showAssistantSkills ? [{ to: 'assistant-skills', label: t('preferences.sidebar.assistantSkills'), icon: Sparkles }] : []),
-  ]
+  const navItems = preferencesNavItems(t, { assistantSkills: showAssistantSkills })
 
   return (
     <div className={`${containerClass(true)} py-6 overflow-x-clip`}>
@@ -40,7 +32,8 @@ export function PreferencesPage() {
         {navItems.map((item) => (
           <NavLink
             key={item.to}
-            to={`/preferences/${item.to}`}
+            to={item.to}
+            end={item.end}
             className={({ isActive }) =>
               `flex shrink-0 flex-col items-center gap-1 py-3 px-4 text-xs font-medium transition-colors ${
                 isActive

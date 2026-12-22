@@ -359,7 +359,7 @@ function HeaderSection({
         </Button>
       </Tooltip>
       {canManage && (
-        <Button variant="ghost" size="sm" onClick={onEdit}>
+        <Button variant="ghost" size="sm" onClick={onEdit} aria-label={t('milestones.editMilestone')}>
           <Pencil className="h-4 w-4" />
         </Button>
       )}
@@ -489,7 +489,7 @@ function BreakdownChart({
           return (
             <Link
               key={key}
-              to={p(`/projects/${projectKey}/items?milestones=${milestoneId}&${filterParam}`)}
+              to={p(`/projects/${projectKey}/items?milestone=${milestoneId}&${filterParam}`)}
               className="block group"
             >
               <div className="flex items-center justify-between text-xs mb-0.5">

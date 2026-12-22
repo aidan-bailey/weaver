@@ -129,7 +129,7 @@ export function LabelManager({ scopeRef, canManage, title }: LabelManagerProps) 
         >
           {own.map((label) => (
             <li key={label.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
+              <div className="flex min-w-0 flex-1 basis-48 flex-wrap items-center gap-x-3 gap-y-1">
                 <LabelChip label={label} truncate />
                 {savedId === label.id && (
                   <>
@@ -147,7 +147,7 @@ export function LabelManager({ scopeRef, canManage, title }: LabelManagerProps) 
                 {t('labels.manager.items', { count: label.item_count })}
               </span>
               {label.can_manage && (
-                <div className="flex shrink-0 gap-2">
+                <div className="ml-auto flex shrink-0 gap-2">
                   <Button variant="secondary" size="sm" onClick={() => open({ kind: 'form', label })}>
                     {t('labels.manager.edit')}
                   </Button>
@@ -175,7 +175,7 @@ export function LabelManager({ scopeRef, canManage, title }: LabelManagerProps) 
           >
             {inherited.map((label) => (
               <li key={label.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
+                <div className="flex min-w-0 flex-1 basis-48 flex-wrap items-center gap-x-3 gap-y-1">
                   <LabelChip label={label} truncate />
                   <span className="min-w-0 truncate text-sm text-gray-600 dark:text-gray-300">{where(label)}</span>
                 </div>

@@ -185,14 +185,14 @@ export function ProjectOverviewPage() {
           ) : (
             <div className="flex flex-wrap gap-3 items-center">
               {members.map((member) => (
-                <div key={member.user_id} className="flex items-center gap-2">
+                <div key={member.user_id} className="flex min-w-0 max-w-full items-center gap-2">
                   <Avatar name={member.display_name} avatarUrl={member.avatar_url} size="sm" />
                   <div className="min-w-0">
                     <p className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">
                       {member.display_name}
                       {member.user_id === user?.id && <span className="ml-1 text-xs text-gray-400">({t('common.you')})</span>}
                     </p>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 capitalize">{member.role}</p>
+                    <p className="text-xs text-gray-500 dark:text-gray-400">{t(`projects.settings.roles.${member.role}`)}</p>
                   </div>
                 </div>
               ))}

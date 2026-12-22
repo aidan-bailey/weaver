@@ -1,11 +1,12 @@
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { Settings, Users, Route as RouteIcon, Plug, Lock, ToggleRight, Key, FolderGit2, Sparkles, ScrollText } from 'lucide-react'
 import { useSidebar } from '@/contexts/SidebarContext'
 import { useLayout } from '@/contexts/LayoutContext'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { SystemSettingsSidebar } from '@/components/SystemSettingsSidebar'
 import { ScrollableRow } from '@/components/ui/ScrollableRow'
+import { useLoomSettings } from '@/hooks/useAgentSession'
+import { systemSettingsNavItems } from '@/utils/sidebarNav'
 
 export function SystemSettingsPage() {
   const { t } = useTranslation()
@@ -14,33 +15,25 @@ export function SystemSettingsPage() {
   const { guardRef, guardedNavigate } = useNavigationGuard()
   const { pathname } = useLocation()
 
-  const navItems = [
-    { to: 'general', label: t('admin.sidebar.general'), icon: Settings },
-    { to: 'directory', label: t('admin.sidebar.directory'), icon: Users },
-    { to: 'workflows', label: t('admin.sidebar.workflows'), icon: RouteIcon },
-    { to: 'integrations', label: t('admin.sidebar.integrations'), icon: Plug },
-    { to: 'repositories', label: t('admin.sidebar.repositories'), icon: FolderGit2 },
-    { to: 'authentication', label: t('admin.sidebar.authentication'), icon: Lock },
-    { to: 'api-keys', label: t('admin.sidebar.apiKeys'), icon: Key },
-    { to: 'features', label: t('admin.sidebar.features'), icon: ToggleRight },
-    { to: 'assistant-skills', label: t('admin.sidebar.assistantSkills'), icon: Sparkles },
-    { to: 'logs', label: t('admin.sidebar.logs'), icon: ScrollText },
-  ]
+  const { enabled: loomEnabled } = useLoomSettings()
+  const navItems = systemSettingsNavItems(t, { agentEnv: loomEnabled })
 
   return (
     <div className={`${containerClass(true)} py-6`}>
       {/* Phone: the sections as a strip of icons. It holds more than a screen's width, so it shows an
-          arrow at an end that has more and keeps the current section in view. */}
+          arrow at an end that has more and keeps the current section in view. Agent environment joins
+          the strip once the settings have loaded, so the number of sections counts as a change too. */}
       <nav className="sm:hidden mb-4">
-        <ScrollableRow contentClassName="!gap-0" gradientFrom="from-gray-50 dark:from-gray-900" revealCurrentOn={pathname}>
+        <ScrollableRow contentClassName="!gap-0" gradientFrom="from-gray-50 dark:from-gray-900" revealCurrentOn={`${pathname} ${navItems.length}`}>
         {navItems.map((item) => (
           <NavLink
             key={item.to}
-            to={`/admin/${item.to}`}
+            to={item.to}
+            end={item.end}
             onClick={(e) => {
               if (guardRef.current?.()) {
                 e.preventDefault()
-                guardedNavigate(`/admin/${item.to}`)
+                guardedNavigate(item.to)
               }
             }}
             className={({ isActive }) =>

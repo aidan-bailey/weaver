@@ -216,6 +216,7 @@ function MembersTab({
             className="h-10 shrink-0"
             onClick={() => { if (filteredAvailable.length === 1) handleAdd(filteredAvailable[0].user_id) }}
             disabled={addMutation.isPending || filteredAvailable.length !== 1}
+            aria-label={t('teams.addMember')}
           >
             <UserPlus className="h-4 w-4 sm:mr-1.5" />
             <span className="hidden sm:inline">{t('teams.addMember')}</span>
@@ -240,6 +241,7 @@ function MembersTab({
                   variant="ghost"
                   size="sm"
                   onClick={() => setRemoveTarget({ userId: member.user_id, displayName: member.display_name })}
+                  aria-label={t('teams.removeMemberConfirmTitle')}
                 >
                   <Trash2 className="h-3.5 w-3.5 text-red-500" />
                 </Button>

@@ -6,6 +6,8 @@ import { Modal } from '@/components/ui/Modal'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Avatar } from '@/components/ui/Avatar'
+import { Tooltip } from '@/components/ui/Tooltip'
+import { getLocalizedError } from '@/utils/apiError'
 import { useCreateEscalationList, useUpdateEscalationList, useEscalationListDetail } from '@/hooks/useEscalation'
 import type { ProjectMember } from '@/api/projects'
 import type { Team } from '@/api/teams'
@@ -195,8 +197,8 @@ export function EscalationListModal({ open, onClose, onSave, projectKey, editing
             onSave?.()
             onClose()
           },
-          onError: () => {
-            setError(t('escalation.saveError'))
+          onError: (err) => {
+            setError(getLocalizedError(err, t, 'escalation.saveError'))
           },
         }
       )
@@ -206,8 +208,8 @@ export function EscalationListModal({ open, onClose, onSave, projectKey, editing
           onSave?.()
           onClose()
         },
-        onError: () => {
-          setError(t('escalation.saveError'))
+        onError: (err) => {
+          setError(getLocalizedError(err, t, 'escalation.saveError'))
         },
       })
     }
@@ -284,14 +286,16 @@ export function EscalationListModal({ open, onClose, onSave, projectKey, editing
                         </div>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      className="text-gray-400 hover:text-red-500 p-1"
-                      onClick={() => removeLevel(index)}
-                      title={t('escalation.removeLevel')}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                    <Tooltip content={t('escalation.removeLevel')}>
+                      <button
+                        type="button"
+                        aria-label={t('escalation.removeLevel')}
+                        className="text-gray-400 hover:text-red-500 p-1"
+                        onClick={() => removeLevel(index)}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </Tooltip>
                   </div>
 
                   {/* Users and Teams */}
@@ -313,6 +317,7 @@ export function EscalationListModal({ open, onClose, onSave, projectKey, editing
                             <span>{team.name}</span>
                             <button
                               type="button"
+                              aria-label={t('common.remove')}
                               className="ml-0.5 hover:text-red-500"
                               onClick={() => removeTeamFromLevel(index, team.id)}
                             >
@@ -330,6 +335,7 @@ export function EscalationListModal({ open, onClose, onSave, projectKey, editing
                             <span>{user.display_name}</span>
                             <button
                               type="button"
+                              aria-label={t('common.remove')}
                               className="ml-0.5 hover:text-red-500"
                               onClick={() => removeUserFromLevel(index, user.id)}
                             >

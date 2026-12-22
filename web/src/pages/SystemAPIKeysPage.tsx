@@ -211,20 +211,22 @@ export function SystemAPIKeysPage() {
         <form onSubmit={handleCreate} className="space-y-4">
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm text-gray-600 dark:text-gray-400 mb-1">
+              <label htmlFor="system-api-key-name" className="block text-sm text-gray-600 dark:text-gray-400 mb-1">
                 {t('admin.apiKeys.name')}
               </label>
               <Input
+                id="system-api-key-name"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder={t('admin.apiKeys.namePlaceholder')}
               />
             </div>
             <div>
-              <label className="block text-sm text-gray-600 dark:text-gray-400 mb-1">
+              <label htmlFor="system-api-key-expiration" className="block text-sm text-gray-600 dark:text-gray-400 mb-1">
                 {t('admin.apiKeys.expiration')}
               </label>
               <select
+                id="system-api-key-expiration"
                 value={expiration}
                 onChange={(e) => setExpiration(e.target.value)}
                 className="w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 px-3 py-2 text-sm text-gray-900 dark:text-gray-100"
@@ -248,12 +250,12 @@ export function SystemAPIKeysPage() {
                 <div
                   key={rp.resource}
                   data-testid={`resource-${rp.resource}`}
-                  className="flex items-center gap-4 rounded-md border border-gray-200 dark:border-gray-700 px-3 py-2"
+                  className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-gray-200 dark:border-gray-700 px-3 py-2"
                 >
                   <span className="text-sm font-medium text-gray-700 dark:text-gray-300 w-28">
                     {t(rp.labelKey)}
                   </span>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     {rp.accessOptions.map((opt) => {
                       const isSelected = resourcePerms[rp.resource] === opt.value
                       return (
@@ -261,7 +263,7 @@ export function SystemAPIKeysPage() {
                           key={opt.value}
                           type="button"
                           onClick={() => toggleResourcePerm(rp.resource, opt.value)}
-                          className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                          className={`rounded-md px-3 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
                             isSelected
                               ? 'bg-indigo-100 text-indigo-700 ring-1 ring-indigo-500 dark:bg-indigo-900/40 dark:text-indigo-300 dark:ring-indigo-400'
                               : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-gray-700 dark:text-gray-400 dark:hover:bg-gray-600'
@@ -310,7 +312,7 @@ export function SystemAPIKeysPage() {
               >
                 <div className="flex items-center justify-between">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2 mb-1">
+                    <div className="flex flex-wrap items-center gap-2 mb-1">
                       {isEditing ? (
                         <form
                           className="flex items-center gap-1"
@@ -320,6 +322,7 @@ export function SystemAPIKeysPage() {
                           }}
                         >
                           <Input
+                            aria-label={t('admin.apiKeys.renameKey')}
                             value={editingName}
                             onChange={(e) => setEditingName(e.target.value)}
                             className="h-7 text-sm w-48"
@@ -335,6 +338,7 @@ export function SystemAPIKeysPage() {
                             type="submit"
                             className="p-1 text-gray-400 hover:text-green-600 dark:hover:text-green-400 transition-colors"
                             disabled={renameMutation.isPending}
+                            aria-label={t('common.save')}
                           >
                             <Check className="h-4 w-4" />
                           </button>
@@ -345,6 +349,7 @@ export function SystemAPIKeysPage() {
                               setEditingKeyId(null)
                               setEditingName('')
                             }}
+                            aria-label={t('common.cancel')}
                           >
                             <X className="h-4 w-4" />
                           </button>
@@ -360,7 +365,7 @@ export function SystemAPIKeysPage() {
                       <Badge color="blue">{permissionLabels(key.permissions)}</Badge>
                       {exp.expired && <Badge color="red">{exp.text}</Badge>}
                     </div>
-                    <div className="flex items-center gap-3 text-xs text-gray-500 dark:text-gray-400">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500 dark:text-gray-400">
                       <span>
                         <code>{key.key_prefix}...</code>
                       </span>
@@ -404,6 +409,7 @@ export function SystemAPIKeysPage() {
                       type="button"
                       className="p-1.5 text-gray-400 hover:text-red-600 dark:hover:text-red-400 transition-colors"
                       onClick={() => setDeleteTarget(key)}
+                      aria-label={t('common.delete')}
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>

@@ -47,8 +47,9 @@ export function GitHubAppCard() {
 
   return (
     <section className="rounded-lg border border-gray-200 dark:border-gray-700 p-6 space-y-4" aria-labelledby="github-app-title">
-      <div className="flex items-start justify-between gap-4">
-        <div>
+      {/* The buttons go under the text when there is no room for a readable column of it beside them. */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0 flex-1 basis-96">
           <h3 id="github-app-title" className="text-base font-semibold text-gray-900 dark:text-gray-100">
             {t('githubApp.title')}
           </h3>
@@ -56,7 +57,7 @@ export function GitHubAppCard() {
           <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('githubApp.syncPermissions')}</p>
         </div>
         {app?.configured && (
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               variant="secondary"
               size="sm"

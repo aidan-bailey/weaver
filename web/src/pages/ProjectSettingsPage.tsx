@@ -123,12 +123,15 @@ function RoleSelect({
     const btn = buttonRef.current?.getBoundingClientRect()
     const menu = menuRef.current
     if (!btn) return { top: 0, left: 0 }
+    // Measured, not assumed: the menu's width and height are in rem, so they grow with the font size setting.
     const menuHeight = menu?.offsetHeight ?? 320
+    const menuWidth = menu?.offsetWidth ?? 288
     const spaceBelow = window.innerHeight - btn.bottom - 4
     const openAbove = spaceBelow < menuHeight && btn.top > spaceBelow
+    const onScreen = (at: number, size: number, room: number) => Math.max(8, Math.min(at, room - size - 8))
     return {
-      top: openAbove ? btn.top - menuHeight - 4 : btn.bottom + 4,
-      left: Math.min(btn.right - 288, window.innerWidth - 296),
+      top: onScreen(openAbove ? btn.top - menuHeight - 4 : btn.bottom + 4, menuHeight, window.innerHeight),
+      left: onScreen(btn.right - 288, menuWidth, window.innerWidth),
     }
   }
 
@@ -188,7 +191,7 @@ function RoleMenu({
   return (
     <div
       ref={menuRef}
-      className="fixed z-[9999] w-72 rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-lg py-1 max-h-80 overflow-y-auto"
+      className="fixed z-[9999] w-72 max-w-[calc(100vw-1rem)] rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-lg py-1 max-h-80 overflow-y-auto"
       style={pos}
     >
       {allRoles.map((role) => (
@@ -600,28 +603,30 @@ export function ProjectSettingsPage() {
           {canManageMembers && (
             <div className="border border-gray-200 dark:border-gray-700 rounded-lg p-4 space-y-3">
               <h3 className="text-sm font-medium text-gray-900 dark:text-gray-100">{t('projects.settings.addUser')}</h3>
-              <div className="flex gap-2 items-start">
+              <div className="flex flex-wrap gap-2 items-start">
                 <UserSearchInput
                   excludeUserIds={[...memberIds, ...stagedUsers.map((u) => u.id)]}
                   currentNamespaceSlug={project.namespace_slug}
                   onSelectMember={handleStageUser}
                   onInviteEmail={handleInviteByEmail}
                 />
-                <RoleSelect
-                  value={newMemberRole}
-                  onChange={setNewMemberRole}
-                  roles={assignableRoles}
-                  isOwner={isOwner}
-                />
-                <Button
-                  disabled={stagedUsers.length === 0 || addMemberMutation.isPending}
-                  onClick={handleAddMember}
-                >
-                  {addMemberMutation.isPending ? t('common.saving') : t('common.add')}
-                </Button>
-                {(saved.addMember || saved.emailInvite) && (
-                  <Check className="h-5 w-5 text-green-500 animate-[pulse_0.6s_ease-in-out_2] mt-2" />
-                )}
+                <div className="ml-auto flex gap-2 items-start">
+                  <RoleSelect
+                    value={newMemberRole}
+                    onChange={setNewMemberRole}
+                    roles={assignableRoles}
+                    isOwner={isOwner}
+                  />
+                  <Button
+                    disabled={stagedUsers.length === 0 || addMemberMutation.isPending}
+                    onClick={handleAddMember}
+                  >
+                    {addMemberMutation.isPending ? t('common.saving') : t('common.add')}
+                  </Button>
+                  {(saved.addMember || saved.emailInvite) && (
+                    <Check className="h-5 w-5 text-green-500 animate-[pulse_0.6s_ease-in-out_2] mt-2" />
+                  )}
+                </div>
               </div>
               {stagedUsers.length > 0 && (
                 <div className="flex flex-wrap gap-2">
@@ -693,6 +698,7 @@ export function ProjectSettingsPage() {
                               className={`p-1 ${isLastOwner ? 'text-gray-300 dark:text-gray-600 cursor-not-allowed' : 'text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300'}`}
                               onClick={() => !isLastOwner && setRemoveTarget({ userId: member.user_id, name: member.display_name })}
                               disabled={isLastOwner}
+                              aria-label={t('projects.settings.removeMemberConfirmTitle')}
                             >
                               <Trash2 className="h-4 w-4" />
                             </button>
@@ -734,6 +740,7 @@ export function ProjectSettingsPage() {
                         <button
                           className="p-1 text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300"
                           onClick={() => setRevokeTarget({ id: invite.id, code: invite.code })}
+                          aria-label={t('projects.settings.deleteInviteConfirmTitle')}
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
@@ -786,8 +793,9 @@ export function ProjectSettingsPage() {
             <h3 className="text-sm font-medium text-gray-900 dark:text-gray-100">{t('projects.settings.createInvite')}</h3>
             <div className="flex gap-2 items-end flex-wrap">
               <div>
-                <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">{t('projects.settings.inviteRole')}</label>
+                <label htmlFor="invite-role" className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">{t('projects.settings.inviteRole')}</label>
                 <select
+                  id="invite-role"
                   className="rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-2 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   value={inviteRole}
                   onChange={(e) => {
@@ -805,8 +813,9 @@ export function ProjectSettingsPage() {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">{t('projects.settings.inviteExpiration')}</label>
+                <label htmlFor="invite-expiration" className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">{t('projects.settings.inviteExpiration')}</label>
                 <select
+                  id="invite-expiration"
                   className="rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-2 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   value={inviteExpiration}
                   onChange={(e) => setInviteExpiration(e.target.value)}
@@ -819,8 +828,9 @@ export function ProjectSettingsPage() {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">{t('projects.settings.inviteMaxUses')}</label>
+                <label htmlFor="invite-max-uses" className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">{t('projects.settings.inviteMaxUses')}</label>
                 <input
+                  id="invite-max-uses"
                   type="number"
                   min="0"
                   className="w-24 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-2 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -920,6 +930,7 @@ export function ProjectSettingsPage() {
                               navigator.clipboard.writeText(invite.url)
                               showSaved(`copy:${invite.id}`)
                             }}
+                            aria-label={t('projects.settings.inviteCopy')}
                           >
                             <Copy className="h-4 w-4" />
                           </button>
@@ -927,6 +938,7 @@ export function ProjectSettingsPage() {
                         <button
                           className="p-1 text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300"
                           onClick={() => setRevokeTarget({ id: invite.id, code: invite.code })}
+                          aria-label={t('projects.settings.deleteInviteConfirmTitle')}
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>

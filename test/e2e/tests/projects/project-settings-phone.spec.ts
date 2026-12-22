@@ -1,0 +1,169 @@
+import { randomUUID } from 'crypto';
+import { test, expect, getAdminToken } from '../../lib/fixtures';
+import * as api from '../../lib/api';
+import type { APIRequestContext, Locator, Page } from '@playwright/test';
+
+// A project's pages on a phone: rows that squeezed a name to a letter or two, pushed a control off the
+// screen or slid the whole page sideways, and icon-only buttons with no name (ADEVT-1808).
+
+/** How far the window can pan sideways. */
+const sidewaysRange = (page: Page) =>
+  page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+
+const box = async (target: Locator) => (await target.boundingBox())!;
+
+/** Whether an element that cuts its text with an ellipsis shows all of it. */
+const showsWhole = (target: Locator) => target.evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
+
+const randomKey = () => `P${randomUUID().slice(0, 4).toUpperCase()}`;
+
+/** Creates a user and adds them to a project of `ownerToken`'s user. */
+async function addPerson(request: APIRequestContext, ownerToken: string, projectKey: string, displayName: string) {
+  const { user } = await api.createUser(request, getAdminToken(), `phone-${randomUUID().slice(0, 8)}@test.local`, displayName);
+  await api.addMember(request, ownerToken, projectKey, user.id, 'member');
+  return user;
+}
+
+test.describe('Project pages on a phone', () => {
+  test.use({ viewport: { width: 360, height: 740 } });
+
+  test('a card on the Projects page keeps its role on the screen beside a long name', async ({ page, request, testUser }) => {
+    const name = `Customer Web Application Platform and Services ${randomUUID().slice(0, 4)}`;
+    await api.createProject(request, testUser.token, randomKey(), name);
+    await page.goto('/d/projects');
+    const card = page.getByRole('link').filter({ hasText: name }).filter({ visible: true });
+    await expect(card).toBeVisible({ timeout: 15000 });
+    await expect(card.getByText('Owner', { exact: true })).toBeInViewport({ ratio: 1 });
+    expect(await sidewaysRange(page)).toBeLessThanOrEqual(0);
+  });
+
+  test('Add user finds a person by a name that can be read, and its role menu stays on the screen', async ({ page, request, testUser, testProject }) => {
+    // The search lists only people who share a project with the searcher.
+    const otherKey = randomKey();
+    await api.createProject(request, testUser.token, otherKey, 'Other project');
+    const name = `Marguerite Dupont ${randomUUID().slice(0, 4)}`;
+    await addPerson(request, testUser.token, otherKey, name);
+
+    await page.goto(`/d/projects/${testProject.key}/settings?tab=users`);
+    const search = page.getByPlaceholder('Search by name or email...');
+    await expect(search).toBeVisible({ timeout: 15000 });
+    await search.fill(name);
+    const match = page.getByRole('button', { name: new RegExp(name) });
+    await expect(match).toBeVisible();
+    expect(await showsWhole(match.getByText(name, { exact: true }))).toBe(true);
+    await match.click();
+
+    const role = page.getByRole('button', { name: 'Member', exact: true });
+    const searchBox = await box(search);
+    expect((await box(role)).y).toBeGreaterThanOrEqual(searchBox.y + searchBox.height);
+    await role.click();
+    await expect(page.getByRole('button', { name: /^Owner\s*Full control/ })).toBeInViewport({ ratio: 1 });
+    await page.getByRole('button', { name: /^Viewer\s*Read-only/ }).click();
+    await expect(page.getByRole('button', { name: 'Viewer', exact: true })).toBeVisible();
+  });
+
+  test('labels, skills and variables show their whole names above their buttons', async ({ page, request, testUser, testProject }) => {
+    const label = 'needs-product-decision';
+    const skill = 'triage-customer-reports';
+    const variable = 'ARTIFACT_REGISTRY_CREDENTIALS_PRODUCTION';
+    await api.createProjectLabel(request, testUser.token, testProject.key, { name: label, color: '#d97706' });
+    await api.createAssistantSkill(request, testUser.token, `/default/projects/${testProject.key}/assistant-skills`, {
+      name: skill, description: 'Sort new customer tickets by urgency', body: 'Read each ticket.',
+    });
+    await api.createAgentEnvVar(request, testUser.token, `/default/projects/${testProject.key}/agent-env`, {
+      name: variable, value: 'x', secret: true,
+    });
+
+    for (const [tab, name] of [['labels', label], ['assistantSkills', `/${skill}`]]) {
+      await page.goto(`/d/projects/${testProject.key}/settings?tab=${tab}`);
+      const row = page.getByRole('listitem').filter({ hasText: name });
+      await expect(row).toBeVisible({ timeout: 15000 });
+      expect(await showsWhole(row.getByText(name, { exact: true })), `${name} is cut`).toBe(true);
+      await expect(row.getByRole('button', { name: 'Delete', exact: true })).toBeInViewport({ ratio: 1 });
+    }
+
+    // A variable's name has no space or hyphen to break at.
+    await page.goto(`/d/projects/${testProject.key}/settings?tab=agentEnv`);
+    const row = page.getByRole('listitem').filter({ hasText: variable });
+    await expect(row).toBeVisible({ timeout: 15000 });
+    const rowBox = await box(row);
+    const nameBox = await box(row.getByText(variable, { exact: true }));
+    expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(rowBox.x + rowBox.width);
+    expect(await sidewaysRange(page)).toBeLessThanOrEqual(0);
+  });
+
+  test('the on-call calendar keeps Today on the screen, names its month arrows and ends a cut name in dots', async ({ page, request, testUser, testProject }) => {
+    const name = `Aleksandra Konstantinopoulou ${randomUUID().slice(0, 4)}`;
+    const person = await addPerson(request, testUser.token, testProject.key, name);
+    const team = await api.createTeam(request, testUser.token, testProject.key, { name: 'Phone team' });
+    await api.addTeamMember(request, testUser.token, testProject.key, team.id, testUser.id);
+    await api.addTeamMember(request, testUser.token, testProject.key, team.id, person.id);
+    await api.createOncallRotation(request, testUser.token, testProject.key, team.id, {
+      period_days: 7,
+      rotation_time: '12:00:00',
+      timezone: 'UTC',
+      start_date: new Date().toISOString().slice(0, 10),
+      member_ids: [testUser.id, person.id],
+    });
+
+    await page.goto(`/d/projects/${testProject.key}/teams/${team.id}?tab=oncall`);
+    const today = page.getByRole('button', { name: 'Today', exact: true });
+    await expect(today).toBeVisible({ timeout: 15000 });
+    await expect(today).toBeInViewport({ ratio: 1 });
+    expect(await sidewaysRange(page)).toBeLessThanOrEqual(0);
+
+    // Next month is a full month of the rotation, whatever day the test runs on.
+    const [thisMonth, nextMonth] = await page.evaluate(() => {
+      const now = new Date();
+      return [0, 1].map((n) =>
+        new Date(now.getFullYear(), now.getMonth() + n).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }));
+    });
+    await page.getByRole('button', { name: 'Next month', exact: true }).click();
+    await expect(page.getByText(nextMonth, { exact: true })).toBeVisible();
+
+    // text-overflow draws no dots on a flex element's own text.
+    const cutNames = () =>
+      page.getByText(name, { exact: true }).evaluateAll((els) =>
+        els.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => {
+          const style = getComputedStyle(el);
+          return style.textOverflow === 'ellipsis' && !style.display.includes('flex') ? 'dots' : 'cut mid-letter';
+        }));
+    await expect.poll(async () => (await cutNames()).length, { timeout: 10000 }).toBeGreaterThan(0);
+    expect(await cutNames()).not.toContain('cut mid-letter');
+
+    await page.getByRole('button', { name: 'Previous month', exact: true }).click();
+    await expect(page.getByText(thisMonth, { exact: true })).toBeVisible();
+  });
+
+  test('the overview keeps a long member name in its card and gives roles in the reader\'s language', async ({ page, request, testUser, testProject }) => {
+    const name = `Aleksandra Konstantinopoulou-Weber ${randomUUID().slice(0, 8)}`;
+    await addPerson(request, testUser.token, testProject.key, name);
+    await page.addInitScript(() => localStorage.setItem('weaver_language', 'de'));
+    await page.goto(`/d/projects/${testProject.key}`);
+
+    const member = page.getByRole('main').getByText(name, { exact: true });
+    await expect(member).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('main').getByText('Eigentümer', { exact: true })).toBeVisible();
+    await expect(page.getByRole('main').getByText('Mitglied', { exact: true })).toBeVisible();
+    expect(await sidewaysRange(page)).toBeLessThanOrEqual(0);
+  });
+
+  test('the icon buttons and fields of Users and Invites have names', async ({ page, request, testUser, testProject }) => {
+    await addPerson(request, testUser.token, testProject.key, `Named Member ${randomUUID().slice(0, 4)}`);
+    await api.createInvite(request, testUser.token, testProject.key, 'member');
+    const dialog = page.getByRole('dialog');
+
+    // The only owner's own button is disabled.
+    await page.goto(`/d/projects/${testProject.key}/settings?tab=users`);
+    await page.getByRole('button', { name: 'Remove Member', exact: true, disabled: false }).click();
+    await expect(dialog.getByRole('heading', { name: 'Remove Member', exact: true })).toBeVisible();
+
+    await page.goto(`/d/projects/${testProject.key}/settings?tab=invites`);
+    await expect(page.getByRole('button', { name: 'Copy link', exact: true })).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('combobox', { name: 'Role', exact: true })).toHaveValue('member');
+    await expect(page.getByRole('combobox', { name: 'Expires', exact: true })).toBeVisible();
+    await expect(page.getByRole('spinbutton', { name: 'Max uses', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Revoke Invite Link', exact: true }).click();
+    await expect(dialog.getByRole('heading', { name: 'Revoke Invite Link', exact: true })).toBeVisible();
+  });
+});

@@ -572,7 +572,7 @@ function RotationForm({
 
       <div className="flex items-center pt-2">
         {onDelete && (
-          <Button type="button" variant="secondary" onClick={onDelete} className="mr-auto px-2.5">
+          <Button type="button" variant="secondary" onClick={onDelete} className="mr-auto px-2.5" aria-label={t('teams.oncall.deleteRotation')}>
             <Trash2 className="h-4 w-4 text-red-500" />
           </Button>
         )}
@@ -652,10 +652,10 @@ function OverridePanel({
                     </Badge>
                     {canManage && (
                       <div className="flex items-center gap-0.5 ml-auto">
-                        <Button variant="ghost" size="sm" onClick={() => setEditTarget(override)}>
+                        <Button variant="ghost" size="sm" onClick={() => setEditTarget(override)} aria-label={t('teams.oncall.override.editTitle')}>
                           <Pencil className="h-3 w-3" />
                         </Button>
-                        <Button variant="ghost" size="sm" onClick={() => setDeleteTarget(override)}>
+                        <Button variant="ghost" size="sm" onClick={() => setDeleteTarget(override)} aria-label={t('teams.oncall.override.deleteConfirmTitle')}>
                           <Trash2 className="h-3 w-3 text-red-500" />
                         </Button>
                       </div>

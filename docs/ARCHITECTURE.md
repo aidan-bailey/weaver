@@ -229,7 +229,9 @@ and stay.
   push needs a key with write permission (`info.HasPermission(http.MethodPost)`) and the memory
   write rule (`resolveRepoWriteAccess`, `api/internal/service/repo_access.go`: a system admin, a
   namespace member, or a project owner, admin or member); a project viewer or a read-only key gets
-  403 on both `receive-pack` routes. After access, readiness: 503 when `MIRROR_DIR` is unset, 409
+  403 on both `receive-pack` routes. An agent user's key (see Agent users below) fetches what its
+  memberships let it read and is refused a push in `GitService.Open`, with a 403 whatever the key's
+  permissions. After access, readiness: 503 when `MIRROR_DIR` is unset, 409
   when the repository is not mirrored or has never synced, and 409 for a push to a mirror without
   `weaver-layout` (plain text, with no error key), since an old-layout fetch would prune a pushed
   branch.
@@ -3304,7 +3306,7 @@ scopes: global, a namespace, a project or a source repository. Design:
   snapshot in `metadata`; `labels_updated` is no longer written, and old ones still render.
 - **Filters.** `labels_all`, `labels_any` and `labels_none` take comma-separated ids or names and combine with AND.
   `?label=` is a deprecated alias of `labels_all`; sending both is a 400. Saved searches keep the three lists as ids.
-- **Managing.** Routes by scope (`labels.ScopeRoutes` in `api/cmd/server/main.go`) plus `/labels/{id}`; owners and
+- **Managing.** Routes by scope (`labels.ScopeRoutes` in `api/cmd/server/router.go`) plus `/labels/{id}`; owners and
   admins of a level manage its labels, any member who can edit an item applies them. `/labels` is a reserved
   top-level segment, so a namespace whose slug is `labels` is shadowed.
 - **MCP.** No tool of its own: `update_items` changes labels, `add_labels` and `remove_labels` through
@@ -3315,6 +3317,31 @@ scopes: global, a namespace, a project or a source repository. Design:
   the picker, the filter and the bulk control, and `LabelManager` is the settings view at the three levels.
 - **Tests.** The lock, the strips and the migration run SQL, so they are `TestDB_*` tests, which `make test-api` skips
   without a database; `make test-db` runs them against a throwaway Postgres container (`scripts/db-test.sh`), and CI does not.
+
+### Agent users
+
+Every session agent has a user of its own, and a chat agent has none. Design:
+`docs/superpowers/specs/2026-12-22-agent-users-identity-and-walls-design.md`; guide:
+[`docs/claude/agent-users.md`](claude/agent-users.md).
+
+- **The kind.** `users.kind` is `person` or `agent`, and is the only thing that tells them apart. It
+  rides on `model.User` and, from a user API key, on `model.AuthInfo`; a response that names a user
+  carries `kind` and, for an agent, `agent_icon`. Loom Agent's user is a `person`.
+- **The user and its agent.** `users.agent_id` names the session agent, one user for each, and the
+  database holds that an agent user has one and a person has none (migration `000128_agent_users`).
+  `AssistantAgentRepository` creates, renames and deactivates the user in the agent's own
+  transaction, and `EnsureAgentUsers` fills in at each API start for agents a migration seeded.
+- **What an agent user is.** A project member and no more: it has no password, is never signed a
+  token or mailed, and can't be put on a team, on call, on an escalation level, on an item's
+  watchers or, yet, assigned. No key can be made for one yet.
+- **The route gate.** `middleware.Auth` takes a gate and asks it about each request made with an
+  agent user's API key. `newRouter` (`api/cmd/server/router.go`) builds it from the two lists in
+  `api/cmd/server/agent_routes.go`; a closed or unlisted route answers 403 `agent_route_closed`.
+- **The walls.** A project has four switches, merge, push, done and delete, all on by default
+  (`agent_wall_*` columns, `agent_walls` in the project's JSON, set by its `PATCH`). While one is
+  on, its act is refused to an agent user in the service (`requirePerson`,
+  `api/internal/service/agent_walls.go`). A workflow whose `agent_moves_items` is off refuses an
+  agent user's status change. Both refuse when Weaver can't tell whether they apply.
 
 ### Identity and data patterns
 

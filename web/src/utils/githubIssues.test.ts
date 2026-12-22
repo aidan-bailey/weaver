@@ -15,6 +15,8 @@ import {
   safeLinkHref,
   safeImageSrc,
   issueStateKey,
+  mergeIssueRepos,
+  issueEventRef,
 } from './githubIssues'
 
 const A: IssueRepo = { id: 'a', name: 'api', full_name: 'acme/api' }
@@ -150,4 +152,34 @@ describe('issuePagePath and issueStateKey', () => {
     expect(issueStateKey({ state: 'closed', state_reason: 'completed' })).toBe('issues.state.closed')
     expect(issueStateKey({ state: 'closed', state_reason: 'not_planned' })).toBe('issues.state.notPlanned')
   })
+})
+
+describe('mergeIssueRepos', () => {
+  it('keeps the first list and adds the repositories of the second that it lacks', () => {
+    const C: IssueRepo = { id: 'c', name: 'cli', full_name: null }
+    const staleB: IssueRepo = { id: 'b', name: 'old-name', full_name: null }
+    expect(mergeIssueRepos([A, B], [staleB, C])).toEqual([A, B, C])
+  })
+  it('adds a repository of the second list once, though several issues come from it', () =>
+    expect(mergeIssueRepos([], [W, { ...W }])).toEqual([W]))
+})
+
+describe('issueEventRef', () => {
+  const metadata = { repository_id: UUID, repository_name: 'api', issue_number: 214 }
+  it('names the repository and the number', () =>
+    expect(issueEventRef(metadata)).toEqual({ repositoryId: UUID, label: 'api#214', number: 214 }))
+  it('accepts the largest number', () =>
+    expect(issueEventRef({ ...metadata, issue_number: 2147483647 })?.number).toBe(2147483647))
+  it.each([
+    ['no metadata', undefined],
+    ['no repository_id', { repository_name: 'api', issue_number: 214 }],
+    ['no repository_name', { repository_id: UUID, issue_number: 214 }],
+    ['no issue_number', { repository_id: UUID, repository_name: 'api' }],
+    ['a number in a string', { ...metadata, issue_number: '214' }],
+    ['zero', { ...metadata, issue_number: 0 }],
+    ['a fraction', { ...metadata, issue_number: 1.5 }],
+    ['a number too large', { ...metadata, issue_number: 2147483648 }],
+    ['a repository_id that is not a UUID', { ...metadata, repository_id: 'x' }],
+    ['an empty name', { ...metadata, repository_name: '' }],
+  ])('is null for %s', (_, value) => expect(issueEventRef(value)).toBeNull())
 })

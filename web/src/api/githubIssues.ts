@@ -58,6 +58,25 @@ export interface GitHubIssueDetail extends GitHubIssue {
   comments: GitHubIssueComment[]
 }
 
+/**
+ * A work item's link to an issue. When the issue's repository is not assigned to the item's project
+ * (`assigned` false), its title, state, html_url and updated_at are null and it has no labels.
+ */
+export interface ItemIssue {
+  id: string
+  repository: IssueRepo
+  number: number
+  title: string | null
+  state: IssueState | null
+  state_reason: string | null
+  labels: IssueLabel[]
+  html_url: string | null
+  updated_at: string | null
+  assigned: boolean
+  linked_by: string | null
+  linked_at: string
+}
+
 /** One repository's issue sync. `error` is an error key (translate as `errors.<key>`). */
 export interface IssueSync {
   status: IssueSyncStatus
@@ -98,6 +117,9 @@ export interface IssuePage {
 
 const issuesPath = (projectKey: string) => `${nsPrefix()}/projects/${projectKey}/issues`
 
+const itemIssuesPath = (projectKey: string, itemNumber: number) =>
+  `${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/issues`
+
 function filterParams(filter: IssueFilter, cursor?: string) {
   const params: Record<string, string> = {}
   if (filter.state) params.state = filter.state
@@ -134,4 +156,18 @@ export async function getIssue(projectKey: string, repoId: string, number: numbe
 export async function requestIssueSync(projectKey: string) {
   const res = await api.post<DataResponse<{ requested: number }>>(`${issuesPath(projectKey)}/sync`)
   return res.data.data
+}
+
+export async function listItemIssues(projectKey: string, itemNumber: number) {
+  const res = await api.get<DataResponse<ItemIssue[]>>(itemIssuesPath(projectKey, itemNumber))
+  return res.data.data
+}
+
+export async function linkItemIssue(projectKey: string, itemNumber: number, ref: { repository_id: string; number: number }) {
+  const res = await api.post<DataResponse<ItemIssue>>(itemIssuesPath(projectKey, itemNumber), ref)
+  return res.data.data
+}
+
+export async function unlinkItemIssue(projectKey: string, itemNumber: number, repoId: string, number: number) {
+  await api.delete(`${itemIssuesPath(projectKey, itemNumber)}/${repoId}/${number}`)
 }

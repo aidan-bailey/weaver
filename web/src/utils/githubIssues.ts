@@ -15,6 +15,26 @@ export function issueRef(issue: { repository: IssueRepo; number: number }, repos
   return `${repoLabel(issue.repository, repos)}#${issue.number}`
 }
 
+/** `a`, then each repository of `b` whose id is not in the list yet. */
+export function mergeIssueRepos(a: IssueRepo[], b: IssueRepo[]): IssueRepo[] {
+  const merged = [...a]
+  for (const repo of b) {
+    if (!merged.some((r) => r.id === repo.id)) merged.push(repo)
+  }
+  return merged
+}
+
+/** A `github_issue_linked` / `github_issue_unlinked` event's issue, labelled `weaver#214` as of the event; null unless the metadata holds a UUID, a name and an issue number. */
+export function issueEventRef(
+  metadata: Record<string, unknown> | undefined,
+): { repositoryId: string; label: string; number: number } | null {
+  const { repository_id: repositoryId, repository_name: name, issue_number: number } = metadata ?? {}
+  if (typeof repositoryId !== 'string' || !UUID_RE.test(repositoryId)) return null
+  if (typeof name !== 'string' || name === '') return null
+  if (typeof number !== 'number' || !Number.isInteger(number) || number < 1 || number > MAX_ISSUE_NUMBER) return null
+  return { repositoryId, label: `${name}#${number}`, number }
+}
+
 /** The query string (`?state=all&label=bug`) the list page left in router state for the back link; `''` unless `state` is `{ issuesSearch }` holding a string that starts with `?` and has no `#`. */
 export function issuesBackSearch(state: unknown): string {
   const search = (state as { issuesSearch?: unknown } | null)?.issuesSearch

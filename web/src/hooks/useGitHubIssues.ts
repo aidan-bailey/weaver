@@ -4,8 +4,11 @@ import {
   getIssue,
   getIssueFilterOptions,
   getIssueSummary,
+  linkItemIssue,
   listIssues,
+  listItemIssues,
   requestIssueSync,
+  unlinkItemIssue,
   type IssueFilter,
   type IssueSummaryRepo,
 } from '@/api/githubIssues'
@@ -66,6 +69,45 @@ export function useIssue(projectKey: string, route: { repoId: string; number: nu
     enabled: !!projectKey && !!route,
     retry: (count, err) => !isNotFound(err) && count < 1,
   })
+}
+
+/** The issues linked to a work item. */
+export function useItemIssues(projectKey: string, itemNumber: number) {
+  return useQuery({
+    queryKey: ['projects', projectKey, 'items', itemNumber, 'issues'],
+    queryFn: () => listItemIssues(projectKey, itemNumber),
+    enabled: !!projectKey && itemNumber > 0,
+  })
+}
+
+interface ItemIssueChange {
+  itemNumber: number
+  repositoryId: string
+  number: number
+}
+
+/** A link change shows on the item (its links and activity) and on the issue (its items), so both are refetched. */
+function useItemIssueChange<T>(projectKey: string, mutationFn: (change: ItemIssueChange) => Promise<T>) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['projects', projectKey, 'items'] })
+      qc.invalidateQueries({ queryKey: issueKeys.all(projectKey) })
+    },
+  })
+}
+
+export function useLinkItemIssue(projectKey: string) {
+  return useItemIssueChange(projectKey, ({ itemNumber, repositoryId, number }) =>
+    linkItemIssue(projectKey, itemNumber, { repository_id: repositoryId, number }),
+  )
+}
+
+export function useUnlinkItemIssue(projectKey: string) {
+  return useItemIssueChange(projectKey, ({ itemNumber, repositoryId, number }) =>
+    unlinkItemIssue(projectKey, itemNumber, repositoryId, number),
+  )
 }
 
 /** Invalidates every summary of the project on success. */

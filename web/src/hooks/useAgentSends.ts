@@ -2,13 +2,14 @@
 // turns until its turn takes its place. The rules are pure, in `utils/agentSends.ts`; the record is in
 // `utils/agentSendStore.ts`, outside React, so a send outlives the component that made it.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
-import { sendAgentReply } from '@/api/agentSessions'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { getAgentSession, sendAgentReply } from '@/api/agentSessions'
 import type { Session } from '@/api/loomTypes'
 import { agentSessionQueryKey } from '@/utils/agentSession'
 import { getSends, subscribeSends, updateSends } from '@/utils/agentSendStore'
 import {
   accept,
+  adopt,
   anchor,
   begin,
   carries,
@@ -17,6 +18,7 @@ import {
   HANDED_WAIT_MS,
   hasSendModes,
   hide,
+  inConversation,
   observe,
   rows as waitingRows,
   settle,
@@ -102,24 +104,39 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
     refresh.current = turns?.refresh
   })
 
+  // The view the host's query holds, with when it landed: `observe` needs the list and its age from one read.
+  // Disabled, so it only watches; the host's own query does the reading.
+  const { data: view, dataUpdatedAt: viewAt } = useQuery({
+    queryKey: agentSessionQueryKey(projectKey, itemNumber, namespace),
+    queryFn: () => getAgentSession(projectKey, itemNumber, namespace),
+    enabled: false,
+  })
+
   const readSession = useCallback(() => {
     void qc.invalidateQueries({ queryKey: agentSessionQueryKey(projectKey, itemNumber, namespace) })
   }, [qc, projectKey, itemNumber, namespace])
 
-  // Before the paint: until a send made before the page has its `sinceTurn`, an older turn with its text hides it.
+  // Before the paint, and so before `settle`: in a new conversation the older sends lose their `sinceTurn`, and a
+  // send made before this page gets its own from it. Until then either could be drawn wrongly.
   useLayoutEffect(() => {
-    if (held !== undefined) awaitingPage.get(sessionKey)?.forEach((done) => done(newestTurn(held)))
+    if (held === undefined) return
+    updateSends(sessionKey, (s) => inConversation(s, held.conversation))
+    awaitingPage.get(sessionKey)?.forEach((done) => done(newestTurn(held)))
   }, [sessionKey, held])
 
-  // Also on a change of the sends: React Query keeps an unchanged list by reference, so a message delivered at
-  // once would never be seen to have left it. Only of their states and ids, which `observe` moves one way: were
-  // its other writes to run it again, two hosts holding views of different ages would undo each other for ever.
-  // A host with no transcript follows no accepted message, so it reads the list only to adopt an unanswered send.
+  // On each read of the view, also one with an unchanged list: a message delivered at once is never listed, and
+  // only a read after it was accepted shows that it left. On a change of the sends' states and ids too, for an
+  // unanswered one to adopt an entry already listed. Before the paint, or its failed row and the entry both show.
+  // A host with no transcript only adopts: were it to write `leftAt`, its view, which may be of another age than
+  // the chat's, would undo what the chat noted.
   const changes = state.sends.map((s) => `${s.key} ${s.state} ${s.id}`).join('\n')
-  const observes = follow || state.sends.some((s) => s.failure === 'unanswered')
-  useEffect(() => {
-    if (observes) updateSends(sessionKey, (s) => observe(s, undelivered, Date.now()))
-  }, [sessionKey, undelivered, changes, observes])
+  useLayoutEffect(() => {
+    if (!follow) updateSends(sessionKey, (s) => adopt(s, undelivered, Date.now()))
+    else if (view?.loom) {
+      const listed = view.loom.undelivered
+      updateSends(sessionKey, (s) => observe(s, listed, Date.now(), viewAt))
+    }
+  }, [sessionKey, follow, view, viewAt, undelivered, changes])
 
   useEffect(() => {
     if (held !== undefined) updateSends(sessionKey, (s) => settle(s, held.turns, readAt, modes).state)
@@ -141,11 +158,19 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
     readSession()
   }, [held, undelivered, state.sends, readSession])
 
-  // A message that left loom's list is given up only by a turns read begun late enough, so make one then.
+  // A message that left loom's list is given up only by a turns read begun late enough, so make one then, and
+  // again until one lands: a failed read moves nothing here, and an idle agent's turns aren't polled.
   const due = follow ? nextRead(state.sends, readAt) : null
   useEffect(() => {
     if (due === null) return
-    const timer = setTimeout(() => refresh.current?.(), Math.max(0, due - Date.now()))
+    let timer: ReturnType<typeof setTimeout>
+    const arm = (ms: number) => {
+      timer = setTimeout(() => {
+        refresh.current?.()
+        arm(HANDED_WAIT_MS)
+      }, ms)
+    }
+    arm(Math.max(0, due - Date.now()))
     return () => clearTimeout(timer)
   }, [due, readAt])
 
@@ -154,7 +179,7 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
     if (turns !== undefined && turns.held === undefined) await firstPage(sessionKey, key)
     try {
       const answer = await sendAgentReply(projectKey, itemNumber, text, mode, namespace)
-      updateSends(sessionKey, (s) => accept(s, key, answer, { follow, modes }))
+      updateSends(sessionKey, (s) => accept(s, key, answer, { follow, modes }, Date.now()))
       turns?.refresh()
     } catch (error: unknown) {
       updateSends(sessionKey, (s) => fail(s, key, error))

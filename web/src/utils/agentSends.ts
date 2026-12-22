@@ -28,7 +28,9 @@ export interface LocalSend {
   sinceTurn: number
   /** Loom's `queued` once the list showed it, else ''. */
   queued: string
-  /** When a view first lacked its id after it was accepted, in ms. */
+  /** When it was accepted, in ms; 0 until it is. Only a view read after that can show it left loom's list. */
+  acceptedAt: number
+  /** When such a view first lacked its id, in ms. */
   leftAt: number | null
 }
 
@@ -36,9 +38,11 @@ export interface SendsState {
   sends: LocalSend[]
   /** The ids of loom's failed entries dismissed here. */
   hidden: string[]
+  /** The conversation the sends' `sinceTurn`s count in, '' before the transcript has shown one. */
+  conversation: string
 }
 
-export const NO_SENDS: SendsState = { sends: [], hidden: [] }
+export const NO_SENDS: SendsState = { sends: [], hidden: [], conversation: '' }
 
 /** One row under the transcript. */
 export interface WaitingRow {
@@ -74,7 +78,16 @@ export function sendFailure(err: unknown): SendFailure {
 
 /** A new message, its POST about to go out. */
 export function begin(state: SendsState, send: Pick<LocalSend, 'key' | 'text' | 'mode' | 'knownIds' | 'sinceTurn'>): SendsState {
-  const added: LocalSend = { ...send, state: 'sending', id: '', error: null, failure: null, queued: '', leftAt: null }
+  const added: LocalSend = {
+    ...send,
+    state: 'sending',
+    id: '',
+    error: null,
+    failure: null,
+    queued: '',
+    acceptedAt: 0,
+    leftAt: null,
+  }
   return { ...state, sends: [...state.sends, added] }
 }
 
@@ -93,11 +106,12 @@ export function accept(
   key: string,
   answer: { id: string; command: boolean },
   opts: { follow: boolean; modes: boolean },
+  now: number,
 ): SendsState {
   const others = answer.id === '' ? [] : state.sends.filter((s) => s.key !== key && s.id === answer.id)
   const own = others.reduce((held, other) => drop(held, other.key), state)
   if (answer.command || !opts.follow || (answer.id === '' && opts.modes)) return drop(own, key)
-  return change(own, key, { state: 'accepted', id: answer.id })
+  return change(own, key, { state: 'accepted', id: answer.id, acceptedAt: now })
 }
 
 export function fail(state: SendsState, key: string, error: unknown): SendsState {
@@ -108,6 +122,16 @@ export function fail(state: SendsState, key: string, error: unknown): SendsState
 export function anchor(state: SendsState, key: string, sinceTurn: number): SendsState {
   if (!state.sends.some((s) => s.key === key && s.sinceTurn !== sinceTurn)) return state
   return change(state, key, { sinceTurn })
+}
+
+/**
+ * Notes the conversation the loaded turns are of. A turn id is a place in one conversation's transcript and they
+ * start again in the next (`/clear`), so in another one no `sinceTurn` means anything: each becomes -1.
+ */
+export function inConversation(state: SendsState, conversation: string): SendsState {
+  if (conversation === '' || conversation === state.conversation) return state
+  const sends = state.conversation === '' ? state.sends : state.sends.map((s) => ({ ...s, sinceTurn: -1 }))
+  return { ...state, conversation, sends }
 }
 
 export function drop(state: SendsState, key: string): SendsState {
@@ -134,16 +158,43 @@ function mayBe(entry: Undelivered, send: LocalSend): boolean {
 }
 
 /**
- * Reads a new `undelivered` list. It notes when an accepted message is listed and when it has left, forgets one
- * that left after loom reported it failed (Claude never got it), and adopts the entry of a send whose POST got
- * no answer, so that send loses its Retry. It returns `state` itself when nothing changes.
+ * Makes each send whose POST got no answer the accepted send of loom's entry, once the list holds one that may be
+ * it, so it loses its Retry. This is all a host with no transcript reads the list for. It returns `state` itself
+ * when nothing changes.
  */
-export function observe(state: SendsState, undelivered: Undelivered[] | null | undefined, now: number): SendsState {
+export function adopt(state: SendsState, undelivered: Undelivered[] | null | undefined, now: number): SendsState {
   const listed = undelivered ?? []
   const taken = new Set(state.sends.map((s) => s.id))
   let changed = false
+  const sends = state.sends.map((send): LocalSend => {
+    if (send.state !== 'failed' || send.failure !== 'unanswered') return send
+    const entry = listed.find((e) => !taken.has(e.id) && mayBe(e, send))
+    if (!entry) return send
+    taken.add(entry.id)
+    changed = true
+    const failure = entry.failed ? 'other' : null
+    return { ...send, state: 'accepted', id: entry.id, queued: entry.queued, acceptedAt: now, error: null, failure }
+  })
+  return changed ? { ...state, sends } : state
+}
+
+/**
+ * Reads the `undelivered` list of a session view that landed at `viewAt`, for a host with a transcript. It adopts
+ * as `adopt` does, notes when an accepted message is listed and when it has left, and forgets one that left after
+ * loom reported it failed (Claude never got it). A view read before the message was accepted may predate loom
+ * having it, so its not listing the message says nothing. It returns `state` itself when nothing changes.
+ */
+export function observe(
+  state: SendsState,
+  undelivered: Undelivered[] | null | undefined,
+  now: number,
+  viewAt: number,
+): SendsState {
+  const listed = undelivered ?? []
+  const held = adopt(state, listed, now)
+  let changed = false
   const sends: LocalSend[] = []
-  for (const send of state.sends) {
+  for (const send of held.sends) {
     let next: LocalSend | null = send
     if (send.state === 'accepted') {
       const entry = listed.find((e) => e.id === send.id)
@@ -152,23 +203,15 @@ export function observe(state: SendsState, undelivered: Undelivered[] | null | u
         if (send.queued !== entry.queued || send.leftAt !== null || send.failure !== failure) {
           next = { ...send, queued: entry.queued, leftAt: null, failure }
         }
-      } else if (send.failure !== null) {
-        next = null
-      } else if (send.leftAt === null) {
-        next = { ...send, leftAt: now }
-      }
-    } else if (send.state === 'failed' && send.failure === 'unanswered') {
-      const entry = listed.find((e) => !taken.has(e.id) && mayBe(e, send))
-      if (entry) {
-        taken.add(entry.id)
-        const failure = entry.failed ? 'other' : null
-        next = { ...send, state: 'accepted', id: entry.id, queued: entry.queued, error: null, failure }
+      } else if (viewAt > send.acceptedAt) {
+        if (send.failure !== null) next = null
+        else if (send.leftAt === null) next = { ...send, leftAt: now }
       }
     }
     changed ||= next !== send
     if (next) sends.push(next)
   }
-  return changed ? { ...state, sends } : state
+  return changed ? { ...held, sends } : held
 }
 
 /**

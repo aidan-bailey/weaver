@@ -93,7 +93,7 @@ test.describe('Pending email invites in members list', () => {
 
     // Use the unified search input — typing an unknown email surfaces the
     // "Invite by email" dropdown row.
-    const searchInput = page.getByPlaceholder('Search by name or email...');
+    const searchInput = page.getByPlaceholder('Search people and agents…');
     await searchInput.fill(inviteeEmail);
     await page
       .getByRole('button', { name: new RegExp(`Invite "${inviteeEmail}" by email`) })

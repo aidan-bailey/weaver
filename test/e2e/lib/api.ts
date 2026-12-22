@@ -1464,6 +1464,7 @@ export interface UserSearchResultE2E {
   display_name: string;
   global_role: string;
   namespace_slugs?: string[];
+  kind?: 'person' | 'agent';
 }
 
 export async function searchUsers(

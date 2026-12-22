@@ -143,6 +143,47 @@ func TestAgentStatusWalls_TypeChangeIntoADoneCategory(t *testing.T) {
 	})
 }
 
+// A bug's workflow here lacks "review", the item's status, so the type change
+// resets the item to that workflow's initial status.
+func TestAgentStatusWalls_TypeChangeResetsTheStatus(t *testing.T) {
+	const body = `{"title":"Retyped","type":"bug"}`
+	t.Run("to an open status", func(t *testing.T) {
+		statuses := []model.WorkflowStatus{
+			{Name: "triage", Category: model.CategoryTodo, Position: 0},
+			{Name: "fixed", Category: model.CategoryDone, Position: 1},
+		}
+		for who, key := range map[string]func(*statusWallEnv) string{
+			"the agent": func(e *statusWallEnv) string { return e.agentKey },
+			"a person":  func(e *statusWallEnv) string { return e.personKey },
+		} {
+			e := newStatusWallEnv(t, doneWallOn)
+			e.bugs.Statuses = statuses
+			e.assertPatched(who, key(e), body, "triage")
+			if item := e.item(); item.Type != model.WorkItemTypeBug || item.ResolvedAt != nil {
+				t.Errorf("after %s's PATCH: type %q, resolved at %v; want an unresolved bug", who, item.Type, item.ResolvedAt)
+			}
+		}
+	})
+	t.Run("to a done status", func(t *testing.T) {
+		e := newStatusWallEnv(t, doneWallOn)
+		e.bugs.Statuses = []model.WorkflowStatus{{Name: "filed", Category: model.CategoryDone, Position: 0}}
+		e.assertPatchRefused(body, "agent_done_needs_person")
+		e.assertPatched("a person", e.personKey, body, "filed")
+	})
+}
+
+func TestAgentStatusWalls_TypeAndStatusTogether(t *testing.T) {
+	e := newStatusWallEnv(t, doneWallOn)
+	e.bugs.Statuses = append(e.bugs.Statuses, model.WorkflowStatus{Name: "fixed", Category: model.CategoryDone, Position: 2})
+	e.assertPatchRefused(`{"title":"Retyped","type":"bug","status":"fixed"}`, "agent_done_needs_person")
+
+	e.assertPatched("the agent", e.agentKey, `{"type":"bug","status":"open"}`, "open")
+	if got := e.item().Type; got != model.WorkItemTypeBug {
+		t.Errorf("the type is %q, want bug", got)
+	}
+	e.assertPatched("a person", e.personKey, `{"type":"task","status":"done"}`, "done")
+}
+
 func TestAgentStatusWalls_MovesOff(t *testing.T) {
 	e := newStatusWallEnv(t, model.AgentWalls{})
 	e.tasks.AgentMovesItems = false

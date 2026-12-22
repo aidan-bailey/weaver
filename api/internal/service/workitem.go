@@ -862,7 +862,11 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := s.checkAgentStatusChange(ctx, info, project, item, input); err != nil {
+	// change is set only for an agent whose status or type change passed the
+	// walls. What follows then takes the workflow, the status and the categories
+	// from it, so what was checked is what is written.
+	change, err := s.checkAgentStatusChange(ctx, info, project, item, input)
+	if err != nil {
 		return nil, nil, err
 	}
 
@@ -934,31 +938,41 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 
 		// Check if current status is valid in the new type's workflow.
 		// If incompatible, auto-reset to the target workflow's initial status.
-		if newWfID, err := s.resolveWorkflowID(ctx, project.ID, *input.Type, project.DefaultWorkflowID); err == nil {
-			statuses, _ := s.workflows.ListStatuses(ctx, newWfID)
-			statusExists := false
+		if newWfID, err := s.updateWorkflowID(ctx, project, *input.Type, change); err == nil {
 			effectiveStatus := item.Status
 			if input.Status != nil {
 				effectiveStatus = *input.Status
 			}
-			for _, st := range statuses {
-				if st.Name == effectiveStatus {
-					statusExists = true
-					break
+			statusExists := false
+			if change != nil {
+				statusExists = change.NewStatus == effectiveStatus
+			} else {
+				statuses, _ := s.workflows.ListStatuses(ctx, newWfID)
+				for _, st := range statuses {
+					if st.Name == effectiveStatus {
+						statusExists = true
+						break
+					}
 				}
 			}
 			if !statusExists {
-				initialStatus, err := s.workflows.GetInitialStatus(ctx, newWfID)
-				if err != nil {
-					return nil, nil, fmt.Errorf("getting initial status for workflow: %w", err)
+				var initialStatus, newCategory, oldCategory string
+				if change != nil {
+					initialStatus, newCategory, oldCategory = change.NewStatus, change.NewCategory, change.OldCategory
+				} else {
+					initial, err := s.workflows.GetInitialStatus(ctx, newWfID)
+					if err != nil {
+						return nil, nil, fmt.Errorf("getting initial status for workflow: %w", err)
+					}
+					initialStatus = initial.Name
+					newCategory, _ = s.workflows.GetStatusCategory(ctx, newWfID, initialStatus)
+					oldCategory, _ = s.workflows.GetStatusCategory(ctx, newWfID, item.Status)
 				}
 				log.Ctx(ctx).Info().
 					Str("old_status", effectiveStatus).
-					Str("new_status", initialStatus.Name).
+					Str("new_status", initialStatus).
 					Str("new_type", *input.Type).
 					Msg("auto-resetting status to initial for new workflow")
-				newCategory, _ := s.workflows.GetStatusCategory(ctx, newWfID, initialStatus.Name)
-				oldCategory, _ := s.workflows.GetStatusCategory(ctx, newWfID, item.Status)
 				if newCategory == model.CategoryDone {
 					incomplete, err := s.items.CountIncompleteDescendants(ctx, item.ID)
 					if err != nil {
@@ -973,7 +987,7 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 						)
 					}
 				}
-				s.recordFieldChange(ctx, item.ID, info, "status", item.Status, initialStatus.Name)
+				s.recordFieldChange(ctx, item.ID, info, "status", item.Status, initialStatus)
 				// Manage resolved_at based on status category change
 				if oldCategory != newCategory {
 					now := time.Now()
@@ -983,7 +997,7 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 						item.ResolvedAt = nil
 					}
 				}
-				item.Status = initialStatus.Name
+				item.Status = initialStatus
 				input.Status = nil // prevent duplicate status processing below
 			}
 		}
@@ -996,7 +1010,7 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 
 	if input.Status != nil && *input.Status != item.Status {
 		// Resolve workflow for the item's (potentially updated) type
-		if wfID, err := s.resolveWorkflowID(ctx, project.ID, item.Type, project.DefaultWorkflowID); err == nil {
+		if wfID, err := s.updateWorkflowID(ctx, project, item.Type, change); err == nil {
 			// Skip transition validation when type changed — the type-change block
 			// already verified the new status exists in the target workflow.
 			// Normal transition rules don't apply across workflow boundaries.
@@ -1013,8 +1027,13 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 			}
 
 			// Manage resolved_at based on status category
-			newCategory, _ := s.workflows.GetStatusCategory(ctx, wfID, *input.Status)
-			oldCategory, _ := s.workflows.GetStatusCategory(ctx, wfID, item.Status)
+			var newCategory, oldCategory string
+			if change != nil {
+				newCategory, oldCategory = change.NewCategory, change.OldCategory
+			} else {
+				newCategory, _ = s.workflows.GetStatusCategory(ctx, wfID, *input.Status)
+				oldCategory, _ = s.workflows.GetStatusCategory(ctx, wfID, item.Status)
+			}
 			statusOldCategory = oldCategory
 
 			if newCategory == model.CategoryDone {
@@ -1044,7 +1063,7 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 
 		// SLA elapsed tracking: leave old status, enter new status
 		now := time.Now()
-		if err := s.accumulateElapsedOnLeave(ctx, project, item, now); err != nil {
+		if err := s.accumulateElapsedOnLeave(ctx, project, item, change, now); err != nil {
 			log.Ctx(ctx).Warn().Err(err).Msg("failed to update SLA elapsed on leave")
 		}
 		if err := s.sla.UpsertElapsedOnEnter(ctx, item.ID, *input.Status, now); err != nil {
@@ -1063,14 +1082,16 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 		watcherChanges = append(watcherChanges, fieldChange{"status", item.Status, *input.Status})
 		statusOld = item.Status
 		statusNew = *input.Status
-		if wfID, err := s.resolveWorkflowID(ctx, project.ID, item.Type, project.DefaultWorkflowID); err == nil {
+		if change != nil {
+			statusCategory = change.NewCategory
+		} else if wfID, err := s.resolveWorkflowID(ctx, project.ID, item.Type, project.DefaultWorkflowID); err == nil {
 			statusCategory, _ = s.workflows.GetStatusCategory(ctx, wfID, statusNew)
 		}
 		item.Status = *input.Status
 
 		// Recompute SLA deadline for the new status
 		if s.slaService != nil {
-			if wfID, err := s.resolveWorkflowID(ctx, project.ID, item.Type, project.DefaultWorkflowID); err == nil {
+			if wfID, err := s.updateWorkflowID(ctx, project, item.Type, change); err == nil {
 				item.SLATargetAt = s.slaService.ComputeSLATargetAt(ctx, item, wfID, project.BusinessHours)
 			}
 		}
@@ -1079,7 +1100,7 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 	// If type changed but status didn't, recompute SLA (different type may have different SLA target)
 	if typeChanged && (input.Status == nil || *input.Status == item.Status) {
 		if s.slaService != nil {
-			if wfID, err := s.resolveWorkflowID(ctx, project.ID, item.Type, project.DefaultWorkflowID); err == nil {
+			if wfID, err := s.updateWorkflowID(ctx, project, item.Type, change); err == nil {
 				item.SLATargetAt = s.slaService.ComputeSLATargetAt(ctx, item, wfID, project.BusinessHours)
 			}
 		}
@@ -1099,7 +1120,7 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 	// If priority changed (but status didn't), recompute SLA (different priority may have different SLA target)
 	if priorityChanged && (input.Status == nil || *input.Status == item.Status) {
 		if s.slaService != nil {
-			if wfID, err := s.resolveWorkflowID(ctx, project.ID, item.Type, project.DefaultWorkflowID); err == nil {
+			if wfID, err := s.updateWorkflowID(ctx, project, item.Type, change); err == nil {
 				item.SLATargetAt = s.slaService.ComputeSLATargetAt(ctx, item, wfID, project.BusinessHours)
 			}
 		}
@@ -3027,12 +3048,23 @@ func (s *WorkItemService) resolveWorkflowID(ctx context.Context, projectID uuid.
 	return uuid.Nil, model.ErrNotFound
 }
 
+// updateWorkflowID is the workflow an update leaves an item of itemType on:
+// the one an agent's change was checked against, or, when there is no such
+// change, resolveWorkflowID's answer.
+func (s *WorkItemService) updateWorkflowID(ctx context.Context, project *model.Project, itemType string, change *statusChange) (uuid.UUID, error) {
+	if change != nil {
+		return change.NewWorkflow.ID, nil
+	}
+	return s.resolveWorkflowID(ctx, project.ID, itemType, project.DefaultWorkflowID)
+}
+
 // accumulateElapsedOnLeave computes the elapsed time for the current status
 // using business-hours-aware calculation when applicable, then persists it.
-func (s *WorkItemService) accumulateElapsedOnLeave(ctx context.Context, project *model.Project, item *model.WorkItem, now time.Time) error {
+// change is the update's checked change, as updateWorkflowID takes it.
+func (s *WorkItemService) accumulateElapsedOnLeave(ctx context.Context, project *model.Project, item *model.WorkItem, change *statusChange, now time.Time) error {
 	// Try to resolve the SLA target to check calendar mode
 	if s.slaService != nil {
-		wfID, err := s.resolveWorkflowID(ctx, project.ID, item.Type, project.DefaultWorkflowID)
+		wfID, err := s.updateWorkflowID(ctx, project, item.Type, change)
 		if err == nil {
 			target, err := s.sla.GetTarget(ctx, project.ID, item.Type, wfID, item.Status, item.Priority)
 			if err == nil && target.CalendarMode == model.CalendarModeBusinessHours && project.BusinessHours != nil {

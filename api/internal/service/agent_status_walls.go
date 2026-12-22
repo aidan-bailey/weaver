@@ -25,25 +25,31 @@ type statusChange struct {
 }
 
 // checkAgentStatusChange refuses an agent user's update that a status wall
-// stands against, and one whose effect on the status can't be told. It looks
-// nothing up for anyone else, or for an update that names neither a new status
-// nor a new type. Call it before the update writes or records anything.
-func (s *WorkItemService) checkAgentStatusChange(ctx context.Context, info *model.AuthInfo, project *model.Project, item *model.WorkItem, input UpdateWorkItemInput) error {
+// stands against, and one whose effect on the status can't be told. It returns
+// the change it let through, which the update must write as it is: looking the
+// workflow up again could give an answer nothing checked. For anyone else, and
+// for an update that names neither a new status nor a new type, it looks
+// nothing up and returns nil. Call it before the update writes or records
+// anything.
+func (s *WorkItemService) checkAgentStatusChange(ctx context.Context, info *model.AuthInfo, project *model.Project, item *model.WorkItem, input UpdateWorkItemInput) (*statusChange, error) {
 	if !info.IsAgent() {
-		return nil
+		return nil, nil
 	}
 	newStatus := input.Status != nil && *input.Status != item.Status
 	newType := input.Type != nil && *input.Type != item.Type
 	if !newStatus && !newType {
-		return nil
+		return nil, nil
 	}
 	change, err := s.resolveStatusChange(ctx, project, item, input)
 	if err != nil {
 		log.Ctx(ctx).Warn().Err(err).Str("work_item_id", item.ID.String()).
 			Msg("refusing an agent's status change that could not be resolved")
-		return errAgentStatusUnresolved
+		return nil, errAgentStatusUnresolved
 	}
-	return agentStatusWalls(info, project, change)
+	if err := agentStatusWalls(info, project, change); err != nil {
+		return nil, err
+	}
+	return change, nil
 }
 
 // resolveStatusChange works out what input does to item's status. Unlike

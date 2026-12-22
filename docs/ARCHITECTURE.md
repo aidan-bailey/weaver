@@ -1046,8 +1046,16 @@ that writes to GitHub is `PullsClient`, see Pull requests.
 - E2E: `test/e2e/stubs/github/server.mjs` serves issue fixtures for repositories named
   `issues-*` of `weaver-e2e`. `test/e2e/tests/projects/github-issues.spec.ts` reads them back
   through the API, and `test/e2e/tests/projects/github-issues-page.spec.ts` drives the two pages
-  (and the issue-text rule's test) against the same sync; both run the sync's and the read API's
-  SQL, which no Go test does.
+  (and the issue-text rule's test) against the same sync.
+  `test/e2e/tests/projects/github-issue-links.spec.ts` covers links from an item and from an
+  issue, the Work filter and the board, and
+  `test/e2e/tests/projects/github-issue-references.spec.ts` Cmd/Ctrl+K search and `@`
+  references. Against a real Postgres (`make test-db`), Go tests run the SQL of links
+  (`api/internal/repository/workitem_github_issue_db_test.go`), of work states, linked items,
+  the Work filter, counts and issue search
+  (`api/internal/repository/github_issue_db_test.go`), and of the sync's claim. Only E2E runs
+  the sync's writes, the label, assignee and text filters, the filter options and the read of
+  one issue and its thread against a database.
 - **Pages**: `GitHubIssuesPage` (the list, at `/issues`) and `GitHubIssuePage` (one issue and its
   thread, at `/issues/{repoId}/{number}`) are routes of `ProjectDetailPage`. The sidebar's and
   the command palette's Issues entry (`web/src/utils/sidebarNav.ts`) is project-only, greyed

@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/Button'
+import { useUnsavedForm } from '@/contexts/UnsavedFormsContext'
 
 interface InlineCommentComposerProps {
   /** The exact text the user selected, shown as a quote above the input. */
   selectedText: string
   submitting: boolean
+  /** Why the last try didn't save, already in the reader's language. */
+  error?: string
   onSubmit: (body: string) => void
   onCancel: () => void
 }
@@ -18,12 +21,14 @@ interface InlineCommentComposerProps {
 export function InlineCommentComposer({
   selectedText,
   submitting,
+  error,
   onSubmit,
   onCancel,
 }: InlineCommentComposerProps) {
   const { t } = useTranslation()
   const [body, setBody] = useState('')
   const ref = useRef<HTMLTextAreaElement>(null)
+  useUnsavedForm(body.trim() !== '' && !submitting)
 
   useEffect(() => {
     ref.current?.focus()
@@ -46,18 +51,20 @@ export function InlineCommentComposer({
         rows={3}
         placeholder={t('inlineComments.placeholder')}
         value={body}
+        readOnly={submitting}
         onChange={(e) => setBody(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === 'Escape') {
+          if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
             e.preventDefault()
             onCancel()
           }
-          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && body.trim()) {
+          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && body.trim() && !submitting) {
             e.preventDefault()
             onSubmit(body)
           }
         }}
       />
+      {error && <p role="alert" className="mt-2 text-xs text-red-600 dark:text-red-400">{error}</p>}
       <div className="mt-2 flex items-center gap-2">
         <Button size="sm" onClick={() => onSubmit(body)} disabled={!body.trim() || submitting}>
           {submitting ? t('inlineComments.submitting') : t('inlineComments.submit')}

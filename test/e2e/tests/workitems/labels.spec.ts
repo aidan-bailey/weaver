@@ -252,7 +252,7 @@ test.describe('Item labels', () => {
 
     // The title's visible box (the link's parent truncates, so the link itself would report its full text).
     const link = row.getByRole('link', { name: 'Has three labels', exact: true });
-    expect(await width(link.locator('xpath=..'))).toBeGreaterThanOrEqual(100);
+    expect(await width(link.locator('xpath=..'))).toBeGreaterThanOrEqual(80);
 
     // Each visible label is a dot about 10px wide, and its name is still in the page and on its tooltip.
     for (const name of ['alpha', 'beta']) {

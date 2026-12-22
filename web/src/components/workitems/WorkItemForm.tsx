@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useMemo } from 'react'
+import { useState, useRef, useEffect, useId, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
@@ -118,6 +118,7 @@ export function WorkItemForm({
   // Submitting covers creation plus the attachment uploads that follow it, so
   // the whole form stays locked until the modal closes.
   const locked = isSubmitting
+  const assigneeLabelId = useId()
   const [title, setTitle] = useState(initialValues.title ?? '')
   const [description, setDescription] = useState(initialValues.description ?? '')
   const [priority, setPriority] = useState(initialValues.priority ?? 'medium')
@@ -404,8 +405,8 @@ export function WorkItemForm({
 
   const assigneeField = (
     <div>
-      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('workitems.form.assignee')}</label>
-      <UserPicker members={members} value={assigneeId} onChange={setAssigneeId} disabled={locked} />
+      <label id={assigneeLabelId} className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('workitems.form.assignee')}</label>
+      <UserPicker labelledBy={assigneeLabelId} members={members} value={assigneeId} onChange={setAssigneeId} disabled={locked} />
     </div>
   )
 
@@ -664,7 +665,7 @@ function MultiUserPicker({ members, selectedIds, onChange, disabled }: MultiUser
               <li key={m.user_id}>
                 <button
                   type="button"
-                  className="w-full text-left px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-900 dark:text-gray-100"
+                  className="w-full text-start px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-900 dark:text-gray-100"
                   onClick={() => {
                     onChange([...selectedIds, m.user_id])
                     setSearch('')

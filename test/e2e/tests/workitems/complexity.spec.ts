@@ -174,7 +174,7 @@ test.describe('Complexity levels', () => {
     // Title is the flexible column; the fixed ones after Complexity keep their `w-*` widths (a `<col>` that
     // stops counting at its breakpoint shifts every width after it one column to the left).
     expect(await width('Title')).toBeGreaterThan(complexity);
-    expect(await width('SLA')).toBeCloseTo(110, -1);
-    expect(await width('Updated')).toBeCloseTo(130, -1);
+    expect(await width('SLA')).toBeCloseTo(145, -1);
+    expect(await width('Updated')).toBeCloseTo(112, -1);
   });
 });

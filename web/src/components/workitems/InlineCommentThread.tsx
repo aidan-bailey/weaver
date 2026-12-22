@@ -8,7 +8,9 @@ import { Button } from '@/components/ui/Button'
 import { ScrollableDate } from '@/components/ui/ScrollableDate'
 import { ViaAgentMark } from '@/components/workitems/ViaAgentMark'
 import { commentViaAgentName } from '@/utils/viaAgent'
+import { useUnsavedForm } from '@/contexts/UnsavedFormsContext'
 import { useCreateInlineComment } from '@/hooks/useWorkItems'
+import { getLocalizedError } from '@/utils/apiError'
 import type { Comment } from '@/api/workitems'
 
 interface Member {
@@ -56,6 +58,7 @@ export function InlineCommentThread({
   const [replyBody, setReplyBody] = useState('')
   const replyRef = useRef<HTMLTextAreaElement>(null)
   const createReply = useCreateInlineComment(projectKey, itemNumber)
+  useUnsavedForm(replyBody.trim() !== '' && !createReply.isPending)
   const mdComponents = useMemo(() => getMarkdownComponents(), [])
 
   const outdated = root.anchor?.status === 'outdated'
@@ -70,7 +73,7 @@ export function InlineCommentThread({
   }
 
   function submitReply() {
-    if (!replyBody.trim()) return
+    if (!replyBody.trim() || createReply.isPending) return
     createReply.mutate(
       { body: replyBody, parent_comment_id: root.id, visibility: root.visibility },
       { onSuccess: () => setReplyBody('') },
@@ -171,6 +174,7 @@ export function InlineCommentThread({
             rows={2}
             placeholder={t('inlineComments.replyPlaceholder')}
             value={replyBody}
+            readOnly={createReply.isPending}
             onChange={(e) => setReplyBody(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && replyBody.trim()) {
@@ -179,6 +183,9 @@ export function InlineCommentThread({
               }
             }}
           />
+          {createReply.isError && (
+            <p role="alert" className="mt-2 text-xs text-red-600 dark:text-red-400">{getLocalizedError(createReply.error, t, 'workitems.detail.updateError')}</p>
+          )}
           <div className="mt-2">
             <Button
               size="sm"

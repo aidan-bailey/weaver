@@ -2,15 +2,17 @@ import { useState, useRef, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAttachments, useUploadAttachment, useUpdateAttachmentComment, useDeleteAttachment } from '@/hooks/useWorkItems'
 import { useAuth } from '@/contexts/AuthContext'
+import { useUnsavedForm } from '@/contexts/UnsavedFormsContext'
+import { useFileDownload } from '@/hooks/useFileDownload'
 import { useMembers } from '@/hooks/useProjects'
 import { getAttachmentDownloadURL } from '@/api/workitems'
 import type { Attachment } from '@/api/workitems'
-import { getToken } from '@/api/client'
 import { Spinner } from '@/components/ui/Spinner'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { Modal } from '@/components/ui/Modal'
 import { Button } from '@/components/ui/Button'
 import { ScrollableRow } from '@/components/ui/ScrollableRow'
+import { getLocalizedError } from '@/utils/apiError'
 import { isPreviewable } from '@/utils/filePreview'
 import { formatFileSize } from '@/utils/fileSize'
 
@@ -32,11 +34,15 @@ export function AttachmentList({ projectKey, itemNumber, sortOrder = 'desc', hig
   const uploadMutation = useUploadAttachment(projectKey, itemNumber)
   const updateCommentMutation = useUpdateAttachmentComment(projectKey, itemNumber)
   const deleteMutation = useDeleteAttachment(projectKey, itemNumber)
+  const { download, failed: failedDownload } = useFileDownload()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [comment, setComment] = useState('')
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null)
   const [editCommentDraft, setEditCommentDraft] = useState('')
   const [deleteTarget, setDeleteTarget] = useState<Attachment | null>(null)
+  const edited = attachments?.find((a) => a.id === editingCommentId)
+  const noteUnsaved = edited !== undefined && editCommentDraft !== (edited.comment ?? '') && !updateCommentMutation.isPending
+  useUnsavedForm((comment.trim() !== '' && !uploadMutation.isPending) || noteUnsaved)
   const highlightRef = useCallback((node: HTMLDivElement | null) => {
     if (node) {
       node.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -59,22 +65,24 @@ export function AttachmentList({ projectKey, itemNumber, sortOrder = 'desc', hig
     return member?.display_name ?? t('common.unknown')
   }
 
-  async function handleDownload(attachmentId: string, filename: string) {
-    const url = getAttachmentDownloadURL(projectKey, itemNumber, attachmentId)
-    const token = getToken()
-    const res = await fetch(url, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    })
-    if (!res.ok) return
-    const blob = await res.blob()
-    const blobUrl = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = blobUrl
-    a.download = filename
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    URL.revokeObjectURL(blobUrl)
+  const handleDownload = (attachmentId: string, filename: string) =>
+    download(getAttachmentDownloadURL(projectKey, itemNumber, attachmentId), filename)
+
+  /** One note at a time: another one opened during a save would hide that save's failure. */
+  function startEdit(a: Attachment) {
+    if (updateCommentMutation.isPending) return
+    updateCommentMutation.reset()
+    setEditingCommentId(a.id)
+    setEditCommentDraft(a.comment ?? '')
+  }
+
+  /** The field closes once the save succeeds: a failed one keeps the text, with the reason under it. */
+  async function saveEdit(attachmentId: string) {
+    if (updateCommentMutation.isPending) return
+    try {
+      await updateCommentMutation.mutateAsync({ attachmentId, comment: editCommentDraft })
+      setEditingCommentId((id) => (id === attachmentId ? null : id))
+    } catch { /* The field shows updateCommentMutation's error. */ }
   }
 
   function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
@@ -140,7 +148,7 @@ export function AttachmentList({ projectKey, itemNumber, sortOrder = 'desc', hig
                     handleDownload(a.id, a.filename)
                   }
                 }}
-                className="text-sm font-medium text-indigo-600 dark:text-indigo-400 hover:underline whitespace-nowrap text-left cursor-pointer"
+                className="text-sm font-medium text-indigo-600 dark:text-indigo-400 hover:underline whitespace-nowrap text-start cursor-pointer"
               >
                 {a.filename}
               </button>
@@ -152,22 +160,18 @@ export function AttachmentList({ projectKey, itemNumber, sortOrder = 'desc', hig
                   aria-label={t('attachments.editDescription')}
                   className="text-xs border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 rounded px-1.5 py-0.5 min-w-0 basis-full sm:basis-0 grow"
                   value={editCommentDraft}
+                  readOnly={updateCommentMutation.isPending}
                   onChange={(e) => setEditCommentDraft(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      updateCommentMutation.mutate({ attachmentId: a.id, comment: editCommentDraft })
-                      setEditingCommentId(null)
-                    }
-                    if (e.key === 'Escape') setEditingCommentId(null)
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) void saveEdit(a.id)
+                    if (e.key === 'Escape' && !e.nativeEvent.isComposing) setEditingCommentId(null)
                   }}
                   autoFocus
                 />
                 <button
                   className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline"
-                  onClick={() => {
-                    updateCommentMutation.mutate({ attachmentId: a.id, comment: editCommentDraft })
-                    setEditingCommentId(null)
-                  }}
+                  disabled={updateCommentMutation.isPending}
+                  onClick={() => void saveEdit(a.id)}
                 >{t('common.save')}</button>
                 <button
                   className="text-xs text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
@@ -177,28 +181,27 @@ export function AttachmentList({ projectKey, itemNumber, sortOrder = 'desc', hig
             ) : a.comment ? (
               <p
                 className={`text-xs text-gray-500 dark:text-gray-400 mt-0.5 rounded ${canManageAttachment(a.uploader_id) ? 'hover:bg-gray-100 dark:hover:bg-gray-700 cursor-default' : ''}`}
-                onDoubleClick={() => {
-                  if (canManageAttachment(a.uploader_id)) {
-                    setEditingCommentId(a.id)
-                    setEditCommentDraft(a.comment)
-                  }
-                }}
+                onDoubleClick={() => { if (canManageAttachment(a.uploader_id)) startEdit(a) }}
               >{a.comment}</p>
             ) : null}
+            {editingCommentId === a.id && updateCommentMutation.isError && (
+              <p role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400">{getLocalizedError(updateCommentMutation.error, t, 'workitems.detail.updateError')}</p>
+            )}
             <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
               {formatFileSize(a.size_bytes)} &middot; {uploaderName(a.uploader_id)} &middot; {new Date(a.created_at).toLocaleString()}
             </p>
+            {failedDownload?.url === getAttachmentDownloadURL(projectKey, itemNumber, a.id) && (
+              <p role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400 break-words">{t('attachments.downloadFailed', { filename: a.filename })}</p>
+            )}
           </div>
           <div className="flex items-center gap-1 shrink-0">
             {canManageAttachment(a.uploader_id) && (
               <Tooltip content={t('attachments.editDescription')}>
                 <button
                   aria-label={t('attachments.editDescription')}
-                  className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
-                  onClick={() => {
-                    setEditingCommentId(a.id)
-                    setEditCommentDraft(a.comment ?? '')
-                  }}
+                  className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 rounded hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50"
+                  disabled={updateCommentMutation.isPending}
+                  onClick={() => startEdit(a)}
                 >
                   <svg className="w-4 h-4" fill="none" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5">
                     <path strokeLinecap="round" strokeLinejoin="round" d="M11.5 2.5a1.5 1.5 0 012.121 2.121L6.5 11.743l-2.5.757.757-2.5L11.5 2.5z" />
@@ -222,7 +225,7 @@ export function AttachmentList({ projectKey, itemNumber, sortOrder = 'desc', hig
                 <button
                   aria-label={t('common.delete')}
                   className="p-1 text-red-400 hover:text-red-600 dark:hover:text-red-300 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
-                  onClick={() => setDeleteTarget(a)}
+                  onClick={() => { deleteMutation.reset(); setDeleteTarget(a) }}
                 >
                   <svg className="w-4 h-4" fill="none" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5">
                     <path strokeLinecap="round" strokeLinejoin="round" d="M3 4h10M6 4V3a1 1 0 011-1h2a1 1 0 011 1v1m2 0v9a1 1 0 01-1 1H5a1 1 0 01-1-1V4h8zM7 7v4M9 7v4" />
@@ -241,8 +244,11 @@ export function AttachmentList({ projectKey, itemNumber, sortOrder = 'desc', hig
       {/* Delete confirmation modal */}
       <Modal open={!!deleteTarget} onClose={() => setDeleteTarget(null)} title={t('attachments.deleteTitle')}>
         <p className="text-sm text-gray-600 dark:text-gray-300 mb-4">
-          {t('attachments.deleteConfirm')} <strong>{deleteTarget?.filename}</strong>
+          {t('attachments.deleteConfirm')} <strong className="break-words">{deleteTarget?.filename}</strong>
         </p>
+        {deleteMutation.isError && (
+          <p role="alert" className="mb-4 text-sm text-red-600 dark:text-red-400">{getLocalizedError(deleteMutation.error, t, 'attachments.deleteFailed')}</p>
+        )}
         <div className="flex justify-end gap-3">
           <Button type="button" variant="secondary" onClick={() => setDeleteTarget(null)}>{t('common.cancel')}</Button>
           <Button

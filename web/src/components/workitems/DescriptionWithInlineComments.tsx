@@ -20,6 +20,7 @@ import { useMembers } from '@/hooks/useProjects'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { usePreference } from '@/hooks/usePreferences'
 import { rehypeSourcePos, resolveSelection, findAnchorRange, findLineElement, type AnchorDraft } from '@/lib/inlineAnchor'
+import { getLocalizedError } from '@/utils/apiError'
 import { classifyTaskListLine } from '@/utils/subItems'
 import { middleClickProps, openInNewWindow } from '@/utils/middleClick'
 import { InlineCommentComposer } from './InlineCommentComposer'
@@ -139,8 +140,8 @@ export function DescriptionWithInlineComments({
   const [pending, setPending] = useState<{ draft: AnchorDraft; pos: FloatingPos } | null>(null)
   const [composer, setComposer] = useState<{ draft: AnchorDraft; pos: FloatingPos } | null>(null)
   const [gutter, setGutter] = useState<GutterMarker[]>([])
-  // Where the inline-thread overlay is pinned (below the anchored line).
-  const [threadPos, setThreadPos] = useState<FloatingPos | null>(null)
+  // How far down the inline-thread overlay is pinned (below the anchored line).
+  const [threadTop, setThreadTop] = useState<number | null>(null)
 
   const baseComponents = useMemo(
     () => getMarkdownComponents({ onImageClick, onAttachmentLinkClick }),
@@ -476,7 +477,7 @@ export function DescriptionWithInlineComments({
   // never resizes the description body.
   useLayoutEffect(() => {
     if (!openRoot?.anchor) {
-      setThreadPos(null)
+      setThreadTop(null)
       return
     }
     const prose = proseRef.current
@@ -497,8 +498,7 @@ export function DescriptionWithInlineComments({
       const el = findLineElement(prose, a.end_line) ?? findLineElement(prose, a.start_line)
       if (el) rect = el.getBoundingClientRect()
     }
-    // Left-align to the text column; vertical position tracks the line.
-    setThreadPos({ top: rect ? rect.bottom - wRect.top + 6 : 0, left: 36 })
+    setThreadTop(rect ? rect.bottom - wRect.top + 6 : 0)
   }, [openRoot, description, comments])
 
   const threadRef = useRef<HTMLDivElement>(null)
@@ -506,7 +506,7 @@ export function DescriptionWithInlineComments({
     if (openRoot && threadRef.current) {
       threadRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
     }
-  }, [openRoot, threadPos])
+  }, [openRoot, threadTop])
 
   const handleSubmit = useCallback(
     (body: string) => {
@@ -551,8 +551,8 @@ export function DescriptionWithInlineComments({
               key={m.rootId}
               type="button"
               data-testid="inline-comment-gutter-icon"
-              title={t('inlineComments.gutterTooltip', { count: m.count })}
-              className="absolute left-0 inline-flex items-center justify-center w-6 h-6 rounded-md text-indigo-500 hover:text-indigo-700 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 transition-colors"
+              aria-label={t('inlineComments.gutterTooltip', { count: m.count })}
+              className="group/marker absolute left-0 hover:z-20 inline-flex items-center justify-center w-6 h-6 rounded-md text-indigo-500 hover:text-indigo-700 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 transition-colors"
               style={{ top: m.top }}
               onClick={() => onOpenThread?.(openThreadRootId === m.rootId ? null : m.rootId)}
             >
@@ -567,6 +567,9 @@ export function DescriptionWithInlineComments({
                   {m.count}
                 </span>
               )}
+              <span className="pointer-events-none absolute left-full top-1/2 -translate-y-1/2 ml-1.5 px-2 py-1 text-xs text-white bg-gray-900 dark:bg-gray-700 rounded whitespace-nowrap opacity-0 group-hover/marker:opacity-100 transition-opacity">
+                {t('inlineComments.gutterTooltip', { count: m.count })}
+              </span>
             </button>
           ))}
         </div>
@@ -599,6 +602,7 @@ export function DescriptionWithInlineComments({
           // preventDefault on mousedown keeps the selection alive through the click.
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
+            createInline.reset()
             setComposer(pending)
             setPending(null)
           }}
@@ -620,6 +624,7 @@ export function DescriptionWithInlineComments({
           <InlineCommentComposer
             selectedText={composer.draft.selectedText}
             submitting={createInline.isPending}
+            error={createInline.isError ? getLocalizedError(createInline.error, t, 'workitems.detail.updateError') : undefined}
             onSubmit={handleSubmit}
             onCancel={() => setComposer(null)}
           />
@@ -628,11 +633,12 @@ export function DescriptionWithInlineComments({
 
       {/* Inline conversation thread — a floating overlay so it never resizes
           the description body. */}
-      {openRoot && threadPos && (
+      {openRoot && threadTop !== null && (
         <div
           ref={threadRef}
-          className="absolute z-30 w-[26rem] max-w-[calc(100%-2.5rem)] max-h-[75dvh] overflow-y-auto"
-          style={{ top: threadPos.top, left: threadPos.left }}
+          // Starts where the text does: after the gutter only when there is one.
+          className={`absolute z-30 w-[26rem] max-h-[75dvh] overflow-y-auto ${hasMarkers ? 'left-7 sm:left-9 max-w-[calc(100%-2.5rem)]' : 'start-0 max-w-full'}`}
+          style={{ top: threadTop }}
         >
           <InlineCommentThread
             projectKey={projectKey}

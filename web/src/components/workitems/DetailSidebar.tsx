@@ -19,7 +19,7 @@ import type { Label } from '@/api/labelTypes'
 import type { WorkflowStatus, Workflow } from '@/api/workflows'
 import type { ProjectMember, ProjectTypeWorkflow } from '@/api/projects'
 import type { Milestone } from '@/api/milestones'
-import { Megaphone, CalendarPlus, History, CheckCircle, Info, Lock, Unlock, Globe, AlertCircle } from 'lucide-react'
+import { Megaphone, CalendarPlus, History, CheckCircle, Info, Lock, Unlock, Globe, AlertCircle, ChevronDown } from 'lucide-react'
 import { formatRelativeTime } from '@/utils/duration'
 import { remainingSubItems } from '@/utils/subItems'
 import { needsStartConfirm, statusCategory } from '@/utils/dependencies'
@@ -49,6 +49,8 @@ interface DetailSidebarProps {
   /** Failed transition actions of the last status change; shown in an amber banner above the update error. */
   transitionMessages?: string[]
   onDismissTransitionMessages?: () => void
+  /** The panel is drawn in a dialog (the phone's Properties), so its help opens in place instead of in a second dialog. */
+  inDialog?: boolean
 }
 
 const PRIORITIES = ['low', 'medium', 'high', 'critical']
@@ -72,7 +74,7 @@ function parseDurationString(input: string): number | null {
   return h * 3600 + m * 60
 }
 
-export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedTransitions, members, milestones = [], typeWorkflows, allWorkflows, onUpdate, pendingStatusEdit, onDelete, readOnly = false, updateError = false, updateErrorMessage, transitionMessages = [], onDismissTransitionMessages }: DetailSidebarProps) {
+export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedTransitions, members, milestones = [], typeWorkflows, allWorkflows, onUpdate, pendingStatusEdit, onDelete, readOnly = false, updateError = false, updateErrorMessage, transitionMessages = [], onDismissTransitionMessages, inDialog = false }: DetailSidebarProps) {
   const { t } = useTranslation()
   // On a phone the hidden side panel and the Properties dialog are both mounted, so a fixed id would be in the page twice.
   const fieldId = useId()
@@ -103,7 +105,7 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
   }
 
   const currentWs = displayStatuses.find((s) => s.name === item.status)
-  const { confirm: confirmStartBlocked, dialog: startBlockedDialog } = useStartBlockedConfirm()
+  const { confirm: confirmStartBlocked, dialog: startBlockedDialog, inline: startBlockedInline } = useStartBlockedConfirm()
 
   /** The workflow status named `name` in this item's or any workflow, or a bare one when none lists it. */
   function findStatus(name: string): WorkflowStatus {
@@ -169,6 +171,28 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
         ...(currentWs ? [currentWs] : []),
         ...displayStatuses.filter((s) => allowedTransitions.includes(s.name) && s.name !== item.status).sort((a, b) => a.position - b.position),
       ]
+
+  const visibilityHelp = (
+    <ul className="space-y-3 text-sm text-gray-700 dark:text-gray-300">
+      <li>
+        <span className="inline-flex items-center gap-1 font-medium capitalize text-gray-500 dark:text-gray-400"><Lock className="h-3.5 w-3.5" />{t('workitems.visibilities.internal')}</span>
+        <span className="text-gray-400 dark:text-gray-500"> — </span>
+        {t('workitems.visibilities.internal.description')}
+      </li>
+      <li>
+        <span className="inline-flex items-center gap-1 font-medium capitalize text-yellow-500 dark:text-yellow-400"><Unlock className="h-3.5 w-3.5" />{t('workitems.visibilities.portal')}</span>
+        <span className="text-gray-400 dark:text-gray-500"> — </span>
+        {t('workitems.visibilities.portal.description')}
+      </li>
+      <li>
+        <span className="inline-flex items-center gap-1 font-medium capitalize text-red-500 dark:text-red-400"><Globe className="h-3.5 w-3.5" />{t('workitems.visibilities.public')}</span>
+        <span className="text-gray-400 dark:text-gray-500"> — </span>
+        {t('workitems.visibilities.public.description')}
+      </li>
+    </ul>
+  )
+
+  if (inDialog && startBlockedInline) return startBlockedInline
 
   return (
     <div className="space-y-4">
@@ -327,8 +351,9 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
         </Select>
       </Field>
 
-      <Field label={t('workitems.form.assignee')}>
+      <Field label={t('workitems.form.assignee')} labelId={`${fieldId}-assignee`}>
         <UserPicker
+          labelledBy={`${fieldId}-assignee`}
           members={members}
           value={item.assignee_id}
           onChange={(userId) => onUpdate({ assignee_id: userId })}
@@ -352,12 +377,13 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
 
       <div>
         <div className="flex items-center gap-1 mb-1">
-          <label className="block text-xs font-medium text-gray-500 dark:text-gray-400">{t('workitems.form.visibility')}</label>
-          <button type="button" aria-label={t('workitems.form.visibility')} onClick={() => setShowVisibilityInfo(true)} className="p-1.5 -m-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-500 dark:hover:text-gray-300">
+          <label id={`${fieldId}-visibility`} className="block text-xs font-medium text-gray-500 dark:text-gray-400">{t('workitems.form.visibility')}</label>
+          <button type="button" aria-label={t('workitems.form.visibility')} aria-expanded={inDialog ? showVisibilityInfo : undefined} onClick={() => setShowVisibilityInfo(!showVisibilityInfo)} className="p-1.5 -m-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-500 dark:hover:text-gray-300">
             <Info className="h-3.5 w-3.5" />
           </button>
         </div>
-        <VisibilityPicker value={item.visibility} onChange={(v) => onUpdate({ visibility: v })} disabled={readOnly} />
+        {inDialog && showVisibilityInfo && <div className="mt-1 mb-2 rounded-md bg-gray-50 dark:bg-gray-900/40 p-3">{visibilityHelp}</div>}
+        <VisibilityPicker labelledBy={`${fieldId}-visibility`} value={item.visibility} onChange={(v) => onUpdate({ visibility: v })} disabled={readOnly} />
       </div>
 
       <Field label={t('workitems.form.dueDate')} htmlFor={`${fieldId}-due-date`}>
@@ -391,34 +417,20 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
         </div>
       )}
 
-      <Modal open={showVisibilityInfo} onClose={() => setShowVisibilityInfo(false)} title={t('workitems.form.visibility')}>
-        <ul className="space-y-3 text-sm text-gray-700 dark:text-gray-300">
-          <li>
-            <span className="inline-flex items-center gap-1 font-medium text-gray-500 dark:text-gray-400"><Lock className="h-3.5 w-3.5" />{t('workitems.visibilities.internal')}</span>
-            <span className="text-gray-400 dark:text-gray-500"> — </span>
-            {t('workitems.visibilities.internal.description')}
-          </li>
-          <li>
-            <span className="inline-flex items-center gap-1 font-medium text-yellow-500 dark:text-yellow-400"><Unlock className="h-3.5 w-3.5" />{t('workitems.visibilities.portal')}</span>
-            <span className="text-gray-400 dark:text-gray-500"> — </span>
-            {t('workitems.visibilities.portal.description')}
-          </li>
-          <li>
-            <span className="inline-flex items-center gap-1 font-medium text-red-500 dark:text-red-400"><Globe className="h-3.5 w-3.5" />{t('workitems.visibilities.public')}</span>
-            <span className="text-gray-400 dark:text-gray-500"> — </span>
-            {t('workitems.visibilities.public.description')}
-          </li>
-        </ul>
-      </Modal>
+      {!inDialog && (
+        <Modal open={showVisibilityInfo} onClose={() => setShowVisibilityInfo(false)} title={t('workitems.form.visibility')}>
+          {visibilityHelp}
+        </Modal>
+      )}
     </div>
   )
 }
 
-/** `htmlFor` is the id of the select or input the label names; a picker that names itself goes without. */
-function Field({ label, htmlFor, children }: { label: string; htmlFor?: string; children: React.ReactNode }) {
+/** `htmlFor` is the id of the select or input the label names. A picker's button takes `labelId` for its name instead, or (the labels') names itself. */
+function Field({ label, htmlFor, labelId, children }: { label: string; htmlFor?: string; labelId?: string; children: React.ReactNode }) {
   return (
     <div>
-      <label htmlFor={htmlFor} className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">{label}</label>
+      <label id={labelId} htmlFor={htmlFor} className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">{label}</label>
       {children}
     </div>
   )
@@ -430,8 +442,9 @@ const visibilityConfig = {
   public: { icon: Globe, color: 'text-red-500 dark:text-red-400' },
 } as const
 
-function VisibilityPicker({ value, onChange, disabled }: { value: string; onChange: (v: string) => void; disabled?: boolean }) {
+function VisibilityPicker({ value, onChange, disabled, labelledBy }: { value: string; onChange: (v: string) => void; disabled?: boolean; labelledBy: string }) {
   const { t } = useTranslation()
+  const valueId = useId()
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
 
@@ -452,11 +465,13 @@ function VisibilityPicker({ value, onChange, disabled }: { value: string; onChan
       <button
         type="button"
         disabled={disabled}
+        aria-labelledby={`${labelledBy} ${valueId}`}
         onClick={() => !disabled && setOpen(!open)}
         className={`flex items-center gap-1.5 w-full rounded-md border border-gray-300 dark:border-gray-600 px-3 py-2 text-sm shadow-sm bg-white dark:bg-gray-800 ${disabled ? 'opacity-50 cursor-not-allowed' : 'focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500'}`}
       >
         <Icon className={`h-3.5 w-3.5 ${cfg.color}`} />
-        <span className={cfg.color}>{t(`workitems.visibilities.${value}`)}</span>
+        <span id={valueId} className={`capitalize ${cfg.color}`}>{t(`workitems.visibilities.${value}`)}</span>
+        <ChevronDown className="h-4 w-4 ms-auto text-gray-400 dark:text-gray-500" aria-hidden="true" />
       </button>
       {open && (
         <div className="absolute z-20 mt-1 w-full bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-600 rounded-md shadow-lg">
@@ -471,7 +486,7 @@ function VisibilityPicker({ value, onChange, disabled }: { value: string; onChan
                 onClick={() => { onChange(v); setOpen(false) }}
               >
                 <VIcon className={`h-3.5 w-3.5 ${c.color}`} />
-                <span className={c.color}>{t(`workitems.visibilities.${v}`)}</span>
+                <span className={`capitalize ${c.color}`}>{t(`workitems.visibilities.${v}`)}</span>
               </button>
             )
           })}

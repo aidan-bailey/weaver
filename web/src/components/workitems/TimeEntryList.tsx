@@ -4,12 +4,14 @@ import { Check, X } from 'lucide-react'
 import { ScrollableDate } from '@/components/ui/ScrollableDate'
 import { useTimeEntries, useCreateTimeEntry, useUpdateTimeEntry, useDeleteTimeEntry } from '@/hooks/useWorkItems'
 import { useAuth } from '@/contexts/AuthContext'
+import { useUnsavedForm } from '@/contexts/UnsavedFormsContext'
 import { useMembers } from '@/hooks/useProjects'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Modal } from '@/components/ui/Modal'
 import { Avatar } from '@/components/ui/Avatar'
 import { Spinner } from '@/components/ui/Spinner'
+import { getLocalizedError } from '@/utils/apiError'
 
 interface TimeEntryListProps {
   projectKey: string
@@ -62,6 +64,14 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
   const [deletingId, setDeletingId] = useState<string | null>(null)
 
   const entries = timeData?.entries ?? []
+  const edited = entries.find((e) => e.id === editingId)
+  const editUnsaved =
+    edited !== undefined &&
+    (editDuration !== formatDuration(edited.duration_seconds) ||
+      editStartedAt !== new Date(edited.started_at).toISOString().slice(0, 10) ||
+      editDescription !== (edited.description ?? ''))
+  const newUnsaved = duration.trim() !== '' || description.trim() !== ''
+  useUnsavedForm((newUnsaved && !createMutation.isPending) || (editUnsaved && !updateMutation.isPending))
   const sorted = sortOrder === 'desc' ? [...entries].reverse() : entries
 
   function authorName(authorId: string): string {
@@ -75,7 +85,7 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
 
   function handleCreate() {
     const durationSeconds = parseDurationString(duration)
-    if (!durationSeconds) return
+    if (!durationSeconds || createMutation.isPending) return
     createMutation.mutate(
       {
         started_at: new Date(startedAt).toISOString(),
@@ -93,6 +103,8 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
   }
 
   function startEdit(entry: { id: string; started_at: string; duration_seconds: number; description?: string | null }) {
+    if (updateMutation.isPending) return
+    updateMutation.reset()
     setEditingId(entry.id)
     setEditDuration(formatDuration(entry.duration_seconds))
     setEditStartedAt(new Date(entry.started_at).toISOString().slice(0, 10))
@@ -102,7 +114,7 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
   function handleUpdate() {
     if (!editingId) return
     const durationSeconds = parseDurationString(editDuration)
-    if (!durationSeconds) return
+    if (!durationSeconds || updateMutation.isPending) return
     updateMutation.mutate(
       {
         entryId: editingId,
@@ -112,7 +124,7 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
           description: editDescription.trim() || null,
         },
       },
-      { onSuccess: () => setEditingId(null) },
+      { onSuccess: () => setEditingId((id) => (id === editingId ? null : id)) },
     )
   }
 
@@ -127,10 +139,11 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
               <Input
                 type="text"
                 value={duration}
+                readOnly={createMutation.isPending}
                 onChange={(e) => setDuration(e.target.value)}
                 placeholder={t('timeTracking.durationPlaceholder')}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && parseDurationString(duration)) {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && parseDurationString(duration)) {
                     e.preventDefault()
                     handleCreate()
                   }
@@ -141,6 +154,7 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
               <Input
                 type="date"
                 value={startedAt}
+                readOnly={createMutation.isPending}
                 onChange={(e) => setStartedAt(e.target.value)}
               />
             </div>
@@ -148,10 +162,11 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
               <div className="flex-1 min-w-0">
                 <Input
                   value={description}
+                  readOnly={createMutation.isPending}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder={t('timeTracking.descriptionPlaceholder')}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && parseDurationString(duration)) {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing && parseDurationString(duration)) {
                       e.preventDefault()
                       handleCreate()
                     }
@@ -171,10 +186,11 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
             <div className="flex-1 min-w-0">
               <Input
                 value={description}
+                readOnly={createMutation.isPending}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder={t('timeTracking.descriptionPlaceholder')}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && parseDurationString(duration)) {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && parseDurationString(duration)) {
                     e.preventDefault()
                     handleCreate()
                   }
@@ -189,6 +205,9 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
               {createMutation.isPending ? t('timeTracking.logging') : t('timeTracking.logTime')}
             </Button>
           </div>
+          {createMutation.isError && (
+            <p role="alert" className="text-xs text-red-600 dark:text-red-400">{getLocalizedError(createMutation.error, t, 'workitems.detail.updateError')}</p>
+          )}
         </div>
       )}
 
@@ -215,7 +234,8 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
             {user && entry.user_id === user.id && !readOnly && editingId !== entry.id && (
               <div className="flex items-center shrink-0">
                 <button
-                  className="group/edit relative inline-flex items-center justify-center w-7 h-7 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:text-gray-500 dark:hover:text-gray-300 dark:hover:bg-gray-700 transition-colors can-hover:opacity-0 group-hover/entry:opacity-100 focus-visible:opacity-100"
+                  className="group/edit relative inline-flex items-center justify-center w-7 h-7 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:text-gray-500 dark:hover:text-gray-300 dark:hover:bg-gray-700 transition-colors can-hover:opacity-0 group-hover/entry:opacity-100 focus-visible:opacity-100 disabled:cursor-not-allowed"
+                  disabled={updateMutation.isPending}
                   onClick={() => startEdit(entry)}
                 >
                   <svg className="w-4 h-4" fill="none" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5">
@@ -227,7 +247,7 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
                 </button>
                 <button
                   className="group/del relative inline-flex items-center justify-center w-7 h-7 rounded-md text-red-400 hover:text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:text-red-300 dark:hover:bg-red-900/30 transition-colors can-hover:opacity-0 group-hover/entry:opacity-100 focus-visible:opacity-100"
-                  onClick={() => setDeletingId(entry.id)}
+                  onClick={() => { deleteMutation.reset(); setDeletingId(entry.id) }}
                 >
                   <svg className="w-4 h-4" fill="none" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5">
                     <path strokeLinecap="round" strokeLinejoin="round" d="M3 4.5h10M6.5 4.5V3a1 1 0 011-1h1a1 1 0 011 1v1.5M5 4.5v8a1 1 0 001 1h4a1 1 0 001-1v-8" />
@@ -249,11 +269,12 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
                   <Input
                     type="text"
                     value={editDuration}
+                    readOnly={updateMutation.isPending}
                     onChange={(e) => setEditDuration(e.target.value)}
                     placeholder={t('timeTracking.durationPlaceholder')}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter') { e.preventDefault(); handleUpdate() }
-                      if (e.key === 'Escape') setEditingId(null)
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); handleUpdate() }
+                      if (e.key === 'Escape' && !e.nativeEvent.isComposing) setEditingId(null)
                     }}
                   />
                 </div>
@@ -261,9 +282,10 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
                   <Input
                     type="date"
                     value={editStartedAt}
+                    readOnly={updateMutation.isPending}
                     onChange={(e) => setEditStartedAt(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Escape') setEditingId(null)
+                      if (e.key === 'Escape' && !e.nativeEvent.isComposing) setEditingId(null)
                     }}
                   />
                 </div>
@@ -271,11 +293,12 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
                   <div className="flex-1 min-w-0">
                     <Input
                       value={editDescription}
+                      readOnly={updateMutation.isPending}
                       onChange={(e) => setEditDescription(e.target.value)}
                       placeholder={t('timeTracking.descriptionPlaceholder')}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter') { e.preventDefault(); handleUpdate() }
-                        if (e.key === 'Escape') setEditingId(null)
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); handleUpdate() }
+                        if (e.key === 'Escape' && !e.nativeEvent.isComposing) setEditingId(null)
                       }}
                     />
                   </div>
@@ -299,11 +322,12 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
                 <div className="flex-1 min-w-0">
                   <Input
                     value={editDescription}
+                    readOnly={updateMutation.isPending}
                     onChange={(e) => setEditDescription(e.target.value)}
                     placeholder={t('timeTracking.descriptionPlaceholder')}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter') { e.preventDefault(); handleUpdate() }
-                      if (e.key === 'Escape') setEditingId(null)
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); handleUpdate() }
+                      if (e.key === 'Escape' && !e.nativeEvent.isComposing) setEditingId(null)
                     }}
                   />
                 </div>
@@ -325,6 +349,9 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
                   <X className="w-4 h-4" />
                 </button>
               </div>
+              {updateMutation.isError && (
+                <p role="alert" className="text-xs text-red-600 dark:text-red-400">{getLocalizedError(updateMutation.error, t, 'workitems.detail.updateError')}</p>
+              )}
             </div>
           )}
         </div>
@@ -334,6 +361,9 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
         <p className="text-sm text-gray-600 dark:text-gray-300 mb-4">
           {t('timeTracking.deleteConfirm')}
         </p>
+        {deleteMutation.isError && (
+          <p role="alert" className="mb-4 text-sm text-red-600 dark:text-red-400">{getLocalizedError(deleteMutation.error, t, 'timeTracking.deleteError')}</p>
+        )}
         <div className="flex justify-end gap-3">
           <Button variant="secondary" onClick={() => setDeletingId(null)}>{t('common.cancel')}</Button>
           <Button

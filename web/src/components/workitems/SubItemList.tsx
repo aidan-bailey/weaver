@@ -26,6 +26,7 @@ import { PriorityBadge } from '@/components/workitems/PriorityBadge'
 import { StatusBadge } from '@/components/workitems/StatusBadge'
 import { useAuth } from '@/contexts/AuthContext'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
+import { useUnsavedForm } from '@/contexts/UnsavedFormsContext'
 import { useDebounce } from '@/hooks/useDebounce'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { usePreference } from '@/hooks/usePreferences'
@@ -104,6 +105,7 @@ export function SubItemList({
   const [createType, setCreateType] = useState('task')
   const [createProjectKey, setCreateProjectKey] = useState(projectKey)
   const createInputRef = useRef<HTMLInputElement>(null)
+  useUnsavedForm(showCreateForm && createTitle.trim() !== '' && !createMutation.isPending)
 
   // Link existing form state
   const [showLinkForm, setShowLinkForm] = useState(false)
@@ -298,7 +300,7 @@ export function SubItemList({
   }
 
   function handleLinkKeyDown(e: React.KeyboardEvent) {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
       if (linkDropdownOpen) {
         setLinkDropdownOpen(false)
       } else {
@@ -325,7 +327,7 @@ export function SubItemList({
       }
     }
 
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
       e.preventDefault()
       const trimmed = linkQuery.trim()
       if (DISPLAY_ID_RE.test(trimmed)) {
@@ -466,7 +468,7 @@ export function SubItemList({
                 value={createTitle}
                 onChange={(e) => setCreateTitle(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Escape') {
+                  if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
                     setShowCreateForm(false)
                   }
                 }}
@@ -562,7 +564,7 @@ export function SubItemList({
                             >
                               <button
                                 type="button"
-                                className={`w-full text-left flex items-center gap-2 px-3 py-2 text-sm ${
+                                className={`w-full text-start flex items-center gap-2 px-3 py-2 text-sm ${
                                   idx === activeHighlightIndex
                                     ? 'bg-gray-100 dark:bg-gray-700'
                                     : 'hover:bg-gray-50 dark:hover:bg-gray-700'

@@ -1,7 +1,10 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
+import { getLocalizedError } from '@/utils/apiError'
 import { useComments, useCreateComment, useUpdateComment, useDeleteComment } from '@/hooks/useWorkItems'
+import type { Comment } from '@/api/workitems'
 import { useAuth } from '@/contexts/AuthContext'
+import { useUnsavedForm } from '@/contexts/UnsavedFormsContext'
 import { useMembers } from '@/hooks/useProjects'
 import { usePasteUpload } from '@/hooks/usePasteUpload'
 import { useMentionAutocomplete } from '@/hooks/useMentionAutocomplete'
@@ -27,13 +30,15 @@ interface CommentListProps {
   onAttachmentLinkClick?: (href: string, attachmentId: string) => void
   draft?: string
   onDraftChange?: (value: string) => void
+  /** Says whether an open edit of a comment holds typed text; false once the list goes away. */
+  onEditDirtyChange?: (dirty: boolean) => void
   readOnly?: boolean
   itemVisibility?: string
   /** Opens the inline conversation thread for an anchored comment. */
   onViewInline?: (rootCommentId: string) => void
 }
 
-export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highlightedCommentId, onHighlightClear, onImageClick, onAttachmentLinkClick, draft, onDraftChange, readOnly = false, itemVisibility, onViewInline }: CommentListProps) {
+export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highlightedCommentId, onHighlightClear, onImageClick, onAttachmentLinkClick, draft, onDraftChange, onEditDirtyChange, readOnly = false, itemVisibility, onViewInline }: CommentListProps) {
   const { t } = useTranslation()
   const { user } = useAuth()
   const { data: comments, isLoading } = useComments(projectKey, itemNumber)
@@ -61,6 +66,12 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
   }, [onDraftChange])
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editBody, setEditBody] = useState('')
+  const editedComment = comments?.find((c) => c.id === editingId)
+  const editDirty = editedComment !== undefined && editBody !== editedComment.body
+  useEffect(() => {
+    onEditDirtyChange?.(editDirty)
+    return () => onEditDirtyChange?.(false)
+  }, [editDirty, onEditDirtyChange])
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [commentVisibility, setCommentVisibility] = useState<'internal' | 'public'>('internal')
   const [editVisibility, setEditVisibility] = useState<'internal' | 'public'>('internal')
@@ -111,7 +122,7 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
     return () => observer.disconnect()
   }, [isLoading])
 
-  const { handlePaste, handleDrop, handleDragOver } = usePasteUpload({
+  const { handlePaste, handleDrop, handleDragOver, uploading } = usePasteUpload({
     projectKey,
     itemNumber,
     onTextChange: (updater) => setNewBody(updater),
@@ -125,6 +136,9 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
     onTextChange: (updater) => setEditBody(updater(editBodyRef.current)),
   })
 
+  // Leaving the tab during an upload would lose track of it, and the placeholder could be posted.
+  useUnsavedForm(uploading || editPaste.uploading)
+
   const newCommentRef = useRef<HTMLTextAreaElement>(null)
   const newMention = useMentionAutocomplete({
     value: newBody,
@@ -133,6 +147,12 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
   })
 
   const editCommentRef = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => {
+    const field = editCommentRef.current
+    if (!editingId || !field) return
+    field.focus()
+    field.setSelectionRange(field.value.length, field.value.length)
+  }, [editingId])
   const editMention = useMentionAutocomplete({
     value: editBody,
     onValueChange: setEditBody,
@@ -152,6 +172,43 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
     return members?.find((m) => m.user_id === authorId)?.avatar_url
   }
 
+  /** Posts the new comment. Its text goes only once it is saved, also when the reader has moved to another item by then. */
+  function addComment() {
+    if (createMutation.isPending || uploading) return
+    const post = async () => {
+      try {
+        await createMutation.mutateAsync({ body: newBody, visibility: showVisibilityToggle ? commentVisibility : undefined })
+        setNewBody('')
+      } catch {
+        // Shown under the field from the mutation's error state.
+      }
+    }
+    if (showVisibilityToggle && commentVisibility === 'public') setConfirmAction(() => () => void post())
+    else void post()
+  }
+
+  function startEdit(c: Comment) {
+    updateMutation.reset()
+    setEditingId(c.id)
+    setEditBody(c.body)
+    setEditVisibility(c.visibility === 'public' ? 'public' : 'internal')
+  }
+
+  /** Saves the open edit. It closes only once it is saved: a failed one keeps its text, with the reason under it. */
+  function saveEdit(c: Comment) {
+    if (updateMutation.isPending || editPaste.uploading) return
+    const save = async () => {
+      try {
+        await updateMutation.mutateAsync({ commentId: c.id, body: editBody, visibility: showVisibilityToggle ? editVisibility : undefined })
+        setEditingId((id) => (id === c.id ? null : id))
+      } catch {
+        // Shown under the field from the mutation's error state.
+      }
+    }
+    if (showVisibilityToggle && editVisibility === 'public' && c.visibility !== 'public') setConfirmAction(() => () => void save())
+    else void save()
+  }
+
   if (isLoading) return <Spinner size="sm" />
 
   return (
@@ -164,18 +221,15 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
             rows={3}
             placeholder={t('comments.placeholder')}
             value={newBody}
+            readOnly={createMutation.isPending}
             onChange={(e) => setNewBody(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return
               newMention.onMentionKeyDown(e)
               if (e.defaultPrevented) return
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && newBody.trim()) {
                 e.preventDefault()
-                const doCreate = () => createMutation.mutate({ body: newBody, visibility: showVisibilityToggle ? commentVisibility : undefined }, { onSuccess: () => setNewBody('') })
-                if (showVisibilityToggle && commentVisibility === 'public') {
-                  setConfirmAction(() => doCreate)
-                } else {
-                  doCreate()
-                }
+                addComment()
               }
             }}
             onPaste={handlePaste}
@@ -185,15 +239,8 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
           <div className="flex items-center gap-3">
             <Button
               size="sm"
-              onClick={() => {
-                const doCreate = () => createMutation.mutate({ body: newBody, visibility: showVisibilityToggle ? commentVisibility : undefined }, { onSuccess: () => setNewBody('') })
-                if (showVisibilityToggle && commentVisibility === 'public') {
-                  setConfirmAction(() => doCreate)
-                } else {
-                  doCreate()
-                }
-              }}
-              disabled={!newBody.trim() || createMutation.isPending}
+              onClick={addComment}
+              disabled={!newBody.trim() || createMutation.isPending || uploading}
             >
               {createMutation.isPending ? t('comments.adding') : t('comments.add')}
             </Button>
@@ -209,6 +256,9 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
               </label>
             )}
           </div>
+          {createMutation.isError && (
+            <p role="alert" className="text-xs text-red-600 dark:text-red-400">{getLocalizedError(createMutation.error, t, 'comments.saveError')}</p>
+          )}
         </div>
       )}
 
@@ -217,19 +267,18 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
           key={c.id}
           data-testid="comment"
           ref={c.id === highlightedCommentId ? highlightRef : undefined}
-          className={`group/comment border-b border-gray-100 dark:border-gray-700 pb-3 rounded-md transition-colors duration-700 ${
+          className={`group/comment relative border-b border-gray-100 dark:border-gray-700 pb-3 rounded-md transition-colors duration-700 ${
             c.id === highlightedCommentId ? 'bg-indigo-50 dark:bg-indigo-900/30 ring-1 ring-indigo-300 dark:ring-indigo-600 px-2 py-2 -mx-2' : ''
           }`}
         >
           {!addCommentVisible && (
-            <div className="flex justify-end mb-1">
-              <button
-                className="text-xs text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 flex items-center gap-1"
-                onClick={() => addCommentRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-              >
-                &uarr; {t('common.top')}
-              </button>
-            </div>
+            // In the gap above the comment (space-y-4), so that no comment moves when the link shows.
+            <button
+              className="absolute end-0 -top-6 pt-2 text-xs text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 flex items-center gap-1"
+              onClick={() => addCommentRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+            >
+              &uarr; {t('common.top')}
+            </button>
           )}
           {editingId === c.id ? (
             <div className="space-y-2">
@@ -238,18 +287,15 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
                 className="block w-full rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-2 text-sm"
                 rows={3}
                 value={editBody}
+                readOnly={updateMutation.isPending}
                 onChange={(e) => setEditBody(e.target.value)}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return
                   editMention.onMentionKeyDown(e)
                   if (e.defaultPrevented) return
                   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                     e.preventDefault()
-                    const doUpdate = () => updateMutation.mutate({ commentId: c.id, body: editBody, visibility: showVisibilityToggle ? editVisibility : undefined }, { onSuccess: () => setEditingId(null) })
-                    if (showVisibilityToggle && editVisibility === 'public' && c.visibility !== 'public') {
-                      setConfirmAction(() => doUpdate)
-                    } else {
-                      doUpdate()
-                    }
+                    saveEdit(c)
                   }
                   if (e.key === 'Escape') setEditingId(null)
                 }}
@@ -260,15 +306,8 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
               <div className="flex items-center gap-3">
                 <Button
                   size="sm"
-                  onClick={() => {
-                    const doUpdate = () => updateMutation.mutate({ commentId: c.id, body: editBody, visibility: showVisibilityToggle ? editVisibility : undefined }, { onSuccess: () => setEditingId(null) })
-                    if (showVisibilityToggle && editVisibility === 'public' && c.visibility !== 'public') {
-                      setConfirmAction(() => doUpdate)
-                    } else {
-                      doUpdate()
-                    }
-                  }}
-                  disabled={updateMutation.isPending}
+                  onClick={() => saveEdit(c)}
+                  disabled={updateMutation.isPending || editPaste.uploading}
                 >
                   {t('common.save')}
                 </Button>
@@ -285,6 +324,9 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
                   </label>
                 )}
               </div>
+              {updateMutation.isError && updateMutation.variables.commentId === c.id && (
+                <p role="alert" className="text-xs text-red-600 dark:text-red-400">{getLocalizedError(updateMutation.error, t, 'comments.saveError')}</p>
+              )}
             </div>
           ) : (
             <>
@@ -343,7 +385,7 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
                   {user && c.author_id === user.id && (
                     <button
                       className="group/edit relative inline-flex items-center justify-center w-7 h-7 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:text-gray-500 dark:hover:text-gray-300 dark:hover:bg-gray-700 transition-colors can-hover:opacity-0 group-hover/comment:opacity-100 focus-visible:opacity-100"
-                      onClick={() => { setEditingId(c.id); setEditBody(c.body); setEditVisibility(c.visibility === 'public' ? 'public' : 'internal') }}
+                      onClick={() => startEdit(c)}
                     >
                       <svg className="w-4 h-4" fill="none" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5">
                         <path strokeLinecap="round" strokeLinejoin="round" d="M11.5 2.5a1.5 1.5 0 012.121 2.121L6.5 11.743l-2.5.757.757-2.5L11.5 2.5z" />
@@ -356,7 +398,7 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
                   {user && c.author_id === user.id && (
                     <button
                       className="group/del relative inline-flex items-center justify-center w-7 h-7 rounded-md text-red-400 hover:text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:text-red-300 dark:hover:bg-red-900/30 transition-colors can-hover:opacity-0 group-hover/comment:opacity-100 focus-visible:opacity-100"
-                      onClick={() => setDeletingId(c.id)}
+                      onClick={() => { deleteMutation.reset(); setDeletingId(c.id) }}
                     >
                       <svg className="w-4 h-4" fill="none" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5">
                         <path strokeLinecap="round" strokeLinejoin="round" d="M3 4.5h10M6.5 4.5V3a1 1 0 011-1h1a1 1 0 011 1v1.5M5 4.5v8a1 1 0 001 1h4a1 1 0 001-1v-8" />
@@ -371,11 +413,7 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
               <div
                 className={`prose prose-sm dark:prose-invert max-w-none text-gray-900 dark:text-gray-100 pl-8 rounded break-words ${user && c.author_id === user.id ? 'border border-transparent hover:border-gray-300 dark:hover:border-gray-600' : ''}`}
                 onDoubleClick={() => {
-                  if (user && c.author_id === user.id) {
-                    setEditingId(c.id)
-                    setEditBody(c.body)
-                    setEditVisibility(c.visibility === 'public' ? 'public' : 'internal')
-                  }
+                  if (user && c.author_id === user.id) startEdit(c)
                 }}
               >
                 <Markdown remarkPlugins={[remarkGfm]} components={mdComponents}>{c.body}</Markdown>
@@ -415,6 +453,9 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
         <p className="text-sm text-gray-600 dark:text-gray-300 mb-4">
           {t('comments.deleteBody')}
         </p>
+        {deleteMutation.isError && deleteMutation.variables === deletingId && (
+          <p role="alert" className="text-sm text-red-600 dark:text-red-400 mb-4">{getLocalizedError(deleteMutation.error, t, 'comments.deleteError')}</p>
+        )}
         <div className="flex justify-end gap-3">
           <Button variant="secondary" onClick={() => setDeletingId(null)}>{t('common.cancel')}</Button>
           <Button

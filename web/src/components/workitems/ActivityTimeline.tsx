@@ -192,7 +192,7 @@ function FieldChangeDiff({ event, members, t, onExpand }: { event: WorkItemEvent
           return <DiffLineView key={gi} line={group[0]} />
         })}
         {hasMore && (
-          <div className="px-3 py-1 text-xs text-gray-500 dark:text-gray-400 text-left">
+          <div className="px-3 py-1 text-xs text-gray-500 dark:text-gray-400 text-start">
             {t('common.showMoreLines', { count: changedLines.length - COLLAPSED_LINES })}
           </div>
         )}
@@ -458,7 +458,7 @@ function CommentPreview({ event, t, onExpand }: { event: WorkItemEvent; t: TFunc
           return <DiffLineView key={gi} line={group[0]} />
         })}
         {hasMore && (
-          <div className="px-3 py-1 text-xs text-gray-500 dark:text-gray-400 text-left">
+          <div className="px-3 py-1 text-xs text-gray-500 dark:text-gray-400 text-start">
             {t('common.showMoreLines', { count: changedLines.length - COLLAPSED_LINES })}
           </div>
         )}
@@ -477,7 +477,7 @@ function CommentPreview({ event, t, onExpand }: { event: WorkItemEvent; t: TFunc
       <div className="px-3 py-1.5 text-gray-600 dark:text-gray-400 whitespace-pre-wrap">{displayText}</div>
       {needsExpand && (
         <button
-          className="w-full px-3 py-1 text-xs text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 text-left"
+          className="w-full px-3 py-1 text-xs text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 text-start"
           onClick={() => setExpanded(!expanded)}
         >
           {expanded ? t('common.showLess') : t('common.showMore')}
@@ -520,7 +520,7 @@ function AttachmentLink({ event, onClick }: { event: WorkItemEvent; onClick?: (a
       <>
         {' '}
         <button
-          className="text-left text-indigo-600 dark:text-indigo-400 hover:underline"
+          className="text-start text-indigo-600 dark:text-indigo-400 hover:underline"
           onClick={() => onClick(attachmentId)}
         >
           {filename}

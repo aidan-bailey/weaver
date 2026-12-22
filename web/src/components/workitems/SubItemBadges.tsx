@@ -46,22 +46,23 @@ interface SubItemRollupProps {
   summary?: SubItemSummary | null
   isCompleted?: boolean
   className?: string
+  /** Below 20rem of the nearest `@container` the pill keeps only its icon; the tooltip has the numbers. */
+  collapsible?: boolean
 }
 
 /**
  * Compact rollup pill showing completed/total sub-items when total > 0, plus
  * how many are blocked. Blocked children never change the progress numbers.
  */
-export function SubItemRollup({ summary, isCompleted = false, className = '' }: SubItemRollupProps) {
+export function SubItemRollup({ summary, isCompleted = false, className = '', collapsible = false }: SubItemRollupProps) {
   const { t } = useTranslation()
   if (!summary || summary.total <= 0) return null
+  const blocked = summary.blocked ?? 0
+  const progress = t('relations.childrenProgress', { completed: summary.completed, total: summary.total })
 
   return (
     <Tooltip
-      content={t('relations.childrenProgress', {
-        completed: summary.completed,
-        total: summary.total,
-      })}
+      content={blocked > 0 ? `${progress} · ${t('subItems.blockedCount', { count: blocked })}` : progress}
       className="relative inline-flex shrink-0"
     >
       <span
@@ -69,13 +70,15 @@ export function SubItemRollup({ summary, isCompleted = false, className = '' }: 
         className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-xs font-medium bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 shrink-0 ${isCompleted ? 'opacity-40' : ''} ${className}`}
       >
         <ListTree className="h-3 w-3" aria-hidden="true" />
-        {summary.completed}/{summary.total}
-        {(summary.blocked ?? 0) > 0 && (
-          <span data-testid="sub-item-rollup-blocked" className="text-red-600 dark:text-red-400">
-            {' · '}
-            {t('subItems.blockedCount', { count: summary.blocked })}
-          </span>
-        )}
+        <span className={collapsible ? '@max-[20rem]:sr-only' : undefined}>
+          {summary.completed}/{summary.total}
+          {blocked > 0 && (
+            <span data-testid="sub-item-rollup-blocked" className="text-red-600 dark:text-red-400">
+              {' · '}
+              {t('subItems.blockedCount', { count: blocked })}
+            </span>
+          )}
+        </span>
       </span>
     </Tooltip>
   )

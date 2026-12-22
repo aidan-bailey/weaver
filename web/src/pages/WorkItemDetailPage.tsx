@@ -64,8 +64,23 @@ import { useInboxItems } from '@/hooks/useInbox'
 import { formatRelativeTime } from '@/utils/duration'
 import { getLocalizedError } from '@/utils/apiError'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
+import { UnsavedFormsProvider, UnsavedFormsTab, useUnsavedForms } from '@/contexts/UnsavedFormsContext'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
+import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { isPlainLeftClick } from '@/utils/middleClick'
 import { trackStickyHeaderHeight } from '@/utils/stickyHeader'
+
+/** The text typed on an item and not saved yet. The title's and the description's fields are open while theirs is set. */
+interface ItemEdits {
+  title?: string
+  description?: string
+  comment?: string
+  /** What the two fields opened with: text that somebody else changed meanwhile isn't typed text. */
+  opened?: { title?: string; description?: string }
+}
+const NO_EDITS: ItemEdits = {}
+const isTyped = (edits: ItemEdits, field: 'title' | 'description') =>
+  edits[field] !== undefined && edits[field] !== edits.opened?.[field]
 
 type Tab = 'comments' | 'activity' | 'relations' | 'repositories' | 'pull-requests' | 'documents' | 'attachments' | 'time' | 'watchers'
 
@@ -85,6 +100,10 @@ export function WorkItemDetailPage() {
   const { user } = useAuth()
   const { brandName } = useBrand()
   const updateMutation = useUpdateWorkItem(projectKey ?? '')
+  const { reset: resetUpdate } = updateMutation
+  // The title and the description save by themselves, so that a failure shows under the field it belongs to.
+  const textMutation = useUpdateWorkItem(projectKey ?? '')
+  const { reset: resetText } = textMutation
   // The failed transition actions of the last status change, with the item they belong to:
   // the page stays mounted when the route moves to another item, so they show only for that item.
   const [transitionState, setTransitionState] = useState<{ projectKey: string; itemNumber: number; messages: string[] } | null>(null)
@@ -156,7 +175,9 @@ export function WorkItemDetailPage() {
 
   useEffect(() => {
     resetFromCheckbox()
-  }, [currentDisplayId, resetFromCheckbox])
+    resetUpdate()
+    resetText()
+  }, [currentDisplayId, resetFromCheckbox, resetUpdate, resetText])
 
   // Inbox: find if this work item is in the user's inbox
   const { data: inboxData } = useInboxItems(
@@ -219,11 +240,26 @@ export function WorkItemDetailPage() {
     if (noDocuments && activeTab === 'documents') setActiveTab('comments')
   }, [noDocuments, activeTab])
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')
-  const [commentDraft, setCommentDraft] = useState('')
-  const [editingTitle, setEditingTitle] = useState(false)
-  const [titleDraft, setTitleDraft] = useState('')
-  const [editingDesc, setEditingDesc] = useState(false)
-  const [descDraft, setDescDraft] = useState('')
+  // The page stays mounted when the route moves to another item, so typed text is kept by the item it was typed on:
+  // it never shows on, or saves to, the next one, and it is still there on the way back.
+  const itemPath = location.pathname
+  const [edits, setEdits] = useState<Record<string, ItemEdits>>({})
+  const itemEdits = edits[itemPath] ?? NO_EDITS
+  const { title: titleDraft, description: descDraft, comment: commentDraft = '' } = itemEdits
+  const setEdit = useCallback(
+    (change: ItemEdits) => setEdits((all) => ({ ...all, [itemPath]: { ...all[itemPath], ...change } })),
+    [itemPath],
+  )
+  const openField = useCallback(
+    (field: 'title' | 'description', text: string) => setEdits((all) => {
+      const before = all[itemPath] ?? NO_EDITS
+      return { ...all, [itemPath]: { ...before, [field]: text, opened: { ...before.opened, [field]: text } } }
+    }),
+    [itemPath],
+  )
+  const setCommentDraft = useCallback((comment: string) => setEdit({ comment }), [setEdit])
+  const setDescDraft = useCallback((description: string) => setEdit({ description }), [setEdit])
+  const [commentEditDirty, setCommentEditDirty] = useState(false)
   const [showDelete, setShowDelete] = useState(false)
   const [showProperties, setShowProperties] = useState(false)
   const [draggingOver, setDraggingOver] = useState(false)
@@ -238,12 +274,28 @@ export function WorkItemDetailPage() {
   // Root comment id whose inline conversation thread is open in the description.
   const [openThreadRootId, setOpenThreadRootId] = useState<string | null>(null)
 
-  // Update browser tab title with work item display ID. No reset on the way out: the app shell titles every other page.
+  // What was opened on the last item closes on the way to another one. The forms below keep their own state, so `key` remounts them.
+  const [openedOn, setOpenedOn] = useState(itemPath)
+  if (openedOn !== itemPath) {
+    setOpenedOn(itemPath)
+    // A field opened there and not typed in closes: on the way back it would hold the text of then.
+    setEdits((all) => {
+      const left = all[openedOn]
+      if (!left) return all
+      return { ...all, [openedOn]: { ...left, title: isTyped(left, 'title') ? left.title : undefined, description: isTyped(left, 'description') ? left.description : undefined } }
+    })
+    setOpenThreadRootId(null)
+    setPreviewTarget(null)
+    setShowProperties(false)
+    setShowDelete(false)
+  }
+
+  // Update browser tab title with work item display ID. The app shell titles every other page, but no item's:
+  // one that is loading or missing is named by its ID.
+  const itemTitle = item?.title
   useEffect(() => {
-    if (item) {
-      document.title = `${currentDisplayId} ${item.title} - ${brandName}`
-    }
-  }, [item, currentDisplayId, brandName])
+    document.title = `${currentDisplayId}${itemTitle ? ` ${itemTitle}` : ''} - ${brandName}`
+  }, [itemTitle, currentDisplayId, brandName])
 
   // Clean up deep-link search params after reading them
   useEffect(() => {
@@ -286,26 +338,76 @@ export function WorkItemDetailPage() {
     : 'workitems.backToItems'
   useKeyboardShortcut({ key: '#' }, () => setShowDelete(true), canEdit)
 
-  // Navigation guard for unsaved comment draft
-  const hasUnsavedComment = commentDraft.trim().length > 0
+  const shownPath = useRef(itemPath)
+  shownPath.current = itemPath
+  /** Saves an open field. It closes only once the save succeeds: a failed one keeps the text, with the reason under it. */
+  const saveText = async (field: 'title' | 'description') => {
+    const text = itemEdits[field]
+    if (text === undefined || textMutation.isPending || (field === 'description' && descUploading)) return
+    // Nothing typed, nothing to send: it would put back what somebody else has changed since.
+    if (!isTyped(itemEdits, field)) return closeText(field)
+    try {
+      await textMutation.mutateAsync({ itemNumber, input: field === 'title' ? { title: text } : { description: text || null } })
+    } catch {
+      return // textError shows it.
+    }
+    setEdit({ [field]: undefined })
+    if (shownPath.current !== itemPath) return
+    if (field === 'title') showTitleConfirm()
+    else showDescConfirm()
+  }
+  const closeText = (field: 'title' | 'description') => {
+    if (textMutation.isPending) return
+    setEdit({ [field]: undefined })
+    resetText()
+  }
+  const textError = (field: 'title' | 'description') =>
+    textMutation.isError && field in textMutation.variables.input && (
+      <p role="alert" className="basis-full text-xs text-red-600 dark:text-red-400">
+        {getLocalizedError(textMutation.error, t, 'workitems.detail.updateError')}
+      </p>
+    )
+
+  // Navigation guard for an unsaved comment (a new one or an edit), title, description, or form inside the page
+  const hasUnsavedComment = commentDraft.trim().length > 0 || commentEditDirty
+  const hasUnsavedText = isTyped(itemEdits, 'title') || isTyped(itemEdits, 'description')
+  const { hasUnsavedForm, reportForm } = useUnsavedForms()
+  const hasUnsaved = hasUnsavedComment || hasUnsavedText || hasUnsavedForm
+  // Only a comment has wording of its own.
+  const discardsOther = hasUnsavedText || hasUnsavedForm
   const { guardRef, cancelCallbackRef, guardedNavigate, pendingPath, confirmNavigation, cancelNavigation } = useNavigationGuard()
 
   useEffect(() => {
-    guardRef.current = () => commentDraft.trim().length > 0
-    cancelCallbackRef.current = () => setActiveTab('comments')
+    guardRef.current = () => hasUnsaved
+    // Another form asked too: the reader stays where that one is.
+    cancelCallbackRef.current = hasUnsavedComment && !discardsOther ? () => setActiveTab('comments') : null
     return () => {
       guardRef.current = null
       cancelCallbackRef.current = null
     }
-  }, [commentDraft, guardRef, cancelCallbackRef])
+  }, [hasUnsaved, hasUnsavedComment, discardsOther, guardRef, cancelCallbackRef])
+
+  // Text counts as unsaved until its save has succeeded. When that happens under the question, there is nothing left to ask.
+  useEffect(() => {
+    if (pendingPath && !hasUnsaved) confirmNavigation()
+  }, [pendingPath, hasUnsaved, confirmNavigation])
+
+  // The page's own links (a relation, a sub-item, the parent) ask first too. Capture runs before Link's handler, which skips a prevented click.
+  const guardLinkClick = (e: React.MouseEvent) => {
+    if (!hasUnsaved || !isPlainLeftClick(e)) return
+    const a = (e.target as Element).closest?.('a[href]') as HTMLAnchorElement | null
+    if (!a || a.target === '_blank' || a.origin !== window.location.origin || a.pathname.startsWith('/api/') || a.pathname === itemPath) return
+    e.preventDefault()
+    guardedNavigate(a.pathname + a.search + a.hash)
+  }
 
   // Browser refresh/tab close warning
   useEffect(() => {
-    if (!hasUnsavedComment) return
+    if (!hasUnsaved) return
     const handler = (e: BeforeUnloadEvent) => { e.preventDefault() }
     window.addEventListener('beforeunload', handler)
     return () => window.removeEventListener('beforeunload', handler)
-  }, [hasUnsavedComment])
+  }, [hasUnsaved])
   const dragCounter = useRef(0)
 
   // Reset drag overlay on any drop, even when stopPropagation prevents bubbling
@@ -379,19 +481,23 @@ export function WorkItemDetailPage() {
   const startEditingDescription = useCallback(() => {
     if (!item) return
     resetFromCheckbox()
-    setDescDraft(item.description ?? '')
-    setEditingDesc(true)
-  }, [item, resetFromCheckbox])
+    openField('description', item.description ?? '')
+  }, [item, resetFromCheckbox, openField])
 
-  const { handlePaste: handleDescPaste, handleDrop: handleDescDrop, handleDragOver: handleDescDragOver } = usePasteUpload({
+  const { handlePaste: handleDescPaste, handleDrop: handleDescDrop, handleDragOver: handleDescDragOver, uploading: descUploading } = usePasteUpload({
     projectKey: projectKey ?? '',
     itemNumber,
-    onTextChange: (updater) => setDescDraft(updater),
+    // An upload can finish after the field has closed, or on the way to another item: it opens nothing.
+    onTextChange: (updater) => setEdits((all) => {
+      const description = all[itemPath]?.description
+      return description === undefined ? all : { ...all, [itemPath]: { ...all[itemPath], description: updater(description) } }
+    }),
   })
 
+  const canHover = useMediaQuery('(hover: hover)')
   const descTextareaRef = useRef<HTMLTextAreaElement>(null)
   const descMention = useMentionAutocomplete({
-    value: descDraft,
+    value: descDraft ?? '',
     onValueChange: setDescDraft,
     textareaRef: descTextareaRef,
   })
@@ -423,8 +529,10 @@ export function WorkItemDetailPage() {
   ]
 
   return (
+    <UnsavedFormsProvider value={reportForm}>
     <div
       className="space-y-4 relative overflow-x-clip"
+      onClickCapture={guardLinkClick}
       onDragEnter={readOnly ? undefined : handlePageDragEnter}
       onDragLeave={readOnly ? undefined : handlePageDragLeave}
       onDragOver={readOnly ? undefined : handlePageDragOver}
@@ -438,7 +546,7 @@ export function WorkItemDetailPage() {
         </div>
       )}
 
-      <div className="flex gap-6">
+      <div key={itemPath} className="flex gap-6">
         {/* Left column */}
         <div className="flex-1 min-w-0 space-y-6">
           {/* Header: pinned from lg up while the content below scrolls under it */}
@@ -481,7 +589,8 @@ export function WorkItemDetailPage() {
               <Tooltip content={copiedId ? t('common.copied') : t('common.clickToCopy')}>
                 <button
                   type="button"
-                  className="text-base lg:text-base font-bold lg:font-semibold font-mono text-gray-600 lg:text-gray-500 dark:text-gray-400 dark:lg:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200 cursor-pointer transition-colors"
+                  // Green while it says "Copied!": a tap opens no tooltip, so on a phone the colour is the answer.
+                  className={`text-base font-bold lg:font-semibold font-mono cursor-pointer transition-colors ${copiedId ? 'text-green-600 dark:text-green-400' : 'text-gray-600 lg:text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-200'}`}
                   onClick={async (e) => {
                     e.stopPropagation()
                     try {
@@ -621,32 +730,33 @@ export function WorkItemDetailPage() {
             </ScrollableRow>
 
             {/* Title */}
-            {!readOnly && editingTitle ? (
-              <div className="flex flex-wrap sm:flex-nowrap gap-2 items-center">
-                {/* On a phone the field has the row to itself and its buttons go below it. */}
+            {!readOnly && titleDraft !== undefined ? (
+              <div className="flex flex-wrap gap-2 items-center">
+                {/* Where the column is narrow the field has the row to itself, and its buttons go below it together. */}
                 <input
                   aria-label={t('activity.fields.title')}
-                  className="text-xl font-semibold text-gray-900 dark:text-gray-100 border-b border-indigo-500 outline-none min-w-0 basis-full sm:basis-0 grow bg-transparent"
+                  className="text-xl font-semibold text-gray-900 dark:text-gray-100 border-b border-indigo-500 outline-none min-w-0 grow basis-80 bg-transparent"
                   value={titleDraft}
-                  onChange={(e) => setTitleDraft(e.target.value)}
+                  readOnly={textMutation.isPending}
+                  onChange={(e) => setEdit({ title: e.target.value })}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      updateMutation.mutate({ itemNumber, input: { title: titleDraft } })
-                      setEditingTitle(false)
-                      showTitleConfirm()
-                    }
-                    if (e.key === 'Escape') setEditingTitle(false)
+                    if (e.nativeEvent.isComposing) return
+                    if (e.key === 'Enter') void saveText('title')
+                    if (e.key === 'Escape') closeText('title')
                   }}
                   autoFocus
                 />
-                <Button size="sm" onClick={() => { updateMutation.mutate({ itemNumber, input: { title: titleDraft } }); setEditingTitle(false); showTitleConfirm() }}>{t('common.save')}</Button>
-                <Button size="sm" variant="ghost" onClick={() => setEditingTitle(false)}>{t('common.cancel')}</Button>
+                <div className="flex shrink-0 gap-2">
+                  <Button size="sm" disabled={textMutation.isPending} onClick={() => void saveText('title')}>{t('common.save')}</Button>
+                  <Button size="sm" variant="ghost" disabled={textMutation.isPending} onClick={() => closeText('title')}>{t('common.cancel')}</Button>
+                </div>
+                {textError('title')}
               </div>
             ) : (
               <div className="flex items-center gap-2">
                 <h1
                   className={`text-xl font-semibold text-gray-900 dark:text-gray-100 rounded px-1 -mx-1 ${readOnly ? '' : 'cursor-pointer border border-transparent hover:border-gray-300 dark:hover:border-gray-600'}`}
-                  onClick={readOnly ? undefined : () => { setTitleDraft(item.title); setEditingTitle(true) }}
+                  onClick={readOnly ? undefined : () => openField('title', item.title)}
                 >
                   {item.title}
                 </h1>
@@ -665,7 +775,7 @@ export function WorkItemDetailPage() {
                   onDoubleClick={readOnly ? undefined : startEditingDescription}
                 >{t('workitems.detail.description')}</h3>
                 <ConfirmCheck visible={descConfirmed} />
-                {!readOnly && !editingDesc && (
+                {!readOnly && descDraft === undefined && (
                   <button
                     className="group/edit relative inline-flex items-center justify-center w-7 h-7 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:text-gray-500 dark:hover:text-gray-300 dark:hover:bg-gray-700 transition-colors can-hover:opacity-0 group-hover/desc:opacity-100"
                     onClick={startEditingDescription}
@@ -678,16 +788,16 @@ export function WorkItemDetailPage() {
                     </span>
                   </button>
                 )}
-                {!editingDesc && item.description && (
+                {descDraft === undefined && item.description && (
                   <CopyButton text={item.description} className="can-hover:opacity-0 group-hover/desc:opacity-100" />
                 )}
-                {!readOnly && !editingDesc && (
+                {!readOnly && descDraft === undefined && (
                   <span className="ml-auto text-xs text-gray-400 dark:text-gray-500 opacity-0 group-hover/desc:opacity-100 transition-opacity select-none pointer-events-none">
                     {t('workitems.detail.descriptionEditHint')}
                   </span>
                 )}
               </div>
-              {!readOnly && editingDesc ? (
+              {!readOnly && descDraft !== undefined ? (
                 <div className="space-y-2">
                   <textarea
                     ref={descTextareaRef}
@@ -695,17 +805,17 @@ export function WorkItemDetailPage() {
                     className="block w-full field-sizing-content min-h-40 max-h-[60dvh] overscroll-contain rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-2 text-sm"
                     rows={6}
                     value={descDraft}
+                    readOnly={textMutation.isPending}
                     onChange={(e) => setDescDraft(e.target.value)}
                     onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return
                       descMention.onMentionKeyDown(e)
                       if (e.defaultPrevented) return
                       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                         e.preventDefault()
-                        updateMutation.mutate({ itemNumber, input: { description: descDraft || null } })
-                        setEditingDesc(false)
-                        showDescConfirm()
+                        void saveText('description')
                       }
-                      if (e.key === 'Escape') setEditingDesc(false)
+                      if (e.key === 'Escape') closeText('description')
                     }}
                     onPaste={handleDescPaste}
                     onDrop={handleDescDrop}
@@ -713,13 +823,10 @@ export function WorkItemDetailPage() {
                     autoFocus
                   />
                   <div className="flex gap-2">
-                    <Button size="sm" onClick={() => {
-                      updateMutation.mutate({ itemNumber, input: { description: descDraft || null } })
-                      setEditingDesc(false)
-                      showDescConfirm()
-                    }}>{t('common.save')}</Button>
-                    <Button size="sm" variant="ghost" onClick={() => setEditingDesc(false)}>{t('common.cancel')}</Button>
+                    <Button size="sm" disabled={textMutation.isPending || descUploading} onClick={() => void saveText('description')}>{t('common.save')}</Button>
+                    <Button size="sm" variant="ghost" disabled={textMutation.isPending} onClick={() => closeText('description')}>{t('common.cancel')}</Button>
                   </div>
+                  {textError('description')}
                 </div>
               ) : (
                 <div
@@ -745,8 +852,10 @@ export function WorkItemDetailPage() {
                           : null
                       }
                     />
+                  ) : !readOnly && !canHover ? (
+                    <button type="button" className="block w-full -my-1 py-1 text-sm text-start text-gray-400 dark:text-gray-500 italic" onClick={startEditingDescription}>{t('portal.noDescription')}</button>
                   ) : (
-                    <span className="text-sm text-gray-400 dark:text-gray-500 italic">{t('workitems.detail.noDescription')}</span>
+                    <span className="text-sm text-gray-400 dark:text-gray-500 italic">{t(readOnly ? 'agentWorkspace.noDescription' : 'workitems.detail.noDescription')}</span>
                   )}
                 </div>
               )}
@@ -754,7 +863,6 @@ export function WorkItemDetailPage() {
 
             {/* Sub-items */}
             <SubItemList
-              key={`sub-items-${currentDisplayId}`}
               projectKey={projectKey ?? ''}
               itemNumber={itemNumber}
               parentPriority={item.priority}
@@ -763,7 +871,7 @@ export function WorkItemDetailPage() {
             />
 
             {/* Possible problems */}
-            <ItemProblems key={`problems-${currentDisplayId}`} projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />
+            <ItemProblems projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />
 
             {/* Tabs */}
             <div>
@@ -802,14 +910,20 @@ export function WorkItemDetailPage() {
                 )}
               </div>
 
-              {activeTab === 'comments' && <CommentList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} highlightedCommentId={highlightedCommentId} onHighlightClear={() => setHighlightedCommentId(null)} onImageClick={handleImageClick} onAttachmentLinkClick={handleAttachmentLinkClick} draft={commentDraft} onDraftChange={setCommentDraft} readOnly={readOnly} itemVisibility={item?.visibility} onViewInline={setOpenThreadRootId} />}
+              <UnsavedFormsTab active={activeTab === 'comments'} keep={commentEditDirty}>
+                <CommentList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} highlightedCommentId={highlightedCommentId} onHighlightClear={() => setHighlightedCommentId(null)} onImageClick={handleImageClick} onAttachmentLinkClick={handleAttachmentLinkClick} draft={commentDraft} onDraftChange={setCommentDraft} onEditDirtyChange={setCommentEditDirty} readOnly={readOnly} itemVisibility={item?.visibility} onViewInline={setOpenThreadRootId} />
+              </UnsavedFormsTab>
               {activeTab === 'activity' && <ActivityTimeline projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} onAttachmentClick={(id) => { setActiveTab('attachments'); setHighlightedAttachmentId(id) }} onCommentClick={(id) => { setActiveTab('comments'); setHighlightedCommentId(id) }} />}
               {activeTab === 'relations' && <RelationList projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />}
               {activeTab === 'repositories' && <RepositoryList projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />}
               {activeTab === 'pull-requests' && <ItemPullRequests projectKey={projectKey ?? ''} itemNumber={itemNumber} itemTitle={item?.title ?? ''} readOnly={readOnly} />}
               {activeTab === 'documents' && <ItemDocuments projectKey={projectKey ?? ''} itemNumber={itemNumber} sessions={sessions} />}
-              {activeTab === 'attachments' && <AttachmentList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} highlightedAttachmentId={highlightedAttachmentId} onHighlightClear={() => setHighlightedAttachmentId(null)} onPreview={(a) => setPreviewTarget({ kind: 'attachment', attachment: a, projectKey: projectKey ?? '', itemNumber })} readOnly={readOnly} />}
-              {activeTab === 'time' && <TimeEntryList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} readOnly={readOnly} />}
+              <UnsavedFormsTab active={activeTab === 'attachments'}>
+                <AttachmentList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} highlightedAttachmentId={highlightedAttachmentId} onHighlightClear={() => setHighlightedAttachmentId(null)} onPreview={(a) => setPreviewTarget({ kind: 'attachment', attachment: a, projectKey: projectKey ?? '', itemNumber })} readOnly={readOnly} />
+              </UnsavedFormsTab>
+              <UnsavedFormsTab active={activeTab === 'time'}>
+                <TimeEntryList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} readOnly={readOnly} />
+              </UnsavedFormsTab>
               {activeTab === 'watchers' && <WatcherList projectKey={projectKey ?? ''} itemNumber={itemNumber} members={members ?? []} currentUserRole={currentUserRole} />}
             </div>
           </div>
@@ -856,6 +970,7 @@ export function WorkItemDetailPage() {
       {/* Mobile properties modal */}
       <Modal open={showProperties} onClose={() => setShowProperties(false)} title={t('workitems.detail.properties')}>
         <DetailSidebar
+          inDialog
           item={item}
           projectKey={projectKey ?? ''}
           itemNumber={itemNumber}
@@ -901,16 +1016,16 @@ export function WorkItemDetailPage() {
         </form>
       </Modal>
 
-      {/* Unsaved comment warning */}
-      <Modal open={!!pendingPath} onClose={cancelNavigation} title={t('comments.unsavedTitle')}>
+      {/* Unsaved text warning */}
+      <Modal open={!!pendingPath} onClose={cancelNavigation} title={t(discardsOther ? 'common.discard.title' : 'comments.unsavedTitle')}>
         <p className="text-sm text-gray-600 dark:text-gray-300 mb-4">
-          {t('comments.unsavedBody')}
+          {t(discardsOther ? 'common.discard.body' : 'comments.unsavedBody')}
         </p>
         <div className="flex justify-end gap-3">
           <Button variant="secondary" onClick={cancelNavigation}>
             {t('comments.keepEditing')}
           </Button>
-          <Button variant="danger" onClick={() => { setCommentDraft(''); confirmNavigation() }}>
+          <Button variant="danger" onClick={() => { setEdits((all) => ({ ...all, [itemPath]: NO_EDITS })); confirmNavigation() }}>
             {t('comments.discard')}
           </Button>
         </div>
@@ -919,5 +1034,6 @@ export function WorkItemDetailPage() {
       {/* File preview */}
       <FilePreviewModal target={previewTarget} onClose={() => setPreviewTarget(null)} />
     </div>
+    </UnsavedFormsProvider>
   )
 }

@@ -114,7 +114,7 @@ test.describe('Work item page on a phone', () => {
     await expect(page.getByRole('button', { name: 'Showing newest first', exact: true })).toBeInViewport({ ratio: 1 });
   });
 
-  test('an outdated inline comment leaves the description its full width, a live one makes room for its marker', async ({ page, request, testUser, testProject }) => {
+  test('an outdated inline comment leaves the description its full width and opens level with it, a live one makes room for its marker', async ({ page, request, testUser, testProject }) => {
     const item = await api.createWorkItem(request, testUser.token, testProject.key, {
       title: 'Marked text', type: 'task', description: PARAGRAPH,
     });
@@ -139,6 +139,11 @@ test.describe('Work item page on a phone', () => {
     expect((await box(text)).x - (await box(heading)).x).toBeLessThanOrEqual(12);
     // An empty gutter over the text would take the clicks on a line's first letters.
     await text.getByRole('link', { name: 'The runbook', exact: true }).click({ trial: true, position: { x: 4, y: 8 }, timeout: 5000 });
+
+    await page.getByTestId('inline-comment-view').first().click();
+    const thread = page.getByTestId('inline-comment-thread');
+    await expect(thread).toBeVisible();
+    expect(Math.abs((await box(thread)).x - (await box(text)).x)).toBeLessThanOrEqual(1);
   });
 
   test('editing a long description opens a box that fills most of the screen', async ({ page, request, testUser, testProject }) => {
@@ -164,6 +169,9 @@ test.describe('Work item page on a phone', () => {
       await expect(dialog.getByRole('combobox', { name, exact: true }), name).toBeVisible();
     }
     await expect(dialog.getByLabel('Due Date', { exact: true })).toBeVisible();
+    // These two are buttons: the label and the value name them together.
+    await expect(dialog.getByRole('button', { name: 'Assignee Unassigned', exact: true })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Visibility internal', exact: true })).toBeVisible();
 
     // The hidden side panel holds the same fields: a tap on the dialog's label has to reach the dialog's own.
     await dialog.getByText('Estimate', { exact: true }).click();
@@ -177,7 +185,69 @@ test.describe('Work item page on a phone', () => {
     // WCAG 2.2 asks for 24px.
     const info = await box(dialog.getByRole('button', { name: 'Visibility', exact: true }));
     expect(Math.min(info.width, info.height)).toBeGreaterThanOrEqual(24);
+
+    // Its help opens in the dialog, never in a second one over it: one Escape would close both.
+    await dialog.getByRole('button', { name: 'Visibility', exact: true }).click();
+    await expect(page.getByText('Only project members can see this item').filter({ visible: true })).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(1);
   });
+
+  test('starting a blocked item asks inside Properties, not in a second dialog over it', async ({ page, request, testUser, testProject }) => {
+    const blocker = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Comes first', type: 'task' });
+    const item = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Comes second', type: 'task' });
+    await api.createRelation(request, testUser.token, testProject.key, blocker.item_number, { target_display_id: item.display_id, relation_type: 'blocks' });
+    await openItem(page, testProject.key, item.item_number);
+    await page.getByRole('button', { name: 'Properties', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    const status = dialog.getByRole('combobox', { name: 'Status', exact: true });
+    const question = dialog.getByRole('region', { name: 'Start a blocked item?', exact: true });
+
+    await expect(status).not.toHaveValue('in_progress');
+    const before = await status.inputValue();
+    await status.selectOption('in_progress');
+    await expect(question).toContainText('Comes first');
+    await expect(dialog).toHaveCount(1);
+    await question.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(status).toHaveValue(before);
+
+    const saved = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().endsWith(`/items/${item.item_number}`));
+    await status.selectOption('in_progress');
+    await question.getByRole('button', { name: 'Continue', exact: true }).click();
+    expect((await saved).ok()).toBe(true);
+    await expect(status).toHaveValue('in_progress');
+    await expect(question).toHaveCount(0);
+  });
+
+  test('the link to the top of the comments moves none of them when it shows', async ({ page, request, testUser, testProject }) => {
+    const item = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Many comments', type: 'task' });
+    for (let i = 1; i <= 8; i++) {
+      await api.addComment(request, testUser.token, testProject.key, item.item_number, `Comment ${i}, long enough to take a second line on a phone's screen.`);
+    }
+    await openItem(page, testProject.key, item.item_number);
+    const oldest = page.getByTestId('comment').last();
+    await expect(oldest).toContainText('Comment 1,');
+    const top = () => oldest.evaluate((el) => el.getBoundingClientRect().top + window.scrollY);
+    const link = oldest.getByRole('button', { name: 'Top' });
+    await expect(link).toHaveCount(0);
+    const before = await top();
+    await oldest.scrollIntoViewIfNeeded();
+    await expect(link).toBeVisible();
+    expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(1);
+  });
+});
+
+test('the title\'s field keeps the room to read it on a tablet, beside the sidebar', async ({ page, request, testUser, testProject }) => {
+  const item = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'The sign-in page drops the query string', type: 'task' });
+  for (const width of [640, 768, 1024, 1280]) {
+    await page.setViewportSize({ width, height: 844 });
+    await openItem(page, testProject.key, item.item_number);
+    await page.getByRole('heading', { level: 1 }).click();
+    const field = page.getByRole('textbox', { name: 'Title', exact: true });
+    expect((await box(field)).width, `${width}px`).toBeGreaterThan(300);
+    for (const name of ['Save', 'Cancel']) {
+      await expect(page.getByRole('button', { name, exact: true }), `${name} at ${width}px`).toBeInViewport({ ratio: 1 });
+    }
+  }
 });
 
 test('the Activity tab shows an estimate in hours and words every event in the reader\'s language', async ({ page, request, testUser, testProject }) => {
@@ -211,5 +281,39 @@ test.describe('Work item page on a phone held sideways', () => {
     const convert = page.getByRole('button', { name: 'Convert to sub-item', exact: true });
     await expect(convert).toBeVisible();
     await expect.poll(() => convert.evaluate((el) => getComputedStyle(el).opacity)).toBe('1');
+  });
+
+  test('a tap on the empty description opens its field, and editing a comment puts the cursor in it', async ({ page, request, testUser, testProject }) => {
+    const item = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Nothing said yet', type: 'task' });
+    await api.addComment(request, testUser.token, testProject.key, item.item_number, 'To be edited');
+    await openItem(page, testProject.key, item.item_number);
+    await page.getByRole('button', { name: 'No description. Click to add one.', exact: true }).tap();
+    const description = page.locator('textarea').first();
+    await expect(description).toBeFocused();
+    await description.fill('Now it says something.');
+    await page.getByRole('button', { name: 'Save', exact: true }).tap();
+    await expect(page.getByTestId('description-body')).toHaveText('Now it says something.');
+
+    const comment = page.getByTestId('comment');
+    await comment.getByRole('button', { name: 'Edit', exact: true }).tap();
+    await expect(comment.getByRole('textbox')).toBeFocused();
+    await page.keyboard.type('!');
+    await expect(comment.getByRole('textbox')).toHaveValue('To be edited!');
+  });
+});
+
+test.describe('Work item page on a touch screen', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("a tap on the item's ID says it was copied, with no tooltip left behind", async ({ page, request, testUser, testProject }) => {
+    const item = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Copy my ID', type: 'task' });
+    await openItem(page, testProject.key, item.item_number);
+    const id = page.getByRole('button', { name: item.display_id, exact: true });
+    const color = () => id.evaluate((el) => getComputedStyle(el).color);
+    const before = await color();
+    await id.tap();
+    await expect.poll(color).not.toBe(before);
+    await expect.poll(color, { timeout: 5000 }).toBe(before);
+    await expect(page.getByRole('tooltip')).toHaveCount(0);
   });
 });

@@ -24,7 +24,7 @@ export function DiffPreviewModal({ target, onClose }: DiffPreviewModalProps) {
     : t('activity.diff.commentTitle')
 
   return (
-    <Modal open={!!target} onClose={onClose} size="full">
+    <Modal open={!!target} onClose={onClose} label={title} size="full">
       <div className="flex flex-col h-full">
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-gray-200 dark:border-gray-700 shrink-0">

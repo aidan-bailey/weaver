@@ -2781,6 +2781,16 @@
   "projects.settings.transferConfirmButton": "Transfer project",
   "projects.settings.transferError": "Failed to transfer project.",
 
+  "projects.settings.agentWalls.title": "Agents need a person to",
+  "projects.settings.agentWalls.merge.label": "Merge",
+  "projects.settings.agentWalls.merge.help": "Land a session's branch on its base. A pull request is always merged by a person.",
+  "projects.settings.agentWalls.push.label": "Push",
+  "projects.settings.agentWalls.push.help": "Push a session's branch to its origin. Opening a pull request is not a push.",
+  "projects.settings.agentWalls.done.label": "Finish or cancel",
+  "projects.settings.agentWalls.done.help": "Move an item to a done or cancelled status.",
+  "projects.settings.agentWalls.delete.label": "Delete",
+  "projects.settings.agentWalls.delete.help": "Delete an item, a comment or an attachment.",
+
   "admin.directory.title": "Directory",
   "admin.directory.description": "Manage users, projects, and namespaces across the server.",
   "admin.directory.tab.users": "Users",

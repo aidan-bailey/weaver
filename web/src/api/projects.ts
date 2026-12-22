@@ -1,4 +1,5 @@
 import { api, nsPrefix } from './client'
+import type { AgentWalls } from '@/utils/agentWalls'
 import type { MarkedUser } from '@/utils/userKind'
 
 export interface BusinessHoursConfig {
@@ -17,6 +18,8 @@ export interface Project {
   /** The assigned repository agent sessions run in when an item links none or several; absent when unset. */
   home_source_repository_id?: string
   business_hours?: BusinessHoursConfig | null
+  /** The acts an agent needs a person for in this project; absent from an older API. */
+  agent_walls?: AgentWalls
   available_roles: string[]
   item_counter: number
   member_count: number
@@ -120,6 +123,8 @@ export interface UpdateProjectInput {
   name?: string
   description?: string | null
   business_hours?: BusinessHoursConfig | null
+  /** A switch left out is unchanged. */
+  agent_walls?: Partial<AgentWalls>
 }
 
 export async function updateProject(projectKey: string, input: UpdateProjectInput) {

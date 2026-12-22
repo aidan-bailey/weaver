@@ -19,6 +19,7 @@ import { useMigrateProject } from '@/hooks/useNamespaces'
 import { clearLastProjectKey } from '@/hooks/useLastProjectKey'
 import { NamespaceIcon } from '@/components/NamespaceIcon'
 import { UserSearchInput } from '@/components/UserSearchInput'
+import { AgentWallsSection } from '@/components/projects/AgentWallsSection'
 import { UserName } from '@/components/ui/UserName'
 import { isAgent, memberRoleFor } from '@/utils/userKind'
 import { MentionSearchModal } from '@/components/ui/MentionSearchModal'
@@ -556,6 +557,8 @@ export function ProjectSettingsPage() {
               </div>
             )}
           </form>
+
+          <AgentWallsSection key={project.id} project={project} canEdit={canManageMembers} />
 
           {/* Danger Zone */}
           {canManageMembers && (

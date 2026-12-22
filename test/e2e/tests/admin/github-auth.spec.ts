@@ -2,6 +2,11 @@ import { test as base, expect, getAdminToken } from '../../lib/fixtures';
 import { adminTest, dismissWelcomeModal } from '../../lib/admin';
 import * as api from '../../lib/api';
 
+// The "Admin Settings" and "Login Page" suites below both change auth_github_enabled and
+// oauth_github_config, which are global. Each is serial, but with fullyParallel the two run side by side
+// and one turns GitHub on under the other, so the whole file runs serially.
+base.describe.configure({ mode: 'serial' });
+
 // Unauthenticated context for login page tests
 const unauthTest = base.extend({
   storageState: async ({}, use) => {
@@ -13,6 +18,15 @@ async function gotoAuthSettings(page: any) {
   await page.goto('/admin/authentication');
   await page.waitForLoadState('networkidle');
   await dismissWelcomeModal(page);
+}
+
+/** Clicks the toggle and waits for its save: the switch moves at once, and a reload would cancel the request. */
+async function clickToggle(page: any, toggle: any) {
+  const saved = page.waitForResponse(
+    (r: any) => r.request().method() === 'PUT' && new URL(r.url()).pathname.endsWith('/admin/settings/auth_github_enabled'),
+  );
+  await toggle.click();
+  expect((await saved).ok()).toBe(true);
 }
 
 /** Locate the GitHub card container on the auth settings page */
@@ -129,7 +143,7 @@ adminTest.describe('GitHub Authentication — Admin Settings', () => {
     await expect(toggle).toHaveAttribute('aria-checked', 'false');
 
     // Click to enable
-    await toggle.click();
+    await clickToggle(page, toggle);
     await expect(toggle).toHaveAttribute('aria-checked', 'true');
 
     // Reload page — toggle should still be on (persisted to DB via API)
@@ -151,7 +165,7 @@ adminTest.describe('GitHub Authentication — Admin Settings', () => {
     await expect(toggle).toHaveAttribute('aria-checked', 'true');
 
     // Click to disable
-    await toggle.click();
+    await clickToggle(page, toggle);
     await expect(toggle).toHaveAttribute('aria-checked', 'false');
 
     // Reload page — toggle should still be off

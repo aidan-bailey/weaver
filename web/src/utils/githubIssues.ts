@@ -30,6 +30,20 @@ export function issueRef(issue: { repository: IssueRepo; number: number }, repos
   return `${repoLabel(issue.repository, repos)}#${issue.number}`
 }
 
+/**
+ * The loaded pages' issues, each once, where it first appears. The API pages from the last issue's
+ * current update time, so a sync that touches that issue makes the next page repeat ones from the top.
+ */
+export function uniqueIssues(pages: { data: GitHubIssue[] }[] | undefined): GitHubIssue[] {
+  const byId = new Map<string, GitHubIssue>()
+  for (const page of pages ?? []) {
+    for (const issue of page.data) {
+      if (!byId.has(issue.id)) byId.set(issue.id, issue)
+    }
+  }
+  return [...byId.values()]
+}
+
 /** `a`, then each repository of `b` whose id is not in the list yet. */
 export function mergeIssueRepos(a: IssueRepo[], b: IssueRepo[]): IssueRepo[] {
   const merged = [...a]

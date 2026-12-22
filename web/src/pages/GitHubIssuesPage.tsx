@@ -24,6 +24,7 @@ import {
   issuePagePath,
   issueRef,
   issuesViewFromParams,
+  uniqueIssues,
   type IssuesView,
 } from '@/utils/githubIssues'
 
@@ -115,7 +116,7 @@ export function GitHubIssuesPage() {
 
   const repositories = summary?.repositories ?? []
   const noRepository = summary !== undefined && repositories.length === 0
-  const issues = list.data?.pages.flatMap((page) => page.data) ?? []
+  const issues = uniqueIssues(list.data?.pages)
   const projectBase = p(`/projects/${projectKey}`)
   const pagePath = (issue: GitHubIssue) => issuePagePath(projectBase, issue.repository.id, issue.number)
   const itemPath = (itemNumber: number) => p(`/projects/${projectKey}/items/${itemNumber}`)

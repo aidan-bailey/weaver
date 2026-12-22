@@ -9,7 +9,7 @@ import { BOARD_ROOT_CLASS } from '@/components/workitems/WorkItemBoard'
 import type { GitHubIssue, IssueFilter, IssueRepo, IssueWork } from '@/api/githubIssues'
 import { useIssueList } from '@/hooks/useGitHubIssues'
 import { getLocalizedError } from '@/utils/apiError'
-import { ISSUE_WORK_VALUES, issueRef, issueWorkKey } from '@/utils/githubIssues'
+import { ISSUE_WORK_VALUES, issueRef, issueWorkKey, uniqueIssues } from '@/utils/githubIssues'
 
 const COLUMN_WIDTH = 304 // 288px (w-72) + 16px gap (gap-4 = 1rem)
 
@@ -117,7 +117,7 @@ function IssueColumn({
   const { t } = useTranslation()
   const headingId = useId()
   const list = useIssueList(projectKey, { ...filter, work }, { refetchInterval: COLUMN_REFETCH_MS })
-  const issues = list.data?.pages.flatMap((page) => page.data) ?? []
+  const issues = uniqueIssues(list.data?.pages)
 
   return (
     <section aria-labelledby={headingId} className="min-w-[280px] w-72 shrink-0 p-2">

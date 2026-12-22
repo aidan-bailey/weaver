@@ -39,8 +39,8 @@ const cards = (col: Locator) => col.getByRole('listitem');
 const countOf = (col: Locator, count: number) => col.getByText(String(count), { exact: true });
 const stateButtons = (page: Page) => page.getByRole('group', { name: 'State', exact: true });
 
-/** The API's answer to one column's page of issues; `secondPage` picks the request with a cursor or without. */
-const columnAnswered = (page: Page, projectKey: string, work: string, secondPage = false) =>
+/** The API's answer to one page of issues: a column's, or with `work` null the list's. `secondPage` picks the request with a cursor or without. */
+const issuesAnswered = (page: Page, projectKey: string, work: string | null, secondPage = false) =>
   page.waitForResponse((r) => {
     const url = new URL(r.url());
     return (
@@ -53,10 +53,28 @@ const columnAnswered = (page: Page, projectKey: string, work: string, secondPage
 
 /** Runs `open` (a goto or a reload) and waits for every column's list. */
 async function loadBoard(page: Page, projectKey: string, open: () => Promise<unknown>) {
-  const answers = Promise.all(['none', 'todo', 'in_progress', 'done'].map((work) => columnAnswered(page, projectKey, work)));
+  const answers = Promise.all(['none', 'todo', 'in_progress', 'done'].map((work) => issuesAnswered(page, projectKey, work)));
   await open();
   await answers;
   await waitForPageReady(page);
+}
+
+/**
+ * Makes the second page of a column's issues (with `work` null, the list's) start with the first page's
+ * first issue again, as it does when a sync updates the last loaded issue between the two requests.
+ */
+async function repeatFirstIssueOnSecondPage(page: Page, projectKey: string, work: string | null) {
+  let first: unknown;
+  await page.route(
+    (url) => url.pathname.startsWith('/api/') && url.pathname.endsWith(`/projects/${projectKey}/issues`) && url.searchParams.get('work') === work,
+    async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      if (new URL(route.request().url()).searchParams.has('cursor')) body.data.unshift(first);
+      else first = body.data[0];
+      await route.fulfill({ response, json: body });
+    },
+  );
 }
 
 test.describe('GitHub issue links on a work item', () => {
@@ -537,7 +555,7 @@ test.describe('GitHub issue links on a work item', () => {
         const lastText = await last.innerText();
 
         // The minute's refetch reads both loaded pages again.
-        const refetched = Promise.all([false, true].map((second) => columnAnswered(page, testProject.key, 'none', second)));
+        const refetched = Promise.all([false, true].map((second) => issuesAnswered(page, testProject.key, 'none', second)));
         await page.clock.fastForward('01:01');
         await refetched;
         await page.waitForTimeout(500); // the render of the answer
@@ -632,6 +650,59 @@ test.describe('GitHub issue links on a work item', () => {
         await expect(card.locator('b')).toHaveCount(0);
       },
       { hostile: true },
+    );
+  });
+
+  test('a card the next page repeats shows once, after a refetch too', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90000);
+    await withSyncedIssues(
+      request,
+      testUser.token,
+      testProject.key,
+      async () => {
+        await page.clock.install();
+        await repeatFirstIssueOnSecondPage(page, testProject.key, 'none');
+        await loadBoard(page, testProject.key, () => page.goto(boardPath(testProject.key)));
+        const none = column(page, 'No item');
+        await expect(cards(none)).toHaveCount(50);
+        await none.getByRole('button', { name: 'Load more', exact: true }).click();
+        await expect(cards(none)).toHaveCount(60);
+
+        const refetched = Promise.all([false, true].map((second) => issuesAnswered(page, testProject.key, 'none', second)));
+        await page.clock.fastForward('01:01');
+        await refetched;
+        await page.waitForTimeout(500); // the render of the answer
+        await expect(cards(none)).toHaveCount(60);
+        expect(new Set(await cards(none).allInnerTexts()).size).toBe(60);
+      },
+      { many: true },
+    );
+  });
+
+  test('a row the next page repeats shows once, after a refetch too', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90000);
+    await withSyncedIssues(
+      request,
+      testUser.token,
+      testProject.key,
+      async () => {
+        await repeatFirstIssueOnSecondPage(page, testProject.key, null);
+        await page.goto(`/d/projects/${testProject.key}/issues`);
+        await waitForPageReady(page);
+        const titles = page.getByRole('link', { name: /^Bulk issue / });
+        await expect(titles).toHaveCount(50);
+        await page.getByRole('button', { name: 'Load more', exact: true }).click();
+        await expect(titles).toHaveCount(60);
+
+        // The list has no poll: coming back to the tab rereads both pages.
+        const refetched = Promise.all([false, true].map((second) => issuesAnswered(page, testProject.key, null, second)));
+        await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+        await refetched;
+        await page.waitForTimeout(500); // the render of the answer
+        await expect(titles).toHaveCount(60);
+        expect(new Set(await titles.allInnerTexts()).size).toBe(60);
+      },
+      { many: true },
     );
   });
 });

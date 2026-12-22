@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import type { IssueFilter, IssueRepo, IssueSummaryRepo } from '@/api/githubIssues'
+import type { GitHubIssue, IssueFilter, IssueRepo, IssueSummaryRepo } from '@/api/githubIssues'
 import {
   repoLabel,
   issuesBackSearch,
@@ -20,6 +20,7 @@ import {
   ISSUE_WORK_VALUES,
   issueWorkKey,
   issuesViewFromParams,
+  uniqueIssues,
 } from './githubIssues'
 
 const A: IssueRepo = { id: 'a', name: 'api', full_name: 'acme/api' }
@@ -90,6 +91,24 @@ describe('issue filter params', () => {
     expect(issueFilterFromParams(new URLSearchParams('work=started&label=bug'))).toEqual({ label: 'bug' })
     expect(issueFilterFromParams(new URLSearchParams('work='))).toEqual({})
   })
+})
+
+describe('uniqueIssues', () => {
+  const issue = (id: string, title = id) => ({ id, title }) as GitHubIssue
+  const page = (...ids: string[]) => ({ data: ids.map((id) => issue(id)) })
+  const ids = (issues: GitHubIssue[]) => issues.map((i) => i.id)
+  it('is empty for no pages', () => {
+    expect(uniqueIssues(undefined)).toEqual([])
+    expect(uniqueIssues([])).toEqual([])
+  })
+  it("keeps the pages' order when nothing repeats", () =>
+    expect(ids(uniqueIssues([page('c', 'a'), page('b')]))).toEqual(['c', 'a', 'b']))
+  it('keeps an issue a later page repeats where it first appears', () => {
+    const issues = uniqueIssues([{ data: [issue('a', 'first'), issue('b')] }, { data: [issue('a', 'again'), issue('c')] }])
+    expect(ids(issues)).toEqual(['a', 'b', 'c'])
+    expect(issues[0].title).toBe('first')
+  })
+  it('drops a whole page repeated', () => expect(ids(uniqueIssues([page('a', 'b'), page('a', 'b')]))).toEqual(['a', 'b']))
 })
 
 describe('issues view', () => {

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useKeyboardShortcut } from '@/hooks/useKeyboardShortcut'
 import { useWorkItems, useBulkUpdateWorkItems, useDeleteWorkItem, type BulkUpdateResult } from '@/hooks/useWorkItems'
 import { useMembers } from '@/hooks/useProjects'
+import { pickablePeople } from '@/utils/userKind'
 import { useProjectWorkflow, useAvailableStatuses } from '@/hooks/useWorkflows'
 import { useMilestones } from '@/hooks/useMilestones'
 import { useProjectRepos } from '@/hooks/useRepositories'
@@ -441,7 +442,7 @@ export function WorkItemListPage() {
             <Select onChange={(e) => handleBulkAssign(e.target.value)} value="" disabled={bulkMutation.isPending}>
               <option value="">{t('workitems.bulk.assign')}</option>
               <option value="unassign">{t('workitems.bulk.unassign')}</option>
-              {(members ?? []).map((m) => (
+              {pickablePeople(members ?? []).map((m) => (
                 <option key={m.user_id} value={m.user_id}>{m.display_name}</option>
               ))}
             </Select>

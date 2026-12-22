@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useWorkItems, useBulkUpdateWorkItems, type BulkUpdateResult } from '@/hooks/useWorkItems'
 import { useQueue } from '@/hooks/useQueues'
 import { useMembers } from '@/hooks/useProjects'
+import { pickablePeople } from '@/utils/userKind'
 import { useProjectLabels } from '@/hooks/useLabels'
 import { useProjectWorkflow, useAvailableStatuses } from '@/hooks/useWorkflows'
 import { useColumnWidths } from '@/hooks/useColumnWidths'
@@ -462,7 +463,7 @@ export function QueueWorkItemsPage() {
             <Select onChange={(e) => handleBulkAssign(e.target.value)} value="" disabled={bulkMutation.isPending}>
               <option value="">{t('workitems.bulk.assign')}</option>
               <option value="unassign">{t('workitems.bulk.unassign')}</option>
-              {(members ?? []).map((m) => (
+              {pickablePeople(members ?? []).map((m) => (
                 <option key={m.user_id} value={m.user_id}>{m.display_name}</option>
               ))}
             </Select>

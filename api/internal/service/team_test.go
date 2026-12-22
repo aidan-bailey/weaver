@@ -116,7 +116,7 @@ func newTestTeamService() (*TeamService, *mockTeamRepo, *mockProjectRepo, *mockP
 	teamRepo := newMockTeamRepo()
 	projectRepo := newMockProjectRepo()
 	memberRepo := newMockProjectMemberRepo()
-	svc := NewTeamService(teamRepo, projectRepo, memberRepo)
+	svc := NewTeamService(teamRepo, projectRepo, memberRepo, newMockAdminUserRepo())
 	return svc, teamRepo, projectRepo, memberRepo
 }
 

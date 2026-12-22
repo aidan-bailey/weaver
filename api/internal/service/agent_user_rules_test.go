@@ -1,8 +1,11 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -49,4 +52,19 @@ func TestAgentNotAllowed(t *testing.T) {
 func TestAgentCallerNotAllowed(t *testing.T) {
 	assertKeyedRefusal(t, agentCallerNotAllowed(&model.AuthInfo{Kind: model.UserKindPerson}), "")
 	assertKeyedRefusal(t, agentCallerNotAllowed(&model.AuthInfo{Kind: model.UserKindAgent}), "agent_user_not_allowed")
+}
+
+// An id that names no user keeps the caller's own answer. A read that fails
+// refuses, since nothing then says the user is not an agent.
+func TestRefuseByID(t *testing.T) {
+	ctx := context.Background()
+	unreadable := errors.New("connection reset")
+
+	if err := refuseByID(ctx, newMockUserRepo(), uuid.New(), agentNotAllowed); err != nil {
+		t.Errorf("unknown id: got %v, want no error", err)
+	}
+	err := refuseByID(ctx, failingUserRepo{mockUserRepo: newMockUserRepo(), err: unreadable}, uuid.New(), agentNotAllowed)
+	if !errors.Is(err, unreadable) {
+		t.Errorf("failed read: got %v, want it to wrap %v", err, unreadable)
+	}
 }

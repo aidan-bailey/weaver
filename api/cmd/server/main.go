@@ -182,11 +182,11 @@ func main() {
 	workflowService := service.NewWorkflowService(workflowRepo)
 	transitionActionRepo := repository.NewTransitionActionRepository(db)
 	transitionActionService := service.NewTransitionActionService(transitionActionRepo)
-	queueService := service.NewQueueService(queueRepo, queueCategoryRepo, queueTeamRepo, projectRepo, projectMemberRepo)
-	teamService := service.NewTeamService(teamRepo, projectRepo, projectMemberRepo)
+	queueService := service.NewQueueService(queueRepo, queueCategoryRepo, queueTeamRepo, projectRepo, projectMemberRepo, userRepo)
+	teamService := service.NewTeamService(teamRepo, projectRepo, projectMemberRepo, userRepo)
 	oncallRepo := repository.NewOncallRotationRepository(db)
 	oncallOverrideRepo := repository.NewOncallOverrideRepository(db)
-	oncallService := service.NewOncallService(oncallRepo, teamRepo, projectRepo, projectMemberRepo)
+	oncallService := service.NewOncallService(oncallRepo, teamRepo, projectRepo, projectMemberRepo, userRepo)
 	oncallService.SetOverrideRepository(oncallOverrideRepo)
 	savedSearchService := service.NewSavedSearchService(savedSearchRepo, projectRepo, projectMemberRepo)
 	milestoneService := service.NewMilestoneService(milestoneRepo, projectRepo, projectMemberRepo)
@@ -195,7 +195,7 @@ func main() {
 	escalationService := service.NewEscalationService(escalationRepo, projectRepo, projectMemberRepo, userRepo)
 	workItemService := service.NewWorkItemService(
 		service.WithWorkItemRepos(workItemRepo, workItemEventRepo, commentRepo, relationRepo, attachmentRepo, timeEntryRepo, watcherRepo),
-		service.WithProjectContext(projectRepo, projectMemberRepo, workflowRepo, typeWorkflowRepo, queueRepo, milestoneRepo),
+		service.WithProjectContext(projectRepo, projectMemberRepo, workflowRepo, typeWorkflowRepo, queueRepo, milestoneRepo, userRepo),
 		service.WithSLA(slaRepo, slaService),
 		service.WithStorage(store, cfg.MaxUploadSize),
 		service.WithDescriptionRevisions(descriptionRevisionRepo),

@@ -53,13 +53,13 @@ func newPortalTestSetup(t *testing.T) *portalTestSetup {
 	watcherRepo := newMockWatcherRepo()
 	workItemSvc := service.NewWorkItemService(
 		service.WithWorkItemRepos(itemRepo, eventRepo, commentRepo, relationRepo, attachRepo, timeEntryRepo, watcherRepo),
-		service.WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, queueRepo, milestoneRepo),
+		service.WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, queueRepo, milestoneRepo, newMockAdminUserRepo()),
 		service.WithSLA(slaRepo, slaSvc),
 		service.WithStorage(store, 50*1024*1024),
 	)
 	categoryRepo := newMockQueueCategoryRepo()
 	queueTeamRepo := newMockQueueTeamRepo()
-	queueSvc := service.NewQueueService(queueRepo, categoryRepo, queueTeamRepo, projectRepo, memberRepo)
+	queueSvc := service.NewQueueService(queueRepo, categoryRepo, queueTeamRepo, projectRepo, memberRepo, newMockAdminUserRepo())
 
 	portalHandler := NewPortalHandler(workItemSvc, queueSvc, nil, 50*1024*1024)
 

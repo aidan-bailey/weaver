@@ -1751,7 +1751,7 @@ func newTestWorkItemSetup() *testWorkItemSetup {
 	}
 	svc := NewWorkItemService(
 		WithWorkItemRepos(itemRepo, eventRepo, commentRepo, relationRepo, attachRepo, timeEntryRepo, watcherRepo),
-		WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, queueRepo, milestoneRepo),
+		WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, queueRepo, milestoneRepo, newMockAdminUserRepo()),
 		WithSLA(slaRepo, slaService),
 		WithStorage(store, 50*1024*1024),
 		WithDescriptionRevisions(revisionRepo),

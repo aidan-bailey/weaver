@@ -258,6 +258,7 @@ type WorkItemService struct {
 	watchers         WatcherRepository
 	projects         ProjectRepository
 	members          ProjectMemberRepository
+	users            UserReader
 	workflows        WorkflowRepository
 	typeWorkflows    ProjectTypeWorkflowRepository
 	queues           QueueRepository
@@ -316,6 +317,7 @@ func WithProjectContext(
 	typeWorkflows ProjectTypeWorkflowRepository,
 	queues QueueRepository,
 	milestones MilestoneRepository,
+	users UserReader,
 ) WorkItemServiceOption {
 	return func(s *WorkItemService) {
 		s.projects = projects
@@ -324,6 +326,7 @@ func WithProjectContext(
 		s.typeWorkflows = typeWorkflows
 		s.queues = queues
 		s.milestones = milestones
+		s.users = users
 	}
 }
 
@@ -493,6 +496,9 @@ func (s *WorkItemService) createWorkItem(
 		if member.Role == model.ProjectRoleViewer || member.Role == model.ProjectRoleCustomer {
 			return nil, fmt.Errorf("viewers and customers cannot be assigned to work items: %w", model.ErrValidation)
 		}
+		if err := refuseByID(ctx, s.users, *input.AssigneeID, agentNotAssignable); err != nil {
+			return nil, err
+		}
 	}
 
 	// Validate queue belongs to this project
@@ -551,6 +557,9 @@ func (s *WorkItemService) createWorkItem(
 	for _, watcherID := range input.WatcherIDs {
 		if _, err := s.members.GetByProjectAndUser(ctx, project.ID, watcherID); err != nil {
 			return nil, fmt.Errorf("watcher must be a project member: %w", model.ErrValidation)
+		}
+		if err := refuseByID(ctx, s.users, watcherID, agentNotAllowed); err != nil {
+			return nil, err
 		}
 	}
 
@@ -1113,6 +1122,9 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 			}
 			if member.Role == model.ProjectRoleViewer || member.Role == model.ProjectRoleCustomer {
 				return nil, nil, fmt.Errorf("viewers and customers cannot be assigned to work items: %w", model.ErrValidation)
+			}
+			if err := refuseByID(ctx, s.users, *input.AssigneeID, agentNotAssignable); err != nil {
+				return nil, nil, err
 			}
 			s.recordEvent(ctx, item.ID, info, "assigned", strPtr("assignee_id"), strPtr(oldAssignee), strPtr(newAssignee))
 			watcherChanges = append(watcherChanges, fieldChange{"assignee", oldAssignee, newAssignee})
@@ -3130,6 +3142,9 @@ func (s *WorkItemService) AddWatcher(ctx context.Context, info *model.AuthInfo, 
 			return nil, fmt.Errorf("target user is not a project member: %w", model.ErrValidation)
 		}
 		return nil, fmt.Errorf("checking target membership: %w", err)
+	}
+	if err := refuseByID(ctx, s.users, targetUserID, agentNotAllowed); err != nil {
+		return nil, err
 	}
 
 	item, err := s.items.GetByProjectAndNumber(ctx, project.ID, itemNumber)

@@ -145,3 +145,16 @@ func TestProjectHandler_Create_AgentRefused(t *testing.T) {
 		t.Errorf("%d projects and %d members, want nothing written", len(f.projects.projects), len(f.members.members))
 	}
 }
+
+// addAgentMember puts an agent user in users and makes it a member of the project.
+func addAgentMember(t *testing.T, users *mockAdminUserRepo, members *mockProjectMemberRepo, projectID uuid.UUID) *model.User {
+	t.Helper()
+	agent := addTestAgentUser(users, true)
+	err := members.Add(context.Background(), &model.ProjectMember{
+		ID: uuid.New(), ProjectID: projectID, UserID: agent.ID, Role: model.ProjectRoleMember,
+	})
+	if err != nil {
+		t.Fatalf("adding agent member: %v", err)
+	}
+	return agent
+}

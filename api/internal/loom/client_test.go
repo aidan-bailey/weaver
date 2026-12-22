@@ -1553,6 +1553,28 @@ func TestClient_Interrupt(t *testing.T) {
 	if _, err := c.Interrupt(ctx, 7); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("404: %v", err)
 	}
+
+	s.on("POST", "/api/v1/sessions/7/interrupt", 503, `{"error":"busy"}`)
+	if _, err := c.Interrupt(ctx, 7); !errors.Is(err, ErrUnreachable) || errors.Is(err, ErrNotFinished) {
+		t.Fatalf("503: %v", err)
+	}
+}
+
+// The call outlasts loom's 30 s token 503 only on its own client, so with the
+// default client broken it must still get through.
+func TestClient_Interrupt_SendsThroughItsOwnClient(t *testing.T) {
+	if got := New("http://x", "t").interruptHTTP.Timeout; got != InterruptTimeout {
+		t.Fatalf("interrupt timeout %v, want %v", got, InterruptTimeout)
+	}
+	if InterruptTimeout <= 30*time.Second {
+		t.Fatalf("InterruptTimeout %v does not outlast loom's 30 s token 503", InterruptTimeout)
+	}
+	s, c := newStub(t)
+	s.on("POST", "/api/v1/sessions/7/interrupt", 200, `{"interrupted":true,"notices":null}`)
+	c.http = &http.Client{Transport: refusingTransport{}}
+	if _, err := c.Interrupt(context.Background(), 7); err != nil {
+		t.Errorf("Interrupt used the default client: %v", err)
+	}
 }
 
 func TestClient_CancelMessage(t *testing.T) {

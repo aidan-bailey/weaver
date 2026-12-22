@@ -43,6 +43,9 @@ const (
 	// a token 503 once either has run 30 s and carries on, so this outlasts
 	// that answer.
 	OriginTimeout = 45 * time.Second
+	// InterruptTimeout bounds Interrupt. Loom answers a token 503 once an
+	// interrupt has run 30 s, so this outlasts that answer.
+	InterruptTimeout = 45 * time.Second
 	// maxBody caps a response read from loom.
 	maxBody = 8 << 20
 )
@@ -248,13 +251,14 @@ type ChatPage struct {
 
 // Client calls one loom integration listener.
 type Client struct {
-	baseURL    string
-	token      string
-	http       *http.Client
-	createHTTP *http.Client
-	landHTTP   *http.Client
-	pushHTTP   *http.Client
-	originHTTP *http.Client
+	baseURL       string
+	token         string
+	http          *http.Client
+	createHTTP    *http.Client
+	landHTTP      *http.Client
+	pushHTTP      *http.Client
+	originHTTP    *http.Client
+	interruptHTTP *http.Client
 	// streamHTTP has no overall timeout, so the integration stream can stay
 	// open; Stream's watchdog ends a silent one after streamIdle.
 	streamHTTP *http.Client
@@ -266,15 +270,16 @@ func New(baseURL, token string) *Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.ResponseHeaderTimeout = StreamHeaderTimeout
 	return &Client{
-		baseURL:    strings.TrimRight(baseURL, "/"),
-		token:      token,
-		http:       &http.Client{Timeout: DefaultTimeout},
-		createHTTP: &http.Client{Timeout: CreateTimeout},
-		landHTTP:   &http.Client{Timeout: LandTimeout},
-		pushHTTP:   &http.Client{Timeout: PushTimeout},
-		originHTTP: &http.Client{Timeout: OriginTimeout},
-		streamHTTP: &http.Client{Transport: t},
-		streamIdle: StreamIdleTimeout,
+		baseURL:       strings.TrimRight(baseURL, "/"),
+		token:         token,
+		http:          &http.Client{Timeout: DefaultTimeout},
+		createHTTP:    &http.Client{Timeout: CreateTimeout},
+		landHTTP:      &http.Client{Timeout: LandTimeout},
+		pushHTTP:      &http.Client{Timeout: PushTimeout},
+		originHTTP:    &http.Client{Timeout: OriginTimeout},
+		interruptHTTP: &http.Client{Timeout: InterruptTimeout},
+		streamHTTP:    &http.Client{Transport: t},
+		streamIdle:    StreamIdleTimeout,
 	}
 }
 
@@ -721,7 +726,7 @@ func (c *Client) SendMessage(ctx context.Context, id int64, text, mode string) (
 // is ErrUnreachable; an unreadable answer is ErrInvalidBody.
 func (c *Client) Interrupt(ctx context.Context, id int64) (bool, error) {
 	path := sessionPath(id, "/interrupt")
-	data, err := c.do(ctx, c.http, http.MethodPost, path, nil, nil)
+	data, err := c.do(ctx, c.interruptHTTP, http.MethodPost, path, nil, nil)
 	if err != nil {
 		return false, err
 	}

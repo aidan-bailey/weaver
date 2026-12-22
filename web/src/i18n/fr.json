@@ -2225,6 +2225,7 @@
   "search.entityType.queue": "Files d'attente",
   "search.entityType.team": "Équipes",
   "search.entityType.work_item": "Éléments de travail",
+  "search.entityType.github_issue": "Tickets GitHub",
   "search.ftsMode": "Recherche textuelle",
   "search.hint": "Saisissez au moins 2 caractères pour rechercher",
   "search.navigate": "Naviguer",

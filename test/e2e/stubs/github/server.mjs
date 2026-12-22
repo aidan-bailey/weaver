@@ -527,9 +527,12 @@ async function servePullHooks(req, res, match) {
 // A repository named "issues-hostile-*" serves one open issue, #1, with no
 // comments, whose title and label carry an <img>, a javascript: link and HTML a
 // page must show as text, and fetch nothing for.
+// A repository named "issues-twin-*" also answers the repository route, so the
+// metadata sync gives it a full name; the other issues-* repositories have none.
 const ISSUE_REPO = /^issues-/
 const MANY_REPO = /^issues-many-/
 const HOSTILE_REPO = /^issues-hostile-/
+const TWIN_REPO = /^issues-twin-/
 const issueURL = (repo, n) => `https://api.github.com/repos/${OWNER}/${repo}/issues/${n}`
 const ghUser = { login: 'octo', avatar_url: 'https://avatars.example/octo.png' }
 const ISSUES = [
@@ -981,7 +984,9 @@ const server = http.createServer((req, res) => {
       ? { name: repoPath[2], description: 'E2E CI fixtures', private: false }
       : SEND_REPO.test(repoPath[2])
         ? { name: repoPath[2], description: 'E2E send fixtures', private: false }
-        : undefined
+        : TWIN_REPO.test(repoPath[2])
+          ? { name: repoPath[2], description: 'E2E issue fixtures', private: false }
+          : undefined
     const repo = repoPath[1].toLowerCase() === OWNER ? REPOS.find((r) => r.name === repoPath[2]) ?? ciRepo : undefined
     if (!repo || (repo.private && !validInstallationToken(req))) return send(res, 404, notFound)
     return send(res, 200, {

@@ -2225,6 +2225,7 @@
   "search.entityType.queue": "Filas",
   "search.entityType.team": "Equipes",
   "search.entityType.work_item": "Itens de trabalho",
+  "search.entityType.github_issue": "Problemas do GitHub",
   "search.ftsMode": "Pesquisa de texto",
   "search.hint": "Digite pelo menos 2 caracteres para pesquisar",
   "search.navigate": "Navegar",

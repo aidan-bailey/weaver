@@ -2225,6 +2225,7 @@
   "search.entityType.queue": "队列",
   "search.entityType.team": "团队",
   "search.entityType.work_item": "工作项",
+  "search.entityType.github_issue": "GitHub 议题",
   "search.ftsMode": "文本搜索",
   "search.hint": "输入至少2个字符进行搜索",
   "search.navigate": "导航",

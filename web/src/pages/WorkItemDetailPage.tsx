@@ -843,6 +843,7 @@ export function WorkItemDetailPage() {
         position={descMention.dropdownPosition}
         onClose={descMention.onMentionClose}
         onSelect={descMention.onMentionSelect}
+        project={{ key: projectKey ?? '' }}
       />
 
       {/* Mobile properties modal */}

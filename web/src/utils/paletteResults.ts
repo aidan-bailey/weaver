@@ -23,6 +23,7 @@ import type { SearchResult } from '@/api/search'
 export const ENTITY_TYPE_ORDER = [
   'project',
   'work_item',
+  'github_issue',
   'team',
   'milestone',
   'queue',

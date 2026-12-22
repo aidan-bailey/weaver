@@ -196,6 +196,7 @@ export function CreateWorkItemModal({ open, onClose, lockedProjectKey, namespace
         projectLocked={!!lockedProjectKey}
         projectId={selectedProjectId}
         onProjectChange={setPickedProjectId}
+        mentionProject={project && { key: project.key, namespaceSlug: project.namespace_slug }}
         type={type}
         onTypeChange={setType}
         statuses={statuses}

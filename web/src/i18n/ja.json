@@ -2225,6 +2225,7 @@
   "search.entityType.queue": "キュー",
   "search.entityType.team": "チーム",
   "search.entityType.work_item": "作業項目",
+  "search.entityType.github_issue": "GitHub の課題",
   "search.ftsMode": "テキスト検索",
   "search.hint": "2文字以上入力して検索",
   "search.navigate": "移動",

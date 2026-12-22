@@ -81,6 +81,12 @@ slug) narrows every type to the caller's memberships there, through `SearchFilte
 and `project` then resolves inside it. A scope that resolves to nothing is a 403, never an
 unscoped search. Every result carries a web `url` built from `BASE_URL`; work items, comments
 and attachments in a project where the caller is a customer link to `/support/N`.
+The web asks for every type, `github_issue` included (`SEARCH_ENTITY_TYPES`,
+`web/src/utils/searchRequest.ts`), in the command palette and the `@` dialog
+(`web/src/components/ui/MentionSearchModal.tsx`). `@` inserts an issue as `[weaver#214](<path>)`,
+with no title (`issueMentionLink`, `web/src/utils/issueSearch.ts`): under the project being written
+in when that uses the repository, else under the result's. It is only a link in the text, and links
+no issue to an item.
 
 ### Source repositories
 

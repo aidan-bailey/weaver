@@ -2225,6 +2225,7 @@
   "search.entityType.queue": "قوائم الانتظار",
   "search.entityType.team": "الفرق",
   "search.entityType.work_item": "عناصر العمل",
+  "search.entityType.github_issue": "مشكلات GitHub",
   "search.ftsMode": "بحث نصي",
   "search.hint": "اكتب حرفين على الأقل للبحث",
   "search.navigate": "تنقل",

@@ -6,9 +6,14 @@
  * sends can be unit-tested without a DOM.
  */
 
+/** The types the palette and the `@` dialog ask for. The API answers with a GitHub issue only when `entity_type` names `github_issue`. */
+export const SEARCH_ENTITY_TYPES: readonly string[] = [
+  'project', 'work_item', 'team', 'milestone', 'queue', 'comment', 'attachment', 'github_issue',
+]
+
 export interface UnifiedSearchRequest {
   query: string
-  entityTypes?: string[]
+  entityTypes?: readonly string[]
   limit?: number
   /**
    * Project **key** (e.g. `TF`), not a UUID. Scopes work_item, milestone,

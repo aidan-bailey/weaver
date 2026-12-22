@@ -2225,6 +2225,7 @@
   "search.entityType.queue": "Warteschlangen",
   "search.entityType.team": "Teams",
   "search.entityType.work_item": "Arbeitselemente",
+  "search.entityType.github_issue": "GitHub-Vorgänge",
   "search.ftsMode": "Textsuche",
   "search.hint": "Mindestens 2 Zeichen eingeben, um zu suchen",
   "search.navigate": "Navigieren",

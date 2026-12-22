@@ -538,6 +538,7 @@ export function ProjectSettingsPage() {
                 position={descMention.dropdownPosition}
                 onClose={descMention.onMentionClose}
                 onSelect={descMention.onMentionSelect}
+                project={{ key: project.key }}
               />
             </div>
 

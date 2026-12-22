@@ -20,7 +20,7 @@ The design is `docs/superpowers/specs/2026-12-22-agent-users-identity-and-walls-
 
 - **Never by email.** An agent's address is `agent-<agent id>@agents.weaver.local` (`model.AgentUserEmail`), but a person may hold an address on a reserved domain. The mail sender's domain check is the one place that reads it.
 - **Loom Agent is a `person`.** Hands-on sessions run on its key, and no fence or wall applies to it. The rules that find it by email are about Loom Agent itself; three of them are about "the writer is an agent" and also read the kind (`AgentEnvService.manage`, `planStartFor`, `MemoryService.author`).
-- **An `AuthInfo` has a kind only when its builder copies one.** `ValidateAPIKey` copies the user's. A JWT's is empty, since none is signed for an agent, and a system key's is empty. Code that builds an `AuthInfo` from a user row sets `Kind: user.Kind`; without it `IsAgent()` is false and every fence and wall lets the agent through.
+- **An `AuthInfo` has a kind only when its builder copies one.** `ValidateAPIKey` copies the user's. A JWT's is empty, since none is signed for an agent, and a system key's is empty. Code that builds an `AuthInfo` from a user row sets `Kind: user.Kind`, and code that rebuilds the caller's copies `info.Kind`; without it `IsAgent()` is false and every fence and wall lets the agent through.
 
 ## Where the user comes from
 
@@ -63,7 +63,7 @@ The helpers are in `api/internal/service/agent_user_rules.go`.
 4. **A path that puts a user somewhere by id** (a new picker's route, a mention, a subscription): `refuseByID` with `agentNotAllowed`. The service needs a `UserReader`. Run it after the caller's access and the target's membership are checked, so the refusal tells a stranger nothing; a read that fails refuses.
 5. **A path that acts for the caller as a person** (their keys, profile, devices, settings): its route stays closed (below), and `CreateAPIKey`-like acts also refuse in the service.
 6. **A response that names a user:** send `kind` and `agent_icon` (join `users.kind` and the agent's icon), and draw it with `UserName` (`web/src/components/ui/UserName.tsx`). The portal's responses and memory history are not marked, by design.
-7. **A picker of a person** in the web app: offer `pickablePeople`. Filters keep agents.
+7. **A picker of a person** in the web app (assignee, watcher, team, rotation, escalation level, queue default, the bulk "Assign to" selects on list pages): offer only `pickablePeople` (`web/src/utils/userKind.ts`). The API refuses an agent there, so a picker that forgets it offers a choice that only errors. Filters keep agents.
 
 Add a handler test that sends the request with an agent user as the caller or the target.
 
@@ -88,7 +88,7 @@ Opening widens the wall, so it is a decision, not a fix for a failing call. Clos
 
 ## The walls
 
-A project has four switches, `merge`, `push`, `done` and `delete`, each on by default: the columns `agent_wall_merge`, `agent_wall_push`, `agent_wall_done` and `agent_wall_delete` on `projects` (migration `000129_project_agent_walls`), `model.AgentWalls` on `model.Project`, `agent_walls` in JSON. The project's `PATCH` sets them (owner or admin) and its read returns them. The screen is `web/src/components/projects/AgentWallsSection.tsx`. While a switch is on, the act is refused to an agent user with a 403 that says it needs a person.
+A project has four switches, `merge`, `push`, `done` and `delete`, each on by default: the columns `agent_wall_merge`, `agent_wall_push`, `agent_wall_done` and `agent_wall_delete` on `projects` (migration `000129_project_agent_walls`), `model.AgentWalls` on `model.Project`, `agent_walls` in JSON. The project's `PATCH` sets the ones it names (owner or admin) and leaves the rest, and its read returns all four. The screen is `web/src/components/projects/AgentWallsSection.tsx`. While a switch is on, the act is refused to an agent user with a 403 that says it needs a person.
 
 | Switch | Refused while on |
 |---|---|
@@ -101,19 +101,22 @@ A project has four switches, `merge`, `push`, `done` and `delete`, each on by de
 - Opening a pull request is not a push: it stays open with the Push switch on.
 - Done or cancelled compares the item before and after the whole request: a new done or cancelled status, or a new category, so a change of type is covered too.
 - A split's undo of what it just made is not walled, and neither is Weaver's own move to a merged status, made as a system actor.
+- The Delete switch covers those four alone: an agent still removes a relation, a time entry, a sub-item link or a linked repository.
 
-`agent_moves_items` is the other wall: an agent's change of status, or of type where the type changes the workflow, is refused when the workflow before or after has it off. The status walls are `resolveStatusChange` and `agentStatusWalls` (`api/internal/service/agent_status_walls.go`), pinned by `TestAgentStatusWalls` and `TestResolveStatusChange_Strict`. For a hands-on session the setting stays prompt text.
+`requirePerson` also refuses an agent when the project's switches were never read. Only the repository's scan sets `model.Project.AgentWallsLoaded`, so a new query that fills a `model.Project` selects `projectColumns` and reads them with `scanProjectRow` (`api/internal/repository/project.go`); a project filled any other way refuses every agent each walled act, whatever its switches say.
+
+`agent_moves_items` is the other wall: an agent's change of status, or of type where the type changes the workflow, is refused when the workflow before or after has it off. `UpdateWithWarnings` makes one call, `checkAgentStatusChange`, before it writes or records anything; behind it are `resolveStatusChange` and `agentStatusWalls` (`api/internal/service/agent_status_walls.go`), pinned by `TestAgentStatusWalls` and `TestResolveStatusChange_Strict`. For a hands-on session the setting stays prompt text.
 
 **A wall fails closed.** When Weaver can't tell whether it applies, an agent user is refused: the item's workflow and the status's category are resolved strictly for an agent (a type with no workflow of its own takes the project's default; any other failure refuses), where a person's request goes on as before.
 
 ### Adding an act to a wall
 
-1. In the service function that does the act, call `requirePerson(info, project, act)` (`api/internal/service/agent_walls.go`, pinned by `TestRequirePerson`) once the project is loaded and the caller's access checked, before anything is written or sent. A check in the handler or a middleware misses the next route to the same act.
+1. In the service function that does the act, call `requirePerson(info, project, act)` (`api/internal/service/agent_walls.go`, pinned by `TestRequirePerson`) once the project is loaded and the caller's access to it is checked (so an outsider still gets the usual 404), before anything is written or sent. A check in the handler or a middleware misses the next route to the same act.
 2. Send the error through `writeErrorFromService`, or check that the handler's own mapper keeps the error key on a 403; several write a bare "insufficient permissions".
 3. The route must be in `agentOpenRoutes`, or the gate refuses it before the wall is asked.
 4. Test through the handler with an agent user's key: refused with the switch on, done with it off, and a person's and Loom Agent's requests unchanged.
 
-A new switch also needs a column (a migration, default on), a field of `model.AgentWalls`, its place in the project's read and `PATCH`, its case in `requirePerson`, an error key in every locale and a toggle in the settings section.
+A new switch also needs a column (a migration, default on), a field of `model.AgentWalls` and of its patch, its place in the project's columns, scan and update, its case in `requirePerson`, an error key and a label and help text in every locale, and its key in `AGENT_WALL_KEYS` (`web/src/utils/agentWalls.ts`), from which the settings section draws the toggles.
 
 ## What later items change
 
@@ -125,7 +128,11 @@ A new switch also needs a column (a migration, default on), a field of `model.Ag
 - **A path or method that matches no route is answered by the router, not the gate.** chi runs a group's middleware on its endpoints alone, so an unknown path is 404 and a wrong method 405 before any key is read, the same for every caller. Don't expect `agent_route_closed` there; `TestAgentKey_ThroughTheRealRouter` pins what a client gets. The gate's own refusal of an unmatched request (`TestAgentGate`) is its fail-closed answer when asked directly.
 - **A nil gate refuses every agent.** A new `middleware.Auth` call that passes nil, or a second router without `agentGate`, answers agents 403 even on an open route.
 - **A route outside `middleware.Auth` is listed in `agentClosedRoutes` but never gated.** The git routes authenticate in `GitService`, which has its own kind check. A new route that reads a key itself needs one too, and the walking test passes without it.
-- **The portal's elevated calls build a fresh `AuthInfo` with no kind** (`portalElevatedInfo`, `UpdatePortalTicket`). The portal is closed to agents; opening a portal route would drop the fence on those calls.
+- **The status walls sit on an item's `PATCH` alone,** the only route where an agent's key can change an existing item's status. A new path that changes one goes through `UpdateWithWarnings`, or has no wall.
+- **An agent that names a status the workflow lacks gets 403 `agent_status_unresolved`,** where a person gets 409: the strict check can't find its category.
+- **`agent_moves_items` does not limit creation.** An agent can create an item on such a workflow, in a todo or in-progress status, never done or cancelled.
+- **Only the check resolves strictly.** Creating an item, and the block of `UpdateWithWarnings` that applies a change of type, still fall back to the project's default workflow when a lookup fails, so a database error between two reads can act on a workflow the check never saw.
+- **A rebuilt `AuthInfo` keeps the caller's kind.** The portal's elevated calls (`portalElevatedInfo`, `UpdatePortalTicket`) build a fresh one with an admin's role; one that dropped the kind would lift every fence and wall behind it.
 - **The mail sender parses the recipient,** so `Name <x@agents.weaver.local>` is dropped too, and a test email to a reserved address reports success without sending. This also drops mail to an OAuth user whose provider gave no verified address.
 
 ## What the gates won't tell you

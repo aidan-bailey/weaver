@@ -116,6 +116,104 @@ test.describe('Support portal on a phone', () => {
     await expect(updateFailed).toBeVisible();
   });
 
+  test('an attachment\'s description or deletion that could not be saved says so', async ({ page, request, testUser, testProject }) => {
+    const token = await signInCustomer(page, request, testUser, testProject);
+    const ticket = await api.createPortalTicket(request, token, testProject.key, { title: 'Attached ticket' });
+    await api.uploadPortalAttachment(request, token, testProject.key, ticket.item_number, 'error-page.txt', Buffer.from('shot'), 'text/plain');
+    await page.route('**/api/v1/portal/**', (route) => (route.request().method() === 'GET' ? route.fallback() : fail(route)));
+    await page.goto(`/d/projects/${testProject.key}/support/${ticket.item_number}`);
+    await expect(page.getByRole('heading', { level: 1, name: 'Attached ticket' })).toBeVisible({ timeout: 15000 });
+    await page.getByRole('button', { name: /^Attachments/ }).click();
+
+    await page.getByRole('button', { name: 'Edit description', exact: true }).click();
+    const field = page.getByRole('textbox', { name: 'Edit description', exact: true });
+    await field.fill('The page I saw');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByText('Failed to update. Please try again.')).toBeVisible();
+    await expect(field).toHaveValue('The page I saw');
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+
+    const remove = page.getByRole('button', { name: 'Delete', exact: true });
+    await remove.click();
+    const dialog = page.getByRole('dialog');
+    const deleteFailed = dialog.getByText('Could not delete the attachment.');
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(deleteFailed).toBeVisible();
+    // Asked again, the dialog starts without the last failure.
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await remove.click();
+    await expect(dialog.getByText('error-page.txt')).toBeVisible();
+    await expect(deleteFailed).toHaveCount(0);
+  });
+
+  test('a ticket that failed to load is not called missing, and one that is missing is', async ({ page, request, testUser, testProject }) => {
+    const token = await signInCustomer(page, request, testUser, testProject);
+    const ticket = await api.createPortalTicket(request, token, testProject.key, { title: 'Unread ticket' });
+    const missing = page.getByText('Work item not found.');
+
+    await page.route(new RegExp(`/api/v1/portal/.*/tickets/${ticket.item_number}$`), fail);
+    await page.goto(`/d/projects/${testProject.key}/support/${ticket.item_number}`);
+    await expect(page.getByText('Could not load this ticket.')).toBeVisible({ timeout: 15000 });
+    await expect(missing).toHaveCount(0);
+
+    await page.goto(`/d/projects/${testProject.key}/support/99999`);
+    await expect(missing).toBeVisible({ timeout: 15000 });
+
+    // Offline the request waits, with no answer and no error.
+    await page.goto(`/d/projects/${testProject.key}/support`);
+    const card = page.getByRole('link').filter({ hasText: 'Unread ticket' });
+    await expect(card).toBeVisible({ timeout: 15000 });
+    await page.context().setOffline(true);
+    await card.click();
+    await expect(page.getByText('Could not load this ticket.')).toBeVisible();
+    await expect(missing).toHaveCount(0);
+    await page.context().setOffline(false);
+  });
+
+  test('on an Arabic page a long Latin title and description are cut at their end', async ({ page, request, testUser, testProject }) => {
+    const token = await signInCustomer(page, request, testUser, testProject);
+    await api.setPreference(request, token, 'language', 'ar');
+    const title = 'Invoice download fails for every customer in the northern region since Monday';
+    await api.createPortalTicket(request, token, testProject.key, { title, description: `Seen by everyone: ${title}` });
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.goto(`/d/projects/${testProject.key}/support`);
+      await expect(page.locator('html')).toHaveAttribute('dir', 'rtl', { timeout: 15000 });
+      for (const text of width < 1280 ? [title, `Seen by everyone: ${title}`] : [title]) {
+        const line = page.locator('p').filter({ hasText: text }).filter({ visible: true }).first();
+        await expect(line).toBeVisible({ timeout: 15000 });
+        // A clipped line hides what runs past its box: the first letter must be inside it, the overflow on the right.
+        const seen = await line.evaluate((el) => {
+          const first = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode()!;
+          const range = document.createRange();
+          range.setStart(first, 0);
+          range.setEnd(first, 1);
+          const letter = range.getBoundingClientRect();
+          const box = el.getBoundingClientRect();
+          return { cut: el.scrollWidth > el.clientWidth, firstIn: letter.left >= box.left - 1 && letter.right <= box.right + 1 };
+        });
+        expect(seen, `${width}: ${text.slice(0, 20)}`).toEqual({ cut: true, firstIn: true });
+      }
+    }
+  });
+
+  test('a ticket\'s card shows both its times whole and its description without Markdown', async ({ page, request, testUser, testProject }) => {
+    const token = await signInCustomer(page, request, testUser, testProject);
+    await api.createPortalTicket(request, token, testProject.key, {
+      title: 'Export stopped', description: '**Since Monday** the `Export` button does nothing.',
+    });
+    // Too narrow for both times on one line.
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.goto(`/d/projects/${testProject.key}/support`);
+    const card = page.getByRole('link').filter({ hasText: 'Export stopped' });
+    await expect(card.getByText('Since Monday the Export button does nothing.', { exact: true }).filter({ visible: true })).toBeVisible({ timeout: 15000 });
+    for (const icon of ['calendar-plus', 'history']) {
+      const time = card.locator(`svg.lucide-${icon}`).filter({ visible: true }).locator('..');
+      await expect(time, icon).toBeInViewport({ ratio: 0.99 });
+    }
+  });
+
   test('the list tells a failed load and a search without a match from having no tickets', async ({ page, request, testUser, testProject }) => {
     const token = await signInCustomer(page, request, testUser, testProject);
     await api.createPortalTicket(request, token, testProject.key, { title: 'Open ticket' });

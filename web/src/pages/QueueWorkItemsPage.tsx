@@ -1,7 +1,8 @@
 import { useState, useMemo, useCallback, useRef } from 'react'
 import { useNavigate, useParams, Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { useWatchedItemIDs, useWorkItems, useBulkUpdateWorkItems, type BulkUpdateResult } from '@/hooks/useWorkItems'
+import { useWatchedItemIDs, useBulkUpdateWorkItems, type BulkUpdateResult } from '@/hooks/useWorkItems'
+import { useWorkItemPages } from '@/hooks/useItemPages'
 import { useQueue } from '@/hooks/useQueues'
 import { useMembers } from '@/hooks/useProjects'
 import { useProjectLabels } from '@/hooks/useLabels'
@@ -9,7 +10,7 @@ import { useProjectWorkflow, useAvailableStatuses } from '@/hooks/useWorkflows'
 import { useColumnWidths } from '@/hooks/useColumnWidths'
 import { usePreference } from '@/hooks/usePreferences'
 import { useDebounce } from '@/hooks/useDebounce'
-import { useInboxItems } from '@/hooks/useInbox'
+import { useWholeInbox } from '@/hooks/useInbox'
 import { useAuth } from '@/contexts/AuthContext'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { DataTable, type Column } from '@/components/ui/DataTable'
@@ -25,13 +26,14 @@ import { StatusBadge } from '@/components/workitems/StatusBadge'
 import { BulkLabelControl } from '@/components/labels/BulkLabelControl'
 import { WorkItemFilters } from '@/components/workitems/WorkItemFilters'
 import { BoardView } from '@/components/workitems/BoardView'
-import { BOARD_PAGE_CLASS } from '@/components/workitems/WorkItemBoard'
+import { PAGED_BOARD_CLASS, PAGED_BOARD_PAGE_CLASS } from '@/components/workitems/pagedBoard'
 import { SLAIndicator } from '@/components/SLAIndicator'
 import { WorkItemMobileCard } from '@/components/workitems/WorkItemMobileCard'
+import { ITEM_COLUMN_CLASS } from '@/components/workitems/useWorkItemColumns'
 import { ArrowLeft, X, LayoutList, LayoutGrid } from 'lucide-react'
 import type { LabelChange } from '@/api/labelTypes'
 import { formatBulkUpdateErrors } from '@/utils/subItems'
-import { listWorkItems, type WorkItem, type WorkItemFilter } from '@/api/workitems'
+import type { WorkItem, WorkItemFilter } from '@/api/workitems'
 import { assigneeName } from '@/utils/assigneeName'
 import { openInNewWindow } from '@/utils/middleClick'
 import { shownSort, sortOptionKeys } from '@/utils/workItemSort'
@@ -115,13 +117,14 @@ export function QueueWorkItemsPage() {
     q: debouncedSearch || undefined,
     sort,
     order,
-    limit: viewMode === 'board' ? 200 : 50,
+    limit: viewMode === 'board' ? 100 : 50, // 100 is the most the API answers with
   }), [filter, queueId, debouncedSearch, viewMode, sort, order])
 
-  const { data: result, isLoading } = useWorkItems(projectKey, activeFilter)
+  const { query, loadMore, isLoadingMore } = useWorkItemPages(projectKey, activeFilter)
+  const { data: pages, isLoading, hasNextPage } = query
   const bulkMutation = useBulkUpdateWorkItems(projectKey)
   const { confirm: confirmStartBlocked, dialog: startBlockedDialog } = useStartBlockedConfirm()
-  const items = useMemo(() => result?.data ?? [], [result?.data])
+  const allItems = useMemo(() => pages?.pages.flatMap((page) => page.data) ?? [], [pages])
 
   // Selection & bulk actions
   const [selected, setSelected] = useState<Set<number>>(new Set())
@@ -129,28 +132,19 @@ export function QueueWorkItemsPage() {
   const [bulkWarnings, setBulkWarnings] = useState<string[]>([])
   const [activeRow, setActiveRow] = useState(-1)
 
-  // Pagination
-  const [loadedPages, setLoadedPages] = useState<WorkItem[][]>([])
-  const [loadedHasMore, setLoadedHasMore] = useState(false)
-  // Whether the newest page loaded says there is another.
-  const hasMore = loadedPages.length > 0 ? loadedHasMore : (result?.meta.has_more ?? false)
-  const allItems = useMemo(() => {
-    if (loadedPages.length === 0) return items
-    return [...items, ...loadedPages.flat()]
-  }, [items, loadedPages])
+  const allSelected = allItems.length > 0 && allItems.every((i) => selected.has(i.item_number))
   const selectedWorkItems = useMemo(() => allItems.filter((i) => selected.has(i.item_number)), [allItems, selected])
 
   const filterKey = JSON.stringify(activeFilter)
   const [prevFilterKey, setPrevFilterKey] = useState(filterKey)
   if (filterKey !== prevFilterKey) {
     setPrevFilterKey(filterKey)
-    setLoadedPages([])
     setSelected(new Set())
     setActiveRow(-1)
   }
 
   // Inbox and watch state for the cards' icons
-  const { data: inboxData } = useInboxItems()
+  const { data: inboxData } = useWholeInbox()
   const inboxByWorkItemId = useMemo(() => {
     const map = new Map<string, string>()
     for (const item of inboxData?.items ?? []) map.set(item.work_item_id, item.id)
@@ -169,11 +163,7 @@ export function QueueWorkItemsPage() {
   }
 
   function toggleSelectAll() {
-    if (selected.size === allItems.length) {
-      setSelected(new Set())
-    } else {
-      setSelected(new Set(allItems.map((i) => i.item_number)))
-    }
+    setSelected(allSelected ? new Set() : new Set(allItems.map((i) => i.item_number)))
   }
 
   function handleBulkResult(result: BulkUpdateResult) {
@@ -292,7 +282,7 @@ export function QueueWorkItemsPage() {
     {
       key: 'display_id',
       header: t('workitems.table.id'),
-      className: 'w-[102px]',
+      className: readOnly ? ITEM_COLUMN_CLASS.idFirst : ITEM_COLUMN_CLASS.id,
       sortKey: 'item_number',
       render: (row) => {
         const done = strikethroughEnabled && isItemCompleted(row.status, allStatuses ?? statuses)
@@ -302,7 +292,7 @@ export function QueueWorkItemsPage() {
     {
       key: 'type',
       header: t('workitems.table.type'),
-      className: 'w-20',
+      className: ITEM_COLUMN_CLASS.type,
       sortKey: 'type',
       render: (row) => {
         const done = strikethroughEnabled && isItemCompleted(row.status, allStatuses ?? statuses)
@@ -312,7 +302,7 @@ export function QueueWorkItemsPage() {
     {
       key: 'title',
       header: t('workitems.table.title'),
-      className: 'lg:!pr-2',
+      className: ITEM_COLUMN_CLASS.title,
       resizable: false,
       sortKey: 'title',
       render: (row) => {
@@ -334,14 +324,14 @@ export function QueueWorkItemsPage() {
     {
       key: 'status',
       header: t('workitems.table.status'),
-      className: 'w-24 lg:!pl-3',
+      className: ITEM_COLUMN_CLASS.status,
       sortKey: 'status',
-      render: (row) => <StatusBadge status={row.status} statuses={allStatuses ?? statuses} />,
+      render: (row) => <StatusBadge status={row.status} statuses={allStatuses ?? statuses} inCell />,
     },
     {
       key: 'priority',
       header: t('workitems.table.priority'),
-      className: 'w-28',
+      className: ITEM_COLUMN_CLASS.priority,
       sortKey: 'priority',
       render: (row) => {
         const done = strikethroughEnabled && isItemCompleted(row.status, allStatuses ?? statuses)
@@ -351,19 +341,19 @@ export function QueueWorkItemsPage() {
     {
       key: 'sla',
       header: t('sla.columnHeader'),
-      className: 'w-[110px]',
-      hiddenBelow: 'xl',
+      className: ITEM_COLUMN_CLASS.sla,
+      hiddenBelow: 'xl/46rem',
       sortKey: 'sla_target_at',
       render: (row) => {
         const done = strikethroughEnabled && isItemCompleted(row.status, allStatuses ?? statuses)
-        return <span className={done ? 'opacity-40' : ''}><SLAIndicator sla={row.sla} /></span>
+        return <span className={done ? 'opacity-40' : ''}><SLAIndicator sla={row.sla} short /></span>
       },
     },
     {
       key: 'updated',
       header: t('workitems.table.updated'),
-      className: 'w-[130px]',
-      hiddenBelow: 'xl',
+      className: ITEM_COLUMN_CLASS.updated,
+      hiddenBelow: 'xl/52rem',
       sortKey: 'updated_at',
       render: (row) => <span className="text-gray-500 dark:text-gray-400">{new Date(row.updated_at).toLocaleDateString()}</span>,
     },
@@ -378,12 +368,13 @@ export function QueueWorkItemsPage() {
   }
 
   return (
-    <div className={viewMode === 'board' ? BOARD_PAGE_CLASS : 'space-y-4'}>
+    <div className={viewMode === 'board' ? PAGED_BOARD_PAGE_CLASS : 'space-y-4'}>
       {startBlockedDialog}
-      {/* Header: back link + title + view toggle + search */}
-      <div className="sticky-page-header flex items-center gap-4">
+      {/* Header: back link + title + view toggle + search. The toggle's words show by the row's own width, which beside the sidebar is no more at 640px than on a phone. */}
+      <div className="sticky-page-header @container flex items-center gap-2 lg:gap-4">
         <Link
           to={p(`/projects/${projectKey}/queues`)}
+          aria-label={t('queues.backToQueues')}
           className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 shrink-0"
         >
           <ArrowLeft className="h-5 w-5" />
@@ -398,26 +389,26 @@ export function QueueWorkItemsPage() {
         </div>
         <div className="grid grid-cols-2 rounded-md shadow-sm shrink-0">
           <button
-            className={`flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium rounded-l-md border ${
+            className={`flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium rounded-s-md border ${
               viewMode === 'list' ? 'bg-indigo-50 text-indigo-700 border-indigo-300 dark:bg-indigo-900/30 dark:text-indigo-300 dark:border-indigo-700' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-700'
             }`}
             onClick={() => setViewMode('list')}
           >
             <LayoutList className="h-4 w-4" />
-            <span className="sr-only sm:not-sr-only">{t('workitems.view.list')}</span>
+            <span className="sr-only @min-[34rem]:not-sr-only">{t('workitems.view.list')}</span>
           </button>
           <button
-            className={`flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium rounded-r-md border-t border-r border-b ${
+            className={`flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium rounded-e-md border-t border-e border-b ${
               viewMode === 'board' ? 'bg-indigo-50 text-indigo-700 border-indigo-300 dark:bg-indigo-900/30 dark:text-indigo-300 dark:border-indigo-700' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-700'
             }`}
             onClick={() => setViewMode('board')}
           >
             <LayoutGrid className="h-4 w-4" />
-            <span className="sr-only sm:not-sr-only">{t('workitems.view.board')}</span>
+            <span className="sr-only @min-[34rem]:not-sr-only">{t('workitems.view.board')}</span>
           </button>
         </div>
-        <div className="flex items-center gap-2 flex-1 justify-end">
-          <div className="hidden lg:block flex-1 min-w-0 max-w-lg">
+        <div className="hidden lg:flex items-center gap-2 flex-1 justify-end">
+          <div className="flex-1 min-w-0 max-w-lg">
             <div className="relative">
               <Input
                 ref={searchRef}
@@ -509,7 +500,7 @@ export function QueueWorkItemsPage() {
                 <label className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
                   <input
                     type="checkbox"
-                    checked={allItems.length > 0 && selected.size === allItems.length}
+                    checked={allSelected}
                     onChange={toggleSelectAll}
                   />
                   {t('common.selectAll')}
@@ -554,37 +545,28 @@ export function QueueWorkItemsPage() {
               ))
             )}
           </div>
-
-          {/* Load more */}
-          {hasMore && (
-            <div className="flex justify-center pt-2">
-              <Button
-                variant="secondary"
-                onClick={async () => {
-                  const lastItem = allItems[allItems.length - 1]
-                  if (!lastItem) return
-                  const next = await listWorkItems(projectKey, { ...activeFilter, cursor: lastItem.id })
-                  setLoadedPages((prev) => [...prev, next.data])
-                  setLoadedHasMore(next.meta.has_more)
-                }}
-              >
-                {t('common.loadMore')}
-              </Button>
-            </div>
-          )}
         </>
       ) : (
-        <BoardView
-          projectKey={projectKey}
-          items={allItems}
-          statuses={statuses}
-          allStatuses={allStatuses}
-          transitionsMap={transitionsMap}
-          readOnly={readOnly}
-          strikethroughCompleted={strikethroughEnabled}
-          onItemClick={navigateToItem}
-          hrefFor={itemHref}
-        />
+        <div className={PAGED_BOARD_CLASS}>
+          <BoardView
+            projectKey={projectKey}
+            items={allItems}
+            statuses={statuses}
+            allStatuses={allStatuses}
+            transitionsMap={transitionsMap}
+            readOnly={readOnly}
+            strikethroughCompleted={strikethroughEnabled}
+            onItemClick={navigateToItem}
+            hrefFor={itemHref}
+          />
+        </div>
+      )}
+      {hasNextPage && (
+        <div className="flex justify-center pt-2">
+          <Button variant="secondary" disabled={isLoadingMore} onClick={() => void loadMore()}>
+            {t('common.loadMore')}
+          </Button>
+        </div>
       )}
     </div>
   )

@@ -10,9 +10,9 @@ import { PHONE_DIALOG_CLASS } from '@/components/workitems/WorkItemFilters'
 import { Modal } from '@/components/ui/Modal'
 import { Input } from '@/components/ui/Input'
 import { Spinner } from '@/components/ui/Spinner'
-import { Badge } from '@/components/ui/Badge'
 import { PriorityBadge } from '@/components/workitems/PriorityBadge'
 import { TypeBadge } from '@/components/workitems/TypeBadge'
+import { StatusBadge } from '@/components/workitems/StatusBadge'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { MultiSelect, type MultiSelectOption } from '@/components/ui/MultiSelect'
 import { ProjectKeyBadge } from '@/components/ui/ProjectKeyBadge'
@@ -22,31 +22,18 @@ import { RefreshButton, type RefreshInterval } from '@/components/ui/RefreshButt
 import { SLAIndicator } from '@/components/SLAIndicator'
 import { UserLayout } from '@/components/UserLayout'
 import { useInboxItems, useRemoveFromInbox, useReorderInboxItem, useClearCompletedInbox, useAddToInbox } from '@/hooks/useInbox'
+import { useInboxPages } from '@/hooks/useItemPages'
 import { useAllProjects } from '@/hooks/useProjects'
 import { usePreference, useSetPreference } from '@/hooks/usePreferences'
 import { useColumnWidths } from '@/hooks/useColumnWidths'
 import { useKeyboardShortcut } from '@/hooks/useKeyboardShortcut'
 import { useDebounce } from '@/hooks/useDebounce'
-import { listInboxItems, type InboxItem } from '@/api/inbox'
+import type { InboxItem } from '@/api/inbox'
 import { middleClickProps, openInNewWindow } from '@/utils/middleClick'
 import { formatRelativeTime } from '@/utils/duration'
+import { plainPreview } from '@/utils/plainPreview'
 import WatchlistPage from '@/pages/WatchlistPage'
-import { statusText } from '@/utils/workflowStatus'
 import { useSearchPlaceholder } from '@/hooks/useSearchPlaceholder'
-
-const categoryColors = {
-  todo: 'gray',
-  in_progress: 'blue',
-  done: 'green',
-  cancelled: 'red',
-} as const
-
-function InboxStatusBadge({ status, category }: { status: string; category: string }) {
-  const { t } = useTranslation()
-  const color = categoryColors[category as keyof typeof categoryColors] ?? 'gray'
-  // The inbox API sends no display name, so a status shows its translation, else its key.
-  return <Badge color={color}>{statusText(t, status)}</Badge>
-}
 
 // --- Table Row ---
 
@@ -118,7 +105,7 @@ function InboxRow({ item, isCompleted, isFirst, isLast, isActive, onRemove, onMo
         {item.display_id}
       </td>
       {/* Type */}
-      <td style={columnWidths.type ? { width: columnWidths.type } : undefined} className={`px-3 py-3 whitespace-nowrap ${isCompleted && !isRemoving ? 'opacity-40' : ''} ${columnWidths.type ? '' : 'w-20'}`}>
+      <td style={columnWidths.type ? { width: columnWidths.type } : undefined} className={`px-3 py-3 whitespace-nowrap ${isCompleted && !isRemoving ? 'opacity-40' : ''} ${columnWidths.type ? '' : 'w-[5.75rem]'}`}>
         <TypeBadge type={item.type} />
       </td>
       {/* Title */}
@@ -131,19 +118,19 @@ function InboxRow({ item, isCompleted, isFirst, isLast, isActive, onRemove, onMo
         )}
       </td>
       {/* Status — always shows color for visibility */}
-      <td style={columnWidths.status ? { width: columnWidths.status } : undefined} className={`px-3 py-3 whitespace-nowrap ${columnWidths.status ? '' : 'w-28'}`}>
-        <InboxStatusBadge status={item.status} category={item.status_category} />
+      <td style={columnWidths.status ? { width: columnWidths.status } : undefined} className={`ps-3 pe-6 py-3 whitespace-nowrap overflow-hidden ${columnWidths.status ? '' : 'w-28'}`}>
+        <StatusBadge status={item.status} category={item.status_category} inCell />
       </td>
       {/* Priority */}
-      <td style={columnWidths.priority ? { width: columnWidths.priority } : undefined} className={`px-3 py-3 whitespace-nowrap ${isCompleted && !isRemoving ? 'opacity-40' : ''} ${columnWidths.priority ? '' : 'w-24'}`}>
+      <td style={columnWidths.priority ? { width: columnWidths.priority } : undefined} className={`px-3 py-3 whitespace-nowrap ${isCompleted && !isRemoving ? 'opacity-40' : ''} ${columnWidths.priority ? '' : 'w-[5.5rem]'}`}>
         <PriorityBadge priority={item.priority} />
       </td>
       {/* SLA */}
-      <td style={columnWidths.sla ? { width: columnWidths.sla } : undefined} className={`hidden xl:table-cell px-3 py-3 whitespace-nowrap overflow-hidden ${isCompleted && !isRemoving ? 'opacity-40' : ''} ${columnWidths.sla ? '' : 'w-[110px]'}`}>
-        <SLAIndicator sla={item.sla} />
+      <td style={columnWidths.sla ? { width: columnWidths.sla } : undefined} className={`hidden xl:@min-[46rem]:table-cell px-3 py-3 whitespace-nowrap overflow-hidden ${isCompleted && !isRemoving ? 'opacity-40' : ''} ${columnWidths.sla ? '' : 'w-[145px] @max-[52rem]:w-[8.8rem]'}`}>
+        <SLAIndicator sla={item.sla} short />
       </td>
       {/* Updated */}
-      <td style={columnWidths.updated ? { width: columnWidths.updated } : undefined} className={`hidden xl:table-cell px-3 py-3 whitespace-nowrap text-sm text-right text-gray-500 dark:text-gray-400 ${columnWidths.updated ? '' : 'w-[130px]'}`}>
+      <td style={columnWidths.updated ? { width: columnWidths.updated } : undefined} className={`hidden xl:@min-[52rem]:table-cell px-3 py-3 whitespace-nowrap text-sm text-end text-gray-500 dark:text-gray-400 ${columnWidths.updated ? '' : 'w-[112px]'}`}>
         {new Date(item.updated_at).toLocaleDateString()}
       </td>
       {/* Remove button */}
@@ -204,7 +191,7 @@ function InboxCard({ item, isCompleted, isFirst, isLast, isActive, editing, onRe
     >
       {/* Card content */}
       <button
-        className="flex-1 text-left min-w-0 p-3"
+        className="flex-1 text-start min-w-0 p-3"
         onClick={() => onClick(item)}
         {...middleClickProps(() => onMiddleClick(item))}
       >
@@ -212,7 +199,7 @@ function InboxCard({ item, isCompleted, isFirst, isLast, isActive, editing, onRe
         <div className="flex items-center gap-2 overflow-x-auto scrollbar-none">
           <span className={`shrink-0 font-mono text-sm font-semibold ${dimmed ? 'text-gray-400 dark:text-gray-500' : 'text-gray-700 dark:text-gray-300'}`}>{item.display_id}</span>
           <span className={`shrink-0 inline-flex ${dimmed ? 'opacity-40' : ''}`}><TypeBadge type={item.type} /></span>
-          <span className="shrink-0 inline-flex"><InboxStatusBadge status={item.status} category={item.status_category} /></span>
+          <span className="shrink-0 inline-flex"><StatusBadge status={item.status} category={item.status_category} tooltip={false} /></span>
           <span className={`shrink-0 inline-flex ${dimmed ? 'opacity-40' : ''}`}><PriorityBadge priority={item.priority} /></span>
         </div>
         {/* Line 2: Assignee, Updated, SLA */}
@@ -231,11 +218,9 @@ function InboxCard({ item, isCompleted, isFirst, isLast, isActive, editing, onRe
         <p className={`mt-1.5 text-sm font-medium truncate ${dimmed ? 'line-through text-gray-400 dark:text-gray-500' : 'text-gray-900 dark:text-gray-100'}`}>
           {item.title}
         </p>
-        {/* Line 4: Description (first line) */}
+        {/* Line 4: Description */}
         {item.description && (
-          <p className="mt-0.5 text-xs truncate text-gray-500 dark:text-gray-400">
-            {item.description}
-          </p>
+          <p className="mt-0.5 text-xs truncate text-gray-500 dark:text-gray-400">{plainPreview(item.description)}</p>
         )}
       </button>
       {/* Edit controls — right column, fits within card's natural height */}
@@ -370,11 +355,20 @@ function InboxListPage() {
     })
   }, [setPreferenceMutation])
 
-  const { data, isLoading, refetch, isFetching } = useInboxItems({
+  const inboxFilter = {
     search: debouncedSearch || undefined,
-    include_completed: true,
     project: selectedProjects.length > 0 ? selectedProjects : undefined,
-  }, searchFocused ? 0 : refreshInterval)
+  }
+  const listInterval = searchFocused ? 0 : refreshInterval
+  const { query, loadMore, isLoadingMore } = useInboxPages({ ...inboxFilter, include_completed: true }, listInterval)
+  const { data, isLoading, refetch, isFetching, hasNextPage } = query
+  // The pages not loaded yet can hold completed items too, so the heading asks the API for the number without them.
+  const countsOpen = autoRemove && hasNextPage
+  const { data: openItems, refetch: refetchOpenItems } = useInboxItems({ ...inboxFilter, limit: 1 }, listInterval, countsOpen)
+  const refresh = () => {
+    void refetch()
+    if (countsOpen) void refetchOpenItems()
+  }
 
   const projectOptions: MultiSelectOption[] = useMemo(() =>
     (projects ?? []).map((p) => ({ value: p.key, label: `${p.key} – ${p.name}` })),
@@ -409,21 +403,7 @@ function InboxListPage() {
   const [showCreate, setShowCreate] = useState(false)
   const addToInboxMutation = useAddToInbox()
 
-  const [loadedPages, setLoadedPages] = useState<InboxItem[][]>([])
-  const [loadedHasMore, setLoadedHasMore] = useState(false)
-  const [prevSearch, setPrevSearch] = useState(debouncedSearch)
-  const [prevProjects, setPrevProjects] = useState(selectedProjects)
-  if (debouncedSearch !== prevSearch || selectedProjects !== prevProjects) {
-    setPrevSearch(debouncedSearch)
-    setPrevProjects(selectedProjects)
-    setLoadedPages([])
-  }
-
-  const allLoadedItems = useMemo(() => {
-    if (!data) return []
-    if (loadedPages.length === 0) return data.items
-    return [...data.items, ...loadedPages.flat()]
-  }, [data, loadedPages])
+  const allLoadedItems = useMemo(() => data?.pages.flatMap((page) => page.items) ?? [], [data])
 
   const completedItems = useMemo(() =>
     allLoadedItems.filter((i) => i.status_category === 'done' || i.status_category === 'cancelled'),
@@ -435,8 +415,8 @@ function InboxListPage() {
     [allLoadedItems, autoRemove],
   )
 
-  // Whether the newest page loaded says there is another.
-  const hasMore = loadedPages.length > 0 ? loadedHasMore : (data?.has_more ?? false)
+  // The heading counts what the list shows. The list's own total has the completed items in it, hidden or not.
+  const shownTotal = countsOpen ? openItems?.total : (data?.pages[0].total ?? 0) - (allLoadedItems.length - allItems.length)
 
   const removeMutation = useRemoveFromInbox()
   const reorderMutation = useReorderInboxItem()
@@ -616,9 +596,9 @@ function InboxListPage() {
       <div className="sticky-page-header flex items-center justify-between gap-4">
         <div className="flex items-center gap-3 min-w-0 shrink lg:shrink-0">
           <h1 className="text-lg font-semibold text-gray-900 dark:text-gray-100">{t('inbox.title')}</h1>
-          {data && (
+          {data && shownTotal !== undefined && (
             <span className="text-sm text-gray-500 dark:text-gray-400">
-              ({data.total})
+              ({shownTotal})
             </span>
           )}
         </div>
@@ -670,7 +650,7 @@ function InboxListPage() {
               }`}
             >
               <span className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow ring-0 transition-transform ${
-                autoRemove ? 'translate-x-4' : 'translate-x-0'
+                autoRemove ? 'translate-x-4 rtl:-translate-x-4' : 'translate-x-0'
               }`} />
             </button>
           </label>
@@ -708,7 +688,7 @@ function InboxListPage() {
               }`}
             >
               <span className={`pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow ring-0 transition-transform ${
-                autoRemove ? 'translate-x-4' : 'translate-x-0'
+                autoRemove ? 'translate-x-4 rtl:-translate-x-4' : 'translate-x-0'
               }`} />
             </button>
           </label>
@@ -727,7 +707,7 @@ function InboxListPage() {
           >
             <BrushCleaning className="h-5 w-5" />
             {completedItems.length > 0 && (
-              <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
+              <span className="absolute top-0 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
                 {completedItems.length}
               </span>
             )}
@@ -740,7 +720,7 @@ function InboxListPage() {
             setRefreshInterval(val)
             setPreferenceMutation.mutate({ key: 'inbox_refresh_interval', value: val })
           }}
-          onRefresh={() => refetch()}
+          onRefresh={refresh}
           isRefreshing={isFetching}
         />
       </div>
@@ -830,7 +810,7 @@ function InboxListPage() {
             setRefreshInterval(val)
             setPreferenceMutation.mutate({ key: 'inbox_refresh_interval', value: val })
           }}
-          onRefresh={() => refetch()}
+          onRefresh={refresh}
           isRefreshing={isFetching}
         />
       </div>
@@ -857,33 +837,33 @@ function InboxListPage() {
       ) : (
         <>
           {/* Desktop table */}
-          <div className="hidden lg:block overflow-hidden rounded-lg border border-gray-200 dark:border-gray-700">
+          <div className="@container hidden lg:block overflow-hidden rounded-lg border border-gray-200 dark:border-gray-700">
             <table className="w-full table-fixed">
               <thead className="bg-gray-50 dark:bg-gray-800 group/thead">
                 <tr>
                   <th className="w-10 px-1 py-3"></th>
-                  <th style={columnWidths.display_id ? { width: columnWidths.display_id } : undefined} className={`relative px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase ${columnWidths.display_id ? '' : 'w-24'}`}>
+                  <th style={columnWidths.display_id ? { width: columnWidths.display_id } : undefined} className={`relative px-3 py-3 text-start text-xs font-medium text-gray-500 dark:text-gray-400 uppercase ${columnWidths.display_id ? '' : 'w-24'}`}>
                     {t('workitems.table.id')}
                     <div className="absolute right-0.5 top-0 bottom-0 w-1.5 cursor-col-resize opacity-0 group-hover/thead:opacity-100 bg-indigo-300/40 hover:!bg-indigo-400/60 active:!bg-indigo-500/60 dark:bg-indigo-500/30 dark:hover:!bg-indigo-400/50 dark:active:!bg-indigo-500/50 transition-opacity z-10" onMouseDown={(e) => handleResizeStart(e, 'display_id')} onDoubleClick={(e) => { e.stopPropagation(); resetColumnWidth('display_id') }} />
                   </th>
-                  <th style={columnWidths.type ? { width: columnWidths.type } : undefined} className={`relative px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase ${columnWidths.type ? '' : 'w-20'}`}>
+                  <th style={columnWidths.type ? { width: columnWidths.type } : undefined} className={`relative px-3 py-3 text-start text-xs font-medium text-gray-500 dark:text-gray-400 uppercase ${columnWidths.type ? '' : 'w-[5.75rem]'}`}>
                     {t('workitems.table.type')}
                     <div className="absolute right-0.5 top-0 bottom-0 w-1.5 cursor-col-resize opacity-0 group-hover/thead:opacity-100 bg-indigo-300/40 hover:!bg-indigo-400/60 active:!bg-indigo-500/60 dark:bg-indigo-500/30 dark:hover:!bg-indigo-400/50 dark:active:!bg-indigo-500/50 transition-opacity z-10" onMouseDown={(e) => handleResizeStart(e, 'type')} onDoubleClick={(e) => { e.stopPropagation(); resetColumnWidth('type') }} />
                   </th>
-                  <th className="px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">{t('workitems.table.title')}</th>
-                  <th style={columnWidths.status ? { width: columnWidths.status } : undefined} className={`relative px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase ${columnWidths.status ? '' : 'w-28'}`}>
+                  <th className="px-3 py-3 text-start text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">{t('workitems.table.title')}</th>
+                  <th style={columnWidths.status ? { width: columnWidths.status } : undefined} className={`relative px-3 py-3 text-start text-xs font-medium text-gray-500 dark:text-gray-400 uppercase ${columnWidths.status ? '' : 'w-28'}`}>
                     {t('workitems.table.status')}
                     <div className="absolute right-0.5 top-0 bottom-0 w-1.5 cursor-col-resize opacity-0 group-hover/thead:opacity-100 bg-indigo-300/40 hover:!bg-indigo-400/60 active:!bg-indigo-500/60 dark:bg-indigo-500/30 dark:hover:!bg-indigo-400/50 dark:active:!bg-indigo-500/50 transition-opacity z-10" onMouseDown={(e) => handleResizeStart(e, 'status')} onDoubleClick={(e) => { e.stopPropagation(); resetColumnWidth('status') }} />
                   </th>
-                  <th style={columnWidths.priority ? { width: columnWidths.priority } : undefined} className={`relative px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase ${columnWidths.priority ? '' : 'w-24'}`}>
+                  <th style={columnWidths.priority ? { width: columnWidths.priority } : undefined} className={`relative px-3 py-3 text-start text-xs font-medium text-gray-500 dark:text-gray-400 uppercase ${columnWidths.priority ? '' : 'w-[5.5rem]'}`}>
                     {t('workitems.table.priority')}
                     <div className="absolute right-0.5 top-0 bottom-0 w-1.5 cursor-col-resize opacity-0 group-hover/thead:opacity-100 bg-indigo-300/40 hover:!bg-indigo-400/60 active:!bg-indigo-500/60 dark:bg-indigo-500/30 dark:hover:!bg-indigo-400/50 dark:active:!bg-indigo-500/50 transition-opacity z-10" onMouseDown={(e) => handleResizeStart(e, 'priority')} onDoubleClick={(e) => { e.stopPropagation(); resetColumnWidth('priority') }} />
                   </th>
-                  <th style={columnWidths.sla ? { width: columnWidths.sla } : undefined} className={`relative hidden xl:table-cell px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase ${columnWidths.sla ? '' : 'w-[110px]'}`}>
+                  <th style={columnWidths.sla ? { width: columnWidths.sla } : undefined} className={`relative hidden xl:@min-[46rem]:table-cell px-3 py-3 text-start text-xs font-medium text-gray-500 dark:text-gray-400 uppercase ${columnWidths.sla ? '' : 'w-[145px] @max-[52rem]:w-[8.8rem]'}`}>
                     {t('sla.columnHeader')}
                     <div className="absolute right-0.5 top-0 bottom-0 w-1.5 cursor-col-resize opacity-0 group-hover/thead:opacity-100 bg-indigo-300/40 hover:!bg-indigo-400/60 active:!bg-indigo-500/60 dark:bg-indigo-500/30 dark:hover:!bg-indigo-400/50 dark:active:!bg-indigo-500/50 transition-opacity z-10" onMouseDown={(e) => handleResizeStart(e, 'sla')} onDoubleClick={(e) => { e.stopPropagation(); resetColumnWidth('sla') }} />
                   </th>
-                  <th style={columnWidths.updated ? { width: columnWidths.updated } : undefined} className={`relative hidden xl:table-cell px-3 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase ${columnWidths.updated ? '' : 'w-[130px]'}`}>
+                  <th style={columnWidths.updated ? { width: columnWidths.updated } : undefined} className={`relative hidden xl:@min-[52rem]:table-cell px-3 py-3 text-end text-xs font-medium text-gray-500 dark:text-gray-400 uppercase ${columnWidths.updated ? '' : 'w-[112px]'}`}>
                     {t('workitems.table.updated')}
                     <div className="absolute right-0.5 top-0 bottom-0 w-1.5 cursor-col-resize opacity-0 group-hover/thead:opacity-100 bg-indigo-300/40 hover:!bg-indigo-400/60 active:!bg-indigo-500/60 dark:bg-indigo-500/30 dark:hover:!bg-indigo-400/50 dark:active:!bg-indigo-500/50 transition-opacity z-10" onMouseDown={(e) => handleResizeStart(e, 'updated')} onDoubleClick={(e) => { e.stopPropagation(); resetColumnWidth('updated') }} />
                   </th>
@@ -940,24 +920,9 @@ function InboxListPage() {
       )}
 
       {/* Load more */}
-      {hasMore && (
+      {hasNextPage && (
         <div className="flex justify-center pt-4">
-          <Button
-            variant="secondary"
-            onClick={async () => {
-              // The last item loaded, which hiding completed items may keep out of allItems.
-              const lastItem = allLoadedItems[allLoadedItems.length - 1]
-              if (!lastItem) return
-              const next = await listInboxItems({
-                search: debouncedSearch || undefined,
-                include_completed: true,
-                project: selectedProjects.length > 0 ? selectedProjects : undefined,
-                cursor: lastItem.id,
-              })
-              setLoadedPages((prev) => [...prev, next.items])
-              setLoadedHasMore(next.has_more)
-            }}
-          >
+          <Button variant="secondary" disabled={isLoadingMore} onClick={() => void loadMore()}>
             {t('common.loadMore')}
           </Button>
         </div>
@@ -1043,10 +1008,10 @@ function MobileProjectFilterContent({ projectOptions, selectedProjects, setSelec
         />
       </div>
       <div className="flex items-center gap-2 px-1 pb-2 border-b border-gray-100 dark:border-gray-700">
-        <button type="button" className="text-xs text-indigo-600 hover:text-indigo-800" onClick={() => setSelectedProjects(filtered.map((o) => o.value))}>
+        <button type="button" className="text-xs text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 dark:hover:text-indigo-300" onClick={() => setSelectedProjects(filtered.map((o) => o.value))}>
           {t('common.all')}
         </button>
-        <button type="button" className="ml-auto text-xs text-gray-400 hover:text-gray-600" onClick={() => setSelectedProjects([])}>
+        <button type="button" className="ms-auto text-xs text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200" onClick={() => setSelectedProjects([])}>
           {t('common.none')}
         </button>
       </div>

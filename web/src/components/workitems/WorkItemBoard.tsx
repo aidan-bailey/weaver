@@ -26,7 +26,8 @@ const COLUMN_WIDTH = 304 // 288px (w-72) + 16px gap (gap-4 = 1rem)
  * The root of a page that shows a board. From lg up the page is as tall as the window allows and the
  * board takes what the rows above it leave, so the cards scroll inside the board, under the column
  * names, with the board's horizontal scrollbar at the foot of the window. Below lg the page scrolls
- * as any other does. The board must be a direct child of this root.
+ * as any other does. The board must be a direct child of this root, or stand in `PAGED_BOARD_CLASS`
+ * (`pagedBoard.ts`), which is one, where a Load more button follows it.
  */
 export const BOARD_PAGE_CLASS = 'space-y-4 lg:flex lg:h-(--app-fill-h) lg:flex-col'
 
@@ -363,7 +364,7 @@ function BoardCard<T extends WorkItem>({
                     <button
                       type="button"
                       disabled={disabled}
-                      className={`block w-full text-left px-3 py-1.5 text-sm ${
+                      className={`block w-full text-start px-3 py-1.5 text-sm ${
                         disabled
                           ? 'text-gray-400 dark:text-gray-500 cursor-not-allowed'
                           : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'

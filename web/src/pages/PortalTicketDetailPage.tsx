@@ -3,6 +3,7 @@ import { useParams, Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '@/contexts/AuthContext'
 import { usePortalTicket, usePortalComments, useAddPortalComment, useUpdatePortalTicket, usePortalAttachments, useUploadPortalAttachment, useUpdatePortalAttachmentComment, useDeletePortalAttachment } from '@/hooks/usePortal'
+import { useFileDownload } from '@/hooks/useFileDownload'
 import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
 import { Tooltip } from '@/components/ui/Tooltip'
@@ -14,11 +15,10 @@ import { isPreviewable } from '@/utils/filePreview'
 import type { PreviewTarget } from '@/components/workitems/FilePreviewModal'
 import { ScrollableRow } from '@/components/ui/ScrollableRow'
 import { ArrowLeft, CalendarPlus, Check, History, Pencil } from 'lucide-react'
-import { getToken } from '@/api/client'
 import type { PortalComment, PortalAttachment } from '@/api/portal'
 import type { Attachment } from '@/api/workitems'
 import { formatFileSize } from '@/utils/fileSize'
-import { getLocalizedError, isClientError } from '@/utils/apiError'
+import { getLocalizedError, isClientError, isNotFound } from '@/utils/apiError'
 
 type Tab = 'comments' | 'attachments'
 
@@ -32,7 +32,7 @@ export function PortalTicketDetailPage() {
   }>()
   const num = parseInt(itemNumber ?? '0', 10)
 
-  const { data: ticket, isLoading } = usePortalTicket(namespace, projectKey, num)
+  const { data: ticket, isLoading, error: loadError } = usePortalTicket(namespace, projectKey, num)
   const { data: comments } = usePortalComments(namespace, projectKey, num)
   const addComment = useAddPortalComment(namespace, projectKey, num)
   const updateTicket = useUpdatePortalTicket(namespace, projectKey, num)
@@ -56,6 +56,7 @@ export function PortalTicketDetailPage() {
   const [descSaved, setDescSaved] = useState(false)
 
   // Attachments & preview
+  const { download, failed: failedDownload } = useFileDownload()
   const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [uploadComment, setUploadComment] = useState('')
@@ -157,30 +158,34 @@ export function PortalTicketDetailPage() {
     return { id: a.id, uploader_id: a.uploader_id, filename: a.filename, content_type: a.content_type, size_bytes: a.size_bytes, comment: a.comment, download_url: a.download_url, created_at: a.created_at }
   }
 
-  async function handleDownload(url: string, filename: string) {
-    const token = getToken()
-    const res = await fetch(url, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    })
-    if (!res.ok) return
-    const blob = await res.blob()
-    const blobUrl = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = blobUrl
-    a.download = filename
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    URL.revokeObjectURL(blobUrl)
-  }
-
   function handleAttachmentClick(a: PortalAttachment) {
     const att = toAttachment(a)
     if (isPreviewable(att)) {
       setPreviewTarget({ kind: 'attachment', attachment: att, projectKey, itemNumber: num, downloadUrl: a.download_url })
     } else {
-      handleDownload(a.download_url, a.filename)
+      download(a.download_url, a.filename)
     }
+  }
+
+  /** One note at a time: another one opened during a save would hide that save's failure. */
+  function startEditAttachmentComment(a: PortalAttachment) {
+    if (updateCommentMutation.isPending) return
+    updateCommentMutation.reset()
+    setEditingCommentId(a.id)
+    setEditCommentDraft(a.comment ?? '')
+  }
+
+  async function saveAttachmentComment(attachmentId: string) {
+    if (updateCommentMutation.isPending) return
+    try {
+      await updateCommentMutation.mutateAsync({ attachmentId, comment: editCommentDraft })
+      setEditingCommentId((id) => (id === attachmentId ? null : id))
+    } catch { /* the form shows updateCommentMutation's error */ }
+  }
+
+  function askDeleteAttachment(a: PortalAttachment) {
+    deleteMutation.reset()
+    setDeleteTarget(a)
   }
 
   function handleDeleteAttachment() {
@@ -199,7 +204,12 @@ export function PortalTicketDetailPage() {
   }
 
   if (!ticket) {
-    return <p className="text-red-600 py-8 text-center">{t('workitems.notFound')}</p>
+    return (
+      <p role="alert" className="text-red-600 dark:text-red-400 py-8 text-center">
+        {/* Offline the request waits and there is no error, so a missing ticket is claimed only when the API said so. */}
+        {isNotFound(loadError) || !num ? t('workitems.notFound') : saveError(loadError, 'portal.loadTicketError')}
+      </p>
+    )
   }
 
   const tabs: { key: Tab; label: string }[] = [
@@ -258,8 +268,8 @@ export function PortalTicketDetailPage() {
               className="w-full text-xl font-semibold rounded-md border border-gray-300 dark:border-gray-600 px-2 py-1 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:bg-gray-800 dark:text-gray-100"
               autoFocus
               onKeyDown={(e) => {
-                if (e.key === 'Enter') saveTitle()
-                if (e.key === 'Escape') setEditingTitle(false)
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) saveTitle()
+                if (e.key === 'Escape' && !e.nativeEvent.isComposing) setEditingTitle(false)
               }}
             />
             {failedUpdate && 'title' in failedUpdate && (
@@ -310,7 +320,7 @@ export function PortalTicketDetailPage() {
                 autoFocus
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) saveDesc()
-                  if (e.key === 'Escape') setEditingDesc(false)
+                  if (e.key === 'Escape' && !e.nativeEvent.isComposing) setEditingDesc(false)
                 }}
               />
               {failedUpdate && 'description' in failedUpdate && (
@@ -455,7 +465,7 @@ export function PortalTicketDetailPage() {
                 <ScrollableRow gradientFrom="from-gray-50 dark:from-gray-900">
                   <button
                     onClick={() => handleAttachmentClick(a)}
-                    className="shrink-0 text-sm font-medium text-indigo-600 dark:text-indigo-400 hover:underline whitespace-nowrap text-left cursor-pointer"
+                    className="shrink-0 text-sm font-medium text-indigo-600 dark:text-indigo-400 hover:underline whitespace-nowrap text-start cursor-pointer"
                   >
                     {a.filename}
                   </button>
@@ -464,19 +474,18 @@ export function PortalTicketDetailPage() {
                   <div className="flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-1 sm:gap-1 mt-0.5">
                     <input
                       type="text"
+                      aria-label={t('attachments.editDescription')}
                       className="text-xs border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 rounded px-1.5 py-0.5 min-w-0 basis-full sm:basis-0 grow"
                       value={editCommentDraft}
+                      readOnly={updateCommentMutation.isPending}
                       onChange={(e) => setEditCommentDraft(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          updateCommentMutation.mutate({ attachmentId: a.id, comment: editCommentDraft })
-                          setEditingCommentId(null)
-                        }
-                        if (e.key === 'Escape') setEditingCommentId(null)
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) saveAttachmentComment(a.id)
+                        if (e.key === 'Escape' && !e.nativeEvent.isComposing) setEditingCommentId(null)
                       }}
                       autoFocus
                     />
-                    <button className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline" onClick={() => { updateCommentMutation.mutate({ attachmentId: a.id, comment: editCommentDraft }); setEditingCommentId(null) }}>
+                    <button className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline disabled:opacity-50" disabled={updateCommentMutation.isPending} onClick={() => saveAttachmentComment(a.id)}>
                       {t('common.save')}
                     </button>
                     <button className="text-xs text-gray-400 hover:text-gray-600 dark:hover:text-gray-300" onClick={() => setEditingCommentId(null)}>
@@ -486,27 +495,29 @@ export function PortalTicketDetailPage() {
                 ) : a.comment ? (
                   <p
                     className={`text-xs text-gray-500 dark:text-gray-400 mt-0.5 break-words rounded ${isOwnUpload(a) ? 'hover:bg-gray-100 dark:hover:bg-gray-700 cursor-default' : ''}`}
-                    onDoubleClick={() => {
-                      if (isOwnUpload(a)) {
-                        setEditingCommentId(a.id)
-                        setEditCommentDraft(a.comment)
-                      }
-                    }}
+                    onDoubleClick={() => { if (isOwnUpload(a)) startEditAttachmentComment(a) }}
                   >
                     {a.comment}
                   </p>
                 ) : null}
+                {editingCommentId === a.id && updateCommentMutation.isError && (
+                  <p role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400">{saveError(updateCommentMutation.error, 'workitems.detail.updateError')}</p>
+                )}
                 <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
                   {formatFileSize(a.size_bytes)} &middot; {new Date(a.created_at).toLocaleString()}
                 </p>
+                {failedDownload?.url === a.download_url && (
+                  <p role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400 break-words">{t('attachments.downloadFailed', { filename: a.filename })}</p>
+                )}
               </div>
               <div className="flex items-center gap-1 shrink-0">
                 {isOwnUpload(a) && (
                   <Tooltip content={t('attachments.editDescription')}>
                     <button
-                      className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
+                      className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 rounded hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50"
                       aria-label={t('attachments.editDescription')}
-                      onClick={() => { setEditingCommentId(a.id); setEditCommentDraft(a.comment ?? '') }}
+                      disabled={updateCommentMutation.isPending}
+                      onClick={() => startEditAttachmentComment(a)}
                     >
                       <Pencil className="h-4 w-4" />
                     </button>
@@ -516,7 +527,7 @@ export function PortalTicketDetailPage() {
                   <button
                     className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
                     aria-label={t('preview.download')}
-                    onClick={() => handleDownload(a.download_url, a.filename)}
+                    onClick={() => download(a.download_url, a.filename)}
                   >
                     <svg className="w-4 h-4" fill="none" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5">
                       <path strokeLinecap="round" strokeLinejoin="round" d="M8 2v8m0 0l-3-3m3 3l3-3M3 12h10" />
@@ -528,7 +539,7 @@ export function PortalTicketDetailPage() {
                     <button
                       className="p-1 text-red-400 hover:text-red-600 dark:hover:text-red-300 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
                       aria-label={t('common.delete')}
-                      onClick={() => setDeleteTarget(a)}
+                      onClick={() => askDeleteAttachment(a)}
                     >
                       <svg className="w-4 h-4" fill="none" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5">
                         <path strokeLinecap="round" strokeLinejoin="round" d="M3 4h10M6 4V3a1 1 0 011-1h2a1 1 0 011 1v1m2 0v9a1 1 0 01-1 1H5a1 1 0 01-1-1V4h8zM7 7v4M9 7v4" />
@@ -549,6 +560,9 @@ export function PortalTicketDetailPage() {
             <p className="text-sm text-gray-600 dark:text-gray-300 mb-4 break-words">
               {t('attachments.deleteConfirm')} <strong>{deleteTarget?.filename}</strong>
             </p>
+            {deleteMutation.isError && (
+              <p role="alert" className="mb-4 text-sm text-red-600 dark:text-red-400">{saveError(deleteMutation.error, 'attachments.deleteFailed')}</p>
+            )}
             <div className="flex justify-end gap-3">
               <Button variant="secondary" onClick={() => setDeleteTarget(null)}>{t('common.cancel')}</Button>
               <Button variant="danger" autoFocus disabled={deleteMutation.isPending} onClick={handleDeleteAttachment}>

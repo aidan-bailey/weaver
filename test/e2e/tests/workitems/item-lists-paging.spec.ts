@@ -4,7 +4,8 @@ import * as api from '../../lib/api';
 import type { Page } from '@playwright/test';
 
 // What the item lists say about their own state: that there is more to load, what Select all takes in, that a
-// search found nothing, whose item it is, and whether you watch it or have it in your inbox (ADEVT-1808).
+// search found nothing, whose item it is, and whether you watch it or have it in your inbox; and that all of its
+// pages follow a change (ADEVT-1808).
 
 /**
  * Cuts the first page of the list at `path` to two rows and says there is more, so that three items make two
@@ -22,9 +23,22 @@ async function twoOnFirstPage(page: Page, path: string) {
     } else if (body.meta && 'has_more' in body.meta) {
       body.data = body.data.slice(0, 2);
       body.meta.has_more = true;
+      // All items asks for the page after this one by the server's cursor, the others by the last row they have.
+      body.meta.cursor = body.data[body.data.length - 1]?.id;
     }
     await route.fulfill({ response, json: body });
   });
+}
+
+/** Holds back the server's answers for the list at `path` until the function it returns is called. */
+async function holdList(page: Page, path: string): Promise<() => void> {
+  let letGo = () => {};
+  const released = new Promise<void>((resolve) => { letGo = resolve; });
+  await page.route((url) => url.pathname.startsWith('/api/') && url.pathname.endsWith(path), async (route) => {
+    await released;
+    await route.fallback();
+  });
+  return letGo;
 }
 
 const cardOf = (page: Page, title: string) =>
@@ -65,6 +79,162 @@ test.describe('Item lists: more than one page', () => {
     }
     await page.unrouteAll({ behavior: 'wait' });
   });
+
+  test('a bulk change shows on every row it changed, those of a later page too', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    const key = testProject.key;
+    const queue = await api.createQueue(request, testUser.token, key, { name: 'Bulk queue', queue_type: 'support' });
+    for (const n of [1, 2, 3]) {
+      await api.createWorkItem(request, testUser.token, key, { title: `Bulk row ${n}`, type: 'ticket', queue_id: queue.id });
+    }
+    await twoOnFirstPage(page, `/projects/${key}/items`);
+
+    const rows = page.getByRole('table').locator('tbody tr');
+    const lists = [
+      { path: `/d/projects/${key}/items`, status: 'Triaged' },
+      { path: `/d/projects/${key}/queues/${queue.id}/items`, status: 'Investigating' },
+    ];
+    for (const { path, status } of lists) {
+      await page.goto(path);
+      await expect(rows, path).toHaveCount(2, { timeout: 15000 });
+      await page.getByRole('button', { name: 'Load more', exact: true }).click();
+      await expect(rows, path).toHaveCount(3, { timeout: 10000 });
+      await page.getByLabel('Select all').check();
+      await page.locator('select').filter({ has: page.locator('option', { hasText: 'Change status' }) }).selectOption({ label: status });
+      await expect(rows.filter({ hasText: status }), path).toHaveCount(3, { timeout: 15000 });
+      await expect(rows.getByRole('checkbox', { checked: true }), path).toHaveCount(0);
+    }
+    await page.unrouteAll({ behavior: 'wait' });
+  });
+
+  test('Load more and a refresh at the same time both happen, whichever came first', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    const key = testProject.key;
+    const path = `/projects/${key}/items`;
+    let newest = 0;
+    for (const n of [1, 2, 3]) {
+      newest = (await api.createWorkItem(request, testUser.token, key, { title: `Racing row ${n}`, type: 'task', priority: 'low' })).item_number;
+    }
+    await twoOnFirstPage(page, path);
+
+    const rows = page.getByRole('table').locator('tbody tr');
+    const more = page.getByRole('button', { name: 'Load more', exact: true });
+    const refresh = page.getByRole('button', { name: 'Refresh', exact: true }).filter({ visible: true });
+    const races = [
+      // The refresh brings the change, so Load more must not cancel it.
+      { first: refresh, second: more, change: { priority: 'critical' }, shows: 'Critical' },
+      // A refresh ends the request for the page, so Load more must ask again.
+      { first: more, second: refresh, change: { priority: 'high' }, shows: 'High' },
+    ];
+    for (const { first, second, change, shows } of races) {
+      await page.goto(`/d/projects/${key}/items`);
+      await expect(rows, shows).toHaveCount(2, { timeout: 15000 });
+      await api.updateWorkItem(request, testUser.token, key, newest, change);
+      const letGo = await holdList(page, path);
+      const asked = page.waitForRequest((req) => new URL(req.url()).pathname.endsWith(path));
+      await first.click();
+      await asked;
+      await second.click();
+      letGo();
+      await expect(rows, shows).toHaveCount(3, { timeout: 15000 });
+      await expect(rows.first(), shows).toContainText(shows);
+      await expect(more, shows).toHaveCount(0);
+    }
+    await page.unrouteAll({ behavior: 'wait' });
+  });
+
+  test('a board has Load more under it, where a short window keeps it clear of the columns', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    const key = testProject.key;
+    const queue = await api.createQueue(request, testUser.token, key, { name: 'Board queue', queue_type: 'support' });
+    for (const n of [1, 2, 3]) {
+      await api.createWorkItem(request, testUser.token, key, { title: `Board card ${n}`, type: 'ticket', queue_id: queue.id });
+    }
+    for (const path of [`/projects/${key}/items`, '/api/v1/items']) await twoOnFirstPage(page, path);
+
+    // Too short for the board's least height, the rows above it and the button at once.
+    await page.setViewportSize({ width: 1280, height: 620 });
+    const cards = page.getByRole('listitem').filter({ hasText: 'Board card' });
+    const more = page.getByRole('button', { name: 'Load more', exact: true });
+    for (const path of [`/d/projects/${key}/items?view=board`, '/d/items?view=board', `/d/projects/${key}/queues/${queue.id}/items`]) {
+      await page.goto(path);
+      if (path.includes('/queues/')) await page.getByRole('button', { name: 'Board', exact: true }).filter({ visible: true }).click();
+      await expect(cards, path).toHaveCount(2, { timeout: 15000 });
+      await more.click({ timeout: 10000 });
+      await expect(cards, path).toHaveCount(3, { timeout: 10000 });
+      await expect(more, path).toHaveCount(0);
+    }
+    await page.unrouteAll({ behavior: 'wait' });
+  });
+
+  test('the inbox heading leaves out a completed item on a page that is not loaded', async ({ page, request, testUser, testProject }) => {
+    const key = testProject.key;
+    const items: { id: string; item_number: number }[] = [];
+    for (const n of [1, 2, 3]) items.push(await api.createWorkItem(request, testUser.token, key, { title: `Counted ${n}`, type: 'task' }));
+    // The inbox keeps the order they were sent in, so the finished one is on the second page.
+    for (const item of items) await api.addToInbox(request, testUser.token, item.id);
+    for (const status of ['in_progress', 'in_review', 'done']) {
+      await api.updateWorkItem(request, testUser.token, key, items[2].item_number, { status });
+    }
+    await twoOnFirstPage(page, '/user/inbox');
+
+    await page.goto('/user/inbox');
+    const rows = page.getByRole('table').locator('tbody tr');
+    const heading = page.getByRole('heading', { name: 'Inbox', exact: true }).locator('xpath=..');
+    const more = page.getByRole('button', { name: 'Load more', exact: true });
+    await expect(rows).toHaveCount(2, { timeout: 15000 });
+    await expect(more).toBeVisible();
+    await expect(heading).toContainText('(2)');
+    await more.click();
+    await expect(more).toHaveCount(0);
+    await expect(heading).toContainText('(2)');
+    await page.unrouteAll({ behavior: 'wait' });
+  });
+
+  test('a row that is gone leaves the list, whichever page it was on, and Select all follows the rows there are', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    const key = testProject.key;
+    const items: { item_number: number }[] = [];
+    for (const n of [1, 2, 3]) {
+      const item = await api.createWorkItem(request, testUser.token, key, { title: `Leaving row ${n}`, type: 'task' });
+      items.push(item);
+      await api.addToInbox(request, testUser.token, item.id);
+      expect((await api.toggleWatch(request, testUser.token, key, item.item_number)).is_watching).toBe(true);
+    }
+    for (const path of [`/projects/${key}/items`, '/user/watchlist', '/user/inbox']) await twoOnFirstPage(page, path);
+
+    const rows = page.getByRole('table').locator('tbody tr');
+    const loadBoth = async (path: string) => {
+      await page.goto(path);
+      await expect(rows, path).toHaveCount(2, { timeout: 15000 });
+      await page.getByRole('button', { name: 'Load more', exact: true }).click();
+      await expect(rows, path).toHaveCount(3, { timeout: 10000 });
+    };
+
+    // Taken out here, from the second page.
+    for (const [path, name] of [['/user/inbox', 'Remove from inbox'], ['/user/watchlist', 'Unwatch']]) {
+      await loadBoth(path);
+      await rows.last().getByRole('button', { name, exact: true }).click();
+      await expect(rows, path).toHaveCount(2, { timeout: 10000 });
+    }
+
+    // Deleted elsewhere, from the first page: the row that moves up from the second page is there once.
+    await loadBoth(`/d/projects/${key}/items`);
+    const all = page.getByLabel('Select all');
+    const ticked = rows.getByRole('checkbox', { checked: true });
+    await all.check();
+    await expect(ticked).toHaveCount(3);
+    await api.deleteWorkItem(request, testUser.token, key, items[2].item_number);
+    await page.getByRole('button', { name: 'Refresh', exact: true }).filter({ visible: true }).click();
+    await expect(rows.filter({ hasText: 'Leaving row 3' })).toHaveCount(0, { timeout: 10000 });
+    await expect(rows).toHaveCount(2);
+    await expect(all).toBeChecked();
+    await all.uncheck();
+    await expect(ticked).toHaveCount(0);
+    await all.check();
+    await expect(ticked).toHaveCount(2);
+    await page.unrouteAll({ behavior: 'wait' });
+  });
 });
 
 test.describe('Item lists on a phone: what a list and a card say', () => {
@@ -87,6 +257,26 @@ test.describe('Item lists on a phone: what a list and a card say', () => {
     await api.removeFromInbox(request, testUser.token, items[0].id);
     await page.goto('/user/inbox');
     await expect(page.getByText('Your inbox is empty', { exact: true })).toBeVisible({ timeout: 15000 });
+  });
+
+  test('the inbox counts the items it shows, and its card shows a description without the Markdown signs', async ({ page, request, testUser, testProject }) => {
+    const key = testProject.key;
+    const open = await api.createWorkItem(request, testUser.token, key, {
+      title: 'Still open', type: 'task', description: '## Context\n\nThe **sign-in** page redirects to `/login`.',
+    });
+    const finished = await api.createWorkItem(request, testUser.token, key, { title: 'Finished since', type: 'task' });
+    for (const status of ['in_progress', 'in_review', 'done']) {
+      await api.updateWorkItem(request, testUser.token, key, finished.item_number, { status });
+    }
+    for (const item of [finished, open]) await api.addToInbox(request, testUser.token, item.id);
+
+    await page.goto('/user/inbox');
+    const card = cardOf(page, 'Still open');
+    await expect(card).toBeVisible({ timeout: 15000 });
+    await expect(card).toContainText('Context The sign-in page redirects to /login.');
+    // Completed items are hidden unless the page's settings say otherwise, and are not in the number.
+    await expect(cardOf(page, 'Finished since')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Inbox', exact: true }).locator('xpath=..')).toContainText('(1)');
   });
 
   test('the watchlist never calls an assigned item unassigned, whichever project its assignee is in', async ({ page, request, testUser, testProject }) => {
@@ -137,5 +327,19 @@ test.describe('Item lists on a phone: what a list and a card say', () => {
     await card.getByRole('button', { name: 'Remove from inbox', exact: true }).click();
     await expect(card.getByRole('button', { name: 'Send to inbox', exact: true })).toBeVisible({ timeout: 10000 });
     expect((await api.listInboxItems(request, testUser.token)).items).toHaveLength(0);
+  });
+
+  test('a card knows that its item is in the inbox, past the first fifty of it too', async ({ page, request, testUser, testProject }) => {
+    const add = async (title: string) => {
+      const item = await api.createWorkItem(request, testUser.token, testProject.key, { title, type: 'task' });
+      await api.addToInbox(request, testUser.token, item.id);
+    };
+    for (let i = 0; i < 50; i += 10) await Promise.all(Array.from({ length: 10 }, (_, n) => add(`Filler ${i + n}`)));
+    await add('Fifty-first');
+
+    await page.goto(`/d/projects/${testProject.key}/items`);
+    const card = cardOf(page, 'Fifty-first');
+    await expect(card).toBeVisible({ timeout: 15000 });
+    await expect(card.getByRole('button', { name: 'Remove from inbox', exact: true })).toBeVisible();
   });
 });

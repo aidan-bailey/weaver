@@ -6,8 +6,9 @@ import { useGlobalItemsFilters } from '@/hooks/useGlobalItemsFilters'
 import { useGlobalScope } from '@/hooks/useGlobalScope'
 import { useItemChecksOn } from '@/hooks/useItemChecks'
 import { useGlobalAgentSessionsByItem, useGlobalItems } from '@/hooks/useGlobal'
+import { useLoadMore } from '@/hooks/useItemPages'
 import { useColumnWidths } from '@/hooks/useColumnWidths'
-import { useInboxItems } from '@/hooks/useInbox'
+import { useWholeInbox } from '@/hooks/useInbox'
 import { useListKeyboardNav } from '@/hooks/useListKeyboardNav'
 import { usePreference, useSetPreference } from '@/hooks/usePreferences'
 import { useRefreshInterval } from '@/hooks/useRefreshInterval'
@@ -21,7 +22,8 @@ import { RefreshButton } from '@/components/ui/RefreshButton'
 import { Spinner } from '@/components/ui/Spinner'
 import { CreateWorkItemModal } from '@/components/workitems/CreateWorkItemModal'
 import { ItemsPageHeader } from '@/components/workitems/ItemsPageHeader'
-import { BOARD_PAGE_CLASS, WorkItemBoard } from '@/components/workitems/WorkItemBoard'
+import { WorkItemBoard } from '@/components/workitems/WorkItemBoard'
+import { PAGED_BOARD_CLASS, PAGED_BOARD_PAGE_CLASS } from '@/components/workitems/pagedBoard'
 import { WorkItemGraphView } from '@/components/workitems/graph/WorkItemGraphView'
 import { WorkItemFilters } from '@/components/workitems/WorkItemFilters'
 import { WorkItemMobileCard } from '@/components/workitems/WorkItemMobileCard'
@@ -54,6 +56,7 @@ export function GlobalItemsPage() {
 
   const isGraph = params.view === 'graph'
   const itemsQuery = useGlobalItems(scope, itemFilter, { refetchInterval: refreshInterval, enabled: !isGraph })
+  const { loadMore, isLoadingMore } = useLoadMore(itemsQuery, [scope, itemFilter])
   const graphSource = useMemo<GraphSource>(() => ({ kind: 'global', scope, filter: itemFilter }), [scope, itemFilter])
   const graphQuery = useWorkItemGraph(graphSource, { enabled: isGraph, refetchInterval: refreshInterval })
   const activeQuery = isGraph ? graphQuery : itemsQuery
@@ -95,7 +98,7 @@ export function GlobalItemsPage() {
   // Graph view also reads each item's ended latest session, which its merged "ready to close" halo needs.
   const agentSessions = useGlobalAgentSessionsByItem(scope, { includeEnded: isGraph })
 
-  const { data: inboxData } = useInboxItems()
+  const { data: inboxData } = useWholeInbox()
   const inboxByWorkItemId = useMemo(() => {
     const map = new Map<string, string>()
     for (const item of inboxData?.items ?? []) map.set(item.work_item_id, item.id)
@@ -117,7 +120,7 @@ export function GlobalItemsPage() {
 
   const columns = useWorkItemColumns<GlobalWorkItem>({
     idBadge: namespaceBadge,
-    idColumnClassName: 'w-44',
+    idColumnClassName: 'w-36 @min-[38rem]:w-44',
     statusesFor,
     isCompleted,
     hrefFor: itemHref,
@@ -153,12 +156,13 @@ export function GlobalItemsPage() {
   )
 
   return (
-    <div className={params.view === 'board' ? BOARD_PAGE_CLASS : 'space-y-4'}>
+    <div className={params.view === 'board' ? PAGED_BOARD_PAGE_CLASS : 'space-y-4'}>
       <ItemsPageHeader
         title={
           <>
             {t('global.items.title')}
-            <span className="ml-2 text-sm font-normal text-gray-500 dark:text-gray-400">{scopeLabel}</span>
+            {/* Under the title where the header (an `@container`) has no room beside it. */}
+            <span className="ms-2 text-sm font-normal text-gray-500 @max-[34rem]:ms-0 @max-[34rem]:block @max-[34rem]:truncate @max-[34rem]:text-xs dark:text-gray-400">{scopeLabel}</span>
           </>
         }
         headingLevel={1}
@@ -263,22 +267,24 @@ export function GlobalItemsPage() {
               </div>
             </>
           ) : (
-            <WorkItemBoard<GlobalWorkItem>
-              items={items}
-              columns={categoryBoardColumns((c) => t(`global.categories.${c}`))}
-              columnOf={categoryColumnOf}
-              hrefFor={itemHref}
-              onOpen={openItem}
-              idBadge={namespaceBadge}
-              namespaceOf={namespaceOf}
-              statusesFor={statusesFor}
-              strikethroughCompleted={strikethrough}
-              agentSessions={agentSessions}
-            />
+            <div className={PAGED_BOARD_CLASS}>
+              <WorkItemBoard<GlobalWorkItem>
+                items={items}
+                columns={categoryBoardColumns((c) => t(`global.categories.${c}`))}
+                columnOf={categoryColumnOf}
+                hrefFor={itemHref}
+                onOpen={openItem}
+                idBadge={namespaceBadge}
+                namespaceOf={namespaceOf}
+                statusesFor={statusesFor}
+                strikethroughCompleted={strikethrough}
+                agentSessions={agentSessions}
+              />
+            </div>
           )}
           {itemsQuery.hasNextPage && (
             <div className="flex justify-center pt-2">
-              <Button variant="secondary" disabled={itemsQuery.isFetchingNextPage} onClick={() => void itemsQuery.fetchNextPage()}>
+              <Button variant="secondary" disabled={isLoadingMore} onClick={() => void loadMore()}>
                 {t('common.loadMore')}
               </Button>
             </div>

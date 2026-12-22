@@ -8,6 +8,8 @@ import type { SLAInfo } from '@/api/workitems'
 interface Props {
   sla: SLAInfo | null
   compact?: boolean
+  /** Only the two largest units of the time ("3d 4h overdue"), for a table's column; the tooltip has them all. */
+  short?: boolean
 }
 
 const STATUS_COLORS: Record<string, string> = {
@@ -83,7 +85,7 @@ function MarqueeContainer({ children }: { children: ReactNode }) {
   )
 }
 
-export function SLAIndicator({ sla, compact = false }: Props) {
+export function SLAIndicator({ sla, compact = false, short = false }: Props) {
   const { t } = useTranslation()
 
   if (!sla) return null
@@ -91,9 +93,8 @@ export function SLAIndicator({ sla, compact = false }: Props) {
   const colorClass = STATUS_COLORS[sla.status] || STATUS_COLORS.on_track
   const remaining = sla.remaining_seconds
   const duration = formatDuration(Math.abs(remaining))
-  const label = remaining >= 0
-    ? t('sla.left', { duration })
-    : t('sla.overdue', { duration })
+  const labelFor = (time: string) => (remaining >= 0 ? t('sla.left', { duration: time }) : t('sla.overdue', { duration: time }))
+  const label = labelFor(duration)
 
   const statusLabel = t(STATUS_I18N_KEYS[sla.status] ?? sla.status)
   const tooltipContent = sla.paused
@@ -115,7 +116,7 @@ export function SLAIndicator({ sla, compact = false }: Props) {
     <Tooltip content={tooltipContent}>
       <MarqueeContainer>
         <Icon className={`h-3.5 w-3.5 shrink-0 ${colorClass}`} />
-        <span className={`text-xs ${colorClass}`}>{label}</span>
+        <span className={`text-xs ${colorClass}`}>{short ? labelFor(duration.split(' ').slice(0, 2).join(' ')) : label}</span>
       </MarqueeContainer>
     </Tooltip>
   )

@@ -557,7 +557,7 @@ function MoveMenu({
                   setOpen(false)
                   onMove(m)
                 }}
-                className={`block w-full px-3 py-1.5 text-left text-sm focus:outline-none ${
+                className={`block w-full px-3 py-1.5 text-start text-sm focus:outline-none ${
                   m.blockedBySubItems
                     ? 'cursor-not-allowed text-gray-400 dark:text-gray-500'
                     : 'text-gray-700 hover:bg-gray-50 focus:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700 dark:focus:bg-gray-700'

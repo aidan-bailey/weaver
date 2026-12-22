@@ -237,13 +237,14 @@ export function SavedSearchSelector({
           >
             <FolderSearch className="h-5 w-5" />
             {activeSearch && (
-              <span className="absolute -top-1.5 -right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-indigo-600 text-[10px] font-bold text-white">
+              <span className="absolute -top-0.5 -right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-indigo-600 text-[10px] font-bold text-white">
                 1
               </span>
             )}
           </button>
 
-          <Modal open={open} onClose={handleMobileClose} title={mobileTitle} position="top" containerClassName={PHONE_DIALOG_CLASS} className="!h-[60dvh] !flex !flex-col !overflow-hidden">
+          {/* Out of the way of the rename and delete dialogs: Escape closes every dialog that is open. */}
+          <Modal open={open && !renaming && !deleting} onClose={handleMobileClose} title={mobileTitle} position="top" containerClassName={PHONE_DIALOG_CLASS} className="!h-[60dvh] !flex !flex-col !overflow-hidden">
             <div className="flex flex-col flex-1 min-h-0">
               {searchInput}
               <div className="flex-1 overflow-y-auto">
@@ -292,7 +293,7 @@ export function SavedSearchSelector({
             value={renameValue}
             onChange={(e) => setRenameValue(e.target.value)}
             placeholder={t('savedSearches.namePlaceholder')}
-            onKeyDown={(e) => { if (e.key === 'Enter') handleRenameSubmit() }}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) handleRenameSubmit() }}
             autoFocus
           />
           <div className="flex justify-end gap-2">
@@ -356,7 +357,7 @@ function SearchEntry({
     >
       <button
         onClick={onSelect}
-        className={`flex-1 min-w-0 text-left text-sm truncate ${
+        className={`flex-1 min-w-0 text-start text-sm truncate ${
           isActive ? 'text-indigo-700 dark:text-indigo-300 font-medium' : 'text-gray-700 dark:text-gray-300'
         }`}
       >

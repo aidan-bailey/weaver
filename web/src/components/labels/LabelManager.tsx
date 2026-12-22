@@ -147,7 +147,7 @@ export function LabelManager({ scopeRef, canManage, title }: LabelManagerProps) 
                 {t('labels.manager.items', { count: label.item_count })}
               </span>
               {label.can_manage && (
-                <div className="ml-auto flex shrink-0 gap-2">
+                <div className="ms-auto flex shrink-0 gap-2">
                   <Button variant="secondary" size="sm" onClick={() => open({ kind: 'form', label })}>
                     {t('labels.manager.edit')}
                   </Button>

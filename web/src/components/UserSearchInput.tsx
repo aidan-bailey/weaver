@@ -108,6 +108,9 @@ export function UserSearchInput({
         placeholder={placeholder ?? t('projects.settings.addMemberPlaceholder')}
         value={search}
         onChange={(e) => setSearch(e.target.value)}
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
         onFocus={() => { if (debouncedSearch.length >= 2) { updateDropdownPosition(); setOpen(true) } }}
       />
 
@@ -132,7 +135,7 @@ export function UserSearchInput({
                 <li key={user.id}>
                   <button
                     type="button"
-                    className="w-full text-left px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-900 dark:text-gray-100 flex items-center gap-2"
+                    className="w-full text-start px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-900 dark:text-gray-100 flex items-center gap-2"
                     onClick={() => (isMember ? handleSelectMember(user) : handleInviteUser(user))}
                   >
                     <Avatar name={user.display_name} avatarUrl={user.avatar_url} size="xs" />
@@ -153,7 +156,7 @@ export function UserSearchInput({
               <li className={filtered.length > 0 ? 'border-t border-gray-200 dark:border-gray-700' : ''}>
                 <button
                   type="button"
-                  className="w-full text-left px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-900 dark:text-gray-100 flex items-center gap-2"
+                  className="w-full text-start px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-900 dark:text-gray-100 flex items-center gap-2"
                   onClick={handleInviteTyped}
                 >
                   <Mail className="h-4 w-4 text-gray-400 shrink-0" />

@@ -166,3 +166,205 @@ test.describe('Names and languages on the admin pages', () => {
     await expect(page.getByText('Today', { exact: true })).toHaveCount(0);
   });
 });
+
+test.describe('Admin pages that cut or ran together', () => {
+  const inLanguage = (page: Page, language: string, font?: string) =>
+    page.addInitScript(([lang, size]) => {
+      localStorage.setItem('weaver_language', lang!);
+      if (size) localStorage.setItem('weaver_font_size', size);
+    }, [language, font]);
+
+  /** The directory in French, down to one person's row. */
+  async function frenchRow(page: Page, displayName: string) {
+    const name = await findUser(page, displayName, 'Rechercher des utilisateurs...');
+    const role = page.getByRole('combobox', { name: 'Rôle', exact: true }).filter({ visible: true });
+    return { role, row: page.locator('div').filter({ has: name }).filter({ has: role }).last() };
+  }
+
+  test("a user's role is whole in French and clear of the controls beside it, in the table and in the stacked rows", async ({ page, testUser }) => {
+    test.setTimeout(60_000);
+    // A header row stands only over the table. Where its controls would touch each other, the rows stack instead.
+    const heading = page.getByRole('main').getByText('Rôle', { exact: true }).filter({ visible: true });
+    for (const [font, sizes] of [['normal', [[1280, true], [1180, false]]], ['large', [[1366, true], [1280, false]]]] as const) {
+      await inLanguage(page, 'fr', font);
+      await page.setViewportSize({ width: 1280, height: 900 });
+      const { role, row } = await frenchRow(page, testUser.displayName);
+      for (const [width, table] of sizes) {
+        await page.setViewportSize({ width, height: 900 });
+        const at = `at ${width}, ${font} font`;
+        await expect(heading, `the table ${at}`).toHaveCount(table ? 1 : 0);
+        // As wide as the select would be with no limit on it: narrower, it cuts "Administrateur".
+        const missing = await role.evaluate((el) => {
+          const free = el.cloneNode(true) as HTMLElement;
+          free.style.maxWidth = 'none';
+          free.style.position = 'absolute';
+          document.body.append(free);
+          const wanted = free.getBoundingClientRect().width;
+          free.remove();
+          return wanted - el.getBoundingClientRect().width;
+        });
+        expect(missing, `the role is cut ${at}`).toBeLessThanOrEqual(1);
+        const overlap = await row.locator('input, select, button').filter({ visible: true }).evaluateAll((controls) => {
+          const boxes = controls.map((el) => el.getBoundingClientRect()).sort((a, b) => a.left - b.left);
+          return Math.max(...boxes.slice(1).map((b, i) => boxes[i].right - b.left));
+        });
+        expect(overlap, `controls drawn over each other ${at}`).toBeLessThanOrEqual(0);
+      }
+    }
+  });
+
+  test("a change in a user's row is answered with a tick that can be seen", async ({ page, testUser }) => {
+    // Nothing is saved: the test user stays who they are.
+    await page.route(/\/api\/v1\/admin\/users\/[^/?]+$/, (route) =>
+      route.request().method() === 'PATCH' ? route.fulfill({ json: { data: {} } }) : route.fallback());
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await inLanguage(page, 'fr');
+    const { role, row } = await frenchRow(page, testUser.displayName);
+    const tick = row.locator('svg.lucide-check');
+
+    const limit = row.getByRole('spinbutton', { name: 'Max projets', exact: true });
+    await limit.fill('7');
+    await limit.press('Enter');
+    // Beside a full column the tick was in the page, and 0 pixels wide.
+    expect(await width(tick), 'the tick after a new limit').toBeGreaterThan(12);
+    await expect(tick).toHaveCount(0);
+
+    await role.selectOption('admin');
+    expect(await width(tick), 'the tick after a new role').toBeGreaterThan(12);
+  });
+
+  test('the table of namespaces ends a long slug in dots, and on a tablet keeps its names and scrolls', async ({ page }) => {
+    const slug = `customer-success-and-operations-${randomUUID().slice(0, 4)}`;
+    await page.route(/\/api\/v1\/admin\/namespaces(\?|$)/, async (route) => {
+      const answer = await route.fetch();
+      const body = await answer.json();
+      const row = { ...body.data[0], id: randomUUID(), slug, display_name: 'Customer Success', is_default: false };
+      await route.fulfill({ response: answer, json: { ...body, data: [row] } });
+    });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/admin/directory?tab=namespaces');
+    const shown = page.getByRole('cell').getByText(slug, { exact: true });
+    await expect(shown).toBeVisible({ timeout: 15000 });
+    expect(await showsWhole(shown), 'the slug is too short for this test').toBe(false);
+    expect(await shown.evaluate((el) => getComputedStyle(el).textOverflow)).toBe('ellipsis');
+    await shown.hover();
+    await expect(page.getByRole('tooltip')).toHaveText(slug);
+
+    await page.setViewportSize({ width: 768, height: 900 });
+    // The name's column had no width left here.
+    const names = page.getByRole('columnheader', { name: /^Display name/i });
+    await expect.poll(() => width(names)).toBeGreaterThan(150);
+    const created = page.getByRole('columnheader', { name: /^Created/ });
+    await created.scrollIntoViewIfNeeded();
+    await expect(created).toBeInViewport({ ratio: 0.95 });
+    expect(await sidewaysRange(page)).toBeLessThanOrEqual(0);
+  });
+
+  test("the directory's headings stay apart in German and Spanish, on a small laptop and at the Large font size too", async ({ page }) => {
+    test.setTimeout(90_000);
+    for (const [language, last] of [['de', 'Erstellt'], ['es', 'Creado']]) {
+      for (const font of ['normal', 'large']) {
+        await inLanguage(page, language, font);
+        for (const tab of ['projects', 'namespaces']) {
+          await page.goto(`/admin/directory?tab=${tab}`);
+          await expect(page.getByRole('columnheader', { name: last })).toBeVisible({ timeout: 15000 });
+          for (const width of [1180, 1280]) {
+            await page.setViewportSize({ width, height: 900 });
+            const words = await page.locator('thead th').evaluateAll((cells) =>
+              cells.map((cell) => {
+                const text = document.createRange();
+                text.selectNodeContents([...cell.querySelector('span')!.childNodes].find((n) => n.nodeType === Node.TEXT_NODE)!);
+                const { left, right } = text.getBoundingClientRect();
+                return { word: cell.textContent, left, right };
+              }));
+            for (let i = 1; i < words.length; i++) {
+              expect(
+                words[i].left - words[i - 1].right,
+                `${words[i - 1].word} runs into ${words[i].word} at ${width}, ${font} font`,
+              ).toBeGreaterThan(4);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  test('a custom range of the log says which field is From and which is To', async ({ page }) => {
+    await page.goto('/admin/logs');
+    await page.getByRole('combobox', { name: 'Time range', exact: true }).selectOption({ label: 'Custom range' });
+    for (const name of ['From', 'To']) {
+      const label = page.getByRole('main').getByText(name, { exact: true });
+      await expect(label).toBeVisible({ timeout: 15000 });
+      const field = (await page.getByLabel(name, { exact: true }).boundingBox())!;
+      const text = (await label.boundingBox())!;
+      expect(field.x - (text.x + text.width), `${name} is not beside its field`).toBeGreaterThanOrEqual(0);
+      expect(field.x - (text.x + text.width), `${name} is far from its field`).toBeLessThan(40);
+    }
+    // The smallest phone: the label and a field of a set width were together wider than the page.
+    await page.setViewportSize({ width: 320, height: 740 });
+    for (const name of ['From', 'To']) {
+      const field = (await page.getByLabel(name, { exact: true }).boundingBox())!;
+      expect(field.x + field.width, `${name} ends past the edge`).toBeLessThanOrEqual(320);
+    }
+    expect(await sidewaysRange(page), 'the log slides sideways').toBeLessThanOrEqual(0);
+  });
+
+  test('a phone keeps a setting apart from its switch and the assistant card on the page', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    /** The room between the text of a setting and the switch after it. */
+    const gap = (control: Locator) =>
+      control.evaluate((el) => {
+        const text = document.createRange();
+        text.selectNodeContents(el.previousElementSibling!);
+        return el.getBoundingClientRect().left - Math.max(...[...text.getClientRects()].map((r) => r.right));
+      });
+    await page.goto('/admin/authentication');
+    const signUp = page.getByRole('switch', { name: 'OAuth Sign-up', exact: true });
+    await expect(signUp).toBeVisible({ timeout: 15000 });
+    expect(await gap(signUp)).toBeGreaterThan(10);
+
+    await inLanguage(page, 'de');
+    await page.goto('/admin/features');
+    const model = page.getByTestId('assistant-model-input');
+    await expect(model).toBeVisible({ timeout: 15000 });
+    expect(await width(model)).toBeGreaterThan(150);
+    expect(await sidewaysRange(page), 'Features slides sideways in German').toBeLessThanOrEqual(0);
+
+    await page.setViewportSize({ width: 320, height: 740 });
+    const search = (await page.getByRole('switch', { name: 'Semantische Suche', exact: true }).boundingBox())!;
+    expect(search.x + search.width, 'the Semantic Search switch ends past the edge').toBeLessThanOrEqual(320);
+  });
+
+  test('a phone types a host and a clone address as they are, without a capital', async ({ page }) => {
+    await page.goto('/admin/integrations');
+    await page.getByRole('heading', { name: 'SMTP' }).click();
+    await expect(page.getByLabel('SMTP Host', { exact: true })).toHaveAttribute('autocapitalize', 'none');
+    await page.goto('/d/settings?tab=repositories');
+    await page.getByRole('button', { name: 'Add repository', exact: true }).click();
+    const address = page.getByRole('dialog').getByRole('textbox', { name: 'Repository', exact: true });
+    await expect(address).toHaveAttribute('autocapitalize', 'none');
+  });
+
+  test("a system key's Rename has a tooltip, and the delete dialog's text starts under its title", async ({ page, request }) => {
+    const name = `padding-${randomUUID().slice(0, 8)}`;
+    const key = await api.createSystemAPIKey(request, getAdminToken(), name, ['items:r']);
+    try {
+      await page.goto('/admin/api-keys');
+      // The innermost div holding both the key's name and a Rename button is its row.
+      const row = page
+        .locator('div')
+        .filter({ has: page.getByText(name, { exact: true }) })
+        .filter({ has: page.getByRole('button', { name: 'Rename', exact: true }) })
+        .last();
+      await row.getByRole('button', { name: 'Rename', exact: true }).hover();
+      await expect(page.getByRole('tooltip')).toHaveText('Rename');
+      await row.getByRole('button', { name: 'Delete', exact: true }).click();
+      const dialog = page.getByRole('dialog');
+      const title = (await dialog.getByRole('heading').boundingBox())!;
+      const text = (await dialog.getByRole('paragraph').filter({ hasText: name }).boundingBox())!;
+      expect(Math.abs(text.x - title.x)).toBeLessThanOrEqual(1);
+    } finally {
+      await api.deleteSystemAPIKey(request, getAdminToken(), key.id);
+    }
+  });
+});

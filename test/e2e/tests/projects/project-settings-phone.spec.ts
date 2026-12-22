@@ -6,6 +6,8 @@ import type { APIRequestContext, Locator, Page } from '@playwright/test';
 // A project's pages on a phone: rows that squeezed a name to a letter or two, pushed a control off the
 // screen or slid the whole page sideways, and icon-only buttons with no name (ADEVT-1808).
 
+const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
+
 /** How far the window can pan sideways. */
 const sidewaysRange = (page: Page) =>
   page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -165,5 +167,134 @@ test.describe('Project pages on a phone', () => {
     await expect(page.getByRole('spinbutton', { name: 'Max uses', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Revoke Invite Link', exact: true }).click();
     await expect(dialog.getByRole('heading', { name: 'Revoke Invite Link', exact: true })).toBeVisible();
+  });
+});
+
+test.describe('The on-call page and the invites at other widths and in other languages', () => {
+  /** A team of the test user's with an on-call rotation that started on 1 January 2026. */
+  async function teamOnCall(request: APIRequestContext, token: string, projectKey: string, userId: string) {
+    const team = await api.createTeam(request, token, projectKey, { name: 'Wide team' });
+    await api.addTeamMember(request, token, projectKey, team.id, userId);
+    await api.createOncallRotation(request, token, projectKey, team.id, {
+      period_days: 7,
+      rotation_time: '12:00:00',
+      timezone: 'UTC',
+      start_date: '2026-01-01',
+      member_ids: [userId],
+    });
+    return team;
+  }
+
+  test('Load more adds to the rotation history and keeps the entries already shown', async ({ page, request, testUser, testProject }) => {
+    // A page that fails is asked for four times before the app gives up, which takes about 8 seconds.
+    test.setTimeout(90_000);
+    const team = await teamOnCall(request, testUser.token, testProject.key, testUser.id);
+    // Each new start date restarts the rotation, which writes one entry; a page of the history is 10.
+    const oncall = `${BASE_URL}/api/v1/default/projects/${testProject.key}/teams/${team.id}/oncall`;
+    const headers = { Authorization: `Bearer ${testUser.token}` };
+    const restart = async (firstDay: number, lastDay: number) => {
+      for (let day = firstDay; day <= lastDay; day++) {
+        const moved = await request.patch(oncall, { headers, data: { start_date: `2026-01-${String(day).padStart(2, '0')}` } });
+        expect(moved.ok(), `PATCH start_date: ${moved.status()}`).toBe(true);
+      }
+    };
+
+    await restart(2, 10);
+    await page.goto(`/d/projects/${testProject.key}/teams/${team.id}?tab=oncall`);
+    // An entry's dates; the running one says Current, and is the newest, so it is on the first page.
+    const entries = page.getByText(/^\d+\/\d+\/\d{4} - /);
+    const current = page.getByText(/^\d+\/\d+\/\d{4} - Current$/);
+    await expect(entries).toHaveCount(10, { timeout: 15000 });
+    await expect(current).toHaveCount(1);
+    const more = page.getByRole('button', { name: 'Load more', exact: true });
+    // One full page and nothing after it.
+    await expect(more).toHaveCount(0);
+
+    await restart(11, 13);
+    await page.reload();
+    await expect(more).toBeVisible({ timeout: 15000 });
+    await expect(entries).toHaveCount(10);
+
+    // The next page fails: the page says so, and keeps the entries and the button.
+    let failing = true;
+    await page.route(/\/oncall\/history\?.*offset=10/, (route) => (failing ? route.fulfill({ status: 500 }) : route.continue()));
+    await more.click();
+    await expect(page.getByRole('alert')).toHaveText("Couldn't load the history", { timeout: 30000 });
+    await expect(entries).toHaveCount(10);
+
+    failing = false;
+    await more.click();
+    await expect.poll(() => entries.count()).toBeGreaterThanOrEqual(12);
+    await expect(current).toHaveCount(1);
+    await expect(more).toHaveCount(0);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  });
+
+  test('the page fits in German, and an override keeps its buttons inside its card', async ({ page, request, testUser, testProject }) => {
+    const team = await teamOnCall(request, testUser.token, testProject.key, testUser.id);
+    await api.createOncallOverride(request, testUser.token, testProject.key, team.id, {
+      override_user_id: testUser.id,
+      start_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      end_at: new Date(Date.now() + 25 * 60 * 60 * 1000).toISOString(),
+      reason: 'Vertretung',
+    });
+    await page.addInitScript(() => localStorage.setItem('weaver_language', 'de'));
+    for (const width of [320, 1024, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto(`/d/projects/${testProject.key}/teams/${team.id}?tab=oncall`);
+      const add = page.getByRole('button', { name: 'Überschreibung hinzufügen', exact: true });
+      await expect(add, `no buttons at ${width}`).toBeVisible({ timeout: 15000 });
+      const remove = page.getByRole('button', { name: 'Überschreibung abbrechen', exact: true });
+      await expect(page.getByText('Vertretung', { exact: true })).toBeVisible();
+      expect(await sidewaysRange(page), `the page pans at ${width}`).toBeLessThanOrEqual(0);
+      // The column of buttons ends where the cards below it do.
+      const column = await box(add);
+      const bin = await box(remove);
+      expect(bin.x + bin.width, `the bin at ${width}`).toBeLessThan(column.x + column.width);
+    }
+  });
+
+  test("in Arabic the calendar names its month in Arabic, keeps the month's buttons at the row's end and mirrors its bars", async ({ page, request, testUser, testProject }) => {
+    const team = await teamOnCall(request, testUser.token, testProject.key, testUser.id);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.addInitScript(() => localStorage.setItem('weaver_language', 'ar'));
+    await page.goto(`/d/projects/${testProject.key}/teams/${team.id}?tab=oncall`);
+    const today = page.getByRole('button', { name: 'اليوم', exact: true });
+    await expect(today).toBeVisible({ timeout: 15000 });
+    const month = await page.evaluate(() => new Date().toLocaleDateString('ar', { month: 'long', year: 'numeric' }));
+    await expect(page.getByText(month, { exact: true })).toBeVisible();
+    // Right to left, the row ends on the left: the title is on the right, and Today is nearer the left edge than it.
+    const title = await box(page.getByRole('heading', { name: 'التقويم', exact: true }));
+    expect(title.x - (await box(today)).x).toBeGreaterThan(400);
+
+    // A shift lasts from Thursday to Thursday, so its bar begins inside a week and goes on past the week's last day,
+    // on the left: it is round where it begins and square where it goes on. A Latin name reads from its own start.
+    const bars = () => page.getByText(testUser.displayName, { exact: true }).evaluateAll((names) =>
+      names.filter((name) => name.parentElement!.style.gridColumn !== '').map((name) => {
+        const bar = name.parentElement!;
+        const week = bar.parentElement!.getBoundingClientRect();
+        const { left, right } = bar.getBoundingClientRect();
+        const { borderTopLeftRadius, borderTopRightRadius } = getComputedStyle(bar);
+        return {
+          goesOn: left - week.left < 2 && week.right - right > 2,
+          left: borderTopLeftRadius,
+          right: borderTopRightRadius,
+          direction: getComputedStyle(name).direction,
+        };
+      }));
+    await expect.poll(async () => (await bars()).filter((bar) => bar.goesOn).length).toBeGreaterThan(1);
+    const shown = await bars();
+    expect(shown.filter((bar) => bar.goesOn && bar.right === '0px'), 'bars square where a shift begins').toEqual([]);
+    expect(shown.filter((bar) => bar.goesOn && bar.left === '0px').length, 'bars square where a shift goes on').toBeGreaterThan(1);
+    expect(shown.map((bar) => bar.direction)).not.toContain('rtl');
+  });
+
+  test("an invite shows its maker's whole name where the row has room", async ({ page, request, testUser, testProject }) => {
+    await api.createInvite(request, testUser.token, testProject.key, 'member');
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`/d/projects/${testProject.key}/settings?tab=invites`);
+    const maker = page.getByRole('main').getByText(testUser.displayName, { exact: true });
+    await expect(maker).toBeVisible({ timeout: 15000 });
+    expect(await showsWhole(maker)).toBe(true);
   });
 });

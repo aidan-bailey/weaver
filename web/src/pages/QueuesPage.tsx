@@ -74,16 +74,17 @@ export function QueuesPage() {
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">
-      <div className="sticky-page-header [--page-header-gap:1.5rem] flex items-center justify-between gap-3">
-        <div>
+      {/* The button's words show by the row's own width: beside the sidebar it is no wider at 640px than on a phone. */}
+      <div className="sticky-page-header [--page-header-gap:1.5rem] @container flex items-center justify-between gap-3">
+        <div className="min-w-0">
           <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">{t('queues.title')}</h2>
           <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('queues.description')}</p>
         </div>
         {canManage && (
           <Button onClick={openCreate} className="shrink-0 border border-transparent">
-            <span className="sm:hidden">{t('workitems.newShort')}</span>
-            <Plus className="hidden h-4 w-4 mr-1 sm:block" />
-            <span className="hidden sm:inline">{t('queues.create')}</span>
+            <span className="@min-[24rem]:hidden">{t('workitems.newShort')}</span>
+            <Plus className="hidden h-4 w-4 me-1 @min-[24rem]:block" />
+            <span className="hidden @min-[24rem]:inline">{t('queues.create')}</span>
           </Button>
         )}
       </div>

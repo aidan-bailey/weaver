@@ -484,7 +484,7 @@ function MemberTeamPicker({
                       <li key={`team-${team.id}`}>
                         <button
                           type="button"
-                          className="w-full text-left px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-900 dark:text-gray-100 flex items-center gap-2"
+                          className="w-full text-start px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-900 dark:text-gray-100 flex items-center gap-2"
                           onClick={() => handleSelectTeam(team)}
                         >
                           <span className="shrink-0 h-5 w-5 rounded-full bg-green-100 dark:bg-green-900/40 flex items-center justify-center">
@@ -508,7 +508,7 @@ function MemberTeamPicker({
                       <li key={member.user_id}>
                         <button
                           type="button"
-                          className="w-full text-left px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-900 dark:text-gray-100 flex items-center gap-2"
+                          className="w-full text-start px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-900 dark:text-gray-100 flex items-center gap-2"
                           onClick={() => handleSelectMember(member)}
                         >
                           <span className="shrink-0"><Avatar name={member.display_name} avatarUrl={member.avatar_url} size="xs" /></span>

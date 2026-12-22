@@ -34,7 +34,7 @@ export function ServerLogDetailPanel({ scope, entryId, onClose, onFilter }: Serv
       <button
         type="button"
         onClick={() => onFilter(patch)}
-        className={`${LINK_CLASS} break-all text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500`}
+        className={`${LINK_CLASS} break-all text-start focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500`}
       >
         {text}
       </button>

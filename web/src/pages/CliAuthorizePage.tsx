@@ -96,11 +96,11 @@ export function CliAuthorizePage() {
               {t('cliAuth.title')}
             </h1>
 
-            <p className="text-gray-700 dark:text-gray-300 mb-4 text-center">
+            <p className="text-gray-700 dark:text-gray-300 mb-4 text-center break-words">
               {t('cliAuth.description', { clientName })}
             </p>
 
-            <p className="text-sm text-gray-500 dark:text-gray-400 mb-2 text-center">
+            <p className="text-sm text-gray-500 dark:text-gray-400 mb-2 text-center break-words">
               {t('cliAuth.loggedInAs', { displayName: user.display_name, email: user.email })}
             </p>
 

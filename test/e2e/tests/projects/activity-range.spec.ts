@@ -1,4 +1,5 @@
 import { test, expect } from '../../lib/fixtures';
+import * as api from '../../lib/api';
 
 async function attach(page: any, testInfo: any, name: string) {
   const screenshot = await page.screenshot();
@@ -160,4 +161,20 @@ test.describe('Activity Graph Range Selector', () => {
 
     await attach(page, testInfo, '01-30d-no-error');
   });
+});
+
+test('the overview counts every open item, not only the ones a list answers with', async ({ page, request, testUser, testProject }) => {
+  for (const [title, type] of [['One', 'task'], ['Two', 'task'], ['Three', 'bug'], ['Four', 'feedback']]) {
+    await api.createWorkItem(request, testUser.token, testProject.key, { title, type });
+  }
+  // A list answers with 100 rows at most; one row stands in for a project with more.
+  await page.route(/\/projects\/[^/]+\/items\?/, (route) => {
+    const url = new URL(route.request().url());
+    url.searchParams.set('limit', '1');
+    return route.continue({ url: url.toString() });
+  });
+  await page.goto(`/d/projects/${testProject.key}`);
+  for (const [name, count] of [['Tasks', 2], ['Tickets', 0], ['Bugs', 1], ['Other', 1], ['Total', 4]]) {
+    await expect(page.getByRole('main').getByRole('button', { name: `${name} ${count}`, exact: true })).toBeVisible({ timeout: 15000 });
+  }
 });

@@ -115,6 +115,9 @@ function ModelProviderForm({ saved }: { saved: ModelProviderConfig }) {
         data-testid="model-provider-model"
         label={t('admin.integrations.modelProvider.model')}
         value={draft.model}
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
         onChange={(e) => update({ model: e.target.value })}
       />
 
@@ -143,6 +146,9 @@ function ModelProviderForm({ saved }: { saved: ModelProviderConfig }) {
           data-testid="model-provider-base-url"
           label={t('admin.integrations.modelProvider.baseUrl')}
           value={draft.baseUrl}
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
           aria-describedby="model-provider-base-url-hint"
           onChange={(e) => update({ baseUrl: e.target.value })}
         />
@@ -175,7 +181,7 @@ function ModelProviderForm({ saved }: { saved: ModelProviderConfig }) {
           <Button
             variant="danger"
             data-testid="model-provider-remove"
-            className="ml-auto"
+            className="ms-auto"
             onClick={() => setConfirmingRemove(true)}
           >
             {t('admin.integrations.modelProvider.remove')}

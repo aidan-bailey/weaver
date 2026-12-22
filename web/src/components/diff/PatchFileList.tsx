@@ -110,7 +110,7 @@ export function PatchFileList({
               type="button"
               aria-expanded={isOpen}
               onClick={() => onToggle(key)}
-              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 dark:hover:bg-gray-800/60"
+              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-start hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 dark:hover:bg-gray-800/60"
             >
               {isOpen ? <ChevronDown className="h-4 w-4 shrink-0 text-gray-400" aria-hidden /> : <ChevronRight className="h-4 w-4 shrink-0 text-gray-400" aria-hidden />}
               <span aria-hidden className={`w-4 shrink-0 text-center font-mono text-xs font-semibold ${STATUS_COLOR[file.status] ?? MUTED}`}>{file.status}</span>

@@ -241,6 +241,9 @@ function OAuthProviderCard({
         label={t('admin.authentication.oauth.clientId')}
         value={cfg.client_id}
         onChange={(e) => updateField('client_id', e.target.value)}
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
       />
       <Input
         label={t('admin.authentication.oauth.clientSecret')}
@@ -341,7 +344,7 @@ export function SystemAuthenticationPage() {
 
       {/* Email/Password Login */}
       <div className="rounded-lg border border-gray-200 dark:border-gray-700 p-6">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-4">
           <div>
             <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">
               {t('admin.authentication.emailLogin.title')}
@@ -360,7 +363,7 @@ export function SystemAuthenticationPage() {
 
       {/* Email Registration */}
       <div className="rounded-lg border border-gray-200 dark:border-gray-700 p-6">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-4">
           <div>
             <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">
               {t('admin.authentication.emailRegistration.title')}
@@ -394,7 +397,7 @@ export function SystemAuthenticationPage() {
 
       {/* OAuth Sign-up */}
       <div className="rounded-lg border border-gray-200 dark:border-gray-700 p-6">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-4">
           <div>
             <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">
               {t('admin.authentication.oauthRegistration.title')}

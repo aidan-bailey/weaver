@@ -112,7 +112,7 @@ export function PromptEditor({ value, onChange, actionType, contextFields, showR
           className="block w-full resize-y rounded-md border border-gray-300 px-3 py-2 font-mono text-sm shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
         />
         <p
-          className={`mt-1 text-right text-xs ${
+          className={`mt-1 text-end text-xs ${
             length > MAX_PROMPT_LENGTH ? 'text-red-600 dark:text-red-400' : 'text-gray-500 dark:text-gray-400'
           }`}
         >

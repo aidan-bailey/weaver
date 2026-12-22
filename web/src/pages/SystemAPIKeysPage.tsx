@@ -7,6 +7,7 @@ import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { Badge } from '@/components/ui/Badge'
 import { CopyButton } from '@/components/ui/CopyButton'
+import { Tooltip } from '@/components/ui/Tooltip'
 import {
   useSystemAPIKeys,
   useCreateSystemAPIKey,
@@ -393,17 +394,19 @@ export function SystemAPIKeysPage() {
                   </div>
                   <div className="flex items-center gap-1">
                     {!isEditing && (
-                      <button
-                        type="button"
-                        className="p-1.5 text-gray-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors"
-                        onClick={() => {
-                          setEditingKeyId(key.id)
-                          setEditingName(key.name)
-                        }}
-                        title={t('admin.apiKeys.rename')}
-                      >
-                        <Pencil className="h-4 w-4" />
-                      </button>
+                      <Tooltip content={t('admin.apiKeys.rename')}>
+                        <button
+                          type="button"
+                          className="p-1.5 text-gray-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors"
+                          onClick={() => {
+                            setEditingKeyId(key.id)
+                            setEditingName(key.name)
+                          }}
+                          aria-label={t('admin.apiKeys.rename')}
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                      </Tooltip>
                     )}
                     <button
                       type="button"
@@ -427,34 +430,32 @@ export function SystemAPIKeysPage() {
         onClose={() => setDeleteTarget(null)}
         title={t('admin.apiKeys.deleteConfirmTitle')}
       >
-        <div className="p-4">
-          <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
-            <Trans
-              i18nKey="admin.apiKeys.deleteConfirmBody"
-              values={{ name: deleteTarget?.name }}
-              components={{
-                bold: (
-                  <strong className="font-semibold text-gray-900 dark:text-gray-100" />
-                ),
-              }}
-            />
-          </p>
-          <div className="flex justify-end gap-2">
-            <Button variant="secondary" onClick={() => setDeleteTarget(null)}>
-              {t('common.cancel')}
-            </Button>
-            <Button
-              variant="danger"
-              onClick={handleDelete}
-              disabled={deleteMutation.isPending}
-            >
-              {deleteMutation.isPending ? (
-                <Spinner className="h-4 w-4" />
-              ) : (
-                t('common.delete')
-              )}
-            </Button>
-          </div>
+        <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
+          <Trans
+            i18nKey="admin.apiKeys.deleteConfirmBody"
+            values={{ name: deleteTarget?.name }}
+            components={{
+              bold: (
+                <strong className="font-semibold text-gray-900 dark:text-gray-100" />
+              ),
+            }}
+          />
+        </p>
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={() => setDeleteTarget(null)}>
+            {t('common.cancel')}
+          </Button>
+          <Button
+            variant="danger"
+            onClick={handleDelete}
+            disabled={deleteMutation.isPending}
+          >
+            {deleteMutation.isPending ? (
+              <Spinner className="h-4 w-4" />
+            ) : (
+              t('common.delete')
+            )}
+          </Button>
         </div>
       </Modal>
     </div>

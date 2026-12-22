@@ -24,6 +24,12 @@ import { StatsTimelineChart } from '@/components/stats/StatsTimelineChart'
 const closedCategories = new Set(['done', 'cancelled'])
 const primaryTypes = new Set(['task', 'ticket', 'bug'])
 
+/** How many open items a project has, of one type or of all: the list's own total, since it answers with 100 rows at most. */
+function useOpenCount(projectKey: string, status: string[], type?: string) {
+  const { data, isLoading } = useWorkItems(projectKey, { limit: 1, status, ...(type && { type: [type] }) }, undefined, status.length > 0)
+  return { count: data?.meta.total, isLoading }
+}
+
 export function ProjectOverviewPage() {
   const { t } = useTranslation()
   const { p } = useNamespacePath()
@@ -48,27 +54,19 @@ export function ProjectOverviewPage() {
     [statuses],
   )
 
-  const { data: itemsData, isLoading: itemsLoading } = useWorkItems(projectKey ?? '', {
-    limit: 500,
-    status: openStatusNames.length ? openStatusNames : undefined,
-  })
-
-  const counts = useMemo(() => {
-    const byKey: Record<string, number> = { task: 0, ticket: 0, bug: 0, other: 0, total: 0 }
-    const otherTypes: string[] = []
-    if (itemsData?.data) {
-      for (const item of itemsData.data) {
-        if (primaryTypes.has(item.type)) {
-          byKey[item.type]++
-        } else {
-          byKey.other++
-          if (!otherTypes.includes(item.type)) otherTypes.push(item.type)
-        }
-        byKey.total++
-      }
-    }
-    return { byKey, otherTypes }
-  }, [itemsData])
+  const total = useOpenCount(projectKey ?? '', openStatusNames)
+  const task = useOpenCount(projectKey ?? '', openStatusNames, 'task')
+  const ticket = useOpenCount(projectKey ?? '', openStatusNames, 'ticket')
+  const bug = useOpenCount(projectKey ?? '', openStatusNames, 'bug')
+  const known = [total, task, ticket, bug]
+  const counts: Record<string, number | undefined> = {
+    task: task.count,
+    ticket: ticket.count,
+    bug: bug.count,
+    // Several requests can see the project a moment apart, hence never below zero.
+    other: known.some((c) => c.count === undefined) ? undefined : Math.max(0, total.count! - task.count! - ticket.count! - bug.count!),
+    total: total.count,
+  }
 
   const allTypes = ['task', 'ticket', 'bug', 'feedback', 'epic']
   const otherTypes = allTypes.filter((tp) => !primaryTypes.has(tp))
@@ -86,7 +84,7 @@ export function ProjectOverviewPage() {
     navigate(p(`/projects/${projectKey}/items?${params.toString()}`))
   }
 
-  const loading = itemsLoading || !statuses.length
+  const loading = !statuses.length || known.some((c) => c.isLoading)
 
   const base = p(`/projects/${projectKey}`)
   const navItems = [
@@ -141,7 +139,7 @@ export function ProjectOverviewPage() {
               <button
                 key={panel.key}
                 onClick={() => navigateToItems(panel.key)}
-                className="rounded-lg border border-gray-200 dark:border-gray-700 p-3 text-left hover:border-indigo-300 dark:hover:border-indigo-600 hover:shadow-md transition-all cursor-pointer"
+                className="rounded-lg border border-gray-200 dark:border-gray-700 p-3 text-start hover:border-indigo-300 dark:hover:border-indigo-600 hover:shadow-md transition-all cursor-pointer"
               >
                 <div className="flex items-center gap-1.5 mb-1">
                   <span className={`inline-block h-2 w-2 rounded-full ${panel.iconBg}`} />
@@ -149,7 +147,7 @@ export function ProjectOverviewPage() {
                     {panel.label}
                   </span>
                 </div>
-                <p className={`text-2xl font-bold ${panel.color}`}>{counts.byKey[panel.key]}</p>
+                <p className={`text-2xl font-bold ${panel.color}`}>{counts[panel.key] ?? '–'}</p>
               </button>
             ))}
           </div>

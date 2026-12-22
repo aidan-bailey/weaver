@@ -113,20 +113,30 @@ export function ServerLogFilters({ filter, onChange, entries, showNamespaceFilte
         </Select>
         {timeValue === CUSTOM && (
           <>
-            <Input
-              type="datetime-local"
-              aria-label={t('logs.filter.from')}
-              value={isoToLocalInput(filter.from)}
-              onChange={(e) => onChange({ from: localInputToIso(e.target.value) })}
-              className="w-52"
-            />
-            <Input
-              type="datetime-local"
-              aria-label={t('logs.filter.to')}
-              value={isoToLocalInput(filter.to)}
-              onChange={(e) => onChange({ to: localInputToIso(e.target.value, true) })}
-              className="w-52"
-            />
+            <div className="flex max-w-full items-center gap-2">
+              <label htmlFor="logs-from" className="min-w-12 text-sm text-gray-700 dark:text-gray-300 sm:min-w-0">
+                {t('logs.filter.from')}
+              </label>
+              <Input
+                id="logs-from"
+                type="datetime-local"
+                value={isoToLocalInput(filter.from)}
+                onChange={(e) => onChange({ from: localInputToIso(e.target.value) })}
+                className="w-52 max-w-full"
+              />
+            </div>
+            <div className="flex max-w-full items-center gap-2">
+              <label htmlFor="logs-to" className="min-w-12 text-sm text-gray-700 dark:text-gray-300 sm:min-w-0">
+                {t('logs.filter.to')}
+              </label>
+              <Input
+                id="logs-to"
+                type="datetime-local"
+                value={isoToLocalInput(filter.to)}
+                onChange={(e) => onChange({ to: localInputToIso(e.target.value, true) })}
+                className="w-52 max-w-full"
+              />
+            </div>
           </>
         )}
         <MultiSelect

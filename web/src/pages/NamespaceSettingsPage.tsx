@@ -444,7 +444,7 @@ export function NamespaceSettingsPage() {
                         <p className="text-xs text-gray-500 dark:text-gray-400 truncate">{member.email}</p>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 flex-shrink-0 ml-auto">
+                    <div className="flex items-center gap-2 flex-shrink-0 ms-auto">
                       {canEditRole ? (
                         <>
                           {saved[`role:${member.user_id}`] && <Check className="h-5 w-5 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />}
@@ -494,7 +494,7 @@ export function NamespaceSettingsPage() {
                       </p>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 flex-shrink-0 ml-auto">
+                  <div className="flex items-center gap-2 flex-shrink-0 ms-auto">
                     <Badge color="yellow">{t('namespaces.invitedBadge')}</Badge>
                     <Badge color={ROLE_BADGE_COLORS[invite.role] ?? 'gray'}>
                       {t(`namespaces.roles.${invite.role}`)}
@@ -554,6 +554,9 @@ export function NamespaceSettingsPage() {
               value={deleteConfirmText}
               onChange={(e) => setDeleteConfirmText(e.target.value)}
               placeholder={namespace.slug}
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
             />
             <div className="flex justify-end gap-2 mt-4">
               <Button variant="secondary" onClick={() => setShowDeleteModal(false)}>{t('common.cancel')}</Button>

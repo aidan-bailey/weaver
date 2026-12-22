@@ -366,7 +366,7 @@ export function ProjectWorkflowsPage() {
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    className="flex items-center gap-2 text-left flex-1 min-w-0"
+                    className="flex items-center gap-2 text-start flex-1 min-w-0"
                     onClick={() => {
                       setExpandedEscalationIds((prev) => {
                         const next = new Set(prev)

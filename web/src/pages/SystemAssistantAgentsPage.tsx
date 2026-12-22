@@ -78,7 +78,7 @@ function AgentRow({ agent, Icon }: { agent: AssistantAgentSummary; Icon: LucideI
         </div>
         <p className="truncate text-sm text-gray-500 dark:text-gray-400">{agent.description}</p>
       </div>
-      <div className="hidden shrink-0 text-right text-xs text-gray-500 dark:text-gray-400 @xl:block">
+      <div className="hidden shrink-0 text-end text-xs text-gray-500 dark:text-gray-400 @xl:block">
         <p>
           <span className="font-mono">{agent.tool_set}</span>
           {!session && <> · {rule ? t(rule.label) : agent.unattended_rule}</>}

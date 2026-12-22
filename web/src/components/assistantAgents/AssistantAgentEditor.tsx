@@ -228,6 +228,9 @@ export function AssistantAgentEditor({
               label={t('assistantAgents.form.key')}
               className="font-mono"
               value={draft.key}
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               onChange={(e) => {
                 setKeyTouched(true)
                 set('key', e.target.value)
@@ -339,6 +342,9 @@ export function AssistantAgentEditor({
                 label={t('assistantAgents.form.model')}
                 placeholder={session ? undefined : defaultModel}
                 value={draft.model}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 onChange={(e) => set('model', e.target.value)}
               />
             </div>
@@ -355,6 +361,9 @@ export function AssistantAgentEditor({
                   label={t('assistantAgents.form.account')}
                   placeholder={t('assistantAgents.form.accountPlaceholder')}
                   value={draft.account}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   onChange={(e) => set('account', e.target.value)}
                   error={shown(problems.account)}
                 />

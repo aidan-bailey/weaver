@@ -41,7 +41,7 @@ export function AppearancePage({ hideCompletedItems = false }: { hideCompletedIt
               <button
                 key={th.value}
                 onClick={() => setTheme(th.value)}
-                className={`rounded-lg border-2 p-4 text-left transition-colors ${
+                className={`rounded-lg border-2 p-4 text-start transition-colors ${
                   theme === th.value
                     ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-900/20'
                     : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 hover:border-gray-300 dark:hover:border-gray-600'
@@ -103,7 +103,7 @@ export function AppearancePage({ hideCompletedItems = false }: { hideCompletedIt
               <button
                 key={lo.value}
                 onClick={() => setLayout(lo.value)}
-                className={`rounded-lg border-2 p-4 text-left transition-colors ${
+                className={`rounded-lg border-2 p-4 text-start transition-colors ${
                   layout === lo.value
                     ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-900/20'
                     : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 hover:border-gray-300 dark:hover:border-gray-600'
@@ -136,7 +136,7 @@ export function AppearancePage({ hideCompletedItems = false }: { hideCompletedIt
               <button
                 key={fs.value}
                 onClick={() => setFontSize(fs.value)}
-                className={`rounded-lg border-2 p-4 text-left transition-colors ${
+                className={`rounded-lg border-2 p-4 text-start transition-colors ${
                   fontSize === fs.value
                     ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-900/20'
                     : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 hover:border-gray-300 dark:hover:border-gray-600'
@@ -158,7 +158,7 @@ export function AppearancePage({ hideCompletedItems = false }: { hideCompletedIt
               <button
                 key={lang.value}
                 onClick={() => setLanguage(lang.value)}
-                className={`rounded-lg border-2 p-4 text-left transition-colors ${
+                className={`rounded-lg border-2 p-4 text-start transition-colors ${
                   language === lang.value
                     ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-900/20'
                     : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 hover:border-gray-300 dark:hover:border-gray-600'

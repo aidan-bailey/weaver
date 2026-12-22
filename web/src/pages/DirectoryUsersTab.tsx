@@ -407,16 +407,17 @@ export function DirectoryUsersTab() {
         <p className="text-sm text-gray-500 dark:text-gray-400">{t('admin.users.noUsers')}</p>
       ) : (
         (() => {
-          const dataCols = namespacesEnabled ? 6 : 5
+          // The role column is the widest after the name: its select holds words like "Administrateur".
+          const limitCols = namespacesEnabled ? 2 : 1
           const gridStyle: React.CSSProperties = {
-            gridTemplateColumns: `25% repeat(${dataCols}, minmax(0, 1fr)) 2rem`,
+            gridTemplateColumns: `24% repeat(${limitCols}, minmax(0, 1fr)) minmax(6.25rem, 1.2fr) repeat(3, minmax(0, 1fr)) 2rem`,
           }
           return (
         <div className="@container border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden">
-          {/* Column headers. The table needs about 48rem for its controls, so it goes by the list's own
-              width: beside the sidebar or an open dock a laptop screen has less than that. */}
+          {/* Column headers. Under 51rem the table's controls would touch each other, so it goes by the list's
+              own width: beside the sidebar a 1280px window has 53rem, and 47rem at the Large font size. */}
           <div
-            className="hidden @3xl:grid items-center gap-3 px-3 py-2 bg-gray-50 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700"
+            className="hidden @min-[51rem]:grid items-center gap-3 px-3 py-2 bg-gray-50 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700"
             style={gridStyle}
           >
             <SortableHeader sortKey="name" active={sortBy === 'name'} order={sortOrder} onSort={handleSort}>
@@ -453,7 +454,7 @@ export function DirectoryUsersTab() {
               <div key={u.id}>
                 {/* Wide row */}
                 <div
-                  className="hidden @3xl:grid items-center gap-3 px-3 py-3 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50"
+                  className="hidden @min-[51rem]:grid items-center gap-3 px-3 py-3 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50"
                   style={gridStyle}
                   onClick={() => setExpandedUserId(isExpanded ? null : u.id)}
                 >
@@ -490,13 +491,14 @@ export function DirectoryUsersTab() {
                             disabled={!isUserLimitDirty(u)}
                             aria-label={t('common.save')}
                           >
-                            <Save className="h-3.5 w-3.5" />
+                            {saved[`limit:${u.id}`] ? (
+                              <Check className="h-3.5 w-3.5 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
+                            ) : (
+                              <Save className="h-3.5 w-3.5" />
+                            )}
                           </button>
                         </span>
                       </Tooltip>
-                    )}
-                    {saved[`limit:${u.id}`] && (
-                      <Check className="h-4 w-4 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
                     )}
                   </div>
                   {namespacesEnabled && (
@@ -520,20 +522,22 @@ export function DirectoryUsersTab() {
                               disabled={!isUserNsLimitDirty(u)}
                               aria-label={t('common.save')}
                             >
-                              <Save className="h-3.5 w-3.5" />
+                              {saved[`nslimit:${u.id}`] ? (
+                                <Check className="h-3.5 w-3.5 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
+                              ) : (
+                                <Save className="h-3.5 w-3.5" />
+                              )}
                             </button>
                           </span>
                         </Tooltip>
-                      )}
-                      {saved[`nslimit:${u.id}`] && (
-                        <Check className="h-4 w-4 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
                       )}
                     </div>
                   )}
                   <div className="flex items-center justify-center gap-1 min-w-0" onClick={(e) => e.stopPropagation()}>
                     {!isSelf ? (
                       <select
-                        className="max-w-full rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        // It may use the gaps beside its column: a translated role is wider than the column.
+                        className="max-w-[calc(100%+2rem)] rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-1 py-1 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                         aria-label={t('admin.directory.col.role')}
                         value={u.global_role}
                         onChange={(e) => handleRoleChange(u.id, e.target.value)}
@@ -548,7 +552,7 @@ export function DirectoryUsersTab() {
                       </Badge>
                     )}
                     {saved[`role:${u.id}`] && (
-                      <Check className="h-4 w-4 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
+                      <Check className="-me-5 h-4 w-4 shrink-0 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
                     )}
                   </div>
                   <div className="flex items-center justify-center gap-1 min-w-0" onClick={(e) => e.stopPropagation()}>
@@ -566,13 +570,13 @@ export function DirectoryUsersTab() {
                       </Button>
                     )}
                     {saved[`status:${u.id}`] && (
-                      <Check className="h-4 w-4 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
+                      <Check className="-me-5 h-4 w-4 shrink-0 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
                     )}
                   </div>
-                  <div className="text-right text-xs text-gray-400 truncate first-letter:uppercase min-w-0">
+                  <div className="text-end text-xs text-gray-400 truncate first-letter:uppercase min-w-0">
                     {formatLastLogin(u.last_login_at)}
                   </div>
-                  <div className="text-right text-xs text-gray-400 truncate min-w-0">
+                  <div className="text-end text-xs text-gray-400 truncate min-w-0">
                     {formatCreated(u.created_at)}
                   </div>
                   <div className="flex items-center justify-end" onClick={(e) => e.stopPropagation()}>
@@ -592,7 +596,7 @@ export function DirectoryUsersTab() {
 
                 {/* Narrow row */}
                 <div
-                  className="@3xl:hidden p-3 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50"
+                  className="@min-[51rem]:hidden p-3 cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800/50"
                   onClick={() => setExpandedUserId(isExpanded ? null : u.id)}
                 >
                   <div className="flex items-center gap-3 min-w-0">
@@ -879,7 +883,7 @@ function UserProjectsPanel({
   return (
     <div className="px-3 pb-3 pl-12 space-y-3">
       {mobileProjectLimit && (
-        <div className="@3xl:hidden border border-gray-200 dark:border-gray-700 rounded-lg p-3">
+        <div className="@min-[51rem]:hidden border border-gray-200 dark:border-gray-700 rounded-lg p-3">
           <label className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
             {t('admin.general.projectLimit.label')}
           </label>
@@ -909,7 +913,7 @@ function UserProjectsPanel({
         </div>
       )}
       {mobileNamespaceLimit && (
-        <div className="@3xl:hidden border border-gray-200 dark:border-gray-700 rounded-lg p-3">
+        <div className="@min-[51rem]:hidden border border-gray-200 dark:border-gray-700 rounded-lg p-3">
           <label className="text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
             {t('admin.general.namespaceLimit.label')}
           </label>
@@ -959,7 +963,7 @@ function UserProjectsPanel({
                     <ProjectKeyBadge>{p.project_key}</ProjectKeyBadge>
                     <span className="min-w-0 break-words text-sm font-medium text-gray-900 dark:text-gray-100">{p.project_name}</span>
                   </div>
-                  <div className="flex items-center gap-2 flex-shrink-0 ml-auto">
+                  <div className="flex items-center gap-2 flex-shrink-0 ms-auto">
                     {saved[`role:${p.project_id}`] && (
                       <Check className="h-5 w-5 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
                     )}

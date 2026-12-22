@@ -44,10 +44,8 @@ test.describe('Repository mirror', () => {
       // the page polls while the mirror is pending or syncing.
       const badge = page.getByText('Mirrored', { exact: true });
       await expect(badge).toBeVisible({ timeout: 30000 });
-      await expect(page.locator('[title]', { has: badge })).toHaveAttribute(
-        'title',
-        /^main @ [0-9a-f]{7} · 2 branches · /,
-      );
+      await badge.hover();
+      await expect(page.getByRole('tooltip')).toHaveText(/^main @ [0-9a-f]{7} · 2 branches · /);
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }

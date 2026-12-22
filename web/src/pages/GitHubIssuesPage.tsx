@@ -27,7 +27,7 @@ function EmptyBox({ children }: { children: React.ReactNode }) {
 }
 
 export function GitHubIssuesPage() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { projectKey = '' } = useParams<{ projectKey: string }>()
   const { p } = useNamespacePath()
   const navigate = useNavigate()
@@ -91,19 +91,20 @@ export function GitHubIssuesPage() {
     {
       key: 'issue',
       header: t('issues.column.issue'),
+      // Below lg the title has a line of its own: beside a reference like "acme-storefront#214" it had no width left.
       render: (issue) => (
-        <div className="flex items-center gap-1.5">
-          <span className="shrink-0 text-gray-500 dark:text-gray-400">{issueRef(issue, repositories)}</span>
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 lg:flex-nowrap">
+          <span className="min-w-0 whitespace-normal wrap-anywhere text-gray-500 dark:text-gray-400 lg:shrink-0 lg:whitespace-nowrap">{issueRef(issue, repositories)}</span>
           <Link
             to={pagePath(issue)}
             state={linkState}
             onClick={(e) => e.stopPropagation()}
-            className="truncate font-medium text-gray-900 hover:text-indigo-600 dark:text-gray-100 dark:hover:text-indigo-400"
+            className="line-clamp-3 basis-full whitespace-normal break-words font-medium text-gray-900 hover:text-indigo-600 dark:text-gray-100 dark:hover:text-indigo-400 lg:block lg:basis-auto lg:truncate"
           >
             {issue.title}
           </Link>
           {/* The chips give way first: a huge shrink factor takes the line's overflow from them before the title. */}
-          <span className="flex min-w-0 shrink-[1000] items-center gap-1 overflow-hidden">
+          <span className="flex min-w-0 shrink-[1000] flex-wrap items-center gap-1 overflow-hidden empty:hidden lg:flex-nowrap">
             <IssueLabelChips labels={issue.labels} />
           </span>
         </div>
@@ -114,21 +115,22 @@ export function GitHubIssuesPage() {
       key: 'assignees',
       header: t('issues.column.assignees'),
       className: 'w-28',
-      hiddenOnMobile: true,
+      hiddenBelow: 'xl',
       render: (issue) => <IssueUsers users={issue.assignees} />,
     },
     {
       key: 'comments',
       header: t('issues.column.comments'),
       className: 'w-28',
-      hiddenOnMobile: true,
+      hiddenBelow: 'xl',
       render: (issue) => issue.comment_count,
     },
     {
       key: 'updated',
       header: t('issues.column.updated'),
-      className: 'w-28',
-      hiddenOnMobile: true,
+      // German months ("vor 11 Monaten") need more than the 112px that hold every English time.
+      className: i18n.resolvedLanguage === 'en' ? 'w-28' : 'w-40',
+      hiddenBelow: 'xl',
       render: (issue) => <IssueTime iso={issue.updated_at} />,
     },
   ]

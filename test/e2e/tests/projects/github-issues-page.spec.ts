@@ -250,6 +250,23 @@ test.describe('GitHub issues page', () => {
     });
   });
 
+  test('on a phone and a tablet each row shows the number, the whole title and the state', async ({ page, request, testUser, testProject }) => {
+    await withSyncedIssues(request, testUser.token, testProject.key, async (repo) => {
+      await page.goto(`/d/projects/${testProject.key}/issues`);
+      const title = page.getByRole('link', { name: 'Login returns 500 on expired token', exact: true });
+      const row = page.getByRole('row').filter({ has: title });
+      await expect(row).toBeVisible({ timeout: 15000 });
+      // Beside the sidebar the columns of fixed width took the whole table up to about 850px, and the title had none.
+      for (const width of [360, 640, 768, 900, 1024, 1279]) {
+        await page.setViewportSize({ width, height: 900 });
+        expect((await title.boundingBox())!.width, `the title at ${width}`).toBeGreaterThan(90);
+        expect(await title.evaluate((el) => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1), `the title is cut at ${width}`).toBe(true);
+        await expect(row.getByText(`${repo.name}#1`, { exact: true }), `the number at ${width}`).toBeInViewport({ ratio: 1 });
+        await expect(row.getByText('Open', { exact: true }), `the state at ${width}`).toBeInViewport({ ratio: 1 });
+      }
+    });
+  });
+
   test('the sidebar opens Issues', async ({ page, testProject }) => {
     await page.goto(`/d/projects/${testProject.key}/items`);
     await waitForPageReady(page);

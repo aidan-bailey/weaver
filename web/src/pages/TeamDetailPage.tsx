@@ -193,7 +193,7 @@ function MembersTab({
                     <li key={pm.user_id}>
                       <button
                         type="button"
-                        className="w-full text-left px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 flex items-center gap-2"
+                        className="w-full text-start px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 flex items-center gap-2"
                         onClick={() => handleAdd(pm.user_id)}
                         disabled={addMutation.isPending}
                       >

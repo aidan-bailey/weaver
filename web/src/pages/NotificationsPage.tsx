@@ -227,7 +227,7 @@ function ProjectNotificationCard({
     <div className="rounded-lg border border-gray-200 dark:border-gray-700">
       <button
         onClick={onToggle}
-        className="flex w-full items-center justify-between px-4 py-3 text-left hover:bg-gray-50 dark:hover:bg-gray-800/50 rounded-lg transition-colors"
+        className="flex w-full items-center justify-between px-4 py-3 text-start hover:bg-gray-50 dark:hover:bg-gray-800/50 rounded-lg transition-colors"
       >
         <div className="flex items-center gap-2">
           {isExpanded ? (

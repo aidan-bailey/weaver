@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
+import { useState, useRef, useEffect, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Trans, useTranslation } from 'react-i18next'
@@ -12,6 +12,7 @@ import { Spinner } from '@/components/ui/Spinner'
 import { Avatar } from '@/components/ui/Avatar'
 import { Badge } from '@/components/ui/Badge'
 import { Tooltip } from '@/components/ui/Tooltip'
+import { TruncatedName } from '@/components/ui/TruncatedName'
 import { Tabs } from '@/components/ui/Tabs'
 import { Check, Trash2, Copy, Link, AlertTriangle, ArrowRightLeft, ChevronDown, Info, Mail } from 'lucide-react'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
@@ -29,31 +30,6 @@ import { LabelManager } from '@/components/labels/LabelManager'
 import { AgentEnvManager } from '@/components/agentEnv/AgentEnvManager'
 import { useLoomSettings } from '@/hooks/useAgentSession'
 import type { UserSearchResult } from '@/api/users'
-
-function TruncatedName({ name, className }: { name: string; className?: string }) {
-  const ref = useRef<HTMLSpanElement>(null)
-  const [isTruncated, setIsTruncated] = useState(false)
-
-  const checkTruncation = useCallback(() => {
-    const el = ref.current
-    if (el) setIsTruncated(el.scrollWidth > el.clientWidth)
-  }, [])
-
-  useEffect(() => {
-    checkTruncation()
-  }, [name, checkTruncation])
-
-  const span = (
-    <span ref={ref} className={className} onMouseEnter={checkTruncation}>
-      {name}
-    </span>
-  )
-
-  if (isTruncated) {
-    return <Tooltip content={name}>{span}</Tooltip>
-  }
-  return span
-}
 
 function formatRelativeTime(date: Date): string {
   const now = new Date()
@@ -199,7 +175,7 @@ function RoleMenu({
           key={role}
           type="button"
           onClick={() => { onChange(role); setOpen(false) }}
-          className={`w-full text-left px-3 py-2 text-sm flex items-center gap-2 ${
+          className={`w-full text-start px-3 py-2 text-sm flex items-center gap-2 ${
             role === value
               ? 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300'
               : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
@@ -610,7 +586,7 @@ export function ProjectSettingsPage() {
                   onSelectMember={handleStageUser}
                   onInviteEmail={handleInviteByEmail}
                 />
-                <div className="ml-auto flex gap-2 items-start">
+                <div className="ms-auto flex gap-2 items-start">
                   <RoleSelect
                     value={newMemberRole}
                     onChange={setNewMemberRole}
@@ -675,7 +651,7 @@ export function ProjectSettingsPage() {
                         <p className="text-xs text-gray-500 dark:text-gray-400 truncate">{member.email}</p>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 flex-shrink-0 ml-auto">
+                    <div className="flex items-center gap-2 flex-shrink-0 ms-auto">
                       {canEditRole ? (
                         <>
                           {saved[`role:${member.user_id}`] && (
@@ -730,7 +706,7 @@ export function ProjectSettingsPage() {
                       </p>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 flex-shrink-0 ml-auto">
+                  <div className="flex items-center gap-2 flex-shrink-0 ms-auto">
                     <Badge color="yellow">{t('projects.settings.invitedBadge')}</Badge>
                     {canManageMembers ? (
                       <>
@@ -885,10 +861,13 @@ export function ProjectSettingsPage() {
                 return (
                   <div key={invite.id} className="p-3 space-y-2">
                     <div className="flex flex-wrap items-center gap-3">
-                      <TruncatedName
-                        name={invite.created_by_name}
-                        className="text-xs font-semibold text-gray-900 dark:text-gray-100 whitespace-nowrap truncate w-[80px] flex-shrink-0 inline-block"
-                      />
+                      {/* As wide as the name while the row has room, and never so wide that the buttons wrap. */}
+                      <div className="min-w-[80px] max-w-max flex-1 basis-[80px]">
+                        <TruncatedName
+                          name={invite.created_by_name}
+                          className="text-xs font-semibold text-gray-900 dark:text-gray-100"
+                        />
+                      </div>
                       <code className="text-xs bg-gray-100 dark:bg-gray-700 px-2 py-0.5 rounded text-gray-700 dark:text-gray-300">
                         {invite.code}
                       </code>
@@ -896,14 +875,17 @@ export function ProjectSettingsPage() {
                         {t(`projects.settings.roles.${invite.role}`)}
                       </Badge>
                       {invite.invitee_email && (
-                        <span className="text-xs text-gray-500 dark:text-gray-400 truncate max-w-[160px]" title={invite.invitee_email}>
-                          {invite.invitee_email}
-                        </span>
+                        <div className="min-w-0 max-w-[160px]">
+                          <TruncatedName
+                            name={invite.invitee_email}
+                            className="text-xs text-gray-500 dark:text-gray-400"
+                          />
+                        </div>
                       )}
                       {isExpired && (
                         <Badge color="gray">{t('projects.settings.inviteExpired')}</Badge>
                       )}
-                      <div className="ml-auto flex items-center gap-3 flex-shrink-0">
+                      <div className="ms-auto flex items-center gap-3 flex-shrink-0">
                         <span className="hidden md:inline text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">
                           {invite.max_uses > 0
                             ? t('projects.settings.inviteUsage', { count: invite.use_count, max: invite.max_uses })
@@ -1117,13 +1099,13 @@ export function ProjectSettingsPage() {
                     color={selected.color}
                     className="h-4 w-4 shrink-0"
                   />
-                  <span className="flex-1 text-left truncate">
+                  <span className="flex-1 text-start truncate">
                     {selected.display_name}
                   </span>
                   <span className="text-xs text-gray-400 dark:text-gray-500 shrink-0">{selected.slug}</span>
                 </>
               ) : (
-                <span className="flex-1 text-left text-gray-400 dark:text-gray-500">{t('projects.settings.selectNamespace')}</span>
+                <span className="flex-1 text-start text-gray-400 dark:text-gray-500">{t('projects.settings.selectNamespace')}</span>
               )
             })()}
             <ChevronDown className="h-4 w-4 shrink-0 text-gray-400" />
@@ -1148,7 +1130,7 @@ export function ProjectSettingsPage() {
                       setTransferTarget(ns.slug)
                       setTransferDropdownOpen(false)
                     }}
-                    className={`w-full text-left px-3 py-2 text-sm flex items-center gap-2.5 ${
+                    className={`w-full text-start px-3 py-2 text-sm flex items-center gap-2.5 ${
                       ns.slug === transferTarget
                         ? 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300'
                         : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'

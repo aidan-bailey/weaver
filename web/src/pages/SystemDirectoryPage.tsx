@@ -13,6 +13,7 @@ import { Input } from '@/components/ui/Input'
 import { ProjectKeyBadge } from '@/components/ui/ProjectKeyBadge'
 import { Spinner } from '@/components/ui/Spinner'
 import { Tabs } from '@/components/ui/Tabs'
+import { TruncatedName } from '@/components/ui/TruncatedName'
 import { formatRelativeTime } from '@/utils/duration'
 import type { Column } from '@/components/ui/DataTable'
 import type { AdminProject, AdminNamespace } from '@/api/admin'
@@ -49,6 +50,13 @@ const NAMESPACE_SORT_ACCESSORS: Record<string, (n: AdminNamespace) => string | n
   storage: (n) => n.storage_bytes,
   created: (n) => n.created_at,
 }
+
+// The headings are longer than what stands under them ("Mitglieder", "Almacenamiento"), so at 1280px each column is
+// about as wide as its longest heading, and one that is wider still breaks. Names take what is left, up to the next column.
+const NAME_COLUMN = 'sm:!ps-3 sm:!pe-2 sm:!whitespace-normal'
+const NUMBER_COLUMN = 'w-24 sm:w-[6.8rem] sm:!ps-3 sm:!pe-0'
+const STORAGE_COLUMN = 'w-24 sm:w-[6.25rem] sm:!ps-3 sm:!pe-1 sm:!whitespace-normal wrap-anywhere'
+const DATE_COLUMN = 'w-28 sm:w-[6.25rem] sm:!ps-3 sm:!pe-1'
 
 function compareValues(a: string | number, b: string | number, order: 'asc' | 'desc'): number {
   let cmp: number
@@ -127,34 +135,36 @@ export function SystemDirectoryPage() {
       key: 'key',
       sortKey: 'key',
       header: t('admin.directory.col.key'),
-      className: 'w-28',
+      // As narrow as the German heading allows.
+      className: 'w-[7.5rem]',
       render: (row) => <ProjectKeyBadge>{row.key}</ProjectKeyBadge>,
     },
     {
       key: 'name',
       sortKey: 'name',
       header: t('admin.directory.col.name'),
+      className: NAME_COLUMN,
       hiddenOnMobile: true,
-      render: (row) => <span className="text-gray-900 dark:text-gray-100 font-medium">{row.name}</span>,
+      render: (row) => <TruncatedName name={row.name} className="text-gray-900 dark:text-gray-100 font-medium" />,
     },
     {
       key: 'namespace',
       sortKey: 'namespace',
       header: t('admin.directory.col.namespace'),
+      className: NAME_COLUMN,
       hiddenOnMobile: true,
-      render: (row) => (
-        <span className="text-gray-600 dark:text-gray-400">{row.namespace_display_name}</span>
-      ),
+      render: (row) => <TruncatedName name={row.namespace_display_name} className="text-gray-600 dark:text-gray-400" />,
     },
     {
       key: 'owner',
       sortKey: 'owner',
       header: t('admin.directory.col.owner'),
+      className: NAME_COLUMN,
       hiddenOnMobile: true,
       render: (row) => (
         <div>
-          <div className="text-gray-900 dark:text-gray-100">{row.owner_display_name}</div>
-          <div className="text-xs text-gray-500 dark:text-gray-400">{row.owner_email}</div>
+          <TruncatedName name={row.owner_display_name} className="text-gray-900 dark:text-gray-100" />
+          <TruncatedName name={row.owner_email} className="text-xs text-gray-500 dark:text-gray-400" />
         </div>
       ),
     },
@@ -162,28 +172,28 @@ export function SystemDirectoryPage() {
       key: 'members',
       sortKey: 'members',
       header: t('admin.directory.col.members'),
-      className: 'w-24',
+      className: NUMBER_COLUMN,
       render: (row) => <span className="text-gray-600 dark:text-gray-400">{row.member_count}</span>,
     },
     {
       key: 'items',
       sortKey: 'items',
       header: t('admin.directory.col.items'),
-      className: 'w-20',
+      className: `${NUMBER_COLUMN} max-sm:!w-20`,
       render: (row) => <span className="text-gray-600 dark:text-gray-400">{row.item_count}</span>,
     },
     {
       key: 'storage',
       sortKey: 'storage',
       header: t('admin.directory.col.storage'),
-      className: 'w-24',
+      className: STORAGE_COLUMN,
       render: (row) => <span className="text-gray-600 dark:text-gray-400">{formatStorageBytes(row.storage_bytes)}</span>,
     },
     {
       key: 'created',
       sortKey: 'created',
       header: t('admin.directory.col.created'),
-      className: 'w-28',
+      className: DATE_COLUMN,
       hiddenOnMobile: true,
       render: (row) => <span className="text-gray-500 dark:text-gray-400">{formatRelativeTime(row.created_at)}</span>,
     },
@@ -194,42 +204,48 @@ export function SystemDirectoryPage() {
       key: 'slug',
       sortKey: 'slug',
       header: t('admin.directory.col.slug'),
-      className: 'w-32',
-      render: (row) => <ProjectKeyBadge>{row.slug}</ProjectKeyBadge>,
+      className: 'w-40 sm:w-32 sm:pe-3',
+      render: (row) => (
+        // The badge doesn't shrink by itself: as a grid item it is no wider than the cell.
+        <div className="grid grid-cols-[minmax(0,max-content)]">
+          <ProjectKeyBadge><TruncatedName name={row.slug} /></ProjectKeyBadge>
+        </div>
+      ),
     },
     {
       key: 'displayName',
       sortKey: 'displayName',
       header: t('admin.directory.col.displayName'),
+      className: NAME_COLUMN,
       hiddenOnMobile: true,
-      render: (row) => <span className="text-gray-900 dark:text-gray-100 font-medium">{row.display_name}</span>,
+      render: (row) => <TruncatedName name={row.display_name} className="text-gray-900 dark:text-gray-100 font-medium" />,
     },
     {
       key: 'default',
       sortKey: 'default',
       header: t('admin.directory.col.default'),
-      className: 'w-24',
+      className: 'w-24 sm:w-40 sm:!px-3',
       render: (row) => row.is_default ? <Badge color="green">{t('admin.directory.col.defaultBadge')}</Badge> : null,
     },
     {
       key: 'projects',
       sortKey: 'projects',
       header: t('admin.directory.col.projects'),
-      className: 'w-24',
+      className: NUMBER_COLUMN,
       render: (row) => <span className="text-gray-600 dark:text-gray-400">{row.project_count}</span>,
     },
     {
       key: 'members',
       sortKey: 'members',
       header: t('admin.directory.col.members'),
-      className: 'w-24',
+      className: NUMBER_COLUMN,
       render: (row) => <span className="text-gray-600 dark:text-gray-400">{row.member_count}</span>,
     },
     {
       key: 'storage',
       sortKey: 'storage',
       header: t('admin.directory.col.storage'),
-      className: 'w-24',
+      className: STORAGE_COLUMN,
       hiddenOnMobile: true,
       render: (row) => <span className="text-gray-600 dark:text-gray-400">{formatStorageBytes(row.storage_bytes)}</span>,
     },
@@ -237,7 +253,7 @@ export function SystemDirectoryPage() {
       key: 'created',
       sortKey: 'created',
       header: t('admin.directory.col.created'),
-      className: 'w-28',
+      className: DATE_COLUMN,
       hiddenOnMobile: true,
       render: (row) => <span className="text-gray-500 dark:text-gray-400">{formatRelativeTime(row.created_at)}</span>,
     },
@@ -270,15 +286,15 @@ export function SystemDirectoryPage() {
       {/* The cards, as the users table below, go by the page's own width: the sidebar and an open dock
           leave a laptop screen less room than its size says. */}
       <div className="sticky-page-header @container [--page-header-gap:1.5rem]">
-        <div className="flex flex-col gap-4 @3xl:flex-row @3xl:items-start @3xl:justify-between">
+        <div className="flex flex-col gap-4 @min-[47rem]:flex-row @min-[47rem]:items-start @min-[47rem]:justify-between">
           <div>
             <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">{t('admin.directory.title')}</h2>
             <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('admin.directory.description')}</p>
           </div>
           {/* Narrow: single bordered row with horizontal scroll */}
-          <ScrollableRow className="@3xl:hidden rounded-lg border border-gray-200 dark:border-gray-700 px-3 py-2" gradientFrom="from-white dark:from-gray-900">
+          <ScrollableRow className="@min-[47rem]:hidden rounded-lg border border-gray-200 dark:border-gray-700 px-3 py-2" gradientFrom="from-white dark:from-gray-900">
             {statCards.map((card, i) => (
-              <div key={card.label} className={`flex items-center gap-1.5 shrink-0 ${i < statCards.length - 1 ? 'pr-3 border-r border-gray-200 dark:border-gray-700' : ''}`}>
+              <div key={card.label} className={`flex items-center gap-1.5 shrink-0 ${i < statCards.length - 1 ? 'pe-3 border-e border-gray-200 dark:border-gray-700' : ''}`}>
                 <card.icon className="h-3.5 w-3.5 text-indigo-400" />
                 <span className="text-sm font-bold text-gray-900 dark:text-gray-100">{card.value}</span>
                 <span className="text-xs text-gray-500 dark:text-gray-400">{card.label}</span>
@@ -286,7 +302,7 @@ export function SystemDirectoryPage() {
             ))}
           </ScrollableRow>
           {/* Wide: individual cards */}
-          <div className="hidden @3xl:grid grid-cols-4 gap-3">
+          <div className="hidden shrink-0 @min-[47rem]:grid grid-cols-4 gap-3">
             {statCards.map((card) => (
               <div key={card.label} className="rounded-lg border border-gray-200 dark:border-gray-700 p-3 text-center min-w-[100px]">
                 <div className="flex items-center justify-center gap-2">
@@ -322,26 +338,34 @@ export function SystemDirectoryPage() {
               <div className="flex justify-center py-12">
                 <Spinner />
               </div>
-            ) : activeTab === 'projects' ? (
-              <DataTable
-                columns={projectColumns}
-                data={projects}
-                emptyMessage={t('admin.directory.empty.projects')}
-                alwaysShowHeader
-                sortBy={projectsSortBy ?? undefined}
-                sortOrder={projectsSortOrder}
-                onSort={handleProjectSort}
-              />
             ) : (
-              <DataTable
-                columns={namespaceColumns}
-                data={namespaces}
-                emptyMessage={t('admin.directory.empty.namespaces')}
-                alwaysShowHeader
-                sortBy={namespacesSortBy ?? undefined}
-                sortOrder={namespacesSortOrder}
-                onSort={handleNamespaceSort}
-              />
+              // Narrower than 53.5rem the fixed columns leave the names no room, so the table scrolls instead. That is
+              // just inside a 1280px window at the normal font size.
+              <div className="relative overflow-x-auto">
+                <div className="min-w-[28rem] sm:min-w-[53.5rem]">
+                  {activeTab === 'projects' ? (
+                    <DataTable
+                      columns={projectColumns}
+                      data={projects}
+                      emptyMessage={t('admin.directory.empty.projects')}
+                      alwaysShowHeader
+                      sortBy={projectsSortBy ?? undefined}
+                      sortOrder={projectsSortOrder}
+                      onSort={handleProjectSort}
+                    />
+                  ) : (
+                    <DataTable
+                      columns={namespaceColumns}
+                      data={namespaces}
+                      emptyMessage={t('admin.directory.empty.namespaces')}
+                      alwaysShowHeader
+                      sortBy={namespacesSortBy ?? undefined}
+                      sortOrder={namespacesSortOrder}
+                      onSort={handleNamespaceSort}
+                    />
+                  )}
+                </div>
+              </div>
             )}
 
             {hasNextPage && (

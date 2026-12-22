@@ -24,7 +24,7 @@ export interface LocalSend {
   failure: SendFailure | null
   /** The ids loom listed when it was sent. */
   knownIds: string[]
-  /** The newest loaded turn's id when it was sent, -1 for none. */
+  /** The newest loaded turn's id when it was sent (`anchor` sets it for one sent before the first page), -1 for none. */
   sinceTurn: number
   /** Loom's `queued` once the list showed it, else ''. */
   queued: string
@@ -102,6 +102,12 @@ export function accept(
 
 export function fail(state: SendsState, key: string, error: unknown): SendsState {
   return change(state, key, { state: 'failed', error, failure: sendFailure(error) })
+}
+
+/** Gives a send made before the transcript's first page its `sinceTurn` from that page, before its POST goes out. */
+export function anchor(state: SendsState, key: string, sinceTurn: number): SendsState {
+  if (!state.sends.some((s) => s.key === key && s.sinceTurn !== sinceTurn)) return state
+  return change(state, key, { sinceTurn })
 }
 
 export function drop(state: SendsState, key: string): SendsState {
@@ -190,14 +196,16 @@ export interface Settled {
 }
 
 /**
- * Ends the sends with no answer that a loaded turn carries, and the accepted sends that left loom's list: one a
- * turn carries, or, on a loom with modes, one a turns read begun `HANDED_WAIT_MS` after it left (`readAt`) still
+ * Ends the sends whose POST failed unanswered that a loaded turn carries, and the accepted sends that left loom's
+ * list: one a turn carries, or, on a loom with modes, one a turns read begun `HANDED_WAIT_MS` after it left (`readAt`) still
  * doesn't. A loom without modes has no list, and every message becomes a turn, so there a send waits for it.
+ * A send still out is never ended: its POST may yet be refused, and its row is what shows that.
  */
 export function settle(state: SendsState, turns: Turn[], readAt: number, modes: boolean): Settled {
   const steered: LocalSend[] = []
   const sends = state.sends.filter((send) => {
     const carried = () => turns.some((turn) => carries(turn, send))
+    if (send.state === 'sending') return true
     if (send.state !== 'accepted') return !(unanswered(send) && carried())
     if (modes && send.leftAt === null) return true
     if (carried()) return false

@@ -1,8 +1,10 @@
 // Ported from loom internal/web/ui/src/panels/turns/Conversation.tsx @ e68262ec.
-import { useEffect, useLayoutEffect, useRef, type ReactElement, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, type ReactElement, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Session } from '@/api/loomTypes'
+import { WaitingRows } from '@/components/chat/WaitingRows'
 import { Button } from '@/components/ui/Button'
+import { useAgentSends } from '@/hooks/useAgentSends'
 import { useAgentTurns } from '@/hooks/useAgentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import type { HeldTurns } from '@/utils/loomTurns'
@@ -34,6 +36,8 @@ function measure(el: HTMLElement): Metrics {
  * false (the user's role can't answer the agent) drops them for the Inbox's read-only line.
  */
 interface AgentConversationProps {
+  /** Weaver's agent session id, which the sends are kept by. */
+  sessionKey: string
   projectKey: string
   itemNumber: number
   namespace?: string
@@ -46,10 +50,12 @@ interface AgentConversationProps {
   cover?: ReactNode
 }
 
-export function AgentConversation({ projectKey, itemNumber, namespace, session, readOnly = false, canAnswer = true, replyDraft, cover }: AgentConversationProps): ReactElement {
+export function AgentConversation({ sessionKey, projectKey, itemNumber, namespace, session, readOnly = false, canAnswer = true, replyDraft, cover }: AgentConversationProps): ReactElement {
   const { t } = useTranslation()
   const working = session.status === 'Running'
-  const { held, landed, error, load } = useAgentTurns(projectKey, itemNumber, working, namespace)
+  const { held, landed, readAt, error, load } = useAgentTurns(projectKey, itemNumber, working, namespace)
+  const refresh = useCallback(() => load('refresh'), [load])
+  const sends = useAgentSends({ sessionKey, projectKey, itemNumber, namespace, session, turns: { held, readAt, refresh } })
 
   // A change of status or last message reads the newest turn again (never on mount).
   const signature = `${session.status}\n${session.last_message}`
@@ -86,6 +92,19 @@ export function AgentConversation({ projectKey, itemNumber, namespace, session, 
     }
     metrics.current = measure(el)
   }, [held, landed, covered])
+  // A send shows its row at the end, wherever the reader was; under a cover, once the cover goes.
+  const seenSent = useRef(sends.sent)
+  useLayoutEffect(() => {
+    if (sends.sent === seenSent.current) return
+    seenSent.current = sends.sent
+    const el = pane.current
+    if (el === null || covered) {
+      metrics.current = { atBottom: true, fromBottom: 0, top: Number.MAX_SAFE_INTEGER }
+      return
+    }
+    el.scrollTop = el.scrollHeight
+    metrics.current = measure(el)
+  }, [sends.sent, covered])
 
   return (
     <section className="flex min-h-0 flex-1 flex-col gap-3">
@@ -113,6 +132,13 @@ export function AgentConversation({ projectKey, itemNumber, namespace, session, 
           ))}
         {held !== undefined && held.turns.length === 0 && <p className={`text-sm ${MUTED}`}>{t('agent.turns.empty')}</p>}
         <TurnList turns={held?.turns ?? []} live={working} remote={session.remote_url} />
+        <WaitingRows
+          rows={sends.rows}
+          actions={canAnswer ? { onRetry: sends.retry, onDismiss: sends.dismiss } : undefined}
+          working={working}
+          disabled={readOnly}
+          errorFallback="agent.reply.failed"
+        />
         {held !== undefined && error != null && (
           <p className={`text-xs ${MUTED}`}>
             {t('agent.turns.refreshFailed')}{' '}
@@ -130,13 +156,7 @@ export function AgentConversation({ projectKey, itemNumber, namespace, session, 
           </div>
         )}
         {canAnswer ? (
-          <ReplyBox
-            projectKey={projectKey}
-            itemNumber={itemNumber}
-            namespace={namespace}
-            session={session}
-            draft={replyDraft}
-          />
+          <ReplyBox sessionKey={sessionKey} session={session} sends={sends} draft={replyDraft} />
         ) : (
           <p className={`text-xs ${MUTED}`}>{t('feed.needsYou.readOnly')}</p>
         )}

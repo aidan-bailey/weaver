@@ -1,0 +1,86 @@
+import { useState, type ReactElement } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Button } from '@/components/ui/Button'
+import { BORDER, ERROR_TEXT, MUTED } from '@/components/ui/styles'
+import type { WaitingRow } from '@/utils/agentSends'
+import { getLocalizedError } from '@/utils/apiError'
+
+// A message longer than this folds, as a turn's prompt does.
+const FOLD_LINES = 12
+
+export interface WaitingRowActions {
+  onRetry: (row: WaitingRow) => void
+  onDismiss: (row: WaitingRow) => void
+  onCancel?: (row: WaitingRow) => void
+  onSendNow?: (row: WaitingRow) => void
+}
+
+interface WaitingRowsProps {
+  rows: WaitingRow[]
+  /** Absent where the reader can't answer: the rows then have no buttons. */
+  actions?: WaitingRowActions
+  /** A turn is running. */
+  working: boolean
+  disabled?: boolean
+  /** The i18n key shown for a failed send whose error says nothing. */
+  errorFallback: string
+}
+
+type RowProps = Pick<WaitingRowsProps, 'actions' | 'disabled' | 'errorFallback'> & { row: WaitingRow }
+
+function Row({ row, actions, disabled, errorFallback }: RowProps): ReactElement {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+  const lines = row.text.split('\n')
+  const folded = lines.length > FOLD_LINES && !open
+  const failed = row.kind === 'failed' || (row.kind === 'waiting' && row.why !== '')
+
+  let status = ''
+  if (row.kind === 'sending') status = t('chat.waiting.sending')
+  else if (row.kind === 'failed') status = t('chat.waiting.notSent', { error: getLocalizedError(row.error, t, errorFallback) })
+  else if (row.kind === 'waiting') status = failed ? t('chat.waiting.failed', { why: row.why }) : t('chat.waiting.waiting')
+
+  return (
+    <div data-testid="waiting-row" className={`flex flex-wrap items-start gap-x-3 gap-y-1 rounded-lg border ${BORDER} px-3 py-2`}>
+      <div className="min-w-48 flex-1">
+        <div className="text-sm break-words whitespace-pre-wrap text-gray-900 dark:text-gray-100">
+          {folded ? lines.slice(0, FOLD_LINES).join('\n') : row.text}
+        </div>
+        {folded && (
+          <button type="button" className={`text-xs ${MUTED} hover:underline`} onClick={() => setOpen(true)}>
+            {t('agent.turns.moreLines', { n: lines.length - FOLD_LINES })}
+          </button>
+        )}
+      </div>
+      {status !== '' && (
+        <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
+          <span className={`min-w-0 text-xs break-words ${failed ? ERROR_TEXT : MUTED}`}>{status}</span>
+          {failed && actions && (
+            <>
+              {row.retry !== null && (
+                <Button variant="ghost" size="sm" disabled={disabled} onClick={() => actions.onRetry(row)}>
+                  {t(row.retry === 'when_finished' ? 'chat.waiting.sendWhenFinished' : 'chat.waiting.retry')}
+                </Button>
+              )}
+              <Button variant="ghost" size="sm" disabled={disabled} onClick={() => actions.onDismiss(row)}>
+                {t('chat.waiting.dismiss')}
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** The messages a chat has sent that its transcript does not show yet, oldest first. */
+export function WaitingRows({ rows, actions, disabled, errorFallback }: WaitingRowsProps): ReactElement | null {
+  if (rows.length === 0) return null
+  return (
+    <div data-testid="waiting-rows" className="space-y-2">
+      {rows.map((row) => (
+        <Row key={row.key} row={row} actions={actions} disabled={disabled} errorFallback={errorFallback} />
+      ))}
+    </div>
+  )
+}

@@ -183,6 +183,7 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
             {loom ? (
               <AgentConversation
                 key={loom.id}
+                sessionKey={session.id}
                 projectKey={projectKey}
                 itemNumber={itemNumber}
                 namespace={ns}

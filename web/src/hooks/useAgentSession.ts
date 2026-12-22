@@ -476,6 +476,11 @@ export interface AgentTurns {
   held: HeldTurns | undefined
   /** The kind of load whose page produced `held`. */
   landed: TurnsLoad | undefined
+  /**
+   * `Date.now()` when the last read of the newest turns that landed began, 0 before the first: a turn that existed
+   * by then is in `held`. A read of an earlier page leaves it.
+   */
+  readAt: number
   /** The last read's error, null when it succeeded; held pages stay. */
   error: unknown
   load: (kind: TurnsLoad) => void
@@ -489,7 +494,10 @@ export interface AgentTurns {
  * starts from nothing.
  */
 export function useAgentTurns(projectKey: string, itemNumber: number, live: boolean, namespace?: string): AgentTurns {
-  const [state, setState] = useState<{ held?: HeldTurns; landed?: TurnsLoad; error: unknown }>({ error: null })
+  const [state, setState] = useState<{ held?: HeldTurns; landed?: TurnsLoad; readAt: number; error: unknown }>({
+    readAt: 0,
+    error: null,
+  })
   const heldRef = useRef<HeldTurns | undefined>(undefined)
   const gate = useRef(createLoadGate())
   const { live: streamLive, turns } = useAgentLiveState(projectKey, itemNumber, namespace)
@@ -504,10 +512,12 @@ export function useAgentTurns(projectKey: string, itemNumber: number, live: bool
           let owed = false
           try {
             const { kind: k, query } = turnsQuery(heldRef.current, next)
+            const began = Date.now()
             const page = await getAgentTurns(projectKey, itemNumber, query, namespace)
             const merged = mergeTurns(heldRef.current, page, k)
             heldRef.current = merged
-            setState({ held: merged, landed: page.reset ? 'newest' : k, error: null })
+            const landed = page.reset ? 'newest' : k
+            setState((s) => ({ held: merged, landed, readAt: landed === 'earlier' ? s.readAt : began, error: null }))
           } catch (error: unknown) {
             setState((s) => ({ ...s, error }))
           } finally {
@@ -545,5 +555,5 @@ export function useAgentTurns(projectKey: string, itemNumber: number, live: bool
     load('refresh')
   }, [turns, load])
 
-  return { held: state.held, landed: state.landed, error: state.error, load }
+  return { held: state.held, landed: state.landed, readAt: state.readAt, error: state.error, load }
 }

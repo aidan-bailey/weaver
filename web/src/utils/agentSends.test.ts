@@ -3,6 +3,7 @@ import type { LoomSendMode, Turn, TurnFrom, Undelivered } from '@/api/loomTypes'
 import type { ChatSendMode } from './sendMode'
 import {
   accept,
+  anchor,
   begin,
   carries,
   drop,
@@ -410,16 +411,28 @@ describe('settle', () => {
 describe('a turn that carries a send with no answer', () => {
   const carrying = [turn(1, AFTER, 'hello')]
 
-  it.each([
-    ['still out', send({ mode: 'next_step' })],
-    ['unanswered', fail(send({ mode: 'next_step' }), 'k', httpError(503))],
-  ])('takes the place of one %s', (_, state) => {
+  it('takes the place of one unanswered, and ends it', () => {
+    const state = fail(send({ mode: 'next_step' }), 'k', httpError(503))
     expect(rows(state, null, carrying)).toEqual([])
     for (const modes of [true, false]) {
       const settled = settle(state, carrying, 0, modes)
       expect(settled.state.sends).toEqual([])
       expect(settled.steered).toEqual([])
     }
+  })
+
+  it('takes the place of one still out, and keeps it for the answer', () => {
+    const state = send({ mode: 'next_step' })
+    expect(rows(state, null, carrying)).toEqual([])
+    for (const modes of [true, false]) {
+      expect(settle(state, carrying, 1_000_000, modes).state).toBe(state)
+    }
+  })
+
+  it('leaves a refusal to show after a turn that only seemed to carry it', () => {
+    const out = settle(send(), carrying, 1_000_000, true).state
+    const refused = fail(out, 'k', httpError(409))
+    expect(rows(refused, null, carrying)).toMatchObject([{ kind: 'failed', key: 'k' }])
   })
 
   it.each([409, 400])('leaves one loom answered %i', (status) => {
@@ -432,6 +445,23 @@ describe('a turn that carries a send with no answer', () => {
     for (const state of [send(), accepted()]) {
       expect(rows(state, [entry('a')], carrying)).toMatchObject([{ kind: 'waiting', id: 'a', mine: true }])
     }
+  })
+})
+
+describe('anchor', () => {
+  it('keeps an older turn with the same text from carrying a send made before the transcript', () => {
+    const older = [turn(4, BEFORE, 'hello')]
+    const early = send()
+    expect(rows(early, null, older)).toEqual([])
+    const state = anchor(early, 'k', 4)
+    expect(state.sends).toMatchObject([{ key: 'k', sinceTurn: 4 }])
+    expect(rows(state, null, older)).toMatchObject([{ kind: 'sending', key: 'k' }])
+  })
+
+  it('returns the record it was given when nothing changes', () => {
+    const state = send({ sinceTurn: 4 })
+    expect(anchor(state, 'k', 4)).toBe(state)
+    expect(anchor(state, 'other', 9)).toBe(state)
   })
 })
 

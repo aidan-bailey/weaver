@@ -2,7 +2,10 @@ import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check } from 'lucide-react'
 import type { AgentSessionView, NeedsYouSession } from '@/api/agentSessions'
+import type { Session } from '@/api/loomTypes'
+import { WaitingRows } from '@/components/chat/WaitingRows'
 import { Button } from '@/components/ui/Button'
+import { useAgentSends } from '@/hooks/useAgentSends'
 import { useSendAgentReply, useSkipAgentWrapUp } from '@/hooks/useAgentSession'
 import { agentBadge, isCloseFailed, isClosing, isLive } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
@@ -28,6 +31,31 @@ interface NeedsYouAnswerProps {
   namespace: string | undefined
   /** The dock's kept reply draft, shared with the agent view; the Inbox keeps none. */
   replyDraft?: { initialText: string; onTextChange: (text: string) => void }
+}
+
+interface ReplyWithRowsProps {
+  sessionKey: string
+  projectKey: string
+  itemNumber: number
+  namespace: string | undefined
+  session: Session
+  draft?: NeedsYouAnswerProps['replyDraft']
+}
+
+/** The reply box of an answer, with the rows of its sends above it: there is no transcript to draw them in. */
+function ReplyWithRows({ sessionKey, projectKey, itemNumber, namespace, session, draft }: ReplyWithRowsProps): ReactElement {
+  const sends = useAgentSends({ sessionKey, projectKey, itemNumber, namespace, session })
+  return (
+    <>
+      <WaitingRows
+        rows={sends.rows}
+        actions={{ onRetry: sends.retry, onDismiss: sends.dismiss }}
+        working={session.status === 'Running'}
+        errorFallback="agent.reply.failed"
+      />
+      <ReplyBox sessionKey={sessionKey} session={session} sends={sends} draft={draft} />
+    </>
+  )
 }
 
 /**
@@ -147,8 +175,9 @@ export function NeedsYouAnswer({ row, view, readFailed, namespace, replyDraft }:
               </p>
             )}
           </div>
-          <ReplyBox
+          <ReplyWithRows
             key={view.session?.id ?? row.id}
+            sessionKey={view.session?.id ?? row.id}
             projectKey={row.project_key}
             itemNumber={row.item_number}
             session={view.loom}

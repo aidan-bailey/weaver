@@ -399,9 +399,54 @@ describe('settle', () => {
     expect(settle(state, [turn(1, AFTER, 'hello')], 0, false).state.sends).toEqual([])
   })
 
-  it('never settles a send loom has not taken', () => {
+  it('keeps a send with no answer that no turn carries', () => {
     const state = fail(send({ key: 'two' }, send()), 'two', httpError(503))
-    expect(settle(state, [turn(1, AFTER, 'hello')], 1_000_000, false).state).toBe(state)
+    for (const modes of [true, false]) {
+      expect(settle(state, [turn(1, AFTER, 'something else')], 1_000_000, modes).state).toBe(state)
+    }
+  })
+})
+
+describe('a turn that carries a send with no answer', () => {
+  const carrying = [turn(1, AFTER, 'hello')]
+
+  it.each([
+    ['still out', send({ mode: 'next_step' })],
+    ['unanswered', fail(send({ mode: 'next_step' }), 'k', httpError(503))],
+  ])('takes the place of one %s', (_, state) => {
+    expect(rows(state, null, carrying)).toEqual([])
+    for (const modes of [true, false]) {
+      const settled = settle(state, carrying, 0, modes)
+      expect(settled.state.sends).toEqual([])
+      expect(settled.steered).toEqual([])
+    }
+  })
+
+  it.each([409, 400])('leaves one loom answered %i', (status) => {
+    const state = fail(send(), 'k', httpError(status))
+    expect(rows(state, null, carrying)).toMatchObject([{ kind: 'failed', key: 'k' }])
+    expect(settle(state, carrying, 1_000_000, true).state).toBe(state)
+  })
+
+  it('never hides an entry loom still lists', () => {
+    for (const state of [send(), accepted()]) {
+      expect(rows(state, [entry('a')], carrying)).toMatchObject([{ kind: 'waiting', id: 'a', mine: true }])
+    }
+  })
+})
+
+describe('one id, one send', () => {
+  it('is the send loom answered it to, not one that adopted it', () => {
+    const two = send({ key: 'b' }, send({ key: 'a' }))
+    const adopted = observe(fail(two, 'a', httpError(503)), [entry('n')], 1000)
+    const state = accept(adopted, 'b', { id: 'n', command: false }, { follow: true, modes: true })
+    expect(state.sends.map((s) => [s.key, s.id])).toEqual([['b', 'n']])
+  })
+
+  it('leaves the other sends of a loom that answers no id', () => {
+    const first = accepted({ key: 'a' }, '', false)
+    const state = accept(send({ key: 'b' }, first), 'b', { id: '', command: false }, { follow: true, modes: false })
+    expect(state.sends.map((s) => s.key)).toEqual(['a', 'b'])
   })
 })
 

@@ -85,7 +85,8 @@ function change(state: SendsState, key: string, to: Partial<LocalSend>): SendsSt
 
 /**
  * The POST succeeded. A command is never listed, so its send ends here; so does one nothing could follow: on a
- * host with no transcript (`follow` false), or with no id from a loom that has modes.
+ * host with no transcript (`follow` false), or with no id from a loom that has modes. The id is this send's: a
+ * failed one that adopted its entry while the POST was out is dropped.
  */
 export function accept(
   state: SendsState,
@@ -93,8 +94,10 @@ export function accept(
   answer: { id: string; command: boolean },
   opts: { follow: boolean; modes: boolean },
 ): SendsState {
-  if (answer.command || !opts.follow || (answer.id === '' && opts.modes)) return drop(state, key)
-  return change(state, key, { state: 'accepted', id: answer.id })
+  const others = answer.id === '' ? [] : state.sends.filter((s) => s.key !== key && s.id === answer.id)
+  const own = others.reduce((held, other) => drop(held, other.key), state)
+  if (answer.command || !opts.follow || (answer.id === '' && opts.modes)) return drop(own, key)
+  return change(own, key, { state: 'accepted', id: answer.id })
 }
 
 export function fail(state: SendsState, key: string, error: unknown): SendsState {
@@ -175,6 +178,11 @@ export function carries(turn: Turn, send: Pick<LocalSend, 'text' | 'sinceTurn' |
   return turn.text.includes(text) || (turn.cut && text.startsWith(turn.text))
 }
 
+/** Whether loom may have the message though the POST has given no answer: a turn that carries it shows it did. */
+function unanswered(send: LocalSend): boolean {
+  return send.state === 'sending' || (send.state === 'failed' && send.failure === 'unanswered')
+}
+
 export interface Settled {
   state: SendsState
   /** The `next_step` messages Claude read mid-turn, which no turn will show. */
@@ -182,15 +190,17 @@ export interface Settled {
 }
 
 /**
- * Ends the accepted sends that left loom's list: one a loaded turn carries, or, on a loom with modes, one a turns
- * read begun `HANDED_WAIT_MS` after it left (`readAt`) still doesn't. A loom without modes has no list, and every
- * message becomes a turn, so there a send waits for it.
+ * Ends the sends with no answer that a loaded turn carries, and the accepted sends that left loom's list: one a
+ * turn carries, or, on a loom with modes, one a turns read begun `HANDED_WAIT_MS` after it left (`readAt`) still
+ * doesn't. A loom without modes has no list, and every message becomes a turn, so there a send waits for it.
  */
 export function settle(state: SendsState, turns: Turn[], readAt: number, modes: boolean): Settled {
   const steered: LocalSend[] = []
   const sends = state.sends.filter((send) => {
-    if (send.state !== 'accepted' || (modes && send.leftAt === null)) return true
-    if (turns.some((turn) => carries(turn, send))) return false
+    const carried = () => turns.some((turn) => carries(turn, send))
+    if (send.state !== 'accepted') return !(unanswered(send) && carried())
+    if (modes && send.leftAt === null) return true
+    if (carried()) return false
     if (!modes || send.leftAt === null || readAt < send.leftAt + HANDED_WAIT_MS) return true
     if (send.mode === 'next_step') steered.push(send)
     return false
@@ -218,12 +228,14 @@ function claims(state: SendsState, listed: Undelivered[]): Map<string, LocalSend
 
 /**
  * The rows under the transcript: loom's entries first, then this browser's messages that loom doesn't list. A
- * message is never drawn both ways, nor beside the turn that carries it.
+ * message is never drawn both ways, and one loom doesn't list is never drawn beside the turn that carries it.
  */
 export function rows(state: SendsState, undelivered: Undelivered[] | null | undefined, turns: Turn[]): WaitingRow[] {
   const listed = undelivered ?? []
   const claimed = claims(state, listed)
   const drawnAsWaiting = new Set(Array.from(claimed.values(), (s) => s.key))
+  // An entry loom lists is drawn even when a turn carries its send: loom's list is the authority, and a text
+  // match must not hide a message loom says is waiting, with its Cancel.
   const waiting = listed
     .filter((entry) => !state.hidden.includes(entry.id))
     .map((entry): WaitingRow => {
@@ -243,6 +255,7 @@ export function rows(state: SendsState, undelivered: Undelivered[] | null | unde
       }
     })
   const local = state.sends.flatMap((send): WaitingRow[] => {
+    if ((send.state === 'accepted' || unanswered(send)) && turns.some((turn) => carries(turn, send))) return []
     const row = {
       key: send.key,
       text: send.text,
@@ -262,10 +275,8 @@ export function rows(state: SendsState, undelivered: Undelivered[] | null | unde
         const other = send.failure === 'refused' && send.mode !== null && send.mode !== 'when_finished'
         return [{ ...row, kind: 'failed', error: send.error, retry: other ? 'when_finished' : 'same' }]
       }
-      case 'accepted': {
-        const drawn = listed.some((e) => e.id === send.id) || turns.some((turn) => carries(turn, send))
-        return drawn ? [] : [{ ...row, kind: 'handed' }]
-      }
+      case 'accepted':
+        return listed.some((e) => e.id === send.id) ? [] : [{ ...row, kind: 'handed' }]
     }
   })
   return [...waiting, ...local]

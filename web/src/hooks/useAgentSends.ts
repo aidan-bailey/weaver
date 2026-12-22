@@ -38,6 +38,7 @@ import {
 } from '@/utils/agentSends'
 import {
   followSteered,
+  forgetSteered,
   loadSteered,
   restoreSends,
   saveSteered,
@@ -204,10 +205,17 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
     }
   }, [sessionKey, follow, view, viewAt, undelivered, changes])
 
+  // A failed message is never read mid-turn. On every host: one that ended its send when the POST answered has only
+  // the record left to say it was sent. Also after a change of the sends, which is when such a record is written.
+  useLayoutEffect(() => {
+    const failed = (undelivered ?? []).filter((entry) => entry.failed).map((entry) => entry.id)
+    if (failed.length > 0) record(sessionKey, (list) => forgetSteered(list, failed))
+  }, [sessionKey, undelivered, changes])
+
   useEffect(() => {
     if (held === undefined) return
     const before = getSends(sessionKey)
-    const { state: after, steered } = settle(before, held.turns, readAt, modes)
+    const { state: after, steered } = settle(before, held.turns, readAt, modes, held.earlier)
     if (after === before) return
     // The record first: the render that drops a row draws its message in the transcript.
     record(sessionKey, (list) => settleSteered(list, before.sends, after.sends, steered, held.conversation, Date.now()))
@@ -253,9 +261,10 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
       const answer = await sendAgentReply(projectKey, itemNumber, text, mode, namespace)
       const out = getSends(sessionKey).sends.find((s) => s.key === key)
       apply(sessionKey, (s) => accept(s, key, answer, { follow, modes }, Date.now()))
-      // A host with no transcript ends the send at once, so only the record can lead the chat to it, and only a
-      // message sent mid-turn can be read mid-turn.
-      if (!follow && session.status === 'Running' && !answer.command && out) {
+      // A host with no transcript ends the send at once, so only the record can lead the chat to it. An agent that
+      // is `Ready` takes a message as a turn at once; any other may yet read it mid-turn, as one that has a
+      // permission dialog open does.
+      if (!follow && session.status !== 'Ready' && !answer.command && out) {
         const message: LocalSend = { ...out, state: 'accepted', id: answer.id }
         record(sessionKey, (list) => followSteered(list, [message], '', Date.now()))
       }
@@ -282,6 +291,7 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
 
   /** Forgets the row's message, and stops drawing loom's entry of it, which loom drops by itself. */
   function dismiss(row: WaitingRow): void {
+    if (row.kind === 'waiting') record(sessionKey, (list) => forgetSteered(list, [row.id]))
     updateSends(sessionKey, (s) => drop(row.kind === 'waiting' ? hide(s, row.id) : s, row.key))
   }
 
@@ -322,7 +332,7 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
   function cancel(row: WaitingRow): void {
     void act(row, async () => {
       await cancelAgentMessage(projectKey, itemNumber, row.id, namespace)
-      record(sessionKey, (list) => list.filter((m) => m.id !== row.id))
+      record(sessionKey, (list) => forgetSteered(list, [row.id]))
       apply(sessionKey, (s) => cancelled(s, row.id))
     })
   }
@@ -337,7 +347,7 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
       ? NONE_STEERED
       : steeredAfter(loadSteered(localStorage, sessionKey), held.turns, held.conversation, held.earlier)
 
-  const all = waitingRows(state, undelivered, held?.turns ?? [])
+  const all = waitingRows(state, undelivered, held?.turns ?? [], held?.earlier ?? null)
   return {
     // With no transcript there is no turn for a handed message to give way to, so it has no row.
     rows: follow ? all : all.filter((row) => row.kind !== 'handed'),

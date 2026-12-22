@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { begin, NO_SENDS, type SendsState } from './agentSends'
-import { getSends, subscribeSends, updateSends } from './agentSendStore'
+import { clearSends, getSends, subscribeSends, updateSends } from './agentSendStore'
 
 const add = (state: SendsState) =>
   begin(state, { key: 'k', text: 'hello', mode: 'when_finished', knownIds: [], sinceTurn: -1 })
@@ -45,5 +45,20 @@ describe('agentSendStore', () => {
     updateSends('left', add)
     expect(gone).not.toHaveBeenCalled()
     expect(stays).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('clearSends', () => {
+  it("forgets every session's sends and tells their subscribers", () => {
+    updateSends('first', add)
+    updateSends('second', add)
+    const listener = vi.fn()
+    subscribeSends('first', listener)
+    clearSends()
+    expect(getSends('first')).toBe(NO_SENDS)
+    expect(getSends('second')).toBe(NO_SENDS)
+    expect(listener).toHaveBeenCalledTimes(1)
+    updateSends('first', add)
+    expect(listener).toHaveBeenCalledTimes(2)
   })
 })

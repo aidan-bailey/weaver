@@ -4,6 +4,7 @@ import { accept, begin, NO_SENDS, type LocalSend, type SendsState } from './agen
 import {
   clearSteered,
   followSteered,
+  forgetSteered,
   loadSteered,
   pendingSends,
   restoreSends,
@@ -309,5 +310,18 @@ describe('settleSteered', () => {
     expect(settleSteered(list, [sent()], [sent()], [], 'c1', NOW)).toBe(list)
     const unrecorded = sent({ id: 'x', mode: 'when_finished' })
     expect(settleSteered(list, [unrecorded], [], [], 'c1', NOW)).toBe(list)
+  })
+})
+
+describe('forgetSteered', () => {
+  const list = [message('a', { read: false }), message('b')]
+
+  it('removes the messages of those ids', () => {
+    expect(forgetSteered(list, ['a', 'x'])).toEqual([message('b')])
+  })
+
+  it('is the list itself with nothing to remove', () => {
+    expect(forgetSteered(list, [])).toBe(list)
+    expect(forgetSteered(list, ['x'])).toBe(list)
   })
 })

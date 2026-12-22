@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import type { User } from '@/api/auth'
 import * as authApi from '@/api/auth'
 import { setToken, clearToken, getToken } from '@/api/client'
+import { clearSends } from '@/utils/agentSendStore'
 import { clearSteered } from '@/utils/agentSteered'
 import { restorePushSubscription, turnOffPush } from '@/utils/pushDevice'
 import { resetChosenSendMode } from '@/utils/sendModeStore'
@@ -87,6 +88,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     clearTimeout(timer)
     clearToken()
     resetChosenSendMode()
+    clearSends()
     clearSteered(localStorage)
     setUser(null)
     setForcePasswordChange(false)

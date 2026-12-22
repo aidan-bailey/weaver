@@ -19,6 +19,13 @@ export function updateSends(sessionKey: string, fn: (s: SendsState) => SendsStat
   listeners.get(sessionKey)?.forEach((listener) => listener())
 }
 
+/** Forgets every session's sends, so the next person to sign in sees none of them. */
+export function clearSends(): void {
+  const held = Array.from(states.keys())
+  states.clear()
+  held.forEach((sessionKey) => listeners.get(sessionKey)?.forEach((listener) => listener()))
+}
+
 export function subscribeSends(sessionKey: string, listener: () => void): () => void {
   const set = listeners.get(sessionKey) ?? new Set<() => void>()
   set.add(listener)

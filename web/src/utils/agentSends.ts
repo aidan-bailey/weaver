@@ -165,14 +165,19 @@ function mayBe(entry: Undelivered, send: LocalSend): boolean {
 
 /**
  * Makes each send whose POST got no answer the accepted send of loom's entry, once the list holds one that may be
- * it, so it loses its Retry. This is all a host with no transcript reads the list for. It returns `state` itself
- * when nothing changes.
+ * it, so it loses its Retry, and marks an accepted send whose entry loom lists as failed. This is all a host with
+ * no transcript reads the list for. It returns `state` itself when nothing changes.
  */
 export function adopt(state: SendsState, undelivered: Undelivered[] | null | undefined, now: number): SendsState {
   const listed = undelivered ?? []
   const taken = new Set(state.sends.map((s) => s.id))
   let changed = false
   const sends = state.sends.map((send): LocalSend => {
+    if (send.state === 'accepted') {
+      if (send.failure !== null || !listed.some((e) => e.id === send.id && e.failed)) return send
+      changed = true
+      return { ...send, failure: 'other' }
+    }
     if (send.state !== 'failed' || send.failure !== 'unanswered') return send
     const entry = listed.find((e) => !taken.has(e.id) && mayBe(e, send))
     if (!entry) return send
@@ -238,6 +243,18 @@ function unanswered(send: LocalSend): boolean {
   return send.state === 'sending' || (send.state === 'failed' && send.failure === 'unanswered')
 }
 
+/**
+ * Whether the loaded turns reach back to when the message was sent, so that no turn on a page not loaded can be the
+ * one that carries it. `earlier` is null when there is no such page. A message loom never listed has no time of
+ * loom's, so there the turns have to hold the one that was newest when it was sent.
+ */
+export function reachesBack(turns: Turn[], earlier: number | null, send: Pick<LocalSend, 'sinceTurn' | 'queued'>): boolean {
+  if (earlier === null) return true
+  const first = turns[0]
+  if (first === undefined) return false
+  return send.queued === '' ? first.id <= send.sinceTurn : Date.parse(first.at) <= Date.parse(send.queued)
+}
+
 export interface Settled {
   state: SendsState
   /** The `next_step` messages Claude read mid-turn, which no turn will show. */
@@ -248,9 +265,17 @@ export interface Settled {
  * Ends the sends whose POST failed unanswered that a loaded turn carries, and the accepted sends that left loom's
  * list: one a turn carries, or, on a loom with modes, one a turns read begun `HANDED_WAIT_MS` after it left (`readAt`) still
  * doesn't. A loom without modes has no list, and every message becomes a turn, so there a send waits for it.
+ * A `next_step` message whose turn may be on a page not loaded (`earlier`) is not given up until the pages reach
+ * back: marked read mid-turn, it would show beside its turn once that page was loaded.
  * A send still out is never ended: its POST may yet be refused, and its row is what shows that.
  */
-export function settle(state: SendsState, turns: Turn[], readAt: number, modes: boolean): Settled {
+export function settle(
+  state: SendsState,
+  turns: Turn[],
+  readAt: number,
+  modes: boolean,
+  earlier: number | null = null,
+): Settled {
   const steered: LocalSend[] = []
   const sends = state.sends.filter((send) => {
     const carried = () => turns.some((turn) => carries(turn, send))
@@ -259,7 +284,9 @@ export function settle(state: SendsState, turns: Turn[], readAt: number, modes: 
     if (modes && send.leftAt === null) return true
     if (carried()) return false
     if (!modes || send.leftAt === null || readAt < send.leftAt + HANDED_WAIT_MS) return true
-    if (send.mode === 'next_step') steered.push(send)
+    if (send.mode !== 'next_step') return false
+    if (!reachesBack(turns, earlier, send)) return true
+    steered.push(send)
     return false
   })
   return { state: sends.length === state.sends.length ? state : { ...state, sends }, steered }
@@ -285,9 +312,15 @@ function claims(state: SendsState, listed: Undelivered[]): Map<string, LocalSend
 
 /**
  * The rows under the transcript: loom's entries first, then this browser's messages that loom doesn't list. A
- * message is never drawn both ways, and one loom doesn't list is never drawn beside the turn that carries it.
+ * message is never drawn both ways, and one loom doesn't list is never drawn beside the turn that carries it, nor
+ * while that turn may be on a page not loaded (`earlier`), for a `next_step` message.
  */
-export function rows(state: SendsState, undelivered: Undelivered[] | null | undefined, turns: Turn[]): WaitingRow[] {
+export function rows(
+  state: SendsState,
+  undelivered: Undelivered[] | null | undefined,
+  turns: Turn[],
+  earlier: number | null = null,
+): WaitingRow[] {
   const listed = undelivered ?? []
   const claimed = claims(state, listed)
   const drawnAsWaiting = new Set(Array.from(claimed.values(), (s) => s.key))
@@ -332,8 +365,10 @@ export function rows(state: SendsState, undelivered: Undelivered[] | null | unde
         const other = send.failure === 'refused' && send.mode !== null && send.mode !== 'when_finished'
         return [{ ...row, kind: 'failed', error: send.error, retry: other ? 'when_finished' : 'same' }]
       }
-      case 'accepted':
-        return listed.some((e) => e.id === send.id) ? [] : [{ ...row, kind: 'handed' }]
+      case 'accepted': {
+        const unloaded = send.mode === 'next_step' && !reachesBack(turns, earlier, send)
+        return unloaded || listed.some((e) => e.id === send.id) ? [] : [{ ...row, kind: 'handed' }]
+      }
     }
   })
   return [...waiting, ...local]

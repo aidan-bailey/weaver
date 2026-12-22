@@ -174,6 +174,12 @@ export function restoreSends(state: SendsState, list: SteeredMessage[], turns: T
   return added.length === 0 ? state : { ...state, sends: [...state.sends, ...added] }
 }
 
+/** The record without the messages of `ids`; `list` itself when it holds none of them. */
+export function forgetSteered(list: SteeredMessage[], ids: string[]): SteeredMessage[] {
+  const next = list.filter((m) => !ids.includes(m.id))
+  return next.length === list.length ? list : next
+}
+
 function recordOf(send: LocalSend, conversation: string, now: number): SteeredMessage {
   return { id: send.id, text: send.text, queued: send.queued, conversation, read: false, savedAt: now }
 }

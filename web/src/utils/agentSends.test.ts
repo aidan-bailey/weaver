@@ -16,6 +16,7 @@ import {
   inConversation,
   NO_SENDS,
   observe,
+  reachesBack,
   rows,
   sendFailure,
   settle,
@@ -567,5 +568,67 @@ describe('cancelled', () => {
 
   it('hides an entry another device sent', () => {
     expect(rows(cancelled(NO_SENDS, 'b'), [entry('b')], [])).toEqual([])
+  })
+})
+
+describe('a next_step message whose turn may be on a page not loaded', () => {
+  /** Listed with `queued` AT, then gone from the list at 1000. */
+  const left = () => look(look(accepted({ mode: 'next_step' }), [entry('a', { mode: 'next_step' })], 600), [], 1000)
+  const late = 1000 + HANDED_WAIT_MS
+  const newest = [turn(300, AFTER, 'something else')]
+  const running = turn(200, BEFORE, 'the running turn')
+
+  it('is reached by turns that began by its queued time, or when there are none earlier', () => {
+    const send = { sinceTurn: 200, queued: AT }
+    expect(reachesBack(newest, 5, send)).toBe(false)
+    expect(reachesBack(newest, null, send)).toBe(true)
+    expect(reachesBack([running, ...newest], 5, send)).toBe(true)
+    expect(reachesBack([turn(200, AT, 'x')], 5, send)).toBe(true)
+    expect(reachesBack([], 5, send)).toBe(false)
+  })
+
+  it('is reached, when loom never listed it, by the turn that was newest when it was sent', () => {
+    expect(reachesBack(newest, 5, { sinceTurn: 200, queued: '' })).toBe(false)
+    expect(reachesBack([running, ...newest], 5, { sinceTurn: 200, queued: '' })).toBe(true)
+    expect(reachesBack(newest, 5, { sinceTurn: -1, queued: '' })).toBe(false)
+  })
+
+  it('is not given up, and draws no row, while the pages do not reach back', () => {
+    const state = left()
+    const settled = settle(state, newest, late, true, 5)
+    expect(settled.state).toBe(state)
+    expect(settled.steered).toEqual([])
+    expect(rows(state, [], newest, 5)).toEqual([])
+  })
+
+  it('is read mid-turn once the pages reach back and no turn carries it', () => {
+    const settled = settle(left(), [running, ...newest], late, true, 5)
+    expect(settled.state.sends).toEqual([])
+    expect(settled.steered.map((s) => s.id)).toEqual(['a'])
+  })
+
+  it('ends with no mark once the earlier page shows its turn', () => {
+    const settled = settle(left(), [running, turn(250, AFTER, 'hello'), ...newest], late, true, 5)
+    expect(settled.state.sends).toEqual([])
+    expect(settled.steered).toEqual([])
+  })
+
+  it('leaves a message of another mode as it was', () => {
+    const state = look(look(accepted(), [entry('a')], 600), [], 1000)
+    expect(rows(state, [], newest, 5).map((r) => r.kind)).toEqual(['handed'])
+    expect(settle(state, newest, late, true, 5).state.sends).toEqual([])
+  })
+})
+
+describe('an accepted message loom lists as failed', () => {
+  it('is marked so on a host that only adopts', () => {
+    const state = adopt(accepted({ mode: 'next_step' }), [entry('a', { mode: 'next_step', failed: 'stopped' })], 600)
+    expect(state.sends[0].failure).toBe('other')
+    expect(adopt(state, [entry('a', { mode: 'next_step', failed: 'stopped' })], 700)).toBe(state)
+  })
+
+  it('stays as it is while the list does not say so', () => {
+    const state = accepted({ mode: 'next_step' })
+    expect(adopt(state, [entry('a', { mode: 'next_step' })], 600)).toBe(state)
   })
 })

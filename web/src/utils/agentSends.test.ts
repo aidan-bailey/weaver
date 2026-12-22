@@ -1,0 +1,356 @@
+import { describe, expect, it } from 'vitest'
+import type { LoomSendMode, Turn, TurnFrom, Undelivered } from '@/api/loomTypes'
+import type { ChatSendMode } from './sendMode'
+import {
+  accept,
+  begin,
+  carries,
+  drop,
+  fail,
+  HANDED_WAIT_MS,
+  hasSendModes,
+  hide,
+  NO_SENDS,
+  observe,
+  rows,
+  sendFailure,
+  settle,
+  type SendsState,
+} from './agentSends'
+
+const AT = '2026-12-22T10:00:00Z'
+const BEFORE = '2026-12-22T09:59:59Z'
+const AFTER = '2026-12-22T10:00:01Z'
+
+interface SendOpts {
+  key?: string
+  text?: string
+  mode?: ChatSendMode | null
+  knownIds?: string[]
+  sinceTurn?: number
+}
+
+function send(opts: SendOpts = {}, state: SendsState = NO_SENDS): SendsState {
+  const { key = 'k', text = 'hello', mode = 'when_finished', knownIds = [], sinceTurn = -1 } = opts
+  return begin(state, { key, text, mode, knownIds, sinceTurn })
+}
+
+/** A send loom took under `id`. */
+function accepted(opts: SendOpts = {}, id = 'a', modes = true): SendsState {
+  return accept(send(opts), opts.key ?? 'k', { id, command: false }, { follow: true, modes })
+}
+
+function turn(id: number, at: string, text: string, from: TurnFrom = 'you', cut = false): Turn {
+  return { id, at, from, name: '', text, cut, command: false, partial: false, items: null }
+}
+
+function entry(id: string, extra: Partial<Undelivered> = {}): Undelivered {
+  return { id, text: 'hello', mode: 'when_finished' as LoomSendMode, queued: AT, held: true, ...extra }
+}
+
+const httpError = (status: number) => ({ response: { status } })
+
+describe('hasSendModes', () => {
+  it('is whether the session has the undelivered key', () => {
+    expect(hasSendModes({})).toBe(false)
+    expect(hasSendModes({ undelivered: null })).toBe(true)
+    expect(hasSendModes({ undelivered: [] })).toBe(true)
+  })
+})
+
+describe('sendFailure', () => {
+  it('tells a refusal from an unanswered POST', () => {
+    expect(sendFailure(httpError(409))).toBe('refused')
+    expect(sendFailure(httpError(500))).toBe('unanswered')
+    expect(sendFailure(httpError(503))).toBe('unanswered')
+    expect(sendFailure(new Error('timeout'))).toBe('unanswered')
+    expect(sendFailure(null)).toBe('unanswered')
+    expect(sendFailure(httpError(400))).toBe('other')
+    expect(sendFailure(httpError(403))).toBe('other')
+  })
+})
+
+describe('a send before loom answers', () => {
+  it('is one sending row of this browser', () => {
+    expect(rows(send({ mode: 'next_step' }), null, [])).toEqual([
+      {
+        key: 'k',
+        kind: 'sending',
+        text: 'hello',
+        mode: 'next_step',
+        id: '',
+        held: false,
+        error: null,
+        why: '',
+        retry: null,
+        mine: true,
+      },
+    ])
+  })
+
+  it('keeps the order sent', () => {
+    const state = send({ key: 'two', text: 'second' }, send({ key: 'one', text: 'first' }))
+    expect(rows(state, null, []).map((r) => r.text)).toEqual(['first', 'second'])
+  })
+
+  it('is gone once dropped', () => {
+    expect(rows(drop(send(), 'k'), null, [])).toEqual([])
+    const state = send()
+    expect(drop(state, 'other')).toBe(state)
+  })
+})
+
+describe('a failed send', () => {
+  it('offers the same send again', () => {
+    const error = httpError(503)
+    const [row] = rows(fail(send(), 'k', error), null, [])
+    expect(row).toMatchObject({ kind: 'failed', retry: 'same', error, mine: true })
+  })
+
+  it('offers when_finished after a refusal of another mode', () => {
+    const [row] = rows(fail(send({ mode: 'next_step' }), 'k', httpError(409)), null, [])
+    expect(row.retry).toBe('when_finished')
+  })
+
+  it('offers the same after a refusal of when_finished or of no mode', () => {
+    for (const mode of ['when_finished', null] as const) {
+      const [row] = rows(fail(send({ mode }), 'k', httpError(409)), null, [])
+      expect(row.retry).toBe('same')
+    }
+  })
+})
+
+describe('accept', () => {
+  it('draws the message from the list, once', () => {
+    const state = accepted()
+    const list = [entry('a')]
+    const drawn = rows(state, list, [])
+    expect(drawn).toHaveLength(1)
+    expect(drawn[0]).toMatchObject({ key: 'k', kind: 'waiting', id: 'a', held: true, mine: true, retry: null, why: '' })
+  })
+
+  it("draws another sender's entry as not this browser's", () => {
+    const drawn = rows(NO_SENDS, [entry('a')], [])
+    expect(drawn).toHaveLength(1)
+    expect(drawn[0]).toMatchObject({ key: 'a', kind: 'waiting', mine: false, mode: 'when_finished' })
+  })
+
+  it('keeps the mode of a now send that loom lists as when_finished', () => {
+    const [row] = rows(accepted({ mode: 'now' }), [entry('a')], [])
+    expect(row.mode).toBe('now')
+  })
+
+  it('keeps nothing of a command', () => {
+    const state = accept(send(), 'k', { id: '', command: true }, { follow: true, modes: true })
+    expect(rows(state, null, [])).toEqual([])
+  })
+
+  it('keeps nothing where there is no transcript to follow it in', () => {
+    const state = accept(send(), 'k', { id: 'a', command: false }, { follow: false, modes: true })
+    expect(rows(state, [], [])).toEqual([])
+  })
+
+  it('keeps nothing of a message loom with modes answered no id for', () => {
+    const state = accept(send(), 'k', { id: '', command: false }, { follow: true, modes: true })
+    expect(state.sends).toEqual([])
+  })
+
+  it('follows a message of a loom without modes by its text alone', () => {
+    const state = accepted({ mode: null }, '', false)
+    expect(rows(state, undefined, [])).toMatchObject([{ kind: 'handed', text: 'hello', id: '' }])
+  })
+})
+
+describe('observe', () => {
+  it('copies when loom queued the message', () => {
+    const state = observe(accepted(), [entry('a')], 1000)
+    expect(state.sends[0]).toMatchObject({ queued: AT, leftAt: null })
+  })
+
+  it('notes when the message left the list, once, and clears it if it is back', () => {
+    const listed = observe(accepted(), [entry('a')], 1000)
+    const left = observe(listed, null, 2000)
+    expect(left.sends[0].leftAt).toBe(2000)
+    expect(observe(left, [], 3000)).toBe(left)
+    expect(observe(left, [entry('a')], 3000).sends[0].leftAt).toBeNull()
+  })
+
+  it('returns the state it was given when nothing changes', () => {
+    const state = observe(accepted(), [entry('a')], 1000)
+    expect(observe(state, [entry('a')], 2000)).toBe(state)
+    const sending = send()
+    expect(observe(sending, [], 1000)).toBe(sending)
+  })
+
+  it('draws a message that left the list until its turn is read, never twice', () => {
+    const state = observe(observe(accepted(), [entry('a')], 1000), [], 2000)
+    expect(rows(state, [], [])).toMatchObject([{ kind: 'handed', text: 'hello', mine: true }])
+    expect(rows(state, [], [turn(1, AFTER, 'hello')])).toEqual([])
+  })
+
+  it("leaves no row when another sender's entry leaves", () => {
+    const state = observe(NO_SENDS, [entry('b')], 1000)
+    expect(rows(observe(state, [], 2000), [], [])).toEqual([])
+  })
+
+  it('shows loom reason for a failed entry, with a retry only for this browser', () => {
+    const list = [entry('a', { failed: 'the session ended' })]
+    expect(rows(observe(accepted(), list, 1000), list, [])).toMatchObject([
+      { kind: 'waiting', why: 'the session ended', retry: 'same' },
+    ])
+    expect(rows(NO_SENDS, list, [])).toMatchObject([{ why: 'the session ended', retry: null }])
+  })
+
+  it('never takes a failed message for one Claude read', () => {
+    const list = [entry('a', { mode: 'next_step', failed: 'the session ended' })]
+    const failed = observe(accepted({ mode: 'next_step' }), list, 1000)
+    // loom drops a failed entry after 10 minutes
+    const gone = observe(failed, [], 2000)
+    expect(rows(gone, [], [])).toEqual([])
+    expect(settle(gone, [], 2000 + HANDED_WAIT_MS, true).steered).toEqual([])
+  })
+})
+
+describe('adoption of a send that got no answer', () => {
+  const unanswered = (opts: SendOpts = {}) => fail(send(opts), opts.key ?? 'k', httpError(503))
+
+  it('takes a new entry with the same text and mode, and drops the retry', () => {
+    const list = [entry('n')]
+    const state = observe(unanswered(), list, 1000)
+    expect(state.sends[0]).toMatchObject({ state: 'accepted', id: 'n', queued: AT, failure: null, error: null })
+    expect(rows(state, list, [])).toMatchObject([{ kind: 'waiting', id: 'n', mine: true, retry: null }])
+  })
+
+  it('takes a when_finished entry for a now send', () => {
+    const state = observe(unanswered({ mode: 'now' }), [entry('n')], 1000)
+    expect(state.sends[0].id).toBe('n')
+  })
+
+  it('leaves an entry that was listed before the send', () => {
+    const state = observe(unanswered({ knownIds: ['n'] }), [entry('n')], 1000)
+    expect(state.sends[0].state).toBe('failed')
+  })
+
+  it('leaves an entry with another text or mode', () => {
+    const list = [entry('n', { text: 'something else' }), entry('m', { mode: 'next_step' })]
+    expect(observe(unanswered(), list, 1000).sends[0].state).toBe('failed')
+  })
+
+  it('leaves an entry another send has', () => {
+    const first = accepted({ key: 'one' }, 'n')
+    const state = fail(send({ key: 'two' }, first), 'two', httpError(503))
+    expect(observe(state, [entry('n')], 1000).sends[1].state).toBe('failed')
+  })
+
+  it('gives one entry to one send only', () => {
+    const two = send({ key: 'two' }, send({ key: 'one' }))
+    const state = fail(fail(two, 'one', httpError(503)), 'two', httpError(503))
+    expect(observe(state, [entry('n')], 1000).sends.map((s) => s.state)).toEqual(['accepted', 'failed'])
+  })
+
+  it('leaves a refused send', () => {
+    const state = observe(fail(send(), 'k', httpError(409)), [entry('n')], 1000)
+    expect(state.sends[0].state).toBe('failed')
+  })
+})
+
+describe('carries', () => {
+  const queued = { text: ' hello \n', sinceTurn: -1, queued: AT }
+
+  it("is a turn of the person's after the message that holds its text", () => {
+    expect(carries(turn(1, AFTER, 'hello'), queued)).toBe(true)
+    expect(carries(turn(1, AT, 'well, hello there'), queued)).toBe(true)
+  })
+
+  it("is no one else's turn", () => {
+    expect(carries(turn(1, AFTER, 'hello', 'plugin'), queued)).toBe(false)
+  })
+
+  it('is no turn that began before the message', () => {
+    expect(carries(turn(1, BEFORE, 'hello'), queued)).toBe(false)
+  })
+
+  it('compares times, not their spelling', () => {
+    expect(carries(turn(1, '2026-12-22T10:00:00.5Z', 'hello'), queued)).toBe(true)
+  })
+
+  it('goes by the newest turn held at the send until loom says when it queued', () => {
+    const unqueued = { text: 'hello', sinceTurn: 300, queued: '' }
+    expect(carries(turn(300, AFTER, 'hello'), unqueued)).toBe(false)
+    expect(carries(turn(400, AFTER, 'hello'), unqueued)).toBe(true)
+  })
+
+  it('matches the start of a turn loom cut', () => {
+    const long = { text: 'a long message', sinceTurn: -1, queued: AT }
+    expect(carries(turn(1, AFTER, 'a long', 'you', true), long)).toBe(true)
+    expect(carries(turn(1, AFTER, 'a long'), long)).toBe(false)
+  })
+
+  it('carries each of several messages in one turn', () => {
+    const both = turn(1, AFTER, 'first\n\nsecond')
+    expect(carries(both, { text: 'first', sinceTurn: -1, queued: AT })).toBe(true)
+    expect(carries(both, { text: 'second', sinceTurn: -1, queued: AT })).toBe(true)
+  })
+})
+
+describe('settle', () => {
+  const left = (mode: ChatSendMode) => observe(observe(accepted({ mode }), [entry('a')], 1000), [], 2000)
+
+  it('waits 5 seconds after the message left for its turn', () => {
+    const state = left('next_step')
+    const settled = settle(state, [], 2000 + 4999, true)
+    expect(settled.state).toBe(state)
+    expect(settled.steered).toEqual([])
+  })
+
+  it('takes a next_step message with no turn as read mid-turn', () => {
+    const settled = settle(left('next_step'), [], 2000 + 5000, true)
+    expect(settled.state.sends).toEqual([])
+    expect(settled.steered).toMatchObject([{ key: 'k', id: 'a', text: 'hello', queued: AT }])
+  })
+
+  it('drops another message with no turn', () => {
+    const settled = settle(left('when_finished'), [], 2000 + 5000, true)
+    expect(settled.state.sends).toEqual([])
+    expect(settled.steered).toEqual([])
+  })
+
+  it('drops a message its turn carries at any time', () => {
+    for (const readAt of [0, 2000, 2000 + 60_000]) {
+      const settled = settle(left('next_step'), [turn(1, AFTER, 'hello')], readAt, true)
+      expect(settled.state.sends).toEqual([])
+      expect(settled.steered).toEqual([])
+    }
+  })
+
+  it('keeps a message loom still lists', () => {
+    const state = observe(accepted(), [entry('a')], 1000)
+    expect(settle(state, [turn(1, AFTER, 'hello')], 1_000_000, true).state).toBe(state)
+  })
+
+  it('keeps an uncarried message of a loom without modes', () => {
+    const state = observe(accepted({ mode: null }, '', false), undefined, 2000)
+    const settled = settle(state, [], 2000 + 3_600_000, false)
+    expect(settled.state).toBe(state)
+    expect(settled.steered).toEqual([])
+  })
+
+  it('drops a carried message of a loom without modes', () => {
+    const state = accepted({ mode: null }, '', false)
+    expect(settle(state, [turn(1, AFTER, 'hello')], 0, false).state.sends).toEqual([])
+  })
+
+  it('never settles a send loom has not taken', () => {
+    const state = fail(send({ key: 'two' }, send()), 'two', httpError(503))
+    expect(settle(state, [turn(1, AFTER, 'hello')], 1_000_000, false).state).toBe(state)
+  })
+})
+
+describe('hide', () => {
+  it('stops drawing a failed entry of loom', () => {
+    const list = [entry('a', { failed: 'the session ended' })]
+    const state = hide(accepted(), 'a')
+    expect(rows(state, list, [])).toEqual([])
+    expect(hide(state, 'a')).toBe(state)
+  })
+})

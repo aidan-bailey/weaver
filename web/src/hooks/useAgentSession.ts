@@ -444,7 +444,7 @@ export function useAgentJobLog(projectKey: string, itemNumber: number, job: numb
 export function useSendAgentReply(projectKey: string, itemNumber: number, namespace?: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (text: string) => sendAgentReply(projectKey, itemNumber, text, namespace),
+    mutationFn: (text: string) => sendAgentReply(projectKey, itemNumber, text, null, namespace),
     onSettled: () => qc.invalidateQueries({ queryKey: agentSessionQueryKey(projectKey, itemNumber, namespace) }),
   })
 }

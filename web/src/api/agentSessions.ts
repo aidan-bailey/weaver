@@ -7,6 +7,7 @@ import type { DocumentKind } from '@/utils/agentDocuments'
 import type { AgentEnvOption } from './agentEnvTypes'
 import type { AssistantAgentRef } from './assistantTypes'
 import type { PullRequestState } from './pullRequests'
+import type { ChatSendMode } from '@/utils/sendMode'
 
 interface DataResponse<T> {
   data: T
@@ -586,8 +587,55 @@ export async function pushAgentSession(projectKey: string, itemNumber: number, n
   return res.data.data
 }
 
-export async function sendAgentReply(projectKey: string, itemNumber: number, text: string, namespace?: string) {
-  await api.post(`${sessionPath(projectKey, itemNumber, namespace)}/send`, { text })
+/** What `…/agent-session/send` answers. */
+export interface AgentSendAnswer {
+  /** Loom's id for the message, '' from a loom that answers none. */
+  id: string
+  /** The text was a slash command: it takes no mode and is never listed as undelivered. */
+  command: boolean
+  /** For `now`: whether a running turn was cut. */
+  interrupted?: boolean
+  /** For `now`: why the turn was not cut; the message still waits. */
+  refused?: { key: string; message: string }
+}
+
+/** Sends a message to the agent; a `mode` of null sends none, as a loom without send modes needs. */
+export async function sendAgentReply(
+  projectKey: string,
+  itemNumber: number,
+  text: string,
+  mode: ChatSendMode | null,
+  namespace?: string,
+): Promise<AgentSendAnswer> {
+  const res = await api.post<DataResponse<AgentSendAnswer>>(
+    `${sessionPath(projectKey, itemNumber, namespace)}/send`,
+    mode === null ? { text } : { text, mode },
+  )
+  return res.data.data
+}
+
+export async function interruptAgent(projectKey: string, itemNumber: number, namespace?: string): Promise<{ interrupted: boolean }> {
+  const res = await api.post<DataResponse<{ interrupted: boolean }>>(`${sessionPath(projectKey, itemNumber, namespace)}/interrupt`)
+  return res.data.data
+}
+
+const messagePath = (projectKey: string, itemNumber: number, msg: string, namespace?: string) =>
+  `${sessionPath(projectKey, itemNumber, namespace)}/messages/${encodeURIComponent(msg)}`
+
+/** Cancels a message loom still holds. */
+export async function cancelAgentMessage(projectKey: string, itemNumber: number, msg: string, namespace?: string): Promise<void> {
+  await api.post(`${messagePath(projectKey, itemNumber, msg, namespace)}/cancel`)
+}
+
+/** Sends a waiting message now. */
+export async function sendAgentMessageNow(
+  projectKey: string,
+  itemNumber: number,
+  msg: string,
+  namespace?: string,
+): Promise<{ interrupted: boolean }> {
+  const res = await api.post<DataResponse<{ interrupted: boolean }>>(`${messagePath(projectKey, itemNumber, msg, namespace)}/now`)
+  return res.data.data
 }
 
 export async function answerAgentAsk(

@@ -9,6 +9,7 @@ export type SessionStatus = 'Running' | 'Ready' | 'Loading' | 'Paused' | 'Prompt
 export type StepState = 'pending' | 'done' | 'failed' | 'interrupted'
 export type StopVerdict = 'needs_you' | 'done' | 'waiting' | 'stopped'
 export type TurnFrom = 'you' | 'plugin' | 'peer' | 'task' | 'brief'
+export type LoomSendMode = 'when_finished' | 'next_step' | 'now' | ''
 
 export interface AskOption {
   label: string
@@ -133,6 +134,23 @@ export interface Session {
   parity_known?: boolean
   /** Push-on-commit's state; absent from a loom that predates it. */
   push?: SessionPush | null
+  /** The messages Claude has not read yet, oldest first, null for none; absent from an older loom. */
+  undelivered?: Undelivered[] | null
+  /** When loom last cut the session's turn, RFC 3339; absent when it hasn't, and from an older loom. */
+  interrupted_at?: string
+}
+
+/** A sent message Claude has not read yet (loom docs/specs/web-api.md, `undelivered`). */
+export interface Undelivered {
+  id: string
+  text: string
+  mode: LoomSendMode
+  /** When loom took it, RFC 3339. */
+  queued: string
+  /** Loom still holds it, so it can be cancelled. */
+  held: boolean
+  /** Why it could not be delivered; loom drops such an entry after 10 minutes. */
+  failed?: string
 }
 
 /**

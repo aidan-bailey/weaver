@@ -17,8 +17,8 @@ export interface UnifiedSearchRequest {
   limit?: number
   /**
    * Project **key** (e.g. `TF`), not a UUID. Scopes work_item, milestone,
-   * queue, team, comment and attachment hits to that project; `project` hits
-   * stay global so the palette is still how you jump to another project.
+   * queue, team, comment, attachment and github_issue hits to that project;
+   * `project` hits stay global so the palette is still how you jump to another project.
    * Omitted when absent or blank, which is the unscoped, global search.
    */
   project?: string | null

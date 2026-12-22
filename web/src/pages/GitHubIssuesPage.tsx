@@ -156,17 +156,18 @@ export function GitHubIssuesPage() {
     {
       key: 'items',
       header: t('issues.column.items'),
-      // Wide enough for a four-digit display ID.
-      className: 'w-32',
+      // As wide as Comments, whose place it takes below 2xl, so the title keeps its width.
+      className: 'w-28',
       hiddenOnMobile: true,
       render: (issue) => (
-        <div className="flex flex-wrap items-center gap-x-2">
+        // The IDs may use the cell's right padding; one longer than that wraps instead of being clipped.
+        <div className="-mr-6 flex flex-wrap items-center gap-x-2 whitespace-normal">
           {issue.items.slice(0, MAX_ROW_ITEMS).map((item) => (
             <Link
               key={item.item_number}
               to={itemPath(item.item_number)}
               onClick={(e) => e.stopPropagation()}
-              className="text-indigo-600 hover:underline dark:text-indigo-400"
+              className="min-w-0 break-words text-indigo-600 hover:underline dark:text-indigo-400"
             >
               {item.display_id}
             </Link>

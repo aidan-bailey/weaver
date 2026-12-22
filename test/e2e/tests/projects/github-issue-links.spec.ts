@@ -383,6 +383,21 @@ test.describe('GitHub issue links on a work item', () => {
         expect(await title.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
       };
       await whole();
+      // A four-digit ID stays on one line in its column, and a longer one wraps: neither is cut.
+      const fitted = await itemLink.evaluate((link) => {
+        const own = link.textContent;
+        const fit = ['ADEVT-1808', 'WWWWW-8888'].map((id) => {
+          link.textContent = id;
+          const box = link.getBoundingClientRect();
+          return {
+            lines: Math.round(box.height / parseFloat(getComputedStyle(link).lineHeight)),
+            inside: box.right <= link.closest('td')!.getBoundingClientRect().right + 0.5 && link.scrollWidth <= link.clientWidth + 1,
+          };
+        });
+        link.textContent = own;
+        return fit;
+      });
+      expect(fitted).toEqual([{ lines: 1, inside: true }, { lines: 2, inside: true }]);
       await expect(page.getByRole('columnheader', { name: 'Work items', exact: true })).toBeVisible();
       await expect(comments).toBeHidden();
 

@@ -172,3 +172,30 @@ type GitHubIssueFilterOptions struct {
 	Labels    []GitHubLabel
 	Assignees []GitHubIssueUser
 }
+
+// Work item events for links to GitHub issues. Their metadata names the
+// repository and the issue number, never the issue's text.
+const (
+	WorkItemEventGitHubIssueLinked   = "github_issue_linked"
+	WorkItemEventGitHubIssueUnlinked = "github_issue_unlinked"
+)
+
+// MaxGitHubIssuesOnCreate caps the issues a new work item can be linked to,
+// counted after duplicates collapse.
+const MaxGitHubIssuesOnCreate = 20
+
+// GitHubIssueRef addresses a copied issue by its repository and number.
+type GitHubIssueRef struct {
+	RepositoryID uuid.UUID
+	Number       int
+}
+
+// WorkItemGitHubIssue is a work item's link to a copied issue.
+type WorkItemGitHubIssue struct {
+	Issue        GitHubIssue // no Body; only ID, SourceRepositoryID and Number when !Assigned
+	RepoName     string
+	RepoFullName *string
+	Assigned     bool       // the repository is assigned to the item's project, in its namespace
+	LinkedBy     *uuid.UUID // nil once that user is deleted
+	LinkedAt     time.Time
+}

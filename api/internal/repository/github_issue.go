@@ -297,9 +297,9 @@ func (r *GitHubIssueRepository) ListComments(ctx context.Context, issueID uuid.U
 }
 
 // scanGitHubIssue reads one githubIssueColumns row, or a githubIssueListColumns
-// row (no body) when withBody is false. sql.ErrNoRows comes back unwrapped for
-// QueryRow callers to test.
-func scanGitHubIssue(row interface{ Scan(dest ...any) error }, withBody bool) (*model.GitHubIssue, error) {
+// row (no body) when withBody is false, with any columns after them into extra.
+// sql.ErrNoRows comes back unwrapped for QueryRow callers to test.
+func scanGitHubIssue(row interface{ Scan(dest ...any) error }, withBody bool, extra ...any) (*model.GitHubIssue, error) {
 	var (
 		i                  model.GitHubIssue
 		stateReason, miles sql.NullString
@@ -312,6 +312,7 @@ func scanGitHubIssue(row interface{ Scan(dest ...any) error }, withBody bool) (*
 	if withBody {
 		dest = append(dest, &i.Body)
 	}
+	dest = append(dest, extra...)
 	if err := row.Scan(dest...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, err

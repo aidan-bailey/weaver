@@ -137,6 +137,8 @@ func main() {
 	sourceRepoRepo := repository.NewSourceRepoRepository(db)
 	projectSourceRepoRepo := repository.NewProjectSourceRepoRepository(db)
 	workItemSourceRepoRepo := repository.NewWorkItemSourceRepoRepository(db)
+	githubIssueRepo := repository.NewGitHubIssueRepository(db)
+	workItemGitHubIssueRepo := repository.NewWorkItemGitHubIssueRepository(db)
 	labelRepo := repository.NewLabelRepository(db)
 
 	// Initialize storage
@@ -200,6 +202,7 @@ func main() {
 		service.WithStorage(store, cfg.MaxUploadSize),
 		service.WithDescriptionRevisions(descriptionRevisionRepo),
 		service.WithSourceRepos(workItemSourceRepoRepo, sourceRepoRepo, projectSourceRepoRepo),
+		service.WithGitHubIssues(workItemGitHubIssueRepo, githubIssueRepo),
 		service.WithLabels(labelRepo),
 	)
 	inboxService := service.NewInboxService(inboxRepo, projectMemberRepo)
@@ -320,7 +323,7 @@ func main() {
 		Settings: ciSyncSettings,
 	})
 	githubIssueService := service.NewGitHubIssueService(service.GitHubIssueDeps{
-		Issues:   repository.NewGitHubIssueRepository(db),
+		Issues:   githubIssueRepo,
 		Syncs:    repository.NewGitHubIssueSyncRepository(db),
 		Repos:    projectSourceRepoRepo,
 		Projects: projectRepo,
@@ -1413,6 +1416,11 @@ func main() {
 									r.Get("/", items.ListRepositories)
 									r.Post("/", items.LinkRepository)
 									r.Delete("/{repoId}", items.UnlinkRepository)
+								})
+								r.Route("/"+handler.PathIssues, func(r chi.Router) {
+									r.Get("/", items.ListGitHubIssues)
+									r.Post("/", items.LinkGitHubIssue)
+									r.Delete("/{repoId}/{number}", items.UnlinkGitHubIssue)
 								})
 								r.Route("/"+handler.PathAttachments, func(r chi.Router) {
 									r.Get("/", items.ListAttachments)

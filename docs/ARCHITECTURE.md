@@ -1000,6 +1000,29 @@ that writes to GitHub is `PullsClient`, see Pull requests.
   project member with a role other than `customer` can read; anyone else gets 404. Responses
   carry the repository as `githubIssueRepoResponse`, never `model.SourceRepo`, whose encrypted
   token must not be encoded.
+- **Links to work items** (table `work_item_github_issues`, migration
+  `000128_work_item_github_issues`; design:
+  `docs/superpowers/specs/2026-12-22-github-issues-links-and-references-design.md`): an item links
+  to any number of copied issues and an issue to any number of items. A row goes with its item or
+  its issue, and outlives the repository's assignment to the item's project. While the repository
+  is not assigned there, in the project's namespace, `WorkItemGitHubIssueRepository.ListByWorkItem`
+  returns only the issue's ID, repository and number: no title, state, labels or URL.
+  - Under `/api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/issues`
+    (`api/internal/handler/workitem_github_issue.go`): `GET` lists the item's links by repository
+    name then number, `POST {"repository_id", "number"}` answers 201 for a new link and 200 for an
+    existing one, and `DELETE /{repoId}/{number}` answers 204, also when the repository is no
+    longer assigned. Linking a repository that is not assigned is 400 `issue_repo_not_in_project`;
+    an unknown issue is 404.
+  - `POST …/items` takes `github_issues: [{repository_id, number}]`, at most 20 after duplicates
+    collapse (`issue_links_too_many`). They are checked before the insert (an unknown issue is 400
+    `issue_not_found`) and linked after it; a failure to link is logged and the item stands.
+  - A system admin or a project owner, admin, member or viewer reads; all but a viewer (403)
+    change. A customer, a non-member and a system API key get 404, and a system key that sends
+    `github_issues` on create gets 403. A system key carries the user ID of the admin who made it,
+    so it is refused by its kind before any membership check, which would let it through.
+  - Each change records `github_issue_linked` or `github_issue_unlinked` on the item, internal
+    visibility, with the repository's ID and name and the issue number, never its text: agents
+    read an item's history.
 - E2E: `test/e2e/stubs/github/server.mjs` serves issue fixtures for repositories named
   `issues-*` of `weaver-e2e`. `test/e2e/tests/projects/github-issues.spec.ts` reads them back
   through the API, and `test/e2e/tests/projects/github-issues-page.spec.ts` drives the two pages

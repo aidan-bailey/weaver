@@ -21,7 +21,9 @@ export function RepoIconButton({ label, onClick, danger = false, disabled = fals
       className={`group/repobtn relative inline-flex items-center justify-center w-7 h-7 rounded-md transition-colors disabled:opacity-50 ${tone}`}
     >
       {children}
-      <span className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 px-2 py-1 text-xs text-white bg-gray-900 dark:bg-gray-700 rounded whitespace-nowrap opacity-0 group-hover/repobtn:opacity-100 transition-opacity">
+      {/* Not drawn on a touch screen, where a hidden label at the edge still widened the page. The shared Tooltip
+          would open on a tap, over the dialog the button opens. */}
+      <span className="hidden can-hover:block pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 px-2 py-1 text-xs text-white bg-gray-900 dark:bg-gray-700 rounded whitespace-nowrap opacity-0 group-hover/repobtn:opacity-100 transition-opacity">
         {label}
       </span>
     </button>

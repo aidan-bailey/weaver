@@ -45,17 +45,17 @@ export function PullRequestBackLink({ to, guard }: { to: string; guard: PullRequ
   )
 }
 
-/** The sticky title row: the back link, the reference and title with Edit and Close or Reopen, the state and the branches. */
+/** The title row, pinned from lg up: the back link, the reference and title with Edit and Close or Reopen, the state and the branches. */
 export function PullRequestHeader({ pr, backTo, guard, readOnly, onEdit, onClose, onReopen, onMerge, mergeBlocked, pending, error, saved }: PullRequestHeaderProps) {
   const { t } = useTranslation()
   const author = pr.author?.display_name ?? t('pullRequests.deletedUser')
   // The URL is GitHub's: only an absolute http(s) one becomes a link, and the text is Weaver's, never GitHub's.
   const githubHref = safeLinkHref(pr.github?.url ?? undefined)
   return (
-    <div className="sticky-page-header [--page-header-gap:1.5rem] space-y-2">
+    <div className="lg:sticky-page-header [--page-header-gap:1.5rem] space-y-2">
       <PullRequestBackLink to={backTo} guard={guard} />
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
-        <h1 className="min-w-0 flex-1 break-words text-xl font-semibold text-gray-900 dark:text-gray-100">
+        <h1 className="min-w-0 basis-full break-words text-xl font-semibold text-gray-900 dark:text-gray-100 lg:flex-1">
           <span className={`mr-2 font-normal ${MUTED}`}>{pullRef(pr)}</span>
           <span data-testid="pull-request-title">{pr.title}</span>
         </h1>

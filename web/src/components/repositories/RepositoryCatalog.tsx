@@ -123,9 +123,9 @@ export function RepositoryCatalog({ slug, canManage, description }: RepositoryCa
           {list.map((repo) => {
             const syncAction = repoSyncAction(repo)
             return (
-            <li key={repo.id} className="flex items-start justify-between gap-3 px-4 py-3">
+            <li key={repo.id} className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
               <RepositorySummary repo={repo} showSync />
-              <div className="flex items-center gap-1 shrink-0">
+              <div className="flex items-center gap-1 shrink-0 self-end sm:self-auto">
                 {savedId === repo.id && <Check className="w-4 h-4 text-green-500" aria-hidden="true" />}
                 {canManage && syncAction && (
                   <RepoIconButton

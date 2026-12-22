@@ -36,7 +36,7 @@ export function PullRequestGitHubNotice({ pr, notice, readOnly, retrying, onRetr
       className={`flex flex-wrap items-start gap-2 rounded-md border px-3 py-2 text-sm ${style}`}
     >
       <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${notice === 'sending' || notice === 'head_pending' ? 'animate-spin' : ''}`} aria-hidden="true" />
-      <span className="min-w-0 flex-1 break-words">
+      <span className="min-w-0 grow basis-[calc(100%-2rem)] break-words sm:basis-0">
         {failure ? (
           <>
             {failure.text}
@@ -51,6 +51,7 @@ export function PullRequestGitHubNotice({ pr, notice, readOnly, retrying, onRetr
           type="button"
           size="sm"
           variant="secondary"
+          className="ml-6 sm:ml-0"
           data-testid="pull-request-github-retry"
           onClick={onRetry}
           disabled={retrying}

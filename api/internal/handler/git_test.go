@@ -101,6 +101,7 @@ const (
 	keyReadOnly = "wvk_readonly" // the same member, a read-only key
 	keyViewer   = "wvk_viewer"   // a project viewer
 	keyStranger = "wvk_stranger" // no access at all
+	keyAgent    = "wvk_agent"    // an agent user that is a namespace member
 
 	keyLookupFails = "wvk_dbdown" // its lookup fails, as while the database is unreachable
 )
@@ -238,18 +239,19 @@ func newGitTestServer(t *testing.T, mod ...func(*gitEnvConfig)) *gitEnv {
 		t.Cleanup(func() { _ = os.Chmod(mirrorDir, 0o755) })
 	}
 
-	ownerID, readOnlyID, viewerID, strangerID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	ownerID, readOnlyID, viewerID, strangerID, agentID := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	keys := &gitTestKeys{byKey: map[string]*model.AuthInfo{
 		keyOwner:    {UserID: ownerID, GlobalRole: model.RoleUser, KeyType: model.KeyTypeUser},
 		keyReadOnly: {UserID: readOnlyID, GlobalRole: model.RoleUser, KeyType: model.KeyTypeUser, Permissions: []string{model.PermissionRead}},
 		keyViewer:   {UserID: viewerID, GlobalRole: model.RoleUser, KeyType: model.KeyTypeUser},
 		keyStranger: {UserID: strangerID, GlobalRole: model.RoleUser, KeyType: model.KeyTypeUser},
+		keyAgent:    {UserID: agentID, GlobalRole: model.RoleUser, KeyType: model.KeyTypeUser, Kind: model.UserKindAgent},
 	}}
 	srvOpts := gitmirror.ServerOptions{Root: root, GitPath: cfg.gitPath, MaxConcurrent: cfg.maxConcurrent, PushMaxBytes: cfg.pushMax}
 	deps := service.GitDeps{
 		Keys:             keys,
 		Repos:            &gitTestRepos{repo: repo},
-		NamespaceMembers: &gitTestMembers{members: map[uuid.UUID]bool{ownerID: true, readOnlyID: true}},
+		NamespaceMembers: &gitTestMembers{members: map[uuid.UUID]bool{ownerID: true, readOnlyID: true, agentID: true}},
 		ProjectAccess:    &gitTestAccess{read: map[uuid.UUID]bool{viewerID: true}, write: map[uuid.UUID]bool{}},
 		Mirrors:          gitTestMirrors{unmirrored: cfg.unmirrored},
 		Mirror:           gitmirror.NewServer(srvOpts),
@@ -593,6 +595,35 @@ func TestGit_PushRefusals(t *testing.T) {
 	}
 	if !strings.Contains(out, "deletion of the current branch prohibited") {
 		t.Errorf("the delete's refusal does not say why:\n%s", out)
+	}
+	if after := env.refs(); after != before {
+		t.Errorf("a refused push changed the mirror's refs:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+// The git routes authenticate outside middleware.Auth, so the route gate never
+// sees an agent user's key: it fetches here, and both push routes refuse it,
+// membership or not.
+func TestGit_AgentKey_FetchesAndCannotPush(t *testing.T) {
+	const refusal = "an agent's key can't push to Weaver yet\n"
+	env := newGitTestServer(t)
+	dir := env.clone(keyAgent)
+	gitOK(t, dir, "fetch", "--quiet", "origin")
+	commitFile(t, dir, "x", "x\n")
+	before := env.refs()
+
+	resp, body := env.post("/git-receive-pack", keyAgent, strings.NewReader("0000"), nil)
+	if resp.StatusCode != http.StatusForbidden || body != refusal {
+		t.Errorf("receive-pack = %d %q, want 403 %q", resp.StatusCode, body, refusal)
+	}
+	resp, body = env.get("/info/refs?service=git-receive-pack", keyAgent)
+	if resp.StatusCode != http.StatusForbidden || body != refusal {
+		t.Errorf("receive-pack info/refs = %d %q, want 403 %q", resp.StatusCode, body, refusal)
+	}
+
+	out, err := gitClient(t, dir, "push", "origin", "HEAD:refs/heads/agent")
+	if err == nil || !strings.Contains(out, "an agent's key can't push to Weaver yet") {
+		t.Errorf("git push: err = %v, want the refusal shown to the client:\n%s", err, out)
 	}
 	if after := env.refs(); after != before {
 		t.Errorf("a refused push changed the mirror's refs:\nbefore:\n%s\nafter:\n%s", before, after)

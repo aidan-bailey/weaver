@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/aidan-bailey/weaver/internal/database/dbtest"
 	"github.com/aidan-bailey/weaver/internal/model"
 )
 
@@ -218,5 +219,140 @@ func TestDB_IssueItems(t *testing.T) {
 	}
 	if len(got[bare]) != 0 {
 		t.Errorf("an issue with no item has %+v", got[bare])
+	}
+}
+
+func TestDB_SearchFTS_GitHubIssues(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	ctx := context.Background()
+	issues := NewGitHubIssueRepository(db)
+	// P2 is made the project that sorts first by key, so "the first key" is
+	// not also the first project made.
+	a, b := w.P2, w.P1
+	runSQL(t, db, `UPDATE projects SET key = 'AAA' WHERE id = $1`, a)
+	runSQL(t, db, `UPDATE projects SET key = 'BBB' WHERE id = $1`, b)
+
+	insert := func(query string, args ...any) uuid.UUID {
+		t.Helper()
+		var id uuid.UUID
+		if err := db.QueryRow(query, args...).Scan(&id); err != nil {
+			t.Fatalf("seeding (%s): %v", query, err)
+		}
+		return id
+	}
+	// repo adds a repository and assigns it to the projects; "" is no full name.
+	repo := func(namespaceID uuid.UUID, name, fullName, provider string, projects ...uuid.UUID) uuid.UUID {
+		t.Helper()
+		id := insert(`INSERT INTO source_repositories (namespace_id, name, full_name, url, provider, created_by)
+			VALUES ($1, $2, NULLIF($3, ''), 'https://github.com/' || $4, $5, $6) RETURNING id`,
+			namespaceID, name, fullName, uuid.NewString(), provider, w.User)
+		for _, p := range projects {
+			runSQL(t, db, `INSERT INTO project_source_repositories (project_id, source_repository_id) VALUES ($1, $2)`, p, id)
+		}
+		return id
+	}
+	names := map[uuid.UUID]string{}
+	// issue adds an issue last updated that many minutes into the year.
+	issue := func(name string, repoID uuid.UUID, number, minute int, title, body string) uuid.UUID {
+		t.Helper()
+		id := insert(`INSERT INTO github_issues (source_repository_id, github_id, number, title, body, state, html_url,
+				github_created_at, github_updated_at)
+			VALUES ($1, $2::int, $2::int, $3, $4, 'closed', 'https://github.com/acme/x/issues/1',
+				now(), timestamptz '2026-01-01' + $5::int * interval '1 minute') RETURNING id`,
+			repoID, number, title, body, minute)
+		names[id] = name
+		return id
+	}
+
+	acme := repo(w.N1, "api", "acme/api", "github", b)
+	other := repo(w.N1, "api", "other/api", "github", b)
+	// A repository never synced has no full name.
+	bare := repo(w.N1, "bare", "", "github", b)
+	shared := repo(w.N1, "shared", "acme/shared", "github", b, a)
+	acme214 := issue("acme214", acme, 214, 1, "Token refresh", "")
+	issue("other214", other, 214, 2, "Cache eviction", "")
+	issue("bare214", bare, 214, 3, "Flaky build", "see api#214")
+	issue("text7", acme, 7, 9, "Timeout after 214 uploads", "214 of them, 214 again")
+	issue("words", acme, 8, 4, "Zeppelin crashes", "the stacktrace names a quasar")
+	issue("shared", shared, 3, 5, "Walrus sighting", "")
+
+	// None of these may be found: every one is number 214 and about a marmoset.
+	hidden := func(name string, repoID uuid.UUID) { issue(name, repoID, 214, 8, "Marmoset 214", "marmoset") }
+	hidden("project not in the list", repo(w.N2, "api", "acme/api", "github", w.P3))
+	hidden("deleted project", repo(w.N1, "api", "acme/api", "github", w.P5))
+	deleted := repo(w.N1, "api", "acme/api", "github", b)
+	hidden("deleted repository", deleted)
+	runSQL(t, db, `UPDATE source_repositories SET deleted_at = now() WHERE id = $1`, deleted)
+	hidden("unassigned", repo(w.N1, "api", "acme/api", "github"))
+	hidden("other namespace", repo(w.N2, "api", "acme/api", "github", b))
+	hidden("not GitHub", repo(w.N1, "api", "acme/api", "generic", b))
+
+	reach := []uuid.UUID{b, a, w.P5}
+	search := func(query string, projects []uuid.UUID, limit int) []model.SearchResult {
+		t.Helper()
+		results, err := issues.SearchFTS(ctx, query, projects, limit)
+		if err != nil {
+			t.Fatalf("SearchFTS %q: %v", query, err)
+		}
+		return results
+	}
+	found := func(results []model.SearchResult) []string {
+		out := make([]string, len(results))
+		for i, r := range results {
+			out[i] = names[r.EntityID]
+		}
+		return out
+	}
+
+	for query, want := range map[string][]string{
+		"zeppelin": {"words"},
+		"quasar":   {"words"},
+		"marmoset": {},
+		// Number matches, the one that also matches the text first, then the
+		// newest; the text match for the same digits comes after them all.
+		"214":          {"bare214", "other214", "acme214", "text7"},
+		"#214":         {"bare214", "other214", "acme214", "text7"},
+		"API#214":      {"other214", "acme214", "bare214"},
+		"acme/api#214": {"acme214"},
+		"nowhere#214":  {},
+	} {
+		if got := found(search(query, reach, 20)); !slices.Equal(got, want) {
+			t.Errorf("search %q = %v, want %v", query, got, want)
+		}
+	}
+	if got := found(search("214", reach, 1)); !slices.Equal(got, []string{"bare214"}) {
+		t.Errorf("limit 1 = %v, want the best row", got)
+	}
+	if got := search("214", []uuid.UUID{a}, 20); len(got) != 0 {
+		t.Errorf("a project without the repositories found %v", found(got))
+	}
+
+	for _, c := range []struct {
+		reach []uuid.UUID
+		id    uuid.UUID
+		key   string
+	}{{[]uuid.UUID{b, a}, a, "AAA"}, {[]uuid.UUID{b}, b, "BBB"}} {
+		got := search("walrus", c.reach, 20)
+		if len(got) != 1 || got[0].ProjectID == nil || *got[0].ProjectID != c.id || got[0].ProjectKey != c.key {
+			t.Errorf("shared repository with %d projects in reach = %+v, want one row of %s", len(c.reach), got, c.key)
+		}
+	}
+
+	got := search("acme/api#214", reach, 20)
+	if len(got) != 1 {
+		t.Fatalf("results = %v, want one", found(got))
+	}
+	r := got[0]
+	if r.EntityType != model.EntityTypeGitHubIssue || r.EntityID != acme214 || r.Content != "Token refresh" ||
+		r.Status != "closed" || r.ProjectKey != "BBB" || r.NamespaceSlug != "n1" || r.ItemNumber != nil {
+		t.Errorf("result = %+v", r)
+	}
+	if r.RepositoryID == nil || *r.RepositoryID != acme || r.RepositoryName != "api" ||
+		r.RepositoryFullName != "acme/api" || r.IssueNumber == nil || *r.IssueNumber != 214 {
+		t.Errorf("repository fields of %+v", r)
+	}
+	if got := search("flaky", reach, 20); len(got) != 1 || got[0].RepositoryFullName != "" || got[0].RepositoryName != "bare" {
+		t.Errorf("a repository without a full name = %+v", got)
 	}
 }

@@ -875,3 +875,93 @@ func TestSearchService_MarksCustomerResults(t *testing.T) {
 		}
 	}
 }
+
+// newIssueSearchService wires a SearchService whose caller holds the
+// memberships, with a recording repository for GitHub issues.
+func newIssueSearchService(memberships ...model.ProjectMemberWithProject) (*SearchService, *mockSearchEntityFTS) {
+	issues := &mockSearchEntityFTS{results: []model.SearchResult{{EntityType: model.EntityTypeGitHubIssue, EntityID: uuid.New()}}}
+	svc := NewSearchService(
+		&EmbeddingService{},
+		&mockSearchEmbedding{},
+		&mockSearchWorkItems{},
+		&mockSearchEntityFTS{}, &mockSearchEntityFTS{}, &mockSearchEntityFTS{},
+		&mockSearchMembers{memberships: memberships},
+		&mockSearchSettings{settings: map[string]*model.SystemSetting{}},
+	).WithGitHubIssues(issues)
+	return svc, issues
+}
+
+func TestSearchFTS_GitHubIssuesOnlyWhenNamed(t *testing.T) {
+	full := uuid.New()
+	for _, c := range []struct {
+		types []string
+		named bool
+	}{
+		{nil, false},
+		{[]string{model.EntityTypeWorkItem}, false},
+		{[]string{model.EntityTypeWorkItem, model.EntityTypeGitHubIssue}, true},
+	} {
+		svc, issues := newIssueSearchService(membership(full, model.ProjectRoleViewer))
+		results, err := svc.SearchFTS(context.Background(), &model.AuthInfo{UserID: uuid.New()},
+			&model.SearchFilter{Query: "login", EntityTypes: c.types, Limit: 20})
+		if err != nil {
+			t.Fatalf("SearchFTS %v: %v", c.types, err)
+		}
+		want := 0
+		if c.named {
+			want = 1
+		}
+		if issues.called != c.named || len(results) != want {
+			t.Errorf("types %v: repository called %v with %d results, want %v", c.types, issues.called, len(results), c.named)
+		}
+		if c.named && !slices.Equal(issues.lastProjectIDs, []uuid.UUID{full}) {
+			t.Errorf("types %v: projects = %v, want %v", c.types, issues.lastProjectIDs, full)
+		}
+	}
+}
+
+func TestSearchFTS_GitHubIssues_CustomerAndScope(t *testing.T) {
+	full, second, customer := uuid.New(), uuid.New(), uuid.New()
+	for name, c := range map[string]struct {
+		scope *uuid.UUID
+		want  []uuid.UUID
+	}{
+		"unscoped":                   {nil, []uuid.UUID{full, second}},
+		"scoped":                     {&second, []uuid.UUID{second}},
+		"scoped to a customer's own": {&customer, nil},
+	} {
+		svc, issues := newIssueSearchService(
+			membership(full, model.ProjectRoleMember),
+			membership(second, model.ProjectRoleOwner),
+			membership(customer, model.ProjectRoleCustomer),
+		)
+		_, err := svc.SearchFTS(context.Background(), &model.AuthInfo{UserID: uuid.New()},
+			&model.SearchFilter{Query: "login", EntityTypes: []string{model.EntityTypeGitHubIssue}, ScopeProjectID: c.scope, Limit: 20})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !issues.called || !slices.Equal(issues.lastProjectIDs, c.want) {
+			t.Errorf("%s: called %v with %v, want %v", name, issues.called, issues.lastProjectIDs, c.want)
+		}
+	}
+}
+
+// Without WithGitHubIssues the type finds nothing.
+func TestSearchFTS_GitHubIssuesUnset(t *testing.T) {
+	svc, _, _ := newScopeTestService([]model.ProjectMemberWithProject{membership(uuid.New(), model.ProjectRoleOwner)})
+	results, err := svc.SearchFTS(context.Background(), &model.AuthInfo{UserID: uuid.New()},
+		&model.SearchFilter{Query: "login", EntityTypes: []string{model.EntityTypeGitHubIssue}, Limit: 20})
+	if err != nil || len(results) != 0 {
+		t.Fatalf("SearchFTS = %v, %v; want nothing", results, err)
+	}
+}
+
+func TestSearchFTS_GitHubIssuesError(t *testing.T) {
+	svc, issues := newIssueSearchService(membership(uuid.New(), model.ProjectRoleOwner))
+	issues.err = errors.New("db down")
+	_, err := svc.SearchFTS(context.Background(), &model.AuthInfo{UserID: uuid.New()},
+		&model.SearchFilter{Query: "login", EntityTypes: []string{model.EntityTypeGitHubIssue}, Limit: 20})
+	if !errors.Is(err, issues.err) {
+		t.Fatalf("error = %v, want the repository's", err)
+	}
+}

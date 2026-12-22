@@ -777,6 +777,7 @@ func TestSearchHandler_ResultURLs(t *testing.T) {
 		{"work item without number", r(model.EntityTypeWorkItem, nil, false), ""},
 		{"milestone without project key", model.SearchResult{EntityType: model.EntityTypeMilestone, EntityID: id, NamespaceSlug: "acme"}, ""},
 		{"unknown type", r("memory", &n, false), ""},
+		{"github issue without its repository", r(model.EntityTypeGitHubIssue, nil, false), ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -816,5 +817,98 @@ func TestSearchHandler_JSONIncludesURL(t *testing.T) {
 	}
 	if body := w.Body.String(); strings.Contains(body, "CustomerProject") || strings.Contains(body, "customer_project") {
 		t.Errorf("the customer mark leaked into the response: %s", body)
+	}
+}
+
+// --- GitHub issues (ADEVT-582) ---
+
+// newIssueSearchHandler serves one work item and one GitHub issue of the
+// repository, both in acme's TF project.
+func newIssueSearchHandler(repoID, issueID uuid.UUID) (*SearchHandler, *mockSearchEntityFTSRepo) {
+	item, number := 5, 214
+	issues := &mockSearchEntityFTSRepo{results: []model.SearchResult{{
+		EntityType: model.EntityTypeGitHubIssue, EntityID: issueID, Content: "Login fails", Status: "open",
+		ProjectKey: "TF", NamespaceSlug: "acme", RepositoryID: &repoID, RepositoryName: "api",
+		RepositoryFullName: "acme/api", IssueNumber: &number,
+	}}}
+	svc := service.NewSearchService(
+		&service.EmbeddingService{},
+		&mockSearchEmbeddingRepo{},
+		&mockSearchWorkItemRepo{results: []model.SearchResult{
+			{EntityType: model.EntityTypeWorkItem, EntityID: uuid.New(), ProjectKey: "TF", ItemNumber: &item, NamespaceSlug: "acme"},
+		}},
+		&mockSearchEntityFTSRepo{}, &mockSearchEntityFTSRepo{}, &mockSearchEntityFTSRepo{},
+		&mockSearchMemberRepo{},
+		&mockSearchSettingsRepo{},
+	).WithGitHubIssues(issues)
+	return NewSearchHandler(svc, testSearchBaseURL), issues
+}
+
+// ftsRows returns the full-text results of a search response as the client
+// receives them.
+func ftsRows(t *testing.T, w *httptest.ResponseRecorder) []map[string]any {
+	t.Helper()
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Data struct {
+			FTS struct {
+				Results []map[string]any `json:"results"`
+			} `json:"fts"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	return resp.Data.FTS.Results
+}
+
+// An installed weaver-mcp's find_items sends no entity_type, and would show an
+// agent strangers' titles.
+func TestSearch_NoEntityTypeReturnsNoGitHubIssue(t *testing.T) {
+	h, issues := newIssueSearchHandler(uuid.New(), uuid.New())
+	for _, target := range []string{"/search?q=login", "/search?q=214&entity_type=", "/search?q=214&project=&limit=5"} {
+		rows := ftsRows(t, doSearch(h, uuid.New(), target))
+		if len(rows) != 1 || rows[0]["entity_type"] != model.EntityTypeWorkItem {
+			t.Errorf("%s: results = %v, want the work item alone", target, rows)
+		}
+	}
+	if issues.lastProjectIDs != nil {
+		t.Errorf("the issue repository was asked about %v", issues.lastProjectIDs)
+	}
+}
+
+func TestSearch_GitHubIssueResult(t *testing.T) {
+	repoID, issueID := uuid.New(), uuid.New()
+	h, _ := newIssueSearchHandler(repoID, issueID)
+
+	rows := ftsRows(t, doSearch(h, uuid.New(), "/search?q=login&entity_type=work_item,github_issue"))
+	if len(rows) != 2 {
+		t.Fatalf("results = %v, want the work item and the issue", rows)
+	}
+	issue := rows[1]
+	for field, want := range map[string]any{
+		"entity_type":          "github_issue",
+		"entity_id":            issueID.String(),
+		"snippet":              "Login fails",
+		"status":               "open",
+		"project_key":          "TF",
+		"namespace_slug":       "acme",
+		"repository_id":        repoID.String(),
+		"repository_name":      "api",
+		"repository_full_name": "acme/api",
+		"issue_number":         float64(214),
+		"url":                  testSearchBaseURL + "/acme/projects/TF/issues/" + repoID.String() + "/214",
+		"resource_path":        "/api/v1/acme/projects/TF/issues/" + repoID.String() + "/214",
+	} {
+		if issue[field] != want {
+			t.Errorf("%s = %v, want %v", field, issue[field], want)
+		}
+	}
+	for _, field := range []string{"repository_id", "repository_name", "repository_full_name", "issue_number"} {
+		if v, ok := rows[0][field]; ok {
+			t.Errorf("a work item's JSON has %s = %v", field, v)
+		}
 	}
 }

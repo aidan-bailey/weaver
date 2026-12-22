@@ -308,3 +308,33 @@ func TestIssueFilterOptionQueries_Shape(t *testing.T) {
 		t.Error("each query must expand its own column")
 	}
 }
+
+func TestIssueSearchNumber(t *testing.T) {
+	for q, want := range map[string]struct {
+		repo   string
+		number int
+	}{
+		"214":             {"", 214},
+		"#214":            {"", 214},
+		"weaver#214":      {"weaver", 214},
+		"acme/weaver#214": {"acme/weaver", 214},
+	} {
+		repo, number, ok := issueSearchNumber(q)
+		if !ok || repo != want.repo || number != want.number {
+			t.Errorf("issueSearchNumber(%q) = %q, %d, %v; want %q, %d, true", q, repo, number, ok, want.repo, want.number)
+		}
+	}
+	for _, q := range []string{"", "#", "weaver#", "weaver#0", "weaver#2147483648", "weaver#x", "login 500"} {
+		if repo, number, ok := issueSearchNumber(q); ok || repo != "" || number != 0 {
+			t.Errorf("issueSearchNumber(%q) = %q, %d, %v; want \"\", 0, false", q, repo, number, ok)
+		}
+	}
+}
+
+// With no project in reach there is nothing to ask the database.
+func TestGitHubIssueRepository_SearchFTS_NoProjects(t *testing.T) {
+	results, err := NewGitHubIssueRepository(nil).SearchFTS(context.Background(), "214", nil, 20)
+	if err != nil || results != nil {
+		t.Fatalf("SearchFTS = %v, %v; want nothing", results, err)
+	}
+}

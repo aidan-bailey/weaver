@@ -230,7 +230,8 @@ func main() {
 
 	// Initialize embedding and search services
 	embeddingService := service.NewEmbeddingService(cfg.OllamaURL, cfg.OllamaModel)
-	searchService := service.NewSearchService(embeddingService, embeddingRepo, workItemRepo, teamRepo, queueRepo, milestoneRepo, projectMemberRepo, systemSettingRepo)
+	searchService := service.NewSearchService(embeddingService, embeddingRepo, workItemRepo, teamRepo, queueRepo, milestoneRepo, projectMemberRepo, systemSettingRepo).
+		WithGitHubIssues(githubIssueRepo)
 
 	// Seed admin user if configured
 	if cfg.AdminEmail != "" && cfg.AdminPassword != "" {

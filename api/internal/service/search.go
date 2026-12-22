@@ -22,7 +22,7 @@ type SearchWorkItemRepository interface {
 	SearchFTS(ctx context.Context, query string, access model.SearchAccess, limit int) ([]model.SearchResult, error)
 }
 
-// SearchEntityFTSRepository is the interface for FTS search on non-work-item entities (teams, queues, milestones).
+// SearchEntityFTSRepository is the interface for FTS search on non-work-item entities (teams, queues, milestones, GitHub issues).
 type SearchEntityFTSRepository interface {
 	SearchFTS(ctx context.Context, query string, fullProjectIDs []uuid.UUID, limit int) ([]model.SearchResult, error)
 }
@@ -45,6 +45,7 @@ type SearchService struct {
 	teams      SearchEntityFTSRepository
 	queues     SearchEntityFTSRepository
 	milestones SearchEntityFTSRepository
+	issues     SearchEntityFTSRepository // nil: GitHub issues are not searched
 	members    SearchMemberRepository
 	settings   SearchSettingsRepository
 }
@@ -72,6 +73,13 @@ func NewSearchService(
 	}
 }
 
+// WithGitHubIssues adds the copy of GitHub issues to full-text search and
+// returns the service.
+func (s *SearchService) WithGitHubIssues(issues SearchEntityFTSRepository) *SearchService {
+	s.issues = issues
+	return s
+}
+
 // Search performs a semantic search with RBAC filtering (legacy method for backward compatibility).
 func (s *SearchService) Search(ctx context.Context, info *model.AuthInfo, filter *model.SearchFilter) ([]model.SearchResult, error) {
 	if !s.isSemanticEnabled(ctx) {
@@ -81,7 +89,8 @@ func (s *SearchService) Search(ctx context.Context, info *model.AuthInfo, filter
 }
 
 // SearchFTS performs a cross-project full-text search with RBAC filtering.
-// Queries work items, teams, queues, and milestones and merges results.
+// Queries work items, teams, queues, milestones and, when the filter names the
+// type, GitHub issues, and merges results.
 func (s *SearchService) SearchFTS(ctx context.Context, info *model.AuthInfo, filter *model.SearchFilter) ([]model.SearchResult, error) {
 	if len(filter.Query) > model.MaxSearchQueryLen {
 		return nil, fmt.Errorf("search query exceeds %d characters: %w", model.MaxSearchQueryLen, model.ErrValidation)
@@ -92,7 +101,7 @@ func (s *SearchService) SearchFTS(ctx context.Context, info *model.AuthInfo, fil
 	}
 
 	// Every entity type reachable over FTS (work items, teams, queues,
-	// milestones) lives inside a project, so the project scope applies to all
+	// milestones, GitHub issues) is found through a project, so the project scope applies to all
 	// of them. If a global "project" FTS source is ever added here it must use
 	// the unscoped `access` instead — see SearchFilter.ScopeProjectID.
 	scoped := access
@@ -100,7 +109,10 @@ func (s *SearchService) SearchFTS(ctx context.Context, info *model.AuthInfo, fil
 		scoped = restrictAccessToProject(access, *filter.ScopeProjectID)
 	}
 
-	// Determine which entity types to search. If no filter, search all.
+	// Determine which entity types to search. If no filter, search all but
+	// GitHub issues: they are searched only when a request names the type,
+	// because an installed MCP server's find_items sends no entity_type and
+	// would show an AI agent strangers' issue titles.
 	typeSet := make(map[string]bool, len(filter.EntityTypes))
 	for _, et := range filter.EntityTypes {
 		typeSet[et] = true
@@ -137,6 +149,15 @@ func (s *SearchService) SearchFTS(ctx context.Context, info *model.AuthInfo, fil
 			return nil, err
 		}
 		results = append(results, entityResults...)
+	}
+
+	// Not under searchAll; full-access projects only, as above.
+	if s.issues != nil && typeSet[model.EntityTypeGitHubIssue] {
+		issueResults, err := s.issues.SearchFTS(ctx, filter.Query, scoped.FullProjectIDs, filter.Limit)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, issueResults...)
 	}
 
 	markCustomerResults(results, access)

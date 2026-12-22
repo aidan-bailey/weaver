@@ -69,8 +69,13 @@ Ollama is unavailable.
 `GET /api/v1/search` (`api/internal/handler/search.go`) takes `q`, `entity_type`
 (comma-separated), `project`, `namespace` and `limit` (max 100), and answers with an `fts` and a
 `semantic` section; `semantic.available` is false when the setting is off, and `semantic.status`
-is `error` when the embedding call failed. Full-text search covers only work items, teams, queues
-and milestones; the semantic index also holds projects, comments and attachments. `project` (a
+is `error` when the embedding call failed. Full-text search covers only work items, teams, queues,
+milestones and, only when `entity_type` names `github_issue`, the copied GitHub issues of the
+caller's non-customer projects (title, body, and a number written `214`, `#214`, `repo#214` or
+`owner/repo#214`): a request without the type must return none, because an installed MCP server's
+`find_items` sends none and would put strangers' titles in front of an agent
+(`TestSearch_NoEntityTypeReturnsNoGitHubIssue`). The semantic index holds no issues, but also
+holds projects, comments and attachments. `project` (a
 key) scopes every type but `project`, whose rows stay global for the palette. `namespace` (a
 slug) narrows every type to the caller's memberships there, through `SearchFilter.ProjectIDs`,
 and `project` then resolves inside it. A scope that resolves to nothing is a 403, never an

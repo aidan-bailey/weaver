@@ -84,6 +84,91 @@ func issueNumberQuery(q string) (int, bool) {
 	return n, true
 }
 
+// issueSearchNumber splits "214", "#214", "weaver#214" or "acme/weaver#214" at
+// the last '#' into the repository part ("" is any) and the number.
+func issueSearchNumber(q string) (repo string, number int, ok bool) {
+	if i := strings.LastIndex(q, "#"); i >= 0 {
+		repo, q = q[:i], q[i+1:]
+	}
+	if number, ok = issueNumberQuery(q); !ok {
+		return "", 0, false
+	}
+	return repo, number, true
+}
+
+// searchIssuesQuery searches the issues of the GitHub repositories of the
+// projects ($1) for the text ($2), and for the number ($3, NULL when the text
+// names none) in the repository of that name or full name ($4, "" for any).
+// A repository is one of a project's while it is assigned to it and in its
+// namespace. One that several of the projects use answers once, for the first
+// by key. Number matches come first; the COALESCE keeps a repository with no
+// full name from sorting as a NULL match, ahead of them.
+const searchIssuesQuery = `WITH repos AS (
+		SELECT DISTINCT ON (sr.id) sr.id, sr.name, sr.full_name, p.id AS project_id, p.key AS project_key, n.slug
+		FROM projects p
+		JOIN namespaces n ON n.id = p.namespace_id
+		JOIN project_source_repositories ps ON ps.project_id = p.id
+		JOIN source_repositories sr ON sr.id = ps.source_repository_id AND sr.namespace_id = p.namespace_id
+			AND sr.deleted_at IS NULL AND sr.provider = 'github'
+		WHERE p.id = ANY($1) AND p.deleted_at IS NULL
+		ORDER BY sr.id, p.key, n.slug
+	)
+	SELECT gi.id, r.project_id, r.project_key, r.slug, r.id, r.name, r.full_name, gi.number, gi.title, gi.state,
+		COALESCE(gi.number = $3::int
+			AND ($4::text = '' OR lower(r.name) = lower($4::text) OR lower(r.full_name) = lower($4::text)), false) AS by_number,
+		ts_rank(gi.search_vector, plainto_tsquery('english', $2)) +
+		ts_rank(gi.search_vector, plainto_tsquery('simple', $2)) AS rank
+	FROM repos r
+	JOIN github_issues gi ON gi.source_repository_id = r.id
+	WHERE gi.search_vector @@ plainto_tsquery('english', $2)
+		OR gi.search_vector @@ plainto_tsquery('simple', $2)
+		OR (gi.number = $3::int
+			AND ($4::text = '' OR lower(r.name) = lower($4::text) OR lower(r.full_name) = lower($4::text)))
+	ORDER BY by_number DESC, rank DESC, gi.github_updated_at DESC, gi.id DESC
+	LIMIT $5`
+
+// SearchFTS searches the issues of the projects' GitHub repositories, open and
+// closed, by title, body and number. Each result's Content is the issue's
+// title and its Status the issue's state.
+func (r *GitHubIssueRepository) SearchFTS(ctx context.Context, query string, fullProjectIDs []uuid.UUID, limit int) ([]model.SearchResult, error) {
+	if len(fullProjectIDs) == 0 {
+		return nil, nil
+	}
+	var wanted sql.NullInt64
+	repo, number, ok := issueSearchNumber(query)
+	if ok {
+		wanted = sql.NullInt64{Int64: int64(number), Valid: true}
+	}
+	rows, err := r.db.QueryContext(ctx, searchIssuesQuery, pq.Array(fullProjectIDs), query, wanted, repo, limit)
+	if err != nil {
+		return nil, fmt.Errorf("fts search github issues: %w", err)
+	}
+	defer rows.Close()
+
+	var results []model.SearchResult
+	for rows.Next() {
+		var (
+			res               = model.SearchResult{EntityType: model.EntityTypeGitHubIssue}
+			projectID, repoID uuid.UUID
+			fullName          sql.NullString
+			issueNumber       int
+			byNumber          bool
+			rank              float64
+		)
+		if err := rows.Scan(&res.EntityID, &projectID, &res.ProjectKey, &res.NamespaceSlug, &repoID,
+			&res.RepositoryName, &fullName, &issueNumber, &res.Content, &res.Status, &byNumber, &rank); err != nil {
+			return nil, fmt.Errorf("scanning github issue fts result: %w", err)
+		}
+		res.ProjectID, res.RepositoryID, res.IssueNumber = &projectID, &repoID, &issueNumber
+		res.RepositoryFullName = fullName.String
+		results = append(results, res)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("fts search github issues: %w", err)
+	}
+	return results, nil
+}
+
 // issueWorkJoin joins, as w, how far the linked items of the project bound at
 // placeholder p are. An issue with no counting item has no row: its work is 'none'.
 func issueWorkJoin(p string) string {

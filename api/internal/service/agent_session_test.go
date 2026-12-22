@@ -787,6 +787,18 @@ func (f *asFakeLoom) Send(_ context.Context, _ int64, body json.RawMessage) erro
 	f.sent = append(f.sent, string(body))
 	return f.sendErr
 }
+
+// SendMessage records the send in sent, as Send does, in its mode-less shape.
+func (f *asFakeLoom) SendMessage(_ context.Context, _ int64, text, _ string) (string, error) {
+	body, err := json.Marshal(map[string]string{"text": text})
+	if err != nil {
+		return "", err
+	}
+	f.sent = append(f.sent, string(body))
+	return "", f.sendErr
+}
+func (f *asFakeLoom) Interrupt(context.Context, int64) (bool, error)     { return false, nil }
+func (f *asFakeLoom) CancelMessage(context.Context, int64, string) error { return nil }
 func (f *asFakeLoom) Answer(_ context.Context, _ int64, ask string, _ json.RawMessage) error {
 	f.answered = append(f.answered, ask)
 	return f.answerErr
@@ -2112,10 +2124,10 @@ func TestAgentSendAndAnswer(t *testing.T) {
 	row := e.start(t)
 	member := e.user(model.ProjectRoleMember)
 
-	if err := e.svc.Send(ctx, e.user(model.ProjectRoleViewer), "PROJ", 23, json.RawMessage(`{"text":"hi"}`)); !errors.Is(err, model.ErrForbidden) {
+	if _, err := e.svc.Send(ctx, e.user(model.ProjectRoleViewer), "PROJ", 23, "hi", ""); !errors.Is(err, model.ErrForbidden) {
 		t.Fatalf("viewer send: %v", err)
 	}
-	if err := e.svc.Send(ctx, member, "PROJ", 23, json.RawMessage(`{"text":"hi"}`)); err != nil || e.loom.sent[0] != `{"text":"hi"}` {
+	if _, err := e.svc.Send(ctx, member, "PROJ", 23, "hi", ""); err != nil || e.loom.sent[0] != `{"text":"hi"}` {
 		t.Fatalf("send: %v %v", err, e.loom.sent)
 	}
 	if err := e.svc.Answer(ctx, member, "PROJ", 23, "ask-1", json.RawMessage(`{"allow":true}`)); err != nil || e.loom.answered[0] != "ask-1" {
@@ -2130,25 +2142,25 @@ func TestAgentSendAndAnswer(t *testing.T) {
 	}
 
 	e.loom.sendErr = &loom.RejectedError{Status: 400, Message: "too long"}
-	if err := e.svc.Send(ctx, member, "PROJ", 23, json.RawMessage(`{"text":"x"}`)); asKey(err) != "loom_rejected" || !errors.Is(err, model.ErrValidation) {
+	if _, err := e.svc.Send(ctx, member, "PROJ", 23, "x", ""); asKey(err) != "loom_rejected" || !errors.Is(err, model.ErrValidation) {
 		t.Fatalf("send 400: %v", err)
 	}
 
 	e.loom.sendErr = loom.ErrNotFound
-	if err := e.svc.Send(ctx, member, "PROJ", 23, json.RawMessage(`{"text":"x"}`)); asKey(err) != "agent_session_gone" {
+	if _, err := e.svc.Send(ctx, member, "PROJ", 23, "x", ""); asKey(err) != "agent_session_gone" {
 		t.Fatalf("send to a gone session: %v", err)
 	}
 	if e.sessions.rows[row.ID].EndedAt == nil || len(e.keys.revoked) != 1 {
 		t.Fatal("a gone session must be ended and its key revoked")
 	}
-	if err := e.svc.Send(ctx, member, "PROJ", 23, json.RawMessage(`{"text":"x"}`)); asKey(err) != "agent_session_gone" {
+	if _, err := e.svc.Send(ctx, member, "PROJ", 23, "x", ""); asKey(err) != "agent_session_gone" {
 		t.Fatalf("send to an ended session: %v", err)
 	}
 }
 
 func TestAgentRelay_NoSession(t *testing.T) {
 	e := newASEnv(t)
-	err := e.svc.Send(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23, json.RawMessage(`{}`))
+	_, err := e.svc.Send(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23, "", "")
 	if asKey(err) != "agent_session_not_found" {
 		t.Fatalf("got %v", err)
 	}
@@ -3636,7 +3648,7 @@ func TestAgentSession_RecordsSendWithoutItsText(t *testing.T) {
 	act := e.logged()
 	row := e.start(t)
 	member := e.starter(model.ProjectRoleMember)
-	if err := e.svc.Send(context.Background(), member, "PROJ", 23, json.RawMessage(`{"text":"SECRET prompt"}`)); err != nil {
+	if _, err := e.svc.Send(context.Background(), member, "PROJ", 23, "SECRET prompt", ""); err != nil {
 		t.Fatal(err)
 	}
 	en := act.only(t, "session.prompt")
@@ -3647,7 +3659,7 @@ func TestAgentSession_RecordsSendWithoutItsText(t *testing.T) {
 	assertEntryHasNoText(t, en, "SECRET prompt")
 
 	e.loom.sendErr = rejected(400)
-	if err := e.svc.Send(context.Background(), member, "PROJ", 23, json.RawMessage(`{"text":"SECRET prompt"}`)); err == nil {
+	if _, err := e.svc.Send(context.Background(), member, "PROJ", 23, "SECRET prompt", "next_step"); err == nil {
 		t.Fatal("Send succeeded")
 	}
 	got := act.named("session.prompt")
@@ -3656,6 +3668,10 @@ func TestAgentSession_RecordsSendWithoutItsText(t *testing.T) {
 	}
 	wantSessionEntry(t, got[1], "session.prompt", model.ServerLogTriggerRequest, model.ServerLogOutcomeError, "loom_rejected", e.item.ID, &row.ID)
 	assertEntryHasNoText(t, got[1], "SECRET prompt")
+	// The entry names the mode asked for, and nothing when none was.
+	if got[0].Metadata != nil || got[1].Metadata["mode"] != "next_step" || len(got[1].Metadata) != 1 {
+		t.Fatalf("metadata = %+v and %+v", got[0].Metadata, got[1].Metadata)
+	}
 }
 
 func TestAgentSession_RecordsAnswerWithItsAskOnly(t *testing.T) {
@@ -3792,7 +3808,7 @@ func TestAgentSession_RecordsGoneOnce(t *testing.T) {
 			e.loom.sendErr = loom.ErrNotFound
 			return row
 		}, run: func(t *testing.T, e *asEnv) {
-			err := e.svc.Send(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, json.RawMessage(`{"text":"x"}`))
+			_, err := e.svc.Send(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, "x", "")
 			if asKey(err) != "agent_session_gone" {
 				t.Fatalf("err = %v", err)
 			}

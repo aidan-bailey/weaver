@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -452,7 +453,6 @@ type ashLoom struct {
 	label       string // the label loom's session read carries
 	sessionErr  error
 	answerErr   error
-	sent        string
 	turnsQuery  url.Values
 	turnsErr    error
 	mockupRaw   string
@@ -478,6 +478,18 @@ type ashLoom struct {
 	launch      loom.LaunchDefaults
 	launchErr   error
 	created     []loom.CreateRequest
+
+	// sends, the interrupt and a cancel
+	sentText     []string // the text of each SendMessage call
+	sentMode     []string // the mode of each SendMessage call
+	sendID       string
+	sendErr      error
+	interrupts   int
+	interrupted  bool
+	interruptErr error
+	cancelled    []string
+	cancelErr    error
+	calls        []string // SendMessage, Session, Interrupt and CancelMessage in call order
 }
 
 func (f *ashLoom) Workspaces(context.Context) ([]loom.Workspace, error) {
@@ -491,6 +503,7 @@ func (f *ashLoom) Create(_ context.Context, req loom.CreateRequest) (int64, erro
 	return 42, nil
 }
 func (f *ashLoom) Session(context.Context, int64) (json.RawMessage, loom.SessionState, error) {
+	f.calls = append(f.calls, "Session")
 	if f.sessionErr != nil {
 		return nil, loom.SessionState{}, f.sessionErr
 	}
@@ -550,9 +563,21 @@ func (f *ashLoom) Push(context.Context, int64) (json.RawMessage, error) {
 	}
 	return json.RawMessage(f.pushRaw), nil
 }
-func (f *ashLoom) Send(_ context.Context, _ int64, b json.RawMessage) error {
-	f.sent = string(b)
-	return nil
+func (f *ashLoom) Send(context.Context, int64, json.RawMessage) error { return nil }
+func (f *ashLoom) SendMessage(_ context.Context, _ int64, text, mode string) (string, error) {
+	f.calls = append(f.calls, "SendMessage")
+	f.sentText, f.sentMode = append(f.sentText, text), append(f.sentMode, mode)
+	return f.sendID, f.sendErr
+}
+func (f *ashLoom) Interrupt(context.Context, int64) (bool, error) {
+	f.calls = append(f.calls, "Interrupt")
+	f.interrupts++
+	return f.interrupted, f.interruptErr
+}
+func (f *ashLoom) CancelMessage(_ context.Context, _ int64, msg string) error {
+	f.calls = append(f.calls, "CancelMessage")
+	f.cancelled = append(f.cancelled, msg)
+	return f.cancelErr
 }
 func (f *ashLoom) Answer(context.Context, int64, string, json.RawMessage) error { return f.answerErr }
 func (f *ashLoom) Kill(context.Context, int64) error                            { return nil }
@@ -814,8 +839,8 @@ func TestAgentSessionHandler_StartGetRelay(t *testing.T) {
 		t.Fatalf("viewer send: %d", w.Code)
 	}
 	w = e.serve(http.MethodPost, ashBase+"/send", `{"text":"hi"}`, member)
-	if w.Code != http.StatusNoContent || e.loom.sent != `{"text":"hi"}` {
-		t.Fatalf("send: %d sent %q", w.Code, e.loom.sent)
+	if w.Code != http.StatusOK || !slices.Equal(e.loom.sentText, []string{"hi"}) {
+		t.Fatalf("send: %d sent %q", w.Code, e.loom.sentText)
 	}
 	w = e.serve(http.MethodPost, ashBase+"/send", `not json`, member)
 	if w.Code != http.StatusBadRequest {
@@ -2059,6 +2084,212 @@ func TestAgentSessionHandler_SkipWrapUpPastTheStepIsANoOp(t *testing.T) {
 	srData(t, w, &view)
 	if w.Code != http.StatusAccepted || view.Session["close_skip_wrap_up"] != false || view.Session["close_step"] != "pausing" {
 		t.Fatalf("skip-wrap-up past the step: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// sendEnv is an env with a live agent session whose loom answers sends with
+// sendID. The calls made while starting it are dropped from the log.
+func sendEnv(t *testing.T) (*ashEnv, *model.AuthInfo) {
+	t.Helper()
+	e := newASHEnv(t, true)
+	member := e.startAgent(t)
+	e.loom.sendID, e.loom.calls = "00000000000000ab", nil
+	return e, member
+}
+
+// send posts body to the send route, expects 200 and returns the answer's data.
+func (e *ashEnv) send(t *testing.T, body string, info *model.AuthInfo) map[string]any {
+	t.Helper()
+	w := e.serve(http.MethodPost, ashBase+"/send", body, info)
+	if w.Code != http.StatusOK {
+		t.Fatalf("send %s: %d %s", body, w.Code, w.Body.String())
+	}
+	var data map[string]any
+	srData(t, w, &data)
+	return data
+}
+
+// undeliveredRaw is loom's session object listing one undelivered message.
+func undeliveredRaw(id string, held bool) string {
+	return fmt.Sprintf(`{"id":42,"status":"Running","asks":[],"undelivered":[{"id":%q,"mode":"when_finished","held":%t}]}`, id, held)
+}
+
+func TestAgentSessionHandler_Send_AnswersLoomsID(t *testing.T) {
+	e, member := sendEnv(t)
+	data := e.send(t, `{"text":"hi"}`, member)
+	want := map[string]any{"id": "00000000000000ab", "command": false}
+	if !reflect.DeepEqual(data, want) {
+		t.Errorf("data = %v, want %v", data, want)
+	}
+	if !slices.Equal(e.loom.sentText, []string{"hi"}) || !slices.Equal(e.loom.sentMode, []string{""}) {
+		t.Errorf("loom got text %q mode %q", e.loom.sentText, e.loom.sentMode)
+	}
+}
+
+func TestAgentSessionHandler_Send_EachModeReachesLoom(t *testing.T) {
+	for _, mode := range []string{"when_finished", "next_step"} {
+		t.Run(mode, func(t *testing.T) {
+			e, member := sendEnv(t)
+			data := e.send(t, `{"text":"hi","mode":"`+mode+`"}`, member)
+			if !slices.Equal(e.loom.sentText, []string{"hi"}) || !slices.Equal(e.loom.sentMode, []string{mode}) {
+				t.Errorf("loom got text %q mode %q", e.loom.sentText, e.loom.sentMode)
+			}
+			if _, ok := data["interrupted"]; ok || !slices.Equal(e.loom.calls, []string{"SendMessage"}) {
+				t.Errorf("data %v calls %v, want a send and nothing else", data, e.loom.calls)
+			}
+		})
+	}
+}
+
+func TestAgentSessionHandler_Send_UnknownMode400(t *testing.T) {
+	e, member := sendEnv(t)
+	w := e.serve(http.MethodPost, ashBase+"/send", `{"text":"hi","mode":"soon"}`, member)
+	if w.Code != http.StatusBadRequest || ashErrorKey(t, w) != "agent_send_mode_invalid" {
+		t.Fatalf("unknown mode: %d %s", w.Code, w.Body.String())
+	}
+	// A caller who can't write learns nothing about the mode.
+	w = e.serve(http.MethodPost, ashBase+"/send", `{"text":"hi","mode":"soon"}`, e.user(model.ProjectRoleViewer))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("viewer with an unknown mode: %d %s", w.Code, w.Body.String())
+	}
+	if len(e.loom.calls) != 0 {
+		t.Errorf("loom was called: %v", e.loom.calls)
+	}
+}
+
+func TestAgentSessionHandler_Send_BodyNotAnObject400(t *testing.T) {
+	e, member := sendEnv(t)
+	for _, body := range []string{``, `not json`, `null`, `"hi"`, `["hi"]`, `{"text":1}`, `{"text":"hi","mode":2}`, `{"text":"hi"}{}`,
+		`{"text":"` + strings.Repeat("a", agentRelayMaxBody) + `"}`} {
+		w := e.serve(http.MethodPost, ashBase+"/send", body, member)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("body %.40q: %d %s", body, w.Code, w.Body.String())
+		}
+	}
+	if len(e.loom.calls) != 0 {
+		t.Errorf("loom was called: %v", e.loom.calls)
+	}
+}
+
+func TestAgentSessionHandler_Send_LoomFailureFailsTheRequest(t *testing.T) {
+	e, member := sendEnv(t)
+	e.loom.sendErr = &loom.RejectedError{Status: 400, Message: "too long"}
+	w := e.serve(http.MethodPost, ashBase+"/send", `{"text":"hi","mode":"now"}`, member)
+	if w.Code != http.StatusBadRequest || ashErrorKey(t, w) != "loom_rejected" {
+		t.Fatalf("refused send: %d %s", w.Code, w.Body.String())
+	}
+	if !slices.Equal(e.loom.calls, []string{"SendMessage"}) {
+		t.Errorf("calls = %v, want the send only", e.loom.calls)
+	}
+	// Every loom has the send route, so its 404 is the session gone.
+	e.loom.sendErr = loom.ErrNotFound
+	w = e.serve(http.MethodPost, ashBase+"/send", `{"text":"hi"}`, member)
+	if ashErrorKey(t, w) != "agent_session_gone" || e.onlyRow(t).EndedAt == nil {
+		t.Fatalf("send to a gone session: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAgentSessionHandler_Send_NowSendsHeldThenInterrupts(t *testing.T) {
+	e, member := sendEnv(t)
+	e.loom.sessionRaw, e.loom.interrupted = undeliveredRaw(e.loom.sendID, true), true
+	data := e.send(t, `{"text":"hi","mode":"now"}`, member)
+	want := map[string]any{"id": "00000000000000ab", "command": false, "interrupted": true}
+	if !reflect.DeepEqual(data, want) {
+		t.Errorf("data = %v, want %v", data, want)
+	}
+	if !slices.Equal(e.loom.sentMode, []string{"when_finished"}) {
+		t.Errorf("mode = %q, want when_finished", e.loom.sentMode)
+	}
+	if !slices.Equal(e.loom.calls, []string{"SendMessage", "Session", "Interrupt"}) {
+		t.Errorf("calls = %v", e.loom.calls)
+	}
+}
+
+func TestAgentSessionHandler_Send_NowLeavesAnUnheldMessageAlone(t *testing.T) {
+	for name, raw := range map[string]string{
+		"not listed":     undeliveredRaw("00000000000000cd", true),
+		"not held":       undeliveredRaw("00000000000000ab", false),
+		"an empty list":  `{"id":42,"status":"Running","asks":[],"undelivered":null}`,
+		"no undelivered": `{"id":42,"status":"Running","asks":[]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, member := sendEnv(t)
+			e.loom.sessionRaw, e.loom.interrupted = raw, true
+			data := e.send(t, `{"text":"hi","mode":"now"}`, member)
+			want := map[string]any{"id": "00000000000000ab", "command": false, "interrupted": false}
+			if !reflect.DeepEqual(data, want) {
+				t.Errorf("data = %v, want %v", data, want)
+			}
+			if e.loom.interrupts != 0 {
+				t.Errorf("interrupted %d times, want none", e.loom.interrupts)
+			}
+		})
+	}
+}
+
+func TestAgentSessionHandler_Send_NowRefusedStillAccepted(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sessionErr, interruptErr error
+		key, message             string
+	}{
+		"loom refuses the interrupt": {interruptErr: &loom.RejectedError{Status: 409, Message: "an ask is open"}, key: "agent_interrupt_refused", message: "an ask is open"},
+		"loom lacks the route":       {interruptErr: loom.ErrNotFound, key: "agent_send_modes_unavailable"},
+		"the interrupt times out":    {interruptErr: loom.ErrUnreachable, key: "loom_unreachable"},
+		"the answer is unreadable":   {interruptErr: fmt.Errorf("%w: POST /interrupt", loom.ErrInvalidBody), key: "loom_unreachable"},
+		"the token is refused":       {interruptErr: loom.ErrUnauthorized, key: "loom_unauthorized"},
+		"the session read fails":     {sessionErr: loom.ErrUnreachable, key: "loom_unreachable"},
+		"the session read is a 404":  {sessionErr: loom.ErrNotFound, key: "loom_unreachable"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, member := sendEnv(t)
+			e.loom.sessionRaw = undeliveredRaw(e.loom.sendID, true)
+			e.loom.sessionErr, e.loom.interruptErr, e.loom.interrupted = tc.sessionErr, tc.interruptErr, true
+			data := e.send(t, `{"text":"hi","mode":"now"}`, member)
+			want := map[string]any{"id": "00000000000000ab", "command": false, "interrupted": false,
+				"refused": map[string]any{"key": tc.key, "message": tc.message}}
+			if !reflect.DeepEqual(data, want) {
+				t.Errorf("data = %v, want %v", data, want)
+			}
+			if e.onlyRow(t).EndedAt != nil {
+				t.Error("the session row was ended")
+			}
+		})
+	}
+}
+
+func TestAgentSessionHandler_Send_CommandTakesNoMode(t *testing.T) {
+	for _, mode := range []string{"next_step", "now", "when_finished"} {
+		t.Run(mode, func(t *testing.T) {
+			e, member := sendEnv(t)
+			e.loom.sessionRaw, e.loom.interrupted = undeliveredRaw(e.loom.sendID, true), true
+			data := e.send(t, `{"text":" /compact now","mode":"`+mode+`"}`, member)
+			want := map[string]any{"id": "00000000000000ab", "command": true}
+			if !reflect.DeepEqual(data, want) {
+				t.Errorf("data = %v, want %v", data, want)
+			}
+			if !slices.Equal(e.loom.sentMode, []string{""}) || !slices.Equal(e.loom.calls, []string{"SendMessage"}) {
+				t.Errorf("mode %q calls %v, want one send with no mode", e.loom.sentMode, e.loom.calls)
+			}
+		})
+	}
+	for text, command := range map[string]bool{
+		"/plugin:skill_name-2": true, "/clear\nand more": true,
+		"/tmp/x is broken": false, "/ compact": false, "/": false, "fix /compact": false,
+		"/" + strings.Repeat("a", 128): true, "/" + strings.Repeat("a", 129): false,
+	} {
+		e, member := sendEnv(t)
+		body, err := json.Marshal(map[string]string{"text": text, "mode": "next_step"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := e.send(t, string(body), member)
+		wantMode := "next_step"
+		if command {
+			wantMode = ""
+		}
+		if data["command"] != command || !slices.Equal(e.loom.sentMode, []string{wantMode}) || !slices.Equal(e.loom.sentText, []string{text}) {
+			t.Errorf("%q: command %v mode %q, want command %v", text, data["command"], e.loom.sentMode, command)
+		}
 	}
 }
 

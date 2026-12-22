@@ -887,7 +887,7 @@ func TestAgentClose_SendAndAnswerRefusedWhileClosing(t *testing.T) {
 	e := newASEnv(t)
 	e.closingRow(t, model.LoomCloseStepCopying)
 	member := e.user(model.ProjectRoleMember)
-	if err := e.svc.Send(ctx, member, "PROJ", 23, json.RawMessage(`{"text":"hi"}`)); asKey(err) != "agent_session_closing" {
+	if _, err := e.svc.Send(ctx, member, "PROJ", 23, "hi", ""); asKey(err) != "agent_session_closing" {
 		t.Errorf("Send: %v", err)
 	}
 	if err := e.svc.Answer(ctx, member, "PROJ", 23, "ask1", json.RawMessage(`{}`)); asKey(err) != "agent_session_closing" {
@@ -896,7 +896,7 @@ func TestAgentClose_SendAndAnswerRefusedWhileClosing(t *testing.T) {
 	if len(e.loom.sent) != 0 || len(e.loom.answered) != 0 {
 		t.Errorf("loom was called: %v %v", e.loom.sent, e.loom.answered)
 	}
-	if !errors.Is(e.svc.Send(ctx, member, "PROJ", 23, nil), model.ErrConflict) {
+	if _, err := e.svc.Send(ctx, member, "PROJ", 23, "", ""); !errors.Is(err, model.ErrConflict) {
 		t.Error("the error must be a conflict")
 	}
 }

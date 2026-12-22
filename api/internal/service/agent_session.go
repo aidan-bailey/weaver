@@ -142,6 +142,9 @@ type LoomClient interface {
 	Land(ctx context.Context, id int64, head string) (json.RawMessage, error)
 	Push(ctx context.Context, id int64) (json.RawMessage, error)
 	Send(ctx context.Context, id int64, body json.RawMessage) error
+	SendMessage(ctx context.Context, id int64, text, mode string) (string, error)
+	Interrupt(ctx context.Context, id int64) (bool, error)
+	CancelMessage(ctx context.Context, id int64, msg string) error
 	Answer(ctx context.Context, id int64, ask string, body json.RawMessage) error
 	Kill(ctx context.Context, id int64) error
 	FindSessions(ctx context.Context, workspace, title string) ([]loom.FoundSession, error)
@@ -582,6 +585,20 @@ func errAgentSessionNotClosing() error {
 
 func errAgentAskClosed(msg string) error {
 	return model.NewKeyedError(model.ErrConflict, "agent_session_ask_closed", "the question is no longer open: "+msg, map[string]string{"message": msg})
+}
+
+func errAgentSendModeInvalid() error {
+	return model.NewKeyedError(model.ErrValidation, "agent_send_mode_invalid", "that send mode isn't known", nil)
+}
+
+func errAgentInterruptRefused(msg string) error {
+	return model.NewKeyedError(model.ErrConflict, "agent_interrupt_refused", "loom didn't stop the turn: "+msg, map[string]string{"message": msg})
+}
+
+// errAgentSendModesUnavailable is loom answering 404 to a route that came with
+// send modes.
+func errAgentSendModesUnavailable() error {
+	return model.NewKeyedError(model.ErrNotFound, "agent_send_modes_unavailable", "this loom can't do that yet; update loom to use Stop and send modes", nil)
 }
 
 func errAgentRepoNotLinked() error {
@@ -2042,23 +2059,6 @@ func (s *AgentSessionService) recordPush(ctx context.Context, row *model.LoomSes
 	if err := s.sessions.SetPushed(ctx, row.ID, s.now().UTC()); err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("recording loom session push")
 	}
-}
-
-// Send relays body ({text}) to the active session. Requires owner/admin/member.
-func (s *AgentSessionService) Send(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, body json.RawMessage) error {
-	row, err := s.active(ctx, info, projectKey, itemNumber, agentWriteRoles)
-	if err != nil {
-		return err
-	}
-	if row.Closing() {
-		return errAgentSessionClosing()
-	}
-	err = s.loom.Send(ctx, *row.LoomSessionID, body)
-	if err != nil {
-		err = s.relayError(ctx, row, err)
-	}
-	s.record(ctx, withOutcome(actorFromInfo(sessionEntry("session.prompt", model.ServerLogTriggerRequest, row, nil), info), err))
-	return err
 }
 
 // Answer relays an answer to one of the active session's asks. Loom refusing

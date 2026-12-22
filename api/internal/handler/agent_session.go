@@ -860,21 +860,44 @@ func landRequestHead(w http.ResponseWriter, r *http.Request) (string, bool) {
 	return req.Head, true
 }
 
-// Send handles POST …/agent-session/send
+// Send handles POST …/agent-session/send. It answers with what became of the
+// message: {id, command, interrupted?, refused?}.
 func (h *AgentSessionHandler) Send(w http.ResponseWriter, r *http.Request) {
 	info, itemNumber, ok := agentRequest(w, r)
 	if !ok {
 		return
 	}
-	body, ok := agentRelayBody(w, r)
+	req, ok := sendRequestBody(w, r)
 	if !ok {
 		return
 	}
-	if err := h.svc.Send(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber, body); err != nil {
+	result, err := h.svc.Send(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber, req.Text, req.Mode)
+	if err != nil {
 		handleAgentSessionError(w, r, err, "failed to send to agent session")
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	writeData(w, http.StatusOK, result)
+}
+
+type agentSendRequest struct {
+	Text string `json:"text"`
+	Mode string `json:"mode"`
+}
+
+// sendRequestBody decodes a send's body. On false it has answered 400: the
+// body is over agentRelayMaxBody or is not a JSON object.
+func sendRequestBody(w http.ResponseWriter, r *http.Request) (agentSendRequest, bool) {
+	var req agentSendRequest
+	body, ok := agentRelayBody(w, r)
+	if !ok {
+		return req, false
+	}
+	// null would decode into the struct without an error.
+	if !bytes.HasPrefix(bytes.TrimSpace(body), []byte("{")) || json.Unmarshal(body, &req) != nil {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
+		return req, false
+	}
+	return req, true
 }
 
 // Answer handles POST …/agent-session/asks/{ask}/answer

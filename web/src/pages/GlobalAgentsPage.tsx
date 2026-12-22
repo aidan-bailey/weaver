@@ -26,7 +26,7 @@ import { workspacePath } from '@/utils/agentWorkspace'
 import { itemPath } from '@/utils/globalView'
 import { formatRelativeTime } from '@/utils/duration'
 
-const TH_CLASS = 'px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase'
+const TH_CLASS = 'px-3 py-3 text-start text-xs font-medium text-gray-500 dark:text-gray-400 uppercase'
 const TD_CLASS = 'px-3 py-3 text-sm align-top'
 
 /** Active agent sessions across the scope. The sidebar links here only while loom is on; a direct visit with loom off gets an empty state. */
@@ -119,7 +119,7 @@ export function GlobalAgentsPage() {
                         <AgentStatusBadge session={s} />
                         {s.wait_reason && <p className="mt-1 whitespace-normal text-xs text-gray-500 dark:text-gray-400">{s.wait_reason}</p>}
                       </td>
-                      <td className={`${TD_CLASS} ${WIDE_CELL} text-gray-700 dark:text-gray-300`}>
+                      <td className={`${TD_CLASS} ${WIDE_CELL} whitespace-nowrap text-gray-700 dark:text-gray-300`}>
                         <Tooltip content={new Date(s.created_at).toLocaleString(i18n.language)}>
                           <span className="cursor-default">{formatRelativeTime(s.created_at)}</span>
                         </Tooltip>

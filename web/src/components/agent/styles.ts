@@ -1,7 +1,6 @@
 import type { MeaningColor } from '@/utils/agentStatus'
 
 // Class strings used by the agent session components only; the ones shared with other components are in components/ui/styles.ts.
-export const FAINT = 'text-gray-400 dark:text-gray-500'
 export const MONO_BLOCK = 'overflow-x-auto whitespace-pre-wrap rounded-md bg-gray-100 dark:bg-gray-900 p-2 font-mono text-xs'
 
 /** A Badge colour (components/ui/Badge.tsx) to the dot's background. */

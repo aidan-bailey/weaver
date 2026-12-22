@@ -24,7 +24,7 @@ import { finishedAgents } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import { formatRelativeTime } from '@/utils/duration'
 
-const TH_CLASS = 'px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase'
+const TH_CLASS = 'px-3 py-3 text-start text-xs font-medium text-gray-500 dark:text-gray-400 uppercase'
 const TD_CLASS = 'px-3 py-3 text-sm align-top'
 
 /** The project's active agent sessions: which item each works on, where, in what state, since when. */
@@ -130,7 +130,7 @@ function AgentRow({ projectKey, namespace, session }: { projectKey: string; name
           <p className="mt-1 whitespace-normal text-xs text-gray-500 dark:text-gray-400">{session.wait_reason}</p>
         )}
       </td>
-      <td className={`${TD_CLASS} ${WIDE_CELL} text-gray-700 dark:text-gray-300`}>
+      <td className={`${TD_CLASS} ${WIDE_CELL} whitespace-nowrap text-gray-700 dark:text-gray-300`}>
         <span className="relative group/started cursor-default">
           {formatRelativeTime(session.created_at)}
           <span className="pointer-events-none absolute right-0 top-full mt-1 z-10 px-2 py-1 text-xs text-white bg-gray-900 dark:bg-gray-700 rounded whitespace-nowrap opacity-0 group-hover/started:opacity-100 transition-opacity">

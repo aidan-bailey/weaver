@@ -156,6 +156,53 @@ test.describe('Agents on a phone', () => {
   });
 });
 
+test('an agent page for an item that does not exist says so in the reader\'s language', async ({ page, request, testUser, testProject }) => {
+  test.setTimeout(60_000);
+  const { repo, item } = await setUpAgentItem(request, testUser, testProject);
+  try {
+    await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+    await page.goto(`/user/agents/d/${testProject.key}-99999`);
+    await expect(page.getByText('Work item not found.', { exact: true })).toBeVisible({ timeout: 15000 });
+    await page.addInitScript(() => localStorage.setItem('weaver_language', 'de'));
+    await page.reload();
+    await expect(page.getByText('Element nicht gefunden.', { exact: true })).toBeVisible({ timeout: 15000 });
+  } finally {
+    await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+  }
+});
+
+test('the Agents table keeps a translated start time on one line', async ({ page, request, testUser, testProject }) => {
+  test.setTimeout(60_000);
+  const { repo, item } = await setUpAgentItem(request, testUser, testProject);
+  try {
+    await api.updateWorkItem(request, testUser.token, testProject.key, item.item_number, { title: LONG_TITLE });
+    await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+    const threeWeeksAgo = new Date(Date.now() - 23 * 24 * 3600 * 1000).toISOString();
+    await page.route('**/agent-sessions/active', async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      for (const session of body.data) session.created_at = threeWeeksAgo;
+      await route.fulfill({ response, json: body });
+    });
+    await page.addInitScript(() => localStorage.setItem('weaver_language', 'de'));
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`/d/projects/${testProject.key}/agents`);
+    const started = page.getByTestId('agent-row').getByText(/^vor 3 Wochen/);
+    await expect(started).toBeVisible({ timeout: 15000 });
+    const lines = await started.evaluate((el) => {
+      const range = document.createRange();
+      range.selectNode(el.firstChild!);
+      return range.getClientRects().length;
+    });
+    expect(lines).toBe(1);
+    // The table still fits its box, so nothing scrolls sideways.
+    const table = page.getByRole('table');
+    expect(await table.evaluate((el) => el.scrollWidth - el.parentElement!.clientWidth)).toBeLessThanOrEqual(1);
+  } finally {
+    await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+  }
+});
+
 test.describe('The Feed on a narrow touch screen', () => {
   // Headless Chromium keeps 15 px for a scrollbar, which leaves the page a 320 px phone's width.
   test.use({ viewport: { width: 335, height: 700 }, hasTouch: true });

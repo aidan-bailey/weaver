@@ -87,7 +87,7 @@ export function AssistantSkillsManager({ scopeRef, canManage }: AssistantSkillsM
                   <MemoryTime iso={skill.updated_at} />
                 </p>
               </div>
-              <div className="ml-auto flex gap-2">
+              <div className="ms-auto flex gap-2">
                 {canManage && (
                   <Button variant="secondary" size="sm" onClick={() => setEditing({ skill })}>
                     {t('common.edit')}

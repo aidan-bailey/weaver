@@ -65,7 +65,7 @@ export function AgentChatRow({ tab, global }: { tab: AssistantTab; global: boole
           <p className="mt-1 whitespace-normal text-xs text-gray-500 dark:text-gray-400">{tab.attention.gist}</p>
         )}
       </td>
-      <td className={`${TD_CLASS} ${WIDE_CELL} text-gray-700 dark:text-gray-300`}>
+      <td className={`${TD_CLASS} ${WIDE_CELL} whitespace-nowrap text-gray-700 dark:text-gray-300`}>
         <Tooltip content={new Date(tab.created_at).toLocaleString(i18n.language)}>
           <span className="cursor-default">{formatRelativeTime(tab.created_at)}</span>
         </Tooltip>

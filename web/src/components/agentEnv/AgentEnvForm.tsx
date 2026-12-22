@@ -93,6 +93,8 @@ export function AgentEnvForm({ existing, error, pending, onSubmit, onClose }: Ag
             label={t('agentEnv.form.name')}
             requiredMarker
             autoFocus
+            autoCapitalize="characters"
+            autoCorrect="off"
             spellCheck={false}
             autoComplete="off"
             className="font-mono"
@@ -116,6 +118,8 @@ export function AgentEnvForm({ existing, error, pending, onSubmit, onClose }: Ag
               id={`${id}-value`}
               label={t('agentEnv.form.value')}
               type={masked ? 'password' : 'text'}
+              autoCapitalize="none"
+              autoCorrect="off"
               spellCheck={false}
               autoComplete="new-password"
               className="font-mono"

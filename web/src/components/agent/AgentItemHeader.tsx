@@ -10,11 +10,11 @@ import { markdownComponents } from '@/components/ui/markdownComponents'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useWorkItem } from '@/hooks/useWorkItems'
 import { paneNamespace, type DockItem } from '@/utils/agentDock'
-import { getLocalizedError } from '@/utils/apiError'
 import type { PanelTab } from '@/utils/agentPanel'
 import { itemPath } from '@/utils/globalView'
 import { ChangeCounts } from '@/components/ui/ChangeCounts'
 import { BORDER, ERROR_TEXT, MUTED } from '@/components/ui/styles'
+import { itemLoadError } from './itemLoadError'
 
 interface AgentItemHeaderProps {
   item: DockItem
@@ -125,7 +125,7 @@ export function AgentItemHeader({ item, rowTitle, descriptionOpen, onToggleDescr
           <Spinner />
         ) : error ? (
           <p className={`text-sm ${ERROR_TEXT}`}>
-            {getLocalizedError(error, t, 'agentWorkspace.itemLoadFailed')}
+            {itemLoadError(error, t, 'agentWorkspace.itemLoadFailed')}
           </p>
         ) : !data?.description ? (
           <p className={`text-sm ${MUTED}`}>{t('agentWorkspace.noDescription')}</p>

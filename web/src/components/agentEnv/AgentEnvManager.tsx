@@ -143,7 +143,7 @@ export function AgentEnvManager({ scopeRef, title, name, onDirtyChange }: AgentE
               <span className="shrink-0 text-xs text-gray-500 dark:text-gray-400">
                 {t('agentEnv.manager.updated', { time: new Date(variable.updated_at).toLocaleString(i18n.language) })}
               </span>
-              <div className="ml-auto flex shrink-0 gap-2">
+              <div className="ms-auto flex shrink-0 gap-2">
                 <Button variant="secondary" size="sm" onClick={() => open({ kind: 'form', variable })}>
                   {t('common.edit')}
                 </Button>

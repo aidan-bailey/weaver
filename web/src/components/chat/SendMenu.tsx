@@ -55,40 +55,39 @@ export function SendMenu({
     )
 
   // The menu is portalled to the body and fixed against the caret: a box may sit in a scroller (the dock's pin),
-  // which would clip it. It follows the caret as anything scrolls, and is placed before the first paint.
+  // which would clip it. It is placed before the first paint, and again whenever the caret has moved or the menu's
+  // height has changed. That is looked for each frame while it is open: rows arriving above the box move the caret
+  // with no scroll or resize, and choosing a default can rewrap a hint.
   useLayoutEffect(() => {
     const caret = caretRef.current
     const menu = menuRef.current
     if (!shown || !caret || !menu) return
-    const place = () => {
+    let placedFor = ''
+    let frame = 0
+    const follow = () => {
       // A box hidden by an ancestor takes its menu with it.
       if (caret.getClientRects().length === 0) {
         setOpen(false)
         return
       }
+      const trigger = caret.getBoundingClientRect()
       const viewport = document.documentElement
       const bounds = { top: 0, bottom: viewport.clientHeight, left: 0, right: viewport.clientWidth }
       // The natural height: the content's, though capped, plus the borders.
       const height = menu.scrollHeight + menu.offsetHeight - menu.clientHeight
-      setPlacement(placePopover(caret.getBoundingClientRect(), height, bounds, POPOVER))
+      const now = [trigger.top, trigger.left, height, bounds.bottom, bounds.right].join()
+      if (now !== placedFor) {
+        placedFor = now
+        setPlacement(placePopover(trigger, height, bounds, POPOVER))
+      }
+      frame = requestAnimationFrame(follow)
     }
-    // Scrolling inside the menu moves nothing.
-    const onScroll = (e: Event) => {
-      if (!menu.contains(e.target as Node)) place()
-    }
-    place()
-    const resize = new ResizeObserver(place)
-    resize.observe(caret)
-    window.addEventListener('resize', place)
-    window.addEventListener('scroll', onScroll, true)
+    follow()
     return () => {
-      resize.disconnect()
-      window.removeEventListener('resize', place)
-      window.removeEventListener('scroll', onScroll, true)
+      cancelAnimationFrame(frame)
       setPlacement(null)
     }
-    // What changes the menu's height: the idle line and the modes listed.
-  }, [shown, idle, modes.length])
+  }, [shown])
 
   // The menu opens with focus on its first item.
   useEffect(() => {

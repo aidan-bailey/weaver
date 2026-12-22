@@ -179,6 +179,31 @@ test.describe('On a phone', () => {
     }
   });
 
+  test('the Agents pages do not pan sideways, and on a laptop their table shows every column', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(60_000);
+    const { repo, item } = await setUpAgentItem(request, testUser, testProject);
+    try {
+      // A title longer than its column at any width here: the title must give way, not the columns after it.
+      const title = 'Move the session store out of the web process so that deploys stop signing people out';
+      await api.updateWorkItem(request, testUser.token, testProject.key, item.item_number, { title });
+      await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+      for (const width of [390, 1280]) {
+        await page.setViewportSize({ width, height: 844 });
+        for (const path of [`/d/projects/${testProject.key}/agents`, '/d/agents']) {
+          await page.goto(path);
+          await dismissWelcome(page);
+          const row = page.getByTestId('agent-row');
+          await expect(row).toHaveCount(1, { timeout: 15000 });
+          await expect(row.getByTestId('agent-status-badge')).toBeInViewport({ ratio: 1 });
+          if (width === 1280) await expect(row.getByRole('button', { name: 'Close session', exact: true })).toBeInViewport({ ratio: 1 });
+          expect(await sidewaysRange(page), `${path} at ${width}`).toBeLessThanOrEqual(0);
+        }
+      }
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
   test('the keyboard shortcuts dialog does not pan sideways', async ({ page, testProject }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`/d/projects/${testProject.key}/items`);

@@ -226,15 +226,17 @@ export function ProjectListPage() {
     e.preventDefault()
     setFormError('')
     if (!name.trim() || !key.trim()) return
+    // The namespace the dialog shows, which need not be the one being browsed.
+    const namespaceSlug = selectedNs?.slug
     createMutation.mutate(
-      { name: name.trim(), key: key.trim().toUpperCase(), description: description.trim() || undefined },
+      { name: name.trim(), key: key.trim().toUpperCase(), description: description.trim() || undefined, namespaceSlug },
       {
         onSuccess: (project) => {
           setShowCreate(false)
           setName('')
           setKey('')
           setDescription('')
-          navigate(p(`/projects/${project.key}`))
+          navigate(namespaceSlug ? projectPath(namespaceSlug, project.key) : p(`/projects/${project.key}`))
         },
         onError: (err) => {
           setFormError(getLocalizedError(err, t, 'projects.createError'))
@@ -288,7 +290,7 @@ export function ProjectListPage() {
                     <NamespaceIcon icon={ns?.icon ?? group.rows[0].namespace_icon ?? 'globe'} color={ns?.color ?? group.rows[0].namespace_color} className="h-4 w-4 shrink-0" />
                     {ns?.display_name ?? group.slug}
                   </h2>
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 xl:grid-cols-3">
                     {group.rows.map((proj) => {
                       const isCustomer = proj.member_role === 'customer'
                       return (

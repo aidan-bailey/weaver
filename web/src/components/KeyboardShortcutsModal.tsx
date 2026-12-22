@@ -77,14 +77,14 @@ export function KeyboardShortcutsModal({ open, onClose }: { open: boolean; onClo
         { keys: ['k / \u2191'], label: t('shortcuts.inbox.moveUp') },
         { keys: ['o / \u21B5'], label: t('shortcuts.inbox.open') },
         { keys: ['x'], label: t('shortcuts.inbox.select') },
-        { keys: ['Shift', '#'], label: t('shortcuts.inbox.remove') },
+        { keys: ['Shift', '#'], label: t('shortcuts.inbox.remove'), chord: true },
       ],
     },
     {
       title: t('shortcuts.editing'),
       shortcuts: [
         { keys: ['\u21B5'], label: t('shortcuts.editing.saveField') },
-        { keys: ['Ctrl', '\u21B5'], label: t('shortcuts.editing.saveMultiline') },
+        { keys: ['Ctrl', '\u21B5'], label: t('shortcuts.editing.saveMultiline'), chord: true },
         { keys: ['Esc'], label: t('shortcuts.editing.cancel') },
       ],
     },
@@ -92,9 +92,9 @@ export function KeyboardShortcutsModal({ open, onClose }: { open: boolean; onClo
       title: t('shortcuts.general'),
       shortcuts: [
         { keys: ['?'], label: t('shortcuts.general.showShortcuts') },
-        { keys: ['Ctrl', '.'], label: t('shortcuts.general.toggleAssistant') },
+        { keys: ['Ctrl', '.'], label: t('shortcuts.general.toggleAssistant'), chord: true },
         { keys: ['Ctrl', '/'], label: t('shortcuts.general.assistantList'), chord: true },
-        { keys: ['Ctrl', ';'], label: t('shortcuts.general.toggleAgents') },
+        { keys: ['Ctrl', ';'], label: t('shortcuts.general.toggleAgents'), chord: true },
         { keys: ['Esc'], label: t('shortcuts.general.closeModal') },
       ],
     },

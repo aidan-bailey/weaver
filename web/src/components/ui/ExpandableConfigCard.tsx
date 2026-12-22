@@ -69,7 +69,7 @@ export function ExpandableConfigCard({
           </div>
         </button>
         <div className={`ml-4 shrink-0 flex flex-col items-center${headerExtra ? ' justify-between' : ''}`} onClick={(e) => e.stopPropagation()}>
-          <Toggle enabled={enabled} onChange={onToggle} disabled={toggleDisabled} />
+          <Toggle enabled={enabled} onChange={onToggle} disabled={toggleDisabled} label={title} />
           {headerExtra}
         </div>
       </div>

@@ -48,10 +48,12 @@ export function WelcomeModal({ open, onClose, onDismiss, alreadyDismissed }: Wel
   const slideKey = SLIDE_KEYS[current]
 
   return (
-    <Modal open={open} onClose={handleClose} title={t('welcome.title')} className="!max-w-xl !overflow-hidden">
-      <div className="flex flex-col items-center text-center px-2 h-[420px]">
-        {/* Icon — fixed */}
-        <div className="w-16 h-16 rounded-full bg-indigo-100 dark:bg-indigo-900/40 flex items-center justify-center mb-4 shrink-0">
+    <Modal open={open} onClose={handleClose} title={t('welcome.title')} className="!max-w-xl">
+      {/* 6rem is the dialog's padding and title row, so on a short window (a phone held sideways) the
+          description scrolls and the buttons below it stay in view. */}
+      <div className="flex flex-col items-center text-center px-2 h-[420px] max-h-[calc(90dvh-6rem)]">
+        {/* Icon — fixed, and left out where the height is short */}
+        <div className="[@media(max-height:500px)]:hidden w-16 h-16 rounded-full bg-indigo-100 dark:bg-indigo-900/40 flex items-center justify-center mb-4 shrink-0">
           <Icon className="w-8 h-8 text-indigo-600 dark:text-indigo-400" />
         </div>
 
@@ -61,7 +63,7 @@ export function WelcomeModal({ open, onClose, onDismiss, alreadyDismissed }: Wel
         </h3>
 
         {/* Description — scrollable */}
-        <div className="flex-1 min-h-0 w-full mb-4 overflow-y-auto overscroll-contain">
+        <div className="flex-1 min-h-12 w-full mb-4 overflow-y-auto overscroll-contain">
           <p className="text-sm text-gray-600 dark:text-gray-400 leading-relaxed px-2">
             {t(`welcome.${slideKey}.description`)}
           </p>

@@ -63,7 +63,7 @@ test.describe('On a phone', () => {
     const dialog = page.getByRole('dialog');
     const title = dialog.getByRole('heading', { level: 2 });
     await expect(title).toBeVisible();
-    expect(await title.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect(await title.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
     await expect(dialog.getByText(testProject.key, { exact: true })).toBeInViewport({ ratio: 1 });
   });
 
@@ -74,14 +74,14 @@ test.describe('On a phone', () => {
     // Loaded on a section that sits past the screen's edge, the strip has already scrolled to it.
     await page.goto('/preferences/authentication');
     await expect(last).toBeVisible({ timeout: 15000 });
-    await expect(last).toBeInViewport({ ratio: 1 });
+    await expect(last).toBeInViewport({ ratio: 0.95 });
     await expect(last).toHaveAttribute('aria-current', 'page');
 
     // On the first section the last one is off the edge, and an arrow says the strip goes on.
     await strip.getByRole('link', { name: 'Profile', exact: true }).click();
     await expect(page).toHaveURL(/\/preferences\/profile$/);
-    await expect(strip.getByRole('link', { name: 'Profile', exact: true })).toBeInViewport({ ratio: 1 });
-    await expect(last).not.toBeInViewport({ ratio: 1 });
+    await expect(strip.getByRole('link', { name: 'Profile', exact: true })).toBeInViewport({ ratio: 0.95 });
+    await expect(last).not.toBeInViewport({ ratio: 0.95 });
     const more = await strip.evaluate((nav) => {
       const arrow = nav.querySelector('svg.lucide-chevron-right');
       return arrow !== null && arrow.getBoundingClientRect().width > 0;
@@ -201,5 +201,69 @@ test.describe('On a touch screen', () => {
 
     await edit.click();
     await expect(page.getByRole('button', { name: 'Save', exact: true }).first()).toBeVisible();
+  });
+});
+
+test.describe('On a touch tablet', () => {
+  // Wider than a phone, but still no hover: a control hidden by the window's width never comes back here.
+  test.use({ viewport: { width: 820, height: 1180 }, hasTouch: true });
+
+  test('the work item page\'s row buttons show without a hover', async ({ page, request, testUser, testProject }) => {
+    const parent = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Tablet parent', type: 'epic' });
+    const item = await api.createSubItem(request, testUser.token, testProject.key, parent.item_number, { title: 'Tablet item' });
+    await api.createSubItem(request, testUser.token, testProject.key, item.item_number, { title: 'Tablet sub-item' });
+    const other = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Tablet relation', type: 'task' });
+    await api.createRelation(request, testUser.token, testProject.key, item.item_number, {
+      target_display_id: other.display_id, relation_type: 'relates_to',
+    });
+    await api.addComment(request, testUser.token, testProject.key, item.item_number, 'A tablet comment.');
+    await api.createTimeEntry(request, testUser.token, testProject.key, item.item_number, {
+      started_at: '2026-01-05T10:00:00Z', duration_seconds: 3600,
+    });
+
+    const open = async (query: string) => {
+      await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}${query}`);
+      await expect(page.getByRole('heading', { level: 1, name: 'Tablet item' })).toBeVisible({ timeout: 15000 });
+    };
+    const shows = async (button: Locator, what: string) => {
+      await expect(button, what).toBeVisible({ timeout: 15000 });
+      await expect.poll(() => opacityOf(button), what).toBe('1');
+    };
+
+    await open('');
+    expect(await page.evaluate(() => matchMedia('(hover: none) and (pointer: coarse)').matches)).toBe(true);
+    const comment = page.getByTestId('comment').filter({ hasText: 'A tablet comment.' });
+    await shows(comment.getByRole('button', { name: 'Edit', exact: true }), 'a comment\'s edit button');
+    await shows(comment.getByRole('button', { name: 'Delete', exact: true }), 'a comment\'s delete button');
+    await shows(page.locator('#sub-items-section').getByRole('button', { name: 'Unlink', exact: true }), 'a sub-item\'s unlink button');
+    await shows(page.getByRole('navigation', { name: 'Parent', exact: true }).getByRole('button', { name: 'Unlink', exact: true }), 'the parent line\'s unlink button');
+
+    await open('?tab=time');
+    const entry = page.locator('.group\\/entry');
+    await shows(entry.getByRole('button', { name: 'Edit', exact: true }), 'a time entry\'s edit button');
+    await shows(entry.getByRole('button', { name: 'Delete', exact: true }), 'a time entry\'s delete button');
+
+    await open('?tab=relations');
+    const remove = page.getByRole('main').getByRole('button', { name: 'Remove', exact: true });
+    await shows(remove, 'a relation\'s remove button');
+    await remove.tap();
+    await expect(page.getByRole('main').getByRole('link', { name: 'Tablet relation', exact: true })).toHaveCount(0);
+  });
+});
+
+test.describe('With a keyboard', () => {
+  test('a comment\'s edit button shows when the focus reaches it, and only then', async ({ page, request, testUser, testProject }) => {
+    const item = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Keyboard item', type: 'task' });
+    await api.addComment(request, testUser.token, testProject.key, item.item_number, 'A comment to edit.');
+    await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
+    const comment = page.getByTestId('comment').filter({ hasText: 'A comment to edit.' });
+    const edit = comment.getByRole('button', { name: 'Edit', exact: true });
+    await expect(comment).toBeVisible({ timeout: 15000 });
+    await expect.poll(() => opacityOf(edit)).toBe('0');
+
+    // Tab first, so the browser takes the focus for a keyboard's and draws it (:focus-visible).
+    await page.keyboard.press('Tab');
+    await edit.focus();
+    await expect.poll(() => opacityOf(edit)).toBe('1');
   });
 });

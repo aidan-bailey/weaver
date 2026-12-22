@@ -1,5 +1,6 @@
-import { useEffect } from 'react'
+import { useEffect, useId } from 'react'
 import { createPortal } from 'react-dom'
+import { useTranslation } from 'react-i18next'
 import { X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useKeyboardShortcutContext } from '@/contexts/KeyboardShortcutContext'
@@ -8,6 +9,7 @@ import { lockPageScroll } from '@/utils/scrollLock'
 interface ModalProps {
   open: boolean
   onClose: () => void
+  /** Also the dialog's accessible name. Without one the modal draws no header, so no close button, and the dialog has no name. */
   title?: ReactNode
   position?: 'center' | 'top'
   size?: 'default' | 'full' | 'wide'
@@ -41,6 +43,8 @@ const sizeClasses: Record<NonNullable<ModalProps['size']>, string> = {
 }
 
 export function Modal({ open, onClose, title, position = 'center', size = 'default', headerRight, dismissable = true, onEscape, className, containerClassName, children }: ModalProps) {
+  const { t } = useTranslation()
+  const titleId = useId()
   const { incrementModalOpen, decrementModalOpen } = useKeyboardShortcutContext()
 
   useEffect(() => {
@@ -69,19 +73,20 @@ export function Modal({ open, onClose, title, position = 'center', size = 'defau
   return createPortal(
     <div className={`fixed inset-0 z-50 flex justify-center pb-(--safe-bottom) pl-(--safe-left) pr-(--safe-right) ${position === 'top' ? 'items-start pt-[calc(1rem+var(--safe-top))] [--modal-gap:1rem]' : 'items-center pt-(--safe-top)'} ${containerClassName ?? ''}`}>
       <div className="fixed inset-0 bg-black/50" onClick={dismissable ? onClose : undefined} />
-      <div role="dialog" aria-modal="true" className={`relative bg-white dark:bg-gray-800/40 dark:backdrop-blur-sm rounded-lg shadow-xl ${sizeClasses[size]} ${className ?? ''}`}>
+      <div role="dialog" aria-modal="true" aria-labelledby={title ? titleId : undefined} className={`relative bg-white dark:bg-gray-800/40 dark:backdrop-blur-sm rounded-lg shadow-xl ${sizeClasses[size]} ${className ?? ''}`}>
         {title && (
           // 'wide' owns its own padding and separates the header with a rule so
           // the body can scroll under a pinned header and footer.
           <div className={`flex items-center gap-3 ${size === 'wide' ? 'shrink-0 border-b border-gray-200 dark:border-gray-700 px-6 py-4' : 'mb-4'}`}>
             {/* Beside headerRight the title takes half the row only from sm up: on a phone half a row is
                 too narrow for it, so it keeps its own width and headerRight follows it. */}
-            <h2 className={`${headerRight ? 'sm:flex-1' : 'flex-1'} min-w-0 truncate text-lg font-semibold text-gray-900 dark:text-gray-100`}>{title}</h2>
+            <h2 id={titleId} className={`${headerRight ? 'sm:flex-1 truncate' : 'flex-1 line-clamp-2 text-balance break-words'} min-w-0 text-lg font-semibold text-gray-900 dark:text-gray-100`}>{title}</h2>
             {headerRight}
             {/* Matching flex-1 on both sides centres headerRight in the row. */}
-            <div className={headerRight ? 'flex flex-1 justify-end' : ''}>
+            <div className={headerRight ? 'flex flex-1 justify-end' : 'shrink-0'}>
               <button
                 onClick={onClose}
+                aria-label={t('common.close')}
                 className="p-1 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:text-gray-300 dark:hover:bg-gray-700"
               >
                 <X className="h-5 w-5" />

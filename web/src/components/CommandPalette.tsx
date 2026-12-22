@@ -153,6 +153,9 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
     semanticError,
     isLoading,
   } = useSearch({ query: debouncedQuery, limit, project: activeProjectKey })
+  // The query useSearch has started on. Set in an effect like its own isLoading, so the two change in one render.
+  const [searchedQuery, setSearchedQuery] = useState('')
+  useEffect(() => setSearchedQuery(debouncedQuery), [debouncedQuery])
 
   const { navSections, ftsSections, semanticSections, rows } = useMemo(
     () => composePalette({ navEntries, query, ftsResults, semanticResults }),
@@ -173,7 +176,9 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
   // Entity search only runs past the two-character floor; below it the palette
   // is navigation-only and says so.
   const belowEntityFloor = query.length > 0 && query.length < 2
-  const showInitialLoading = isLoading && !hasFtsResults && !hasSemanticResults
+  // The debounce counts as loading: until it ends nothing has been searched, so nothing is missing yet.
+  const waiting = query.length >= 2 && query !== searchedQuery
+  const showInitialLoading = (isLoading || waiting) && !hasFtsResults && !hasSemanticResults
 
   // Focus and select input when the palette opens (preserve previous query).
   useEffect(() => {
@@ -359,7 +364,9 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
             const index = rowIndex(rows, id)
             const parsed = parseSnippet(result)
             const ItemIcon = entityIcon(result.entity_type)
-            const isCompleted = strikethroughEnabled && result.entity_type === 'work_item' &&
+            // On a phone a work item's title takes a second line, below its type, ID and score.
+            const isWorkItem = result.entity_type === 'work_item'
+            const isCompleted = strikethroughEnabled && isWorkItem &&
               (result.status_category === 'done' || result.status_category === 'cancelled')
             const resultPath = getResultPath(result)
             return (
@@ -370,10 +377,10 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
                 onClick={() => openResult(result)}
                 {...middleClickProps(resultPath ? () => openInNewWindow(resultPath) : undefined)}
                 onMouseEnter={() => setSelectedIndex(index)}
-                className={rowClass(index)}
+                className={`${rowClass(index)} ${isWorkItem ? 'flex-wrap gap-y-0.5 sm:flex-nowrap' : ''}`}
               >
                 {parsed.type && <TypeBadge type={parsed.type} className={isCompleted ? 'opacity-40' : ''} />}
-                {result.entity_type === 'work_item' && result.project_key && result.item_number != null && (
+                {isWorkItem && result.project_key && result.item_number != null && (
                   <span className={`text-xs shrink-0 ${
                     isCompleted ? 'text-gray-400 dark:text-gray-500' : 'text-gray-500 dark:text-gray-400'
                   }`}>
@@ -383,7 +390,7 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
                 {(result.entity_type === 'comment' || result.entity_type === 'attachment') && (
                   <ItemIcon className="h-3.5 w-3.5 text-gray-400 shrink-0" />
                 )}
-                <span className={`truncate flex-1 ${
+                <span className={`truncate flex-1 ${isWorkItem ? 'order-last basis-full sm:order-none sm:basis-0' : ''} ${
                   isCompleted
                     ? 'line-through text-gray-400 dark:text-gray-500'
                     : 'text-gray-900 dark:text-gray-100'
@@ -391,7 +398,7 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
                   {parsed.text}
                 </span>
                 {showScores && result.score > 0 && (
-                  <span className="shrink-0 flex items-center gap-1.5">
+                  <span className="shrink-0 ml-auto flex items-center gap-1.5">
                     <div className="w-12 h-1.5 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
                       <div
                         className="h-full bg-indigo-500 rounded-full"
@@ -514,7 +521,7 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
         )}
 
         {/* Nothing at all: either still fetching, or genuinely no match. */}
-        {rows.length === 0 && (
+        {rows.length === 0 && !belowEntityFloor && (
           showInitialLoading ? (
             <div className="flex justify-center py-8">
               <Loader2 className="h-6 w-6 text-gray-400 animate-spin" />

@@ -26,7 +26,7 @@
 
 ## Measuring
 
-Read the numbers in a real browser, in the Docker stack ([`e2e-one-spec-docker.md`](e2e-one-spec-docker.md)): `document.documentElement.scrollHeight - clientHeight` is how far the window scrolls, and `scrollWidth - clientWidth` how far it pans sideways. `html`'s `scrollbar-gutter: stable` keeps both free of the scrollbar's width. Check 1280×600 and 1280×720 as well as a tall window, 390×844 and 375×667 for a phone, and the page with namespaces on and a project in scope, which gives the longest sidebar.
+Read the numbers in a real browser, in the Docker stack ([`e2e-one-spec-docker.md`](e2e-one-spec-docker.md)): `document.documentElement.scrollHeight - clientHeight` is how far the window scrolls, and `scrollWidth - clientWidth` how far it pans sideways. `html`'s `scrollbar-gutter: stable` keeps both free of the scrollbar's width. To place a fixed box clear of that strip, measure `document.documentElement.offsetWidth`: on a page too short to scroll, `clientWidth` counts the strip, though nothing is painted in it. Check 1280×600 and 1280×720 as well as a tall window, 390×844 and 375×667 for a phone, and the page with namespaces on and a project in scope, which gives the longest sidebar.
 
 ## What the gates won't tell you
 

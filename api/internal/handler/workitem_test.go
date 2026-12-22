@@ -3798,3 +3798,32 @@ func TestAddWatcher_Agent_Refused(t *testing.T) {
 		t.Errorf("stored %d watchers, want none", len(env.watcherRepo.watchers))
 	}
 }
+
+// An agent can't toggle its own watch, on or off.
+func TestToggleWatch_AgentCaller_Refused(t *testing.T) {
+	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+	agent := addAgentMember(t, env.userRepo, env.memberRepo, env.projectID)
+	item := env.createPlainItem(t)
+	events := len(env.eventRepo.events[item.ID])
+	toggle := func() *httptest.ResponseRecorder {
+		return serveAs(agentAuth(agent.ID), env.handler.ToggleWatch, http.MethodPost,
+			"/projects/{projectKey}/items/{itemNumber}/watch", "/projects/TEST/items/1/watch", "")
+	}
+
+	assertAgentRefusal(t, toggle(), "agent_user_not_allowed")
+	if len(env.watcherRepo.watchers) != 0 {
+		t.Errorf("stored %d watchers, want none", len(env.watcherRepo.watchers))
+	}
+
+	watch := &model.WorkItemWatcher{ID: uuid.New(), WorkItemID: item.ID, UserID: agent.ID, AddedBy: agent.ID}
+	if err := env.watcherRepo.Create(context.Background(), watch); err != nil {
+		t.Fatalf("seeding watcher: %v", err)
+	}
+	assertAgentRefusal(t, toggle(), "agent_user_not_allowed")
+	if len(env.watcherRepo.watchers) != 1 {
+		t.Errorf("stored %d watchers, want the seeded one kept", len(env.watcherRepo.watchers))
+	}
+	if got := len(env.eventRepo.events[item.ID]); got != events {
+		t.Errorf("recorded %d events, want %d", got, events)
+	}
+}

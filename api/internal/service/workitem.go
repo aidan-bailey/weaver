@@ -3280,6 +3280,11 @@ func (s *WorkItemService) ListWatchers(ctx context.Context, info *model.AuthInfo
 
 // ToggleWatch toggles the current user's watch status on a work item.
 func (s *WorkItemService) ToggleWatch(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (bool, error) {
+	// An agent is never a watcher, so it can't toggle either way.
+	if err := agentCallerNotAllowed(info); err != nil {
+		return false, err
+	}
+
 	project, err := s.projects.GetByKey(ctx, projectKey)
 	if err != nil {
 		return false, err

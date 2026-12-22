@@ -639,6 +639,7 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		UserID:     user.ID,
 		Email:      user.Email,
 		GlobalRole: user.GlobalRole,
+		Kind:       user.Kind,
 	})
 	if err != nil {
 		log.Ctx(r.Context()).Error().Err(err).Msg("failed to generate token after password change")

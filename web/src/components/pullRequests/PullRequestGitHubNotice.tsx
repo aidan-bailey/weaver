@@ -51,7 +51,7 @@ export function PullRequestGitHubNotice({ pr, notice, readOnly, retrying, onRetr
           type="button"
           size="sm"
           variant="secondary"
-          className="ml-6 sm:ml-0"
+          className="ms-6 sm:ms-0"
           data-testid="pull-request-github-retry"
           onClick={onRetry}
           disabled={retrying}

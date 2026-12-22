@@ -75,6 +75,9 @@ export function RepositoryFormModal({ repo, onClose, onCreate, onUpdate, isSubmi
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             placeholder={t('repositories.urlPlaceholder')}
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
             required
             requiredMarker
             autoFocus

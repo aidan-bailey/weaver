@@ -84,23 +84,24 @@ export function PullRequestList({ projectKey, repositoryId }: { projectKey: stri
               {t('pullRequests.github.number', { number: pr.github.number })}
             </span>
           )}
-          <span className="order-2 flex min-w-0 basis-full items-center gap-x-1.5 text-xs text-gray-500 dark:text-gray-400 xl:hidden">
+          <span className="order-2 flex min-w-0 basis-full flex-wrap items-center gap-x-1.5 text-xs text-gray-500 dark:text-gray-400 xl:hidden">
+            {/* Each part carries the dot after it, so no line begins with one. */}
             {pr.author && (
-              <>
+              <span className="flex min-w-0 gap-x-1.5">
                 <span className="truncate">{pr.author.display_name}</span>
                 <span aria-hidden="true">·</span>
-              </>
+              </span>
             )}
-            <PullRequestTime iso={pr.created_at} />
+            <span className="flex shrink-0 gap-x-1.5">
+              <PullRequestTime iso={pr.created_at} />
+              {pr.comment_count > 0 && <span aria-hidden="true">·</span>}
+            </span>
             {pr.comment_count > 0 && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="inline-flex shrink-0 items-center gap-1">
-                  <MessageSquare className="h-3 w-3" aria-hidden="true" />
-                  <span className="sr-only">{t('pullRequests.column.comments')}</span>
-                  {pr.comment_count}
-                </span>
-              </>
+              <span className="inline-flex shrink-0 items-center gap-1">
+                <MessageSquare className="h-3 w-3" aria-hidden="true" />
+                <span className="sr-only">{t('pullRequests.column.comments')}</span>
+                {pr.comment_count}
+              </span>
             )}
           </span>
         </div>
@@ -200,7 +201,7 @@ export function PullRequestList({ projectKey, repositoryId }: { projectKey: stri
                 type="button"
                 aria-pressed={filter.state === value}
                 onClick={() => updateFilter({ state: value })}
-                className={`inline-flex items-center border px-3 py-1.5 text-sm font-medium first:rounded-l-md last:rounded-r-md -ml-px first:ml-0 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:z-10 ${
+                className={`inline-flex items-center border px-3 py-1.5 text-sm font-medium first:rounded-s-md last:rounded-e-md -ms-px first:ms-0 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:z-10 ${
                   filter.state === value
                     ? 'border-indigo-600 bg-indigo-600 text-white z-10'
                     : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700'

@@ -130,7 +130,7 @@ export function PullRequestConversation(props: PullRequestConversationProps) {
           </span>
           {c.edit_count > 0 && <span className={`text-xs ${MUTED}`}>{t('pullRequests.comment.edited')}</span>}
           {!readOnly && !isEditing && (
-            <span className="-my-1.5 -mr-2 ml-auto flex items-center">
+            <span className="-my-1.5 -me-2 ms-auto flex items-center">
               {isAuthor && (
                 <button
                   type="button"

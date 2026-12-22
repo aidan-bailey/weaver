@@ -122,3 +122,86 @@ test('a CI run says which repository and branch it is for at every width', async
     await expect(page.getByRole('textbox', { name: 'Branch', exact: true })).toHaveAttribute('autocapitalize', 'none');
   });
 });
+
+test("a memory file's history gives the version room for its Content and Changes switch", async ({ page, testProject, repo }) => {
+  for (const width of [1024, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`/d/projects/${testProject.key}/repositories/${repo.id}/memories/notes.md?tab=history`);
+    const versions = page.getByRole('list', { name: 'File versions' });
+    await versions.getByRole('link').first().click();
+    const last = page.getByText('Changes vs current', { exact: true });
+    await expect(last).toBeVisible({ timeout: 15000 });
+    await expect(last, `the switch at ${width}`).toBeInViewport({ ratio: 0.95 });
+    expect(await sidewaysRange(page), `the page pans at ${width}`).toBeLessThanOrEqual(0);
+  }
+});
+
+test('the default branches show their runs beside the sidebar on a tablet', async ({ page, request, testUser, testProject }) => {
+  await api.withSyncedCI(request, getAdminToken(), testUser.token, testProject.key, async (repo) => {
+    const strip = page.getByRole('region', { name: 'Default branches', exact: true });
+    for (const width of [640, 768]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(`/d/projects/${testProject.key}/ci`);
+      await expect(strip.getByText(repo.name, { exact: true })).toBeVisible({ timeout: 15000 });
+      // A run's link holds its workflow's name and its age. Squeezed, it was as wide as its mark.
+      const run = strip.getByRole('link').first();
+      expect((await box(run)).width, `a run at ${width}`).toBeGreaterThan(60);
+      expect(await sidewaysRange(page), `the page pans at ${width}`).toBeLessThanOrEqual(0);
+    }
+  });
+});
+
+test.describe('In German, with entries months old', () => {
+  // "vor 11 Monaten" is the longest age a list shows. Nothing made in a test is that old, so the row is put in the answer.
+  const old = new Date(Date.now() - 340 * 24 * 60 * 60 * 1000).toISOString();
+  const age = /^vor \d+ Monaten$/;
+
+  async function answerWith(page: Page, list: RegExp, row: object) {
+    await page.route(list, async (route) => {
+      const answer = await route.fetch();
+      await route.fulfill({ response: answer, json: { ...(await answer.json()), data: [row] } });
+    });
+  }
+
+  /** Whether all of an element's text is inside its table cell, which cuts what is wider than it. */
+  const insideCell = (target: Locator) =>
+    target.evaluate((el) => {
+      const text = document.createRange();
+      text.selectNodeContents(el);
+      const cell = el.closest('td')!.getBoundingClientRect();
+      const { left, right } = text.getBoundingClientRect();
+      return left >= cell.left - 1 && right <= cell.right + 1;
+    });
+
+  test("an issue's age is whole in its column, and a pull request's age and comments on a phone", async ({ page, testUser, testProject, repo }) => {
+    await page.addInitScript(() => localStorage.setItem('weaver_language', 'de'));
+    const author = { id: testUser.id, display_name: 'Aleksandra Konstantinopoulou-Weber', avatar_url: null };
+    const repository = { id: repo.id, name: repo.name, full_name: `weaver-e2e/${repo.name}` };
+
+    await answerWith(page, /\/api\/v1\/[^/]+\/projects\/[^/]+\/issues(\?|$)/, {
+      id: randomUUID(), repository, number: 1, title: 'Login returns 500 on expired token', state: 'open', state_reason: null,
+      author: { login: 'octo', avatar_url: null }, labels: [], assignees: [], milestone: null, comment_count: 2,
+      html_url: 'https://github.com/', created_at: old, updated_at: old, closed_at: null,
+    });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`/d/projects/${testProject.key}/issues`);
+    const updated = page.getByRole('row').getByText(age);
+    await expect(updated).toBeVisible({ timeout: 15000 });
+    expect(await insideCell(updated), "the issue's age is cut").toBe(true);
+
+    await answerWith(page, /\/api\/v1\/[^/]+\/projects\/[^/]+\/pull-requests(\?|$)/, {
+      id: randomUUID(), repository, number: 1, state: 'open', title: 'Keep the query string when the session expires', author,
+      head_branch: 'feature/x', base_branch: 'main', opened_commit: null, head_commit: null, merge_base: null, landed_commit: null,
+      branch_deleted_at: null, closed_at: null, closed_by: null, merged_at: null, created_at: old, updated_at: old, comment_count: 12,
+      github: { number: 218, url: null, head: null, mergeable: null, mergeable_state: null, error: null, detail: null, synced_at: null },
+    });
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.goto(`/d/projects/${testProject.key}/pull-requests`);
+    const row = page.getByRole('row').filter({ hasText: 'Keep the query string' });
+    const opened = row.getByText(age).filter({ visible: true });
+    await expect(opened).toBeVisible({ timeout: 15000 });
+    expect(await insideCell(opened), "the pull request's age is cut").toBe(true);
+    const comments = row.getByText(/^Kommentare\s*12$/).filter({ visible: true });
+    expect(await insideCell(comments), 'the number of comments is cut').toBe(true);
+  });
+});

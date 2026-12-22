@@ -68,32 +68,39 @@ prints `2.1.334 (Claude Code)`.
 
 ## Mid-turn messages and interrupt (2026-12-22, `2.1.355`)
 
+- **Version:** every run here is on 2.1.355. The image pins 2.1.334 (`docker/Dockerfile.assistant`), and nothing in the
+  three subsections below was run on it.
 - A script started `claude` with the runner's flags plus `--model haiku --setting-sources ""`, a one-sentence
   `--system-prompt` and `--allowedTools mcp__probe__read_thing`, in an empty directory with a clean environment.
-- It read stdout line by line and wrote the second stdin line when a named stdout line came.
-- `read_thing` took a `delay_seconds` argument, so a tool call could be held open.
-- Every probe ran three times; a fixture is one of the three, and differences are noted.
+- It wrote the second stdin line when a named stdout line came, or a set time after `read_thing`'s MCP server logged the
+  call's start. `read_thing` took a `delay_seconds` argument, so a call could be held open.
+- A probe ran three times unless its bullet says "one run"; a fixture is one of the runs, and differences are noted.
 - Fixtures are scrubbed as above, with `rate_limit_info` cut to its `status` and `credential_expires_at` a placeholder.
 
 The stdin lines, each `{"type":"user","message":{"role":"user","content":…}}` with the extra fields a probe names:
 
-- **T** (first line of the tool probes): "Call read_thing with delay_seconds 8. Then summarize what it says in one sentence."
-- **P** (first line of the text probe): "Write one paragraph of 150 words about rivers. Do not call a tool."
-- **F** (the mid-turn line): "Also tell me the capital of France."
+- **T**, the first line of the tool probes: "Call read_thing with delay_seconds 8. Then summarize what it says in one sentence."
+- **P**, the first line of the text probes: "Write one paragraph of 150 words about rivers. Do not call a tool."
+- **F**, the mid-turn line: "Also tell me the capital of France."
+
+F was written at one of three points: **mid-call**, about 2 s after `read_thing` started; **at the `tool_use` line**, before the
+server logged the call's start; or **during text**, after the third `text_delta`.
 
 ### A message written mid-turn
 
-- **While a tool runs, the line joins the running turn at its next step** (`turn_midturn_tool.jsonl`; T, then F
-  when the `tool_use` line came, 6 to 18 ms before the tool server logged the call's start). The call ran its full
-  8 s (the server's log), its `tool_result` came, and the model's next reply answered both lines.
-  One `system/init`, one `result`: `num_turns` 2, `result_index` 0, `queued_turn_count` 0, and two
-  `begun_message_ids`. The same in all three runs.
-- **While the turn's last text streams, the line waits and starts a turn of its own** (`turn_midturn_text.jsonl`;
-  P, then F after the third `text_delta`). The paragraph finished untouched and its `result` came
-  (`result_index` 0, `num_turns` 1); then, with nothing more written, a second `system/init` with the same
-  `session_id`, the answer to F, and a second `result` (`result_index` 1, `num_turns` 1). The same in all three runs.
-- So one line can end in one `result` shared with the line before it, or in its own. Which one depends on whether
-  the turn makes another model request after the line arrives, and the writer can't know that when it writes.
+- **Mid-call, the line joins the running turn at its next step** (`turn_midturn_tool.jsonl`; T, then F). The call ran its
+  full 8 s (the server's log), its `tool_result` came, and the model's next reply answered both lines. One `system/init`,
+  one `result`: `num_turns` 2, `result_index` 0, `queued_turn_count` 0, and two `begun_message_ids`. Written at the
+  `tool_use` line, 6 to 18 ms before the call started, F did the same in three more runs.
+- **During the turn's last text, the line waits and starts a turn of its own** (`turn_midturn_text.jsonl`; P, then F). The
+  paragraph finished untouched and its `result` came (`result_index` 0, `num_turns` 1); then, with nothing more written, a
+  second `system/init` with the same `session_id`, the answer to F, and a second `result` (`result_index` 1,
+  `num_turns` 1).
+- **During text that a tool call follows, the line joins the turn** (one run, `turn_midturn_text_then_tool.jsonl`; the first
+  line asked for a 100-word paragraph, then `read_thing`, then a summary). The paragraph finished, the tool ran, and the
+  reply after its `tool_result` answered both lines, with one `result`.
+- So one line can end in a `result` shared with the line before it, or in its own. Inferred from these arrangements, not
+  shown for others: it joins if the turn makes another model request after the line arrives, and otherwise gets its own turn.
 - `queued_turn_count` was 0 on the first `result` of `turn_midturn_text.jsonl` although F was waiting: it doesn't
   tell a reader that another turn follows.
 - Without a `uuid` or `--replay-user-messages`, no stdout line says that F arrived or was read.
@@ -101,49 +108,63 @@ The stdin lines, each `{"type":"user","message":{"role":"user","content":…}}` 
 ### Holding a message until the turn ends
 
 The user line takes a top-level `priority`: `now`, `next` or `later` (the type `SDKUserMessage` in the Agent
-SDK's `sdk.d.ts`, 0.3.195). All three were tried on F, written when T's `tool_use` line came. The same type has
-`shouldQuery`: false is documented to add the line to the conversation without starting a turn (not confirmed).
+SDK's `sdk.d.ts`, 0.3.195). The same type has `shouldQuery`: false is documented to add the line to the conversation
+without starting a turn (not confirmed).
 
-- **`"priority":"later"` holds the line until the turn ends** (`turn_midturn_priority.jsonl`). The model's reply after
-  the `tool_result` summarized the tool alone, the `result` came (`result_index` 0), then a second `system/init`, the
-  answer to F, and a second `result` (`result_index` 1). `queued_turn_count` was 0 on the first. The same in all
-  three runs.
-- **`"priority":"next"` behaves as no `priority`**: F joined the turn after the tool result, with one `result`, as in
-  `turn_midturn_tool.jsonl`. Three runs, no fixture of their own.
-- **`"priority":"now"` stops the running turn and starts one for the line** (`turn_midturn_now.jsonl`). Within a few
-  milliseconds the open call got a `tool_result` with `"is_error":true` and the turn ended with a `result` whose
-  `subtype` is `success` and `is_error` is false, with `result` empty and `terminal_reason` `aborted_tools`. Then a
-  second `system/init`, a turn that answers F, and a second `result`. In this run the new turn also called
-  `read_thing` again and finished T's request. The tool's MCP server got `notifications/cancelled` for the
-  stopped call (the server's log).
-  - The other two runs differed. F reached the CLI before the model's reply had closed: `terminal_reason` was
-    `aborted_streaming`, `read_thing` was never called, its `tool_result` read "The user doesn't want to take this
-    action right now. STOP what you are doing…", and the new turn answered F and did not call the tool again.
-  - `now` while text streams was not tried.
+- **`"priority":"later"` holds the line until the turn ends** (`turn_midturn_priority.jsonl`; T, then F at the `tool_use`
+  line). The model's reply after the `tool_result` summarized the tool alone, the `result` came (`result_index` 0), then a
+  second `system/init`, the answer to F, and a second `result` (`result_index` 1). `queued_turn_count` was 0 on the
+  first. Mid-call it did the same (one run, `turn_midturn_uuid_later.jsonl`). Not tried during text.
+- **`"priority":"next"` behaves as no `priority`** (no fixture; T, then F at the `tool_use` line, the only point tried): F
+  joined the turn after the tool result, with one `result`, as in `turn_midturn_tool.jsonl`.
+- **`"priority":"now"` mid-call stops the running turn and starts one for the line** (`turn_midturn_now.jsonl`; T, then F).
+  - The MCP server got `notifications/cancelled` for the call 9 to 33 ms after F was written, about 2 s into its 8 s, and
+    logged no end for it.
+  - On stdout the call got a `tool_result` with `"is_error":true` ("The tool call was interrupted before a result was
+    received. It may or may not have completed on the server…"), and the turn a `result` with `subtype` `success`,
+    `is_error` false, `result` empty and `terminal_reason` `aborted_tools`. Its `num_turns` is 2 with one
+    `begun_message_ids` entry, so `num_turns` doesn't count the model's replies there.
+  - Then came a second `system/init` and a new turn. In all three runs it called `read_thing` again, let it finish, and
+    answered both lines in one text: the stopped request was picked up again, and its tool ran a second time.
+- **`"priority":"now"` at the `tool_use` line had two outcomes.** It raced the end of the model's reply:
+  - In one run the call had started 2 ms after F was written and was cancelled 4 ms later; the rest was as mid-call.
+  - In two runs the reply had not closed (`turn_midturn_now_streaming.jsonl`): `terminal_reason` was `aborted_streaming` and
+    `read_thing` was never called. Its `tool_result` read "The user doesn't want to take this action right now. STOP what
+    you are doing…". The new turn answered F, did not call the tool again, and told the user that the `read_thing` call
+    "was declined" (in the other run, "was refused"): the model took the interruption for the user's refusal.
+- `now` during text was not tried.
 
 ### Which output answers which message
 
-Give the line a top-level `uuid`. Below, `1111…` is the first line's and `2222…` the second's; the lines are T
-and F, F written when the `tool_use` line came.
+Give the line a top-level `uuid`. Below, `1111…` is the first line's and `2222…` is F's.
 
-- **With a `uuid`, the CLI reports each line's life** (`turn_midturn_uuid.jsonl`, no extra flag):
-  `{"type":"command_lifecycle","command_uuid":"2222…","state":…}` with `queued` as soon as it is written, `started`
-  when the turn takes it in (here after the `tool_result`), and `completed` when it is answered.
-- **The `result` names the lines it answers** in `user_message_uuids` (both here) and the first of them in
-  `user_message_uuid`. `begun_message_ids` doesn't: it holds the API message ids of the turn's model replies, those of
-  its `message_start` lines.
-- The first line's `completed` comes **after** the `result`, so a `result` isn't always a turn's last stdout line;
-  F's came before it.
-- Before F is taken in, the first `system/status`, `message_start` and `assistant` lines carry `user_message_uuids` with
-  the first line's uuid. The `system/status` after F's `started` lists both. The text line that answers both carries neither
-  field.
+- **With a `uuid`, the CLI reports each line's life**, with no extra flag:
+  `{"type":"command_lifecycle","command_uuid":"2222…","state":…}` is `queued` as soon as the line is written, `started` when a
+  turn takes it in, and `completed` when it is answered. A line whose turn `now` stopped ends `cancelled` instead.
+- **Each `result` lists the lines it answers** in `user_message_uuids`, and the first of them in `user_message_uuid`:
+
+  | F | Fixture | First `result` | Second `result` | Order after F's `queued` |
+  |---|---|---|---|---|
+  | no `priority`, at the `tool_use` line | `turn_midturn_uuid.jsonl` | `1111…`, `2222…` | none | `tool_result`, F `started`, F `completed`, `result`, first `completed` |
+  | no `priority`, during text (one run) | `turn_midturn_uuid_text.jsonl` | `1111…` | `2222…` | `result`, first `completed`, F `started`, `result`, F `completed` |
+  | `later`, mid-call (one run) | `turn_midturn_uuid_later.jsonl` | `1111…` | `2222…` | `tool_result`, `result`, first `completed`, F `started`, `result`, F `completed` |
+  | `now`, mid-call (one run) | `turn_midturn_uuid_now.jsonl` | `1111…` (stopped) | `2222…` | error `tool_result`, `result`, first `cancelled`, F `started`, `result`, F `completed` |
+
+- In the `now` run the second `result` lists F alone, though its text also answers the first line.
+- `begun_message_ids` names no line: it holds the API message ids of the turn's model replies, those of its `message_start`
+  lines.
+- The last `command_lifecycle` line comes **after** the `result`, so a `result` isn't always a turn's last stdout line. Only a
+  line that joined a running turn had its `completed` before the `result`.
+- A `system/status` line lists the lines taken in so far in `user_message_uuids`. A turn's first `message_start` and the first
+  reply's `assistant` lines carried the uuid of the line that started it, except an `assistant` line after that reply's first.
+  Later replies' `message_start` and `assistant` lines carry neither field.
+- `system/thinking_tokens` lines carry `user_message_uuid` with the first line's uuid only, even after F has joined
+  (`turn_midturn_uuid.jsonl`): that field would credit the joint answer to the first line alone.
 - **`--replay-user-messages` adds an echo of each line**, `{"type":"user",…,"isReplay":true}`, with the line's own `uuid`
-  and `content` as a string (`turn_midturn_replay.jsonl`: a `uuid` on both lines, and the flag). F's echo comes when the
-  turn takes it in, just before its `started`, not when it is written.
+  and `content` as a string (`turn_midturn_replay.jsonl`: a `uuid` on both lines, F at the `tool_use` line, and the flag).
+  F's echo comes when the turn takes it in, just before its `started`, not when it is written.
 - With the flag and no `uuid` on the lines, the echoes came with a uuid the CLI made up, and there was no
-  `command_lifecycle` line and no `user_message_uuids` on the `result` (three runs, no fixture).
-- The order of these lines was the same in all three runs of each probe. F's `queued` fell two to five lines after the
-  `tool_use` line, among the lines that close that reply.
+  `command_lifecycle` line and no `user_message_uuids` on the `result` (no fixture).
 
 ## Fixtures
 
@@ -155,9 +176,14 @@ and F, F written when the `tool_use` line came.
 | `turn_tool_denied.jsonl` | one `write_thing` call, denied |
 | `turn_multi.jsonl` | three turns in one process: read, approved write, refused shell |
 | `turn_not_signed_in.jsonl` | a turn with no credential |
-| `turn_midturn_tool.jsonl` | a second line written while `read_thing` runs |
-| `turn_midturn_text.jsonl` | a second line written while the reply streams |
-| `turn_midturn_priority.jsonl` | the same as `turn_midturn_tool.jsonl`, the second line with `"priority":"later"` |
-| `turn_midturn_now.jsonl` | the same, the second line with `"priority":"now"` |
-| `turn_midturn_uuid.jsonl` | the same, both lines with a `uuid` |
-| `turn_midturn_replay.jsonl` | the same, both lines with a `uuid`, under `--replay-user-messages` |
+| `turn_midturn_tool.jsonl` | a second line written 2 s into a `read_thing` call |
+| `turn_midturn_text.jsonl` | a second line written while the turn's last text streams |
+| `turn_midturn_text_then_tool.jsonl` | a second line written while text streams, before a `read_thing` call |
+| `turn_midturn_priority.jsonl` | a second line with `"priority":"later"`, written at the `tool_use` line |
+| `turn_midturn_now.jsonl` | a second line with `"priority":"now"`, written 2 s into a `read_thing` call |
+| `turn_midturn_now_streaming.jsonl` | the same, written at the `tool_use` line, before the reply closed |
+| `turn_midturn_uuid.jsonl` | both lines with a `uuid`, the second written at the `tool_use` line |
+| `turn_midturn_uuid_text.jsonl` | both lines with a `uuid`, the second written while the turn's last text streams |
+| `turn_midturn_uuid_later.jsonl` | both lines with a `uuid`, the second with `"priority":"later"`, 2 s into the call |
+| `turn_midturn_uuid_now.jsonl` | both lines with a `uuid`, the second with `"priority":"now"`, 2 s into the call |
+| `turn_midturn_replay.jsonl` | as `turn_midturn_uuid.jsonl`, under `--replay-user-messages` |

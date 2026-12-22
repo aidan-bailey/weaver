@@ -1824,6 +1824,10 @@ func (s *WorkItemService) UpdateComment(ctx context.Context, info *model.AuthInf
 		return nil, err
 	}
 
+	if comment.WorkItemID != item.ID {
+		return nil, model.ErrNotFound
+	}
+
 	// Only the author can edit their own comments
 	if comment.AuthorID == nil || *comment.AuthorID != info.UserID {
 		return nil, model.ErrForbidden

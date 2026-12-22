@@ -632,3 +632,20 @@ describe('an accepted message loom lists as failed', () => {
     expect(adopt(state, [entry('a', { mode: 'next_step' })], 600)).toBe(state)
   })
 })
+
+describe('a message sent before the first page landed, which loom never lists', () => {
+  const sentAt = Date.parse(AT)
+  const unanchored = { text: 'hello', sinceTurn: -1, queued: '', sentAt }
+
+  it("is matched by the browser's time for it, less a minute for its clock", () => {
+    const old = turn(100, '2026-12-22T09:00:00Z', 'hello')
+    expect(carries(old, unanchored)).toBe(false)
+    expect(carries(turn(300, '2026-12-22T09:59:30Z', 'hello'), unanchored)).toBe(true)
+    expect(reachesBack([old], 5, unanchored)).toBe(true)
+    expect(reachesBack([turn(300, AT, 'x')], 5, unanchored)).toBe(false)
+  })
+
+  it('is matched by the turn that was newest when it was sent, once that is known', () => {
+    expect(carries(turn(100, '2026-12-22T09:00:00Z', 'hello'), { ...unanchored, sinceTurn: 50 })).toBe(true)
+  })
+})

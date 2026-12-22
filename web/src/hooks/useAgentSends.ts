@@ -188,7 +188,7 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
   useLayoutEffect(() => {
     if (held === undefined || restored.current === sessionKey) return
     restored.current = sessionKey
-    updateSends(sessionKey, (s) => restoreSends(s, loadSteered(localStorage, sessionKey), held.turns))
+    updateSends(sessionKey, (s) => restoreSends(s, loadSteered(localStorage, sessionKey)))
   }, [sessionKey, held])
 
   // On each read of the view, also one with an unchanged list: a message delivered at once is never listed, and
@@ -284,7 +284,9 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
     const key = `local-${Date.now()}-${++made}`
     const knownIds = (undelivered ?? []).map((entry) => entry.id)
     setNotice(null)
-    updateSends(sessionKey, (s) => begin(s, { key, text, mode: asked, knownIds, sinceTurn: newestTurn(held) }))
+    // Before the first page no turn is known to be newest: should that page not say in time, the send has a time.
+    const sentAt = held === undefined ? Date.now() : undefined
+    updateSends(sessionKey, (s) => begin(s, { key, text, mode: asked, knownIds, sinceTurn: newestTurn(held), sentAt }))
     setSent((n) => n + 1)
     void post(key, text, asked)
   }

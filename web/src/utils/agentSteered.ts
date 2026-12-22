@@ -10,12 +10,6 @@ export const STEERED_MAX = 100
 /** A session's record is dropped once its newest message is this old. */
 export const STEERED_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 
-/**
- * How far the browser's clock may run ahead of loom's, and the send's answer lag the message being queued, when a
- * message loom never listed is matched to turns by when it was saved.
- */
-const UNLISTED_MARGIN_MS = 60_000
-
 export interface SteeredMessage {
   id: string
   text: string
@@ -155,22 +149,15 @@ export function pendingSends(list: SteeredMessage[]): LocalSend[] {
       // Any view of the session may show that it has left loom's list.
       acceptedAt: 0,
       leftAt: null,
+      // For a message loom never listed, the time turns are matched by.
+      sentAt: m.savedAt,
     }))
 }
 
-/**
- * Adds the record's waiting messages to the sends that don't hold them. One loom never listed has no time of loom's
- * to match turns by, so it takes a `sinceTurn` from the loaded turns older than it.
- */
-export function restoreSends(state: SendsState, list: SteeredMessage[], turns: Turn[]): SendsState {
+/** Adds the record's waiting messages to the sends that don't hold them. */
+export function restoreSends(state: SendsState, list: SteeredMessage[]): SendsState {
   const held = new Set(state.sends.map((s) => s.id))
-  const added = pendingSends(list)
-    .filter((send) => !held.has(send.id))
-    .map((send) => {
-      if (send.queued !== '') return send
-      const savedAt = list.find((m) => m.id === send.id)?.savedAt ?? 0
-      return { ...send, sinceTurn: lastBegunBy(turns, savedAt - UNLISTED_MARGIN_MS) ?? -1 }
-    })
+  const added = pendingSends(list).filter((send) => !held.has(send.id))
   return added.length === 0 ? state : { ...state, sends: [...state.sends, ...added] }
 }
 

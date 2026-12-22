@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Item, Turn } from '@/api/loomTypes'
-import { accept, begin, NO_SENDS, type LocalSend, type SendsState } from './agentSends'
+import { accept, begin, HANDED_WAIT_MS, NO_SENDS, observe, settle, type LocalSend, type SendsState } from './agentSends'
 import {
   clearSteered,
   followSteered,
@@ -205,6 +205,7 @@ describe('pendingSends', () => {
         queued: '2026-12-22T10:05:00Z',
         acceptedAt: 0,
         leftAt: null,
+        sentAt: NOW,
       },
     ])
   })
@@ -215,19 +216,46 @@ describe('restoreSends', () => {
 
   it('adds the unread messages the sends do not hold', () => {
     const state = held(sent({ key: 'local-1', id: 'a' }))
-    const next = restoreSends(state, [message('a', { read: false }), message('b', { read: false }), message('c')], TURNS)
+    const next = restoreSends(state, [message('a', { read: false }), message('b', { read: false }), message('c')])
     expect(next.sends.map((s) => s.key)).toEqual(['local-1', 'b'])
   })
 
   it('is the state itself with nothing to add', () => {
     const state = held(sent())
-    expect(restoreSends(state, [message('a', { read: false }), message('c')], TURNS)).toBe(state)
+    expect(restoreSends(state, [message('a', { read: false }), message('c')])).toBe(state)
+  })
+})
+
+describe('a restored message loom never listed, on a newest page that does not reach back to it', () => {
+  const unseen = message('a', { read: false, queued: '', savedAt: Date.parse('2026-12-22T10:05:00Z') })
+  const late = 1000 + HANDED_WAIT_MS
+  const newest = turn(200, '2026-12-22T10:10:00Z')
+  const older = turn(100, '2026-12-22T10:00:00Z')
+
+  /** Restored, gone from loom's list at 1000, and not decided against the newest page, with earlier pages. */
+  function waiting(): SendsState {
+    const state = observe(restoreSends(NO_SENDS, [unseen]), [], 1000, 1)
+    expect(settle(state, [newest], late, true, 5).state).toBe(state)
+    return state
+  }
+
+  it('is read mid-turn once the earlier page lands, with pages still before it', () => {
+    const settled = settle(waiting(), [older, newest], late, true, 2)
+    expect(settled.state.sends).toEqual([])
+    expect(settled.steered.map((s) => s.id)).toEqual(['a'])
   })
 
-  it('anchors a message loom never listed at the turns older than it, so an old turn of the same words cannot carry it', () => {
-    const unseen = message('a', { read: false, queued: '', savedAt: Date.parse('2026-12-22T10:10:30Z') })
-    expect(restoreSends(NO_SENDS, [unseen], TURNS).sends[0].sinceTurn).toBe(100)
-    expect(restoreSends(NO_SENDS, [message('b', { read: false })], TURNS).sends[0].sinceTurn).toBe(-1)
+  it('ends with no mark when that page holds its turn', () => {
+    const own = turn(150, '2026-12-22T10:05:30Z', null, 'text a')
+    const settled = settle(waiting(), [older, own, newest], late, true, 2)
+    expect(settled.state.sends).toEqual([])
+    expect(settled.steered).toEqual([])
+  })
+
+  it('is not carried by an older turn with the same words', () => {
+    const old = turn(100, '2026-12-22T10:00:00Z', null, 'text a')
+    const settled = settle(waiting(), [old, newest], late, true, 2)
+    expect(settled.steered.map((s) => s.id)).toEqual(['a'])
   })
 })
 

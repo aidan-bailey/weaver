@@ -7,6 +7,12 @@ import type { ChatSendMode } from './sendMode'
 /** How long after a message left loom's list a turns read may still be without its turn. */
 export const HANDED_WAIT_MS = 5000
 
+/**
+ * How far the browser's clock may run ahead of loom's, plus how long loom's taking a message may lag the browser's
+ * time for it, when turns are matched by that time.
+ */
+const CLOCK_MARGIN_MS = 60_000
+
 export type SendFailure = 'refused' | 'unanswered' | 'other'
 
 /** A message this browser sent. */
@@ -32,6 +38,11 @@ export interface LocalSend {
   acceptedAt: number
   /** When such a view first lacked its id, in ms. */
   leftAt: number | null
+  /**
+   * The browser's time for it, in ms, where no turn may be known as the newest when it was sent: a send made before
+   * the first page, or a restored one (when it was first stored).
+   */
+  sentAt?: number
 }
 
 export interface SendsState {
@@ -77,7 +88,10 @@ export function sendFailure(err: unknown): SendFailure {
 }
 
 /** A new message, its POST about to go out. */
-export function begin(state: SendsState, send: Pick<LocalSend, 'key' | 'text' | 'mode' | 'knownIds' | 'sinceTurn'>): SendsState {
+export function begin(
+  state: SendsState,
+  send: Pick<LocalSend, 'key' | 'text' | 'mode' | 'knownIds' | 'sinceTurn' | 'sentAt'>,
+): SendsState {
   const added: LocalSend = {
     ...send,
     state: 'sending',
@@ -225,14 +239,27 @@ export function observe(
   return changed ? { ...held, sends } : held
 }
 
+type Matched = Pick<LocalSend, 'sinceTurn' | 'queued' | 'sentAt'>
+
+/**
+ * The time a turn must have begun by or after to be the message's: loom's `queued`; for a message loom never listed
+ * with no newest turn known from when it was sent (`sinceTurn` -1), the browser's time less the margin. Null where
+ * turns are matched by `sinceTurn`.
+ */
+function notBefore(send: Matched): number | null {
+  // Times are parsed: as strings, '10:00:00.5Z' sorts before '10:00:00Z'.
+  if (send.queued !== '') return Date.parse(send.queued)
+  return send.sinceTurn === -1 && send.sentAt !== undefined ? send.sentAt - CLOCK_MARGIN_MS : null
+}
+
 /**
  * Whether `turn` is the message's: the person's, begun after it was sent, holding its text. Loom's turns carry no
  * message id, and several messages may land in one turn.
  */
-export function carries(turn: Turn, send: Pick<LocalSend, 'text' | 'sinceTurn' | 'queued'>): boolean {
+export function carries(turn: Turn, send: Pick<LocalSend, 'text'> & Matched): boolean {
   if (turn.from !== 'you') return false
-  // Times are parsed: as strings, '10:00:00.5Z' sorts before '10:00:00Z'.
-  const after = send.queued === '' ? turn.id > send.sinceTurn : Date.parse(turn.at) >= Date.parse(send.queued)
+  const from = notBefore(send)
+  const after = from === null ? turn.id > send.sinceTurn : Date.parse(turn.at) >= from
   if (!after) return false
   const text = send.text.trim()
   return turn.text.includes(text) || (turn.cut && text.startsWith(turn.text))
@@ -245,14 +272,14 @@ function unanswered(send: LocalSend): boolean {
 
 /**
  * Whether the loaded turns reach back to when the message was sent, so that no turn on a page not loaded can be the
- * one that carries it. `earlier` is null when there is no such page. A message loom never listed has no time of
- * loom's, so there the turns have to hold the one that was newest when it was sent.
+ * one that carries it. `earlier` is null when there is no such page.
  */
-export function reachesBack(turns: Turn[], earlier: number | null, send: Pick<LocalSend, 'sinceTurn' | 'queued'>): boolean {
+export function reachesBack(turns: Turn[], earlier: number | null, send: Matched): boolean {
   if (earlier === null) return true
   const first = turns[0]
   if (first === undefined) return false
-  return send.queued === '' ? first.id <= send.sinceTurn : Date.parse(first.at) <= Date.parse(send.queued)
+  const from = notBefore(send)
+  return from === null ? first.id <= send.sinceTurn : Date.parse(first.at) <= from
 }
 
 export interface Settled {

@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/Button'
 import { BORDER, ERROR_TEXT, MUTED } from '@/components/ui/styles'
 import type { WaitingRow } from '@/utils/agentSends'
 import { getLocalizedError } from '@/utils/apiError'
+import { CHAT_SEND_MODES } from '@/utils/sendMode'
 
 // A message longer than this folds, as a turn's prompt does.
 const FOLD_LINES = 12
@@ -38,7 +39,11 @@ function Row({ row, actions, disabled, errorFallback }: RowProps): ReactElement 
   let status = ''
   if (row.kind === 'sending') status = t('chat.waiting.sending')
   else if (row.kind === 'failed') status = t('chat.waiting.notSent', { error: getLocalizedError(row.error, t, errorFallback) })
-  else if (row.kind === 'waiting') status = failed ? t('chat.waiting.failed', { why: row.why }) : t('chat.waiting.waiting')
+  else if (row.kind === 'waiting') {
+    // Loom holds a message whose mode it doesn't name until the turn ends.
+    const mode = CHAT_SEND_MODES.find((m) => m === row.mode) ?? 'when_finished'
+    status = failed ? t('chat.waiting.failed', { why: row.why }) : t(`chat.send.mode.${mode}`)
+  }
 
   return (
     <div data-testid="waiting-row" className={`flex flex-wrap items-start gap-x-3 gap-y-1 rounded-lg border ${BORDER} px-3 py-2`}>

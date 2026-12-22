@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactElement, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { SendHorizontal } from 'lucide-react'
+import { SendHorizontal, Square } from 'lucide-react'
 import type { AssistantSkillsInEffect } from '@/api/assistantSkillTypes'
 import type { AssistantStoredTag, AssistantTagResult } from '@/api/assistantTypes'
 import { ERROR_TEXT, TEXT_INPUT } from '@/components/ui/styles'
@@ -15,7 +15,9 @@ import { getLocalizedError } from '@/utils/apiError'
 import { applySkillPick, pickerEntries, pickerQuery, type PickerEntry } from '@/utils/assistantSkills'
 import { addTagPick, applyTagPick, countedTags, orderTagResults, storedFromResult, tagKeyAction, tagQuery, tagResultsCurrent } from '@/utils/assistantTags'
 import { utf8Length } from '@/utils/loomAsks'
+import { sendModeForKey, type ChatSendMode } from '@/utils/sendMode'
 import { MessageField, type MessageFieldHandle } from './MessageField'
+import { SendMenu } from './SendMenu'
 
 /** The namespace and project an `@` search is scoped to. */
 export interface TagContext {
@@ -74,8 +76,25 @@ interface MessageBoxProps {
   busy?: boolean
   /** The chat cannot take messages (not signed in, unreachable). */
   disabled?: boolean
-  /** Resolves true once the message was accepted; on false the box keeps its text (with `clearOnSend`, puts it back). `tags` is empty without the tag picker. */
-  onSend: (text: string, tags: AssistantStoredTag[]) => Promise<boolean>
+  /**
+   * Resolves true once the message was accepted; on false the box keeps its text (with `clearOnSend`, puts it back).
+   * `tags` is empty without the tag picker, and `mode` is null without `sendMenu`.
+   */
+  onSend: (text: string, tags: AssistantStoredTag[], mode: ChatSendMode | null) => Promise<boolean>
+  /** Offers the send modes in a menu beside Send; Send and Enter use `defaultMode`, Ctrl+Enter `now`. */
+  sendMenu?: {
+    modes: ChatSendMode[]
+    defaultMode: ChatSendMode
+    onDefaultChange: (mode: ChatSendMode) => void
+    /** No turn runs, so every mode sends at once. */
+    idle: boolean
+  }
+  /** Present while a turn runs: a Stop button, and Escape in the field does the same. */
+  stop?: {
+    onStop: () => void
+    /** The stop is still out. */
+    busy: boolean
+  }
   /** Why the last send failed, shown under the box. */
   error?: string | null
   /** The text changed (typed, picked or prefilled). */
@@ -105,7 +124,8 @@ interface MessageBoxProps {
 
 /**
  * The message box both dock chats render: Enter sends and Shift+Enter starts a new line; with the pickers on,
- * `/` at the start opens the skill picker and `@` the tag picker. The text field sits behind `MessageField`.
+ * `/` at the start opens the skill picker and `@` the tag picker. A host that offers send modes or Stop passes
+ * `sendMenu` or `stop`. The text field sits behind `MessageField`.
  */
 export function MessageBox({
   look,
@@ -115,6 +135,8 @@ export function MessageBox({
   busy = false,
   disabled = false,
   onSend,
+  sendMenu,
+  stop,
   error = null,
   onEdit,
   skillPicker,
@@ -240,7 +262,7 @@ export function MessageBox({
   const over = limit !== undefined && utf8Length(text.trim()) > limit.bytes
   const sendOff = blocked || sending || over || (!text.trim() && !allowEmpty)
 
-  const submit = async () => {
+  const submit = async (mode: ChatSendMode | null = sendMenu?.defaultMode ?? null) => {
     const raw = text
     const trimmed = raw.trim()
     if ((!trimmed && !allowEmpty) || blocked || over || sendingNow.current) return
@@ -255,7 +277,7 @@ export function MessageBox({
     }
     let sent = false
     try {
-      sent = await onSend(trimmed, tags)
+      sent = await onSend(trimmed, tags, mode)
       if (sent && !clearOnSend) {
         // Clear only what was sent: text typed while the send was running stays, with the picks it holds, in
         // the box and in the kept draft. The box may have unmounted mid-send (a hop to another agent): this
@@ -353,11 +375,43 @@ export function MessageBox({
         return
       }
     }
+    if (e.key === 'Escape' && stop) {
+      // Escape is the stop's alone, also while one is out: nothing around the box closes on it.
+      e.preventDefault()
+      e.stopPropagation()
+      if (!stop.busy) stop.onStop()
+      return
+    }
+    if (sendMenu) {
+      const mode = sendModeForKey(e, sendMenu.defaultMode, sendMenu.modes)
+      if (mode === null) return
+      e.preventDefault()
+      void submit(mode)
+      return
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       void submit()
     }
   }
+
+  const sendButton =
+    styles.send === 'icon' ? (
+      <button
+        type="button"
+        onClick={() => void submit()}
+        disabled={sendOff}
+        aria-label={sendLabel}
+        className="rounded-md bg-indigo-600 p-2 text-white hover:bg-indigo-700 disabled:opacity-50"
+        data-testid={styles.testIds?.send}
+      >
+        <SendHorizontal className="h-4 w-4" />
+      </button>
+    ) : (
+      <Button disabled={sendOff} onClick={() => void submit()} data-testid={styles.testIds?.send}>
+        {sendLabel}
+      </Button>
+    )
 
   return (
     <div className={styles.box}>
@@ -398,21 +452,34 @@ export function MessageBox({
           className={styles.field}
           testId={styles.testIds?.field}
         />
-        {styles.send === 'icon' ? (
-          <button
-            type="button"
-            onClick={() => void submit()}
-            disabled={sendOff}
-            aria-label={sendLabel}
-            className="rounded-md bg-indigo-600 p-2 text-white hover:bg-indigo-700 disabled:opacity-50"
-            data-testid={styles.testIds?.send}
-          >
-            <SendHorizontal className="h-4 w-4" />
-          </button>
+        {stop &&
+          (styles.send === 'icon' ? (
+            <button
+              type="button"
+              onClick={stop.onStop}
+              disabled={stop.busy}
+              aria-label={t('chat.send.stop')}
+              className="rounded-md border border-gray-300 p-[7px] text-gray-700 hover:bg-gray-100 disabled:opacity-50 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700"
+            >
+              <Square className="h-4 w-4" />
+            </button>
+          ) : (
+            <Button variant="secondary" disabled={stop.busy} onClick={stop.onStop}>
+              {t('chat.send.stop')}
+            </Button>
+          ))}
+        {sendMenu ? (
+          <div className="flex items-stretch gap-0.5">
+            {sendButton}
+            <SendMenu
+              {...sendMenu}
+              disabled={blocked}
+              canSend={!sendOff}
+              onPick={(mode) => void submit(mode)}
+            />
+          </div>
         ) : (
-          <Button disabled={sendOff} onClick={() => void submit()} data-testid={styles.testIds?.send}>
-            {sendLabel}
-          </Button>
+          sendButton
         )}
       </div>
       {over && (

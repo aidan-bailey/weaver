@@ -1,6 +1,7 @@
 import { api } from './client'
+import type { MarkedUser } from '@/utils/userKind'
 
-export interface AdminUser {
+export interface AdminUser extends MarkedUser {
   id: string
   email: string
   display_name: string

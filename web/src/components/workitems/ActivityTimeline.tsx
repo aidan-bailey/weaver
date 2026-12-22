@@ -4,6 +4,7 @@ import type { TFunction } from 'i18next'
 import { Link } from 'react-router-dom'
 import { useEvents } from '@/hooks/useWorkItems'
 import { useMembers } from '@/hooks/useProjects'
+import { AgentAvatar, UserName } from '@/components/ui/UserName'
 import { useProjectLabels } from '@/hooks/useLabels'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { Spinner } from '@/components/ui/Spinner'
@@ -86,11 +87,13 @@ export function ActivityTimeline({ projectKey, itemNumber, sortOrder = 'desc', o
       <div className="border-l-2 border-gray-200 dark:border-gray-700 pl-4 space-y-4">
         {sorted.map((event) => {
           const viaAgentName = eventViaAgentName(event.metadata)
+          const actorName = event.actor?.display_name ?? t('common.system')
           return (
             <div key={event.id} data-testid="activity-event" className="relative">
               <div className="absolute -left-[21px] top-1.5 w-2.5 h-2.5 rounded-full bg-gray-300 dark:bg-gray-600 border-2 border-white dark:border-gray-900" />
               <div className="text-sm">
-                <span className="font-medium text-gray-700 dark:text-gray-300">{event.actor?.display_name ?? t('common.system')}</span>
+                <AgentAvatar name={actorName} user={event.actor} className="mr-1" />
+                <span className="font-medium text-gray-700 dark:text-gray-300"><UserName name={actorName} user={event.actor} /></span>
                 {viaAgentName !== null && (
                   <>
                     {' '}

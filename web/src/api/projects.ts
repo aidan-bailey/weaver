@@ -1,4 +1,5 @@
 import { api, nsPrefix } from './client'
+import type { MarkedUser } from '@/utils/userKind'
 
 export interface BusinessHoursConfig {
   days: number[]       // 0=Sun, 1=Mon, ..., 6=Sat
@@ -78,7 +79,7 @@ export async function createProject(input: CreateProjectInput) {
   return res.data.data
 }
 
-export interface ProjectMember {
+export interface ProjectMember extends MarkedUser {
   user_id: string
   email: string
   display_name: string

@@ -15,6 +15,7 @@ import {
   useWatchers,
 } from '@/hooks/useWorkItems'
 import { useMembers, useTypeWorkflows } from '@/hooks/useProjects'
+import { AgentAvatar, UserName } from '@/components/ui/UserName'
 import { useProjectWorkflow, useProjectWorkflows } from '@/hooks/useWorkflows'
 import { useMilestones } from '@/hooks/useMilestones'
 import { Spinner } from '@/components/ui/Spinner'
@@ -408,6 +409,8 @@ export function WorkItemDetailPage() {
   }
 
   const allowed = transitionsMap?.[item.status]?.map((tr) => tr.to_status) ?? []
+  const assignee = members?.find((m) => m.user_id === item.assignee_id)
+  const assigneeName = assignee?.display_name ?? t('userPicker.unassigned')
 
   const tabs: { key: Tab; label: string }[] = [
     { key: 'comments', label: t('tabs.comments') },
@@ -509,10 +512,8 @@ export function WorkItemDetailPage() {
               <span className="hidden lg:inline-flex">
                 <Tooltip content={t('workitems.form.assignee')}>
                   <span className="inline-flex items-center gap-1 text-xs text-gray-400 dark:text-gray-500">
-                    <User className="h-3.5 w-3.5" />
-                    {item.assignee_id
-                      ? members?.find(m => m.user_id === item.assignee_id)?.display_name ?? t('userPicker.unassigned')
-                      : t('userPicker.unassigned')}
+                    <AgentAvatar name={assigneeName} user={assignee} fallback={<User className="h-3.5 w-3.5" />} />
+                    <UserName name={assigneeName} user={assignee} />
                   </span>
                 </Tooltip>
               </span>
@@ -582,10 +583,8 @@ export function WorkItemDetailPage() {
             {/* Mobile metadata line */}
             <ScrollableRow className="lg:hidden mb-2" contentClassName="gap-3 text-xs text-gray-400 dark:text-gray-500">
               <span className="inline-flex items-center gap-1 shrink-0">
-                <User className="h-3.5 w-3.5" />
-                {item.assignee_id
-                  ? members?.find(m => m.user_id === item.assignee_id)?.display_name ?? t('userPicker.unassigned')
-                  : t('userPicker.unassigned')}
+                <AgentAvatar name={assigneeName} user={assignee} fallback={<User className="h-3.5 w-3.5" />} />
+                <UserName name={assigneeName} user={assignee} />
               </span>
               {item.milestone_id && (
                 <span className="inline-flex items-center gap-1 shrink-0">

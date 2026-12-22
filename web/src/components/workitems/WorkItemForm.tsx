@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { UserPicker } from '@/components/ui/UserPicker'
+import { pickablePeople } from '@/utils/userKind'
 import { ProjectPicker } from '@/components/ui/ProjectPicker'
 import { MentionSearchModal } from '@/components/ui/MentionSearchModal'
 import { StagedAttachmentsField } from '@/components/workitems/StagedAttachmentsField'
@@ -601,7 +602,7 @@ function MultiUserPicker({ members, selectedIds, onChange, disabled }: MultiUser
   const ref = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
-  const available = members.filter((m) => !selectedIds.includes(m.user_id))
+  const available = pickablePeople(members).filter((m) => !selectedIds.includes(m.user_id))
   const filtered = available.filter((m) => {
     if (!search) return true
     const q = search.toLowerCase()

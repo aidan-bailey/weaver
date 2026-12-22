@@ -525,9 +525,8 @@ export function QueueWorkItemsPage() {
               <p className="text-center text-sm text-gray-500 dark:text-gray-400 py-12">{t('queues.noItems')}</p>
             ) : (
               allItems.map((item) => {
-                const assigneeName = item.assignee_id
-                  ? members?.find(m => m.user_id === item.assignee_id)?.display_name ?? t('userPicker.unassigned')
-                  : t('userPicker.unassigned')
+                const assignee = members?.find((m) => m.user_id === item.assignee_id)
+                const assigneeName = assignee?.display_name ?? t('userPicker.unassigned')
                 return (
                   <WorkItemMobileCard
                     key={item.id}
@@ -535,6 +534,7 @@ export function QueueWorkItemsPage() {
                     statuses={allStatuses ?? statuses}
                     showDates
                     assigneeName={assigneeName}
+                    assignee={assignee}
                     isWatching={false}
                     isCompleted={strikethroughEnabled && isItemCompleted(item.status, allStatuses ?? statuses)}
                     onClick={() => navigateToItem(item)}

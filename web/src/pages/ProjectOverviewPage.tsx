@@ -18,6 +18,7 @@ import { useProject, useMembers } from '@/hooks/useProjects'
 import { useWorkItems } from '@/hooks/useWorkItems'
 import { useProjectWorkflow } from '@/hooks/useWorkflows'
 import { Avatar } from '@/components/ui/Avatar'
+import { UserName } from '@/components/ui/UserName'
 import { Spinner } from '@/components/ui/Spinner'
 import { StatsTimelineChart } from '@/components/stats/StatsTimelineChart'
 
@@ -186,10 +187,10 @@ export function ProjectOverviewPage() {
             <div className="flex flex-wrap gap-3 items-center">
               {members.map((member) => (
                 <div key={member.user_id} className="flex items-center gap-2">
-                  <Avatar name={member.display_name} avatarUrl={member.avatar_url} size="sm" />
+                  <Avatar name={member.display_name} avatarUrl={member.avatar_url} agentIcon={member.agent_icon} size="sm" />
                   <div className="min-w-0">
                     <p className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">
-                      {member.display_name}
+                      <UserName name={member.display_name} user={member} />
                       {member.user_id === user?.id && <span className="ml-1 text-xs text-gray-400">({t('common.you')})</span>}
                     </p>
                     <p className="text-xs text-gray-500 dark:text-gray-400 capitalize">{member.role}</p>

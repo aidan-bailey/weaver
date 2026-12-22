@@ -21,6 +21,7 @@ import { Modal } from '@/components/ui/Modal'
 import { Select } from '@/components/ui/Select'
 import { Spinner } from '@/components/ui/Spinner'
 import { Tooltip } from '@/components/ui/Tooltip'
+import { AgentAvatar, UserName } from '@/components/ui/UserName'
 import { BlockedBadge } from '@/components/workitems/BlockedBadge'
 import { PriorityBadge } from '@/components/workitems/PriorityBadge'
 import { StatusBadge } from '@/components/workitems/StatusBadge'
@@ -694,8 +695,14 @@ export function SubItemList({
                         <div className="flex items-center gap-2 shrink-0">
                           {child.assignee_display_name && (
                             <span className="hidden sm:inline-flex items-center gap-1 text-xs text-gray-400 dark:text-gray-500 max-w-[8rem]">
-                              <User className="h-3 w-3 shrink-0" />
-                              <span className="truncate">{child.assignee_display_name}</span>
+                              <AgentAvatar
+                                name={child.assignee_display_name}
+                                user={{ kind: child.assignee_kind, agent_icon: child.assignee_agent_icon }}
+                                fallback={<User className="h-3 w-3 shrink-0" />}
+                              />
+                              <span className="truncate">
+                                <UserName name={child.assignee_display_name} user={{ kind: child.assignee_kind }} />
+                              </span>
                             </span>
                           )}
                           {!readOnly && (

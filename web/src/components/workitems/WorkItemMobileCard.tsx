@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react'
 import { User, History } from 'lucide-react'
 import { ScrollableRow } from '@/components/ui/ScrollableRow'
+import { AgentAvatar, UserName } from '@/components/ui/UserName'
+import type { MarkedUser } from '@/utils/userKind'
 import { PriorityBadge } from '@/components/workitems/PriorityBadge'
 import { ComplexityBadge } from '@/components/workitems/ComplexityBadge'
 import { isComplexity } from '@/utils/complexity'
@@ -32,6 +34,8 @@ interface WorkItemMobileCardProps {
   statuses: WorkflowStatus[]
   showDates: boolean
   assigneeName: string
+  /** The assignee, to mark an agent's; absent for nobody. */
+  assignee?: MarkedUser
   inboxItemId?: string
   isWatching: boolean
   isCompleted?: boolean
@@ -41,7 +45,7 @@ interface WorkItemMobileCardProps {
   onMiddleClick?: () => void
 }
 
-export function WorkItemMobileCard({ item, namespaceSlug, idBadge, statuses, showDates, assigneeName, inboxItemId, isWatching, isCompleted = false, agentSession, onClick, onMiddleClick }: WorkItemMobileCardProps) {
+export function WorkItemMobileCard({ item, namespaceSlug, idBadge, statuses, showDates, assigneeName, assignee, inboxItemId, isWatching, isCompleted = false, agentSession, onClick, onMiddleClick }: WorkItemMobileCardProps) {
   return (
     <div
       className="relative w-full text-left rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 shadow-sm hover:border-indigo-300 dark:hover:border-indigo-600 transition-colors cursor-pointer"
@@ -80,8 +84,8 @@ export function WorkItemMobileCard({ item, namespaceSlug, idBadge, statuses, sho
       {showDates && (
         <ScrollableRow className={`mr-5 mt-1.5 text-xs ${isCompleted ? 'text-gray-300 dark:text-gray-600' : 'text-gray-400 dark:text-gray-500'}`} contentClassName="gap-3">
           <span className="shrink-0 inline-flex items-center gap-1">
-            <User className="h-3 w-3" />
-            <span className="truncate max-w-[8rem]">{assigneeName}</span>
+            <AgentAvatar name={assigneeName} user={assignee} fallback={<User className="h-3 w-3" />} />
+            <span className="truncate max-w-[8rem]"><UserName name={assigneeName} user={assignee} /></span>
           </span>
           <span className="shrink-0 inline-flex items-center gap-1">
             <History className="h-3 w-3" />

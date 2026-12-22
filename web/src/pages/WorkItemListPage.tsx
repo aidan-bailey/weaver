@@ -532,9 +532,8 @@ export function WorkItemListPage() {
               <p className="text-center text-sm text-gray-500 dark:text-gray-400 py-12">{t('workitems.empty')}</p>
             ) : (
               allItems.map((item) => {
-                const assigneeName = item.assignee_id
-                  ? members?.find(m => m.user_id === item.assignee_id)?.display_name ?? t('userPicker.unassigned')
-                  : t('userPicker.unassigned')
+                const assignee = members?.find((m) => m.user_id === item.assignee_id)
+                const assigneeName = assignee?.display_name ?? t('userPicker.unassigned')
                 return (
                   <WorkItemMobileCard
                     key={item.id}
@@ -542,6 +541,7 @@ export function WorkItemListPage() {
                     statuses={allStatuses ?? statuses}
                     showDates={showDates}
                     assigneeName={assigneeName}
+                    assignee={assignee}
                     inboxItemId={inboxByWorkItemId.get(item.id)}
                     isWatching={watchedItemIdSet.has(item.id)}
                     agentSession={agentSessions.get(item.id)}

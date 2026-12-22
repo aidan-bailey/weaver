@@ -88,7 +88,7 @@ func (s *EscalationService) Create(ctx context.Context, info *model.AuthInfo, pr
 	}
 
 	if err := s.escalations.Create(ctx, el); err != nil {
-		return nil, fmt.Errorf("creating escalation list: %w", err)
+		return nil, nameTakenError(err, el.Name, "creating escalation list")
 	}
 
 	log.Ctx(ctx).Info().
@@ -164,7 +164,7 @@ func (s *EscalationService) Update(ctx context.Context, info *model.AuthInfo, pr
 	existing.Levels = buildLevels(input.Levels)
 
 	if err := s.escalations.Update(ctx, existing); err != nil {
-		return nil, fmt.Errorf("updating escalation list: %w", err)
+		return nil, nameTakenError(err, existing.Name, "updating escalation list")
 	}
 
 	log.Ctx(ctx).Info().

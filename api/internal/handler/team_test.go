@@ -35,6 +35,11 @@ func teamMemberKey(teamID, userID uuid.UUID) string {
 }
 
 func (m *mockTeamRepo) Create(_ context.Context, t *model.Team) error {
+	for _, other := range m.teams {
+		if other.ID != t.ID && other.ProjectID == t.ProjectID && other.Name == t.Name {
+			return model.ErrAlreadyExists
+		}
+	}
 	now := time.Now()
 	t.CreatedAt = now
 	t.UpdatedAt = now
@@ -61,6 +66,11 @@ func (m *mockTeamRepo) List(_ context.Context, projectID uuid.UUID) ([]model.Tea
 }
 
 func (m *mockTeamRepo) Update(_ context.Context, t *model.Team) error {
+	for _, other := range m.teams {
+		if other.ID != t.ID && other.ProjectID == t.ProjectID && other.Name == t.Name {
+			return model.ErrAlreadyExists
+		}
+	}
 	if _, ok := m.teams[t.ID]; !ok {
 		return model.ErrNotFound
 	}

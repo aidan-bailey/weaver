@@ -220,6 +220,11 @@ func newMockQueueCategoryRepo() *mockQueueCategoryRepo {
 }
 
 func (m *mockQueueCategoryRepo) Create(_ context.Context, cat *model.QueueCategory) error {
+	for _, other := range m.categories {
+		if other.ID != cat.ID && other.QueueID == cat.QueueID && other.Name == cat.Name {
+			return model.ErrAlreadyExists
+		}
+	}
 	now := time.Now()
 	cat.CreatedAt = now
 	cat.UpdatedAt = now
@@ -246,6 +251,11 @@ func (m *mockQueueCategoryRepo) ListByQueue(_ context.Context, queueID uuid.UUID
 }
 
 func (m *mockQueueCategoryRepo) Update(_ context.Context, cat *model.QueueCategory) error {
+	for _, other := range m.categories {
+		if other.ID != cat.ID && other.QueueID == cat.QueueID && other.Name == cat.Name {
+			return model.ErrAlreadyExists
+		}
+	}
 	if _, ok := m.categories[cat.ID]; !ok {
 		return model.ErrNotFound
 	}

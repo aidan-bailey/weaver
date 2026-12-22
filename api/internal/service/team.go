@@ -87,7 +87,7 @@ func (s *TeamService) Create(ctx context.Context, info *model.AuthInfo, projectK
 	}
 
 	if err := s.teams.Create(ctx, t); err != nil {
-		return nil, fmt.Errorf("creating team: %w", err)
+		return nil, nameTakenError(err, t.Name, "creating team")
 	}
 
 	log.Ctx(ctx).Info().
@@ -174,7 +174,7 @@ func (s *TeamService) Update(ctx context.Context, info *model.AuthInfo, projectK
 	}
 
 	if err := s.teams.Update(ctx, t); err != nil {
-		return nil, fmt.Errorf("updating team: %w", err)
+		return nil, nameTakenError(err, t.Name, "updating team")
 	}
 
 	// Reindex team embedding

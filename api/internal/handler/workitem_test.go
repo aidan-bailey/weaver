@@ -1135,6 +1135,11 @@ func newMockQueueRepo() *mockQueueRepo {
 }
 
 func (m *mockQueueRepo) Create(_ context.Context, q *model.Queue) error {
+	for _, other := range m.queues {
+		if other.ID != q.ID && other.ProjectID == q.ProjectID && other.Name == q.Name {
+			return model.ErrAlreadyExists
+		}
+	}
 	now := time.Now()
 	q.CreatedAt = now
 	q.UpdatedAt = now
@@ -1161,6 +1166,11 @@ func (m *mockQueueRepo) List(_ context.Context, projectID uuid.UUID) ([]model.Qu
 }
 
 func (m *mockQueueRepo) Update(_ context.Context, q *model.Queue) error {
+	for _, other := range m.queues {
+		if other.ID != q.ID && other.ProjectID == q.ProjectID && other.Name == q.Name {
+			return model.ErrAlreadyExists
+		}
+	}
 	if _, ok := m.queues[q.ID]; !ok {
 		return model.ErrNotFound
 	}

@@ -98,7 +98,7 @@ A project has four switches, `merge`, `push`, `done` and `delete`, each on by de
 | Delete | deleting an item, a comment, an attachment or a pull request's comment |
 
 - Merging a pull request refuses every API key whatever the Merge switch says.
-- Opening a pull request is not a push: it stays open with the Push switch on.
+- Opening a pull request is not a push: it stays open with the Push switch on. The switch covers only asking loom to push a session's branch. For a repository on GitHub with mirroring on, an agent that opens a pull request, or retries its send to GitHub, still gets the head branch sent to GitHub (never the base), and the worker sends the branch's later commits while the pull request is open.
 - Done or cancelled compares the item before and after the whole request: a new done or cancelled status, or a new category, so a change of type is covered too.
 - A split's undo of what it just made is not walled, and neither is Weaver's own move to a merged status, made as a system actor.
 - The Delete switch covers those four alone: an agent still removes a relation, a time entry, a sub-item link or a linked repository.
@@ -131,7 +131,7 @@ A new switch also needs a column (a migration, default on), a field of `model.Ag
 - **The status walls sit on an item's `PATCH` alone,** the only route where an agent's key can change an existing item's status. A new path that changes one goes through `UpdateWithWarnings`, or has no wall.
 - **An agent that names a status the workflow lacks gets 403 `agent_status_unresolved`,** where a person gets 409: the strict check can't find its category.
 - **`agent_moves_items` does not limit creation.** An agent can create an item on such a workflow, in a todo or in-progress status, never done or cancelled.
-- **Only the check resolves strictly.** Creating an item, and the block of `UpdateWithWarnings` that applies a change of type, still fall back to the project's default workflow when a lookup fails, so a database error between two reads can act on a workflow the check never saw.
+- **An agent's update writes what its check resolved.** `checkAgentStatusChange` returns the change it let through, and the type-change and status blocks of `UpdateWithWarnings` take the workflow (through `updateWorkflowID`), the status and the categories from it. Keep it so: looking them up again can fall back to the project's default workflow and write what nothing checked. `TestUpdate_AgentWritesTheCheckedChange` and `TestUpdate_AgentStatusChange_ChecksRunOnTheCheckedWorkflow` pin it. Creating an item, and a person's update, still resolve leniently.
 - **A rebuilt `AuthInfo` keeps the caller's kind.** The portal's elevated calls (`portalElevatedInfo`, `UpdatePortalTicket`) build a fresh one with an admin's role; one that dropped the kind would lift every fence and wall behind it.
 - **The mail sender parses the recipient,** so `Name <x@agents.weaver.local>` is dropped too, and a test email to a reserved address reports success without sending. This also drops mail to an OAuth user whose provider gave no verified address.
 

@@ -89,6 +89,8 @@ type memberResponse struct {
 	Email       string    `json:"email"`
 	DisplayName string    `json:"display_name"`
 	AvatarURL   *string   `json:"avatar_url,omitempty"`
+	Kind        string    `json:"kind"`
+	AgentIcon   string    `json:"agent_icon,omitempty"`
 	Role        string    `json:"role"`
 	CreatedAt   time.Time `json:"created_at"`
 }
@@ -115,6 +117,8 @@ func toMemberResponse(m *model.ProjectMemberWithUser) memberResponse {
 		Email:       m.Email,
 		DisplayName: m.DisplayName,
 		AvatarURL:   avatarURL(m.AvatarURL, m.UserID, 0),
+		Kind:        userKind(m.Kind),
+		AgentIcon:   m.AgentIcon,
 		Role:        m.Role,
 		CreatedAt:   m.CreatedAt,
 	}

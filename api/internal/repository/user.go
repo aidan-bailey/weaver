@@ -10,6 +10,61 @@ import (
 	"github.com/lib/pq"
 )
 
+// agentJoin joins the users row aliased u to its agent, aliased a, for the
+// agent's icon. It deliberately does not filter a.deleted_at, unlike other
+// reads of a soft-deletable table: a deleted agent keeps its icon wherever its
+// user is still named.
+const agentJoin = `LEFT JOIN assistant_agents a ON a.id = u.agent_id`
+
+// userColumns is the column list every read of a whole user selects, from the
+// aliases u (users) and a (agentJoin).
+const userColumns = `u.id, u.email, u.display_name, u.password_hash, u.global_role, u.avatar_url,
+	u.is_active, u.force_password_change, u.max_projects, u.max_namespaces, u.last_login_at, u.created_at, u.updated_at,
+	u.kind, u.agent_id, COALESCE(a.icon, '')`
+
+const getUserByEmailQuery = `SELECT ` + userColumns + ` FROM users u ` + agentJoin + ` WHERE u.email = $1`
+
+const getUserByIDQuery = `SELECT ` + userColumns + ` FROM users u ` + agentJoin + ` WHERE u.id = $1`
+
+const listUsersQuery = `SELECT ` + userColumns + ` FROM users u ` + agentJoin + ` ORDER BY u.display_name ASC`
+
+// searchUsersQuery finds the people who share a project with the caller ($1),
+// 20 at most, and then 20 active agents at most, wherever they are members. $2
+// is the ILIKE pattern, '%%' for everyone: a person matches by email or name,
+// an agent by name, its address being made up.
+const searchUsersQuery = `WITH found AS (
+		(SELECT u.id
+		 FROM users u
+		 JOIN project_members pm1 ON pm1.user_id = u.id
+		 JOIN project_members pm2 ON pm2.project_id = pm1.project_id
+		 WHERE pm2.user_id = $1
+		   AND u.id != $1
+		   AND u.kind = 'person'
+		   AND u.is_active = true
+		   AND ($2 = '%%' OR u.email ILIKE $2 OR u.display_name ILIKE $2)
+		 GROUP BY u.id
+		 ORDER BY u.display_name ASC
+		 LIMIT 20)
+		UNION ALL
+		(SELECT u.id
+		 FROM users u
+		 WHERE u.id != $1
+		   AND u.kind = 'agent'
+		   AND u.is_active = true
+		   AND ($2 = '%%' OR u.display_name ILIKE $2)
+		 ORDER BY u.display_name ASC
+		 LIMIT 20)
+	)
+	SELECT ` + userColumns + `,
+	       COALESCE(array_agg(DISTINCT ns.slug) FILTER (WHERE ns.slug IS NOT NULL), '{}') AS namespace_slugs
+	FROM found f
+	JOIN users u ON u.id = f.id
+	` + agentJoin + `
+	LEFT JOIN namespace_members nm ON nm.user_id = u.id
+	LEFT JOIN namespaces ns ON ns.id = nm.namespace_id
+	GROUP BY u.id, a.icon
+	ORDER BY (u.kind = 'agent'), u.display_name ASC`
+
 // UserRepository handles user persistence.
 type UserRepository struct {
 	db *sql.DB
@@ -22,24 +77,12 @@ func NewUserRepository(db *sql.DB) *UserRepository {
 
 // GetByEmail returns a user by email address.
 func (r *UserRepository) GetByEmail(ctx context.Context, email string) (*model.User, error) {
-	row := r.db.QueryRowContext(ctx,
-		`SELECT id, email, display_name, password_hash, global_role, avatar_url,
-		        is_active, force_password_change, max_projects, max_namespaces, last_login_at, created_at, updated_at,
-		        kind, agent_id
-		 FROM users WHERE email = $1`, email)
-
-	return scanUser(row)
+	return scanUser(r.db.QueryRowContext(ctx, getUserByEmailQuery, email))
 }
 
 // GetByID returns a user by ID.
 func (r *UserRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.User, error) {
-	row := r.db.QueryRowContext(ctx,
-		`SELECT id, email, display_name, password_hash, global_role, avatar_url,
-		        is_active, force_password_change, max_projects, max_namespaces, last_login_at, created_at, updated_at,
-		        kind, agent_id
-		 FROM users WHERE id = $1`, id)
-
-	return scanUser(row)
+	return scanUser(r.db.QueryRowContext(ctx, getUserByIDQuery, id))
 }
 
 // Create inserts a new user. A user with no Kind is a person, and Create sets
@@ -98,29 +141,13 @@ func (r *UserRepository) UpdateAvatarURL(ctx context.Context, id uuid.UUID, avat
 	return nil
 }
 
-// Search returns active users visible to the caller (co-project members),
-// each augmented with the slugs of namespaces they're members of.
-// When query is non-empty, results are filtered by email or display_name (ILIKE).
-// Results are limited to 20.
+// Search returns the active people visible to the caller (co-project members),
+// 20 at most, followed by the active agents, 20 at most, each augmented with
+// the slugs of namespaces they're members of. Each group is ordered by name.
+// When query is non-empty, people are filtered by email or display_name and
+// agents by display_name (ILIKE).
 func (r *UserRepository) Search(ctx context.Context, callerID uuid.UUID, query string) ([]model.UserWithNamespaces, error) {
-	q := "%" + query + "%"
-	rows, err := r.db.QueryContext(ctx,
-		`SELECT u.id, u.email, u.display_name, u.password_hash, u.global_role, u.avatar_url,
-		        u.is_active, u.force_password_change, u.max_projects, u.max_namespaces,
-		        u.last_login_at, u.created_at, u.updated_at, u.kind, u.agent_id,
-		        COALESCE(array_agg(DISTINCT ns.slug) FILTER (WHERE ns.slug IS NOT NULL), '{}') AS namespace_slugs
-		 FROM users u
-		 JOIN project_members pm1 ON pm1.user_id = u.id
-		 JOIN project_members pm2 ON pm2.project_id = pm1.project_id
-		 LEFT JOIN namespace_members nm ON nm.user_id = u.id
-		 LEFT JOIN namespaces ns ON ns.id = nm.namespace_id
-		 WHERE pm2.user_id = $1
-		   AND u.id != $1
-		   AND u.is_active = true
-		   AND ($2 = '%%' OR u.email ILIKE $2 OR u.display_name ILIKE $2)
-		 GROUP BY u.id
-		 ORDER BY u.display_name ASC
-		 LIMIT 20`, callerID, q)
+	rows, err := r.db.QueryContext(ctx, searchUsersQuery, callerID, "%"+query+"%")
 	if err != nil {
 		return nil, fmt.Errorf("searching users: %w", err)
 	}
@@ -128,48 +155,22 @@ func (r *UserRepository) Search(ctx context.Context, callerID uuid.UUID, query s
 
 	var users []model.UserWithNamespaces
 	for rows.Next() {
-		var u model.UserWithNamespaces
-		var passwordHash sql.NullString
-		var avatarURL sql.NullString
-		var maxProjects sql.NullInt32
-		var maxNamespaces sql.NullInt32
-		var lastLoginAt sql.NullTime
 		var namespaceSlugs pq.StringArray
-		if err := rows.Scan(
-			&u.ID, &u.Email, &u.DisplayName, &passwordHash, &u.GlobalRole,
-			&avatarURL, &u.IsActive, &u.ForcePasswordChange, &maxProjects, &maxNamespaces, &lastLoginAt, &u.CreatedAt, &u.UpdatedAt, &u.Kind, &u.AgentID,
-			&namespaceSlugs,
-		); err != nil {
+		u, err := scanUserRow(rows, &namespaceSlugs)
+		if err != nil {
 			return nil, fmt.Errorf("scanning user row: %w", err)
 		}
-		if avatarURL.Valid {
-			u.AvatarURL = &avatarURL.String
-		}
-		if maxProjects.Valid {
-			v := int(maxProjects.Int32)
-			u.MaxProjects = &v
-		}
-		if maxNamespaces.Valid {
-			v := int(maxNamespaces.Int32)
-			u.MaxNamespaces = &v
-		}
-		if lastLoginAt.Valid {
-			u.LastLoginAt = &lastLoginAt.Time
-		}
-		u.NamespaceSlugs = []string(namespaceSlugs)
-		users = append(users, u)
+		users = append(users, model.UserWithNamespaces{User: *u, NamespaceSlugs: []string(namespaceSlugs)})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("searching users: %w", err)
 	}
 	return users, nil
 }
 
 // ListAll returns all users (active and inactive), ordered by display_name.
 func (r *UserRepository) ListAll(ctx context.Context) ([]model.User, error) {
-	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, email, display_name, password_hash, global_role, avatar_url,
-		        is_active, force_password_change, max_projects, max_namespaces, last_login_at, created_at, updated_at,
-		        kind, agent_id
-		 FROM users
-		 ORDER BY display_name ASC`)
+	rows, err := r.db.QueryContext(ctx, listUsersQuery)
 	if err != nil {
 		return nil, fmt.Errorf("listing users: %w", err)
 	}
@@ -177,34 +178,14 @@ func (r *UserRepository) ListAll(ctx context.Context) ([]model.User, error) {
 
 	var users []model.User
 	for rows.Next() {
-		var u model.User
-		var passwordHash sql.NullString
-		var avatarURL sql.NullString
-		var maxProjects sql.NullInt32
-		var maxNamespaces sql.NullInt32
-		var lastLoginAt sql.NullTime
-		if err := rows.Scan(
-			&u.ID, &u.Email, &u.DisplayName, &passwordHash, &u.GlobalRole,
-			&avatarURL, &u.IsActive, &u.ForcePasswordChange, &maxProjects, &maxNamespaces, &lastLoginAt, &u.CreatedAt, &u.UpdatedAt,
-			&u.Kind, &u.AgentID,
-		); err != nil {
+		u, err := scanUserRow(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scanning user row: %w", err)
 		}
-		if avatarURL.Valid {
-			u.AvatarURL = &avatarURL.String
-		}
-		if maxProjects.Valid {
-			v := int(maxProjects.Int32)
-			u.MaxProjects = &v
-		}
-		if maxNamespaces.Valid {
-			v := int(maxNamespaces.Int32)
-			u.MaxNamespaces = &v
-		}
-		if lastLoginAt.Valid {
-			u.LastLoginAt = &lastLoginAt.Time
-		}
-		users = append(users, u)
+		users = append(users, *u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing users: %w", err)
 	}
 	return users, nil
 }
@@ -334,6 +315,19 @@ func (r *UserRepository) UpdatePasswordHash(ctx context.Context, id uuid.UUID, h
 }
 
 func scanUser(row *sql.Row) (*model.User, error) {
+	u, err := scanUserRow(row)
+	if err == sql.ErrNoRows {
+		return nil, model.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scanning user: %w", err)
+	}
+	return u, nil
+}
+
+// scanUserRow scans one userColumns row, and into extra any columns selected
+// after them. The error is Scan's own.
+func scanUserRow(row interface{ Scan(dest ...any) error }, extra ...any) (*model.User, error) {
 	var u model.User
 	var passwordHash sql.NullString
 	var avatarURL sql.NullString
@@ -341,16 +335,13 @@ func scanUser(row *sql.Row) (*model.User, error) {
 	var maxNamespaces sql.NullInt32
 	var lastLoginAt sql.NullTime
 
-	err := row.Scan(
+	dest := append([]any{
 		&u.ID, &u.Email, &u.DisplayName, &passwordHash, &u.GlobalRole,
 		&avatarURL, &u.IsActive, &u.ForcePasswordChange, &maxProjects, &maxNamespaces, &lastLoginAt, &u.CreatedAt, &u.UpdatedAt,
-		&u.Kind, &u.AgentID,
-	)
-	if err == sql.ErrNoRows {
-		return nil, model.ErrNotFound
-	}
-	if err != nil {
-		return nil, fmt.Errorf("scanning user: %w", err)
+		&u.Kind, &u.AgentID, &u.AgentIcon,
+	}, extra...)
+	if err := row.Scan(dest...); err != nil {
+		return nil, err
 	}
 
 	u.PasswordHash = passwordHash.String

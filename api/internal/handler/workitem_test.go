@@ -258,6 +258,8 @@ type mockWorkItemRepo struct {
 	// labels, when set, fills each item's label fields on every read from the
 	// store's attachments, as the real select list does.
 	labels *fakeLabelStore
+	// users stands in for ListSubItems' join on the assignee.
+	users map[uuid.UUID]model.User
 }
 
 // fillLabels sets the item's LabelDetails and Labels from the label store.
@@ -458,6 +460,12 @@ func (m *mockWorkItemRepo) ListSubItems(ctx context.Context, parentID uuid.UUID)
 	items := make([]model.SubItemDetail, 0, len(children))
 	childIDs := make([]uuid.UUID, 0, len(children))
 	for _, c := range children {
+		assignee := model.User{Kind: model.UserKindPerson}
+		if c.AssigneeID != nil {
+			if u, ok := m.users[*c.AssigneeID]; ok {
+				assignee = u
+			}
+		}
 		items = append(items, model.SubItemDetail{
 			ID:             c.ID,
 			ProjectID:      c.ProjectID,
@@ -471,6 +479,9 @@ func (m *mockWorkItemRepo) ListSubItems(ctx context.Context, parentID uuid.UUID)
 			Priority:       c.Priority,
 			AssigneeID:     c.AssigneeID,
 			Position:       c.ParentPosition,
+
+			AssigneeKind:      assignee.Kind,
+			AssigneeAgentIcon: assignee.AgentIcon,
 		})
 		childIDs = append(childIDs, c.ID)
 	}
@@ -823,6 +834,8 @@ func strContains(slice []string, s string) bool {
 
 type mockWorkItemEventRepo struct {
 	events map[uuid.UUID][]model.WorkItemEvent
+	// actors stands in for the list's join on users.
+	actors map[uuid.UUID]model.User
 }
 
 func newMockWorkItemEventRepo() *mockWorkItemEventRepo {
@@ -848,7 +861,13 @@ func (m *mockWorkItemEventRepo) ListByWorkItemFiltered(_ context.Context, workIt
 		if visibility != "" && e.Visibility != visibility {
 			continue
 		}
-		result = append(result, model.WorkItemEventWithActor{WorkItemEvent: e})
+		row := model.WorkItemEventWithActor{WorkItemEvent: e}
+		if e.ActorID != nil {
+			if u, ok := m.actors[*e.ActorID]; ok {
+				row.ActorDisplayName, row.ActorKind, row.ActorAgentIcon = &u.DisplayName, u.Kind, u.AgentIcon
+			}
+		}
+		result = append(result, row)
 	}
 	return result, nil
 }
@@ -3826,4 +3845,43 @@ func TestToggleWatch_AgentCaller_Refused(t *testing.T) {
 	if got := len(env.eventRepo.events[item.ID]); got != events {
 		t.Errorf("recorded %d events, want %d", got, events)
 	}
+}
+
+// An item's events name an agent actor as an agent, and its reporter does too.
+func TestWorkItemHandlers_MarkAgentActorAndReporter(t *testing.T) {
+	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+	createTestWorkItem(t, env.handler, env.info, env.projectKey)
+
+	get := func(serve http.HandlerFunc) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/default/projects/TEST/items/1", nil)
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("projectKey", env.projectKey)
+		rctx.URLParams.Add("itemNumber", "1")
+		req = req.WithContext(model.ContextWithAuthInfo(context.WithValue(req.Context(), chi.RouteCtxKey, rctx), env.info))
+		w := httptest.NewRecorder()
+		serve(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+		return w
+	}
+	mark := func(kind, icon string) {
+		t.Helper()
+		events := decodeDataAs[[]map[string]any](t, get(env.handler.ListEvents))
+		if len(events) == 0 {
+			t.Fatal("expected the created event")
+		}
+		requireUserMark(t, events[0]["actor"].(map[string]any), "", kind, icon)
+		requireUserMark(t, decodeDataAs[map[string]any](t, get(env.handler.Get)), "reporter_", kind, icon)
+	}
+
+	// A user the join says nothing about reads as a person.
+	mark("person", "")
+
+	env.eventRepo.actors = map[uuid.UUID]model.User{env.info.UserID: {DisplayName: "Builder", Kind: model.UserKindAgent, AgentIcon: "wrench"}}
+	for _, item := range env.itemRepo.byProjectNum {
+		item.ReporterKind, item.ReporterAgentIcon = model.UserKindAgent, "wrench"
+	}
+	mark("agent", "wrench")
 }

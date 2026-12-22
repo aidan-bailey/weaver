@@ -83,6 +83,8 @@ type ProjectMemberWithUser struct {
 	Email       string  `json:"email"`
 	DisplayName string  `json:"display_name"`
 	AvatarURL   *string `json:"avatar_url,omitempty"`
+	Kind        string  `json:"kind"`
+	AgentIcon   string  `json:"agent_icon,omitempty"`
 }
 
 // ProjectTypeWorkflow maps a work item type to a specific workflow within a project.

@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 
@@ -370,5 +371,256 @@ func TestDB_EnsureAgentUsers_ConcurrentRunsMakeOneUser(t *testing.T) {
 			t.Errorf("round %d: created %d and %d users, want 1 in all", round, created[0], created[1])
 		}
 		oneAgentUser(t, db, id)
+	}
+}
+
+// searchNames returns the display names a search answers, in order.
+func searchNames(t *testing.T, repo *UserRepository, callerID uuid.UUID, query string) []string {
+	t.Helper()
+	found, err := repo.Search(context.Background(), callerID, query)
+	if err != nil {
+		t.Fatalf("Search(%q): %v", query, err)
+	}
+	names := make([]string, len(found))
+	for i, u := range found {
+		names[i] = u.DisplayName
+	}
+	return names
+}
+
+// The search answers the people it can see, 20 at most, then up to 20 active
+// agents, whether or not they share a project with the caller.
+func TestDB_UserSearch_ListsAgentsBesidePeople(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.Migrated(t)
+	repo := NewUserRepository(db)
+	agents := NewAssistantAgentRepository(db)
+
+	projectID := uuid.New()
+	runSQL(t, db, `INSERT INTO projects (id, name, key) VALUES ($1, 'P', 'P')`, projectID)
+	join := func(userID uuid.UUID) {
+		t.Helper()
+		runSQL(t, db, `INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, 'member')`, projectID, userID)
+	}
+	person := func(name, email string) uuid.UUID {
+		t.Helper()
+		u := &model.User{ID: uuid.New(), Email: email, DisplayName: name, GlobalRole: model.RoleUser, IsActive: true}
+		if err := repo.Create(ctx, u); err != nil {
+			t.Fatalf("creating %s: %v", name, err)
+		}
+		join(u.ID)
+		return u.ID
+	}
+	caller := person("Caller", "caller@example.com")
+	var people []string
+	for i := range 25 {
+		name := fmt.Sprintf("Person %02d", i)
+		person(name, fmt.Sprintf("person%02d@example.com", i))
+		people = append(people, name)
+	}
+	made := map[string]*model.AssistantAgent{}
+	for i, name := range []string{"Gamma Bot", "Alpha Bot", "Beta Bot", "Delta Bot"} {
+		a := newAgent(fmt.Sprintf("bot-%d", i), name, "session")
+		if err := agents.Create(ctx, a); err != nil {
+			t.Fatalf("Create(%s): %v", name, err)
+		}
+		made[name] = a
+	}
+	// A deleted agent's user is inactive.
+	if err := agents.SoftDelete(ctx, made["Delta Bot"].ID); err != nil {
+		t.Fatalf("SoftDelete: %v", err)
+	}
+
+	want := append(append([]string{}, people[:20]...), "Alpha Bot", "Beta Bot", "Gamma Bot")
+	if got := searchNames(t, repo, caller, ""); !slices.Equal(got, want) {
+		t.Errorf("Search(\"\") = %v, want %v", got, want)
+	}
+	if got := searchNames(t, repo, caller, "beta"); !slices.Equal(got, []string{"Beta Bot"}) {
+		t.Errorf("Search(beta) = %v, want Beta Bot alone", got)
+	}
+	if got := searchNames(t, repo, caller, "delta"); len(got) != 0 {
+		t.Errorf("Search(delta) = %v, want no inactive agent", got)
+	}
+	// An agent is found by its name, not by its made-up address.
+	if got := searchNames(t, repo, caller, model.AgentEmailDomain); len(got) != 0 {
+		t.Errorf("Search by the agents' domain = %v, want nothing", got)
+	}
+
+	// An agent in the caller's project is listed once, with the agents.
+	join(oneAgentUser(t, db, made["Beta Bot"].ID).ID)
+	if got := searchNames(t, repo, caller, ""); !slices.Equal(got, want) {
+		t.Errorf("Search(\"\") with an agent member = %v, want %v", got, want)
+	}
+
+	found, err := repo.Search(ctx, caller, "bot")
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	for _, u := range found {
+		if u.Kind != model.UserKindAgent || u.AgentIcon != "hammer" {
+			t.Errorf("%s has kind %q and icon %q, want an agent with a hammer", u.DisplayName, u.Kind, u.AgentIcon)
+		}
+	}
+}
+
+// Every read that names a user says its kind and, for an agent, its icon. An
+// agent keeps its icon after it is deleted.
+func TestDB_UserMark_EveryReadCarriesIt(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	users := NewUserRepository(db)
+	agents := NewAssistantAgentRepository(db)
+
+	a := newAgent("implementer", "Implementer", "session")
+	a.Icon = "wrench"
+	if err := agents.Create(ctx, a); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	agent := oneAgentUser(t, db, a.ID).ID
+	for _, id := range []uuid.UUID{w.User, agent} {
+		runSQL(t, db, `INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, 'member')`, w.P1, id)
+	}
+
+	check := func(read, kind, icon string, person bool) {
+		t.Helper()
+		wantKind, wantIcon := model.UserKindAgent, "wrench"
+		if person {
+			wantKind, wantIcon = model.UserKindPerson, ""
+		}
+		if kind != wantKind || icon != wantIcon {
+			t.Errorf("%s: kind %q and icon %q, want %q and %q", read, kind, icon, wantKind, wantIcon)
+		}
+	}
+	checkUser := func(read string, u model.User) {
+		t.Helper()
+		check(read, u.Kind, u.AgentIcon, u.ID != agent)
+	}
+	for _, id := range []uuid.UUID{w.User, agent} {
+		byID, err := users.GetByID(ctx, id)
+		if err != nil {
+			t.Fatalf("GetByID: %v", err)
+		}
+		checkUser("GetByID", *byID)
+		byEmail, err := users.GetByEmail(ctx, byID.Email)
+		if err != nil {
+			t.Fatalf("GetByEmail: %v", err)
+		}
+		checkUser("GetByEmail", *byEmail)
+	}
+	all, err := users.ListAll(ctx)
+	if err != nil {
+		t.Fatalf("ListAll: %v", err)
+	}
+	for _, u := range all {
+		checkUser("ListAll", u)
+	}
+
+	// child is the agent's own item under I1; loose is a person's, assigned to nobody.
+	item := func(number int, reporter uuid.UUID, assignee *uuid.UUID) uuid.UUID {
+		t.Helper()
+		id := uuid.New()
+		runSQL(t, db, `INSERT INTO work_items (id, project_id, parent_id, item_number, display_id, type, title, reporter_id, assignee_id)
+			VALUES ($1, $2, $3, $4, $5, 'task', 'sub', $6, $7)`,
+			id, w.P1, w.I1, number, fmt.Sprintf("P1-%d", number), reporter, assignee)
+		return id
+	}
+	child := item(101, agent, &agent)
+	loose := item(102, w.User, nil)
+
+	items := NewWorkItemRepository(db)
+	for id, person := range map[uuid.UUID]bool{child: false, loose: true} {
+		got, err := items.GetByID(ctx, id)
+		if err != nil {
+			t.Fatalf("GetByID(item): %v", err)
+		}
+		check("work item reporter", got.ReporterKind, got.ReporterAgentIcon, person)
+	}
+	subs, err := items.ListSubItems(ctx, w.I1)
+	if err != nil {
+		t.Fatalf("ListSubItems: %v", err)
+	}
+	if len(subs) != 2 {
+		t.Fatalf("ListSubItems returned %d, want 2", len(subs))
+	}
+	for _, s := range subs {
+		check("sub-item assignee", s.AssigneeKind, s.AssigneeAgentIcon, s.ID == loose)
+	}
+
+	inbox := NewInboxRepository(db)
+	for i, id := range []uuid.UUID{child, loose} {
+		if err := inbox.Add(ctx, &model.InboxItem{ID: uuid.New(), UserID: w.User, WorkItemID: id, Position: i}); err != nil {
+			t.Fatalf("adding to the inbox: %v", err)
+		}
+	}
+	list, err := inbox.List(ctx, w.User, false, "", nil, nil, nil, 10)
+	if err != nil {
+		t.Fatalf("inbox List: %v", err)
+	}
+	if len(list.Items) != 2 {
+		t.Fatalf("the inbox holds %d items, want 2", len(list.Items))
+	}
+	for _, it := range list.Items {
+		check("inbox assignee", it.AssigneeKind, it.AssigneeAgentIcon, it.WorkItemID == loose)
+	}
+
+	runSQL(t, db, `INSERT INTO work_item_events (work_item_id, actor_id, event_type) VALUES ($1, $2, 'created')`, child, agent)
+	runSQL(t, db, `INSERT INTO work_item_events (work_item_id, actor_id, event_type) VALUES ($1, $2, 'updated')`, child, w.User)
+	runSQL(t, db, `INSERT INTO work_item_events (work_item_id, actor_type, event_type) VALUES ($1, 'system_key', 'sla_breached')`, child)
+	events, err := NewWorkItemEventRepository(db).ListByWorkItemFiltered(ctx, child, "")
+	if err != nil {
+		t.Fatalf("ListByWorkItemFiltered: %v", err)
+	}
+	if len(events) != 3 {
+		t.Fatalf("read %d events, want 3", len(events))
+	}
+	for _, e := range events {
+		check("event actor of "+e.EventType, e.ActorKind, e.ActorAgentIcon, e.ActorID == nil || *e.ActorID != agent)
+	}
+
+	prs := NewPullRequestRepository(db)
+	pr := newPullRequestFor(w, w.R1, w.P1, seedSessionOn(t, db, child))
+	pr.AuthorID = &agent
+	if err := prs.Create(ctx, pr, child, openedEvent(pr)); err != nil {
+		t.Fatalf("creating the pull request: %v", err)
+	}
+	gotPR, err := prs.GetByNumber(ctx, w.R1, pr.Number)
+	if err != nil {
+		t.Fatalf("GetByNumber: %v", err)
+	}
+	check("pull request author", gotPR.AuthorKind, gotPR.AuthorAgentIcon, false)
+	prEvents, err := prs.Events(ctx, pr.ID)
+	if err != nil {
+		t.Fatalf("Events: %v", err)
+	}
+	if len(prEvents) != 1 {
+		t.Fatalf("read %d pull request events, want 1", len(prEvents))
+	}
+	check("pull request event actor", prEvents[0].ActorKind, prEvents[0].ActorAgentIcon, false)
+	comments := NewPullRequestCommentRepository(db)
+	for _, author := range []uuid.UUID{agent, w.User} {
+		c := &model.PullRequestComment{ID: uuid.Must(uuid.NewV7()), PullRequestID: pr.ID, AuthorID: &author, Body: "ok"}
+		if err := comments.Create(ctx, c); err != nil {
+			t.Fatalf("creating a comment: %v", err)
+		}
+		got, err := comments.Get(ctx, pr.ID, c.ID)
+		if err != nil {
+			t.Fatalf("Get(comment): %v", err)
+		}
+		check("pull request comment author", got.AuthorKind, got.AuthorAgentIcon, author == w.User)
+	}
+
+	if err := agents.SoftDelete(ctx, a.ID); err != nil {
+		t.Fatalf("SoftDelete: %v", err)
+	}
+	members, err := NewProjectMemberRepository(db).ListByProject(ctx, w.P1)
+	if err != nil {
+		t.Fatalf("ListByProject: %v", err)
+	}
+	if len(members) != 2 {
+		t.Fatalf("read %d members, want 2", len(members))
+	}
+	for _, m := range members {
+		check("member, agent deleted", m.Kind, m.AgentIcon, m.UserID == w.User)
 	}
 }

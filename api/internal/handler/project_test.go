@@ -155,6 +155,9 @@ func (m *mockProjectRepo) ResolveNamespacesByIDs(_ context.Context, _ []uuid.UUI
 
 type mockProjectMemberRepo struct {
 	members map[string]*model.ProjectMember
+	// users stands in for ListByProject's join on users: a member listed here
+	// carries its name, kind and icon.
+	users map[uuid.UUID]model.User
 }
 
 func newMockProjectMemberRepo() *mockProjectMemberRepo {
@@ -190,11 +193,15 @@ func (m *mockProjectMemberRepo) ListByProject(_ context.Context, projectID uuid.
 	var result []model.ProjectMemberWithUser
 	for _, member := range m.members {
 		if member.ProjectID == projectID {
-			result = append(result, model.ProjectMemberWithUser{
+			row := model.ProjectMemberWithUser{
 				ProjectMember: *member,
 				Email:         "user@example.com",
 				DisplayName:   "Test User",
-			})
+			}
+			if u, ok := m.users[member.UserID]; ok {
+				row.Email, row.DisplayName, row.Kind, row.AgentIcon = u.Email, u.DisplayName, u.Kind, u.AgentIcon
+			}
+			result = append(result, row)
 		}
 	}
 	return result, nil
@@ -881,5 +888,50 @@ func TestUpdateTypeWorkflow_Handler_Unauthenticated(t *testing.T) {
 
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", w.Code)
+	}
+}
+
+func TestListMembers_Handler_MarksAgents(t *testing.T) {
+	projectRepo, memberRepo, userRepo := newMockProjectRepo(), newMockProjectMemberRepo(), newMockUserRepo()
+	projectSvc := service.NewProjectService(projectRepo, memberRepo, userRepo, newMockWorkflowRepo(), newMockTypeWorkflowRepo(),
+		newMockSystemSettingRepo(), newMockProjectInviteRepo(), noopInboxRepo{}, noopWatcherRepo{}, noopUserSettingRepo{})
+	h := NewProjectHandler(projectSvc, "http://localhost:3000")
+	info := &model.AuthInfo{UserID: uuid.New(), Email: "owner@test.com", GlobalRole: model.RoleUser}
+	if err := userRepo.Create(context.Background(), &model.User{ID: info.UserID, Email: info.Email, DisplayName: "Owner", IsActive: true}); err != nil {
+		t.Fatal(err)
+	}
+	createTestProject(t, h, info)
+
+	agentUserID := uuid.New()
+	memberRepo.users = map[uuid.UUID]model.User{agentUserID: {DisplayName: "Builder", Kind: model.UserKindAgent, AgentIcon: "wrench"}}
+	for _, m := range memberRepo.members {
+		if err := memberRepo.Add(context.Background(), &model.ProjectMember{
+			ID: uuid.New(), ProjectID: m.ProjectID, UserID: agentUserID, Role: model.ProjectRoleMember,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		break
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/default/projects/TEST/members", nil)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("projectKey", "TEST")
+	req = req.WithContext(model.ContextWithAuthInfo(context.WithValue(req.Context(), chi.RouteCtxKey, rctx), info))
+	w := httptest.NewRecorder()
+	h.ListMembers(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	members := decodeDataAs[[]map[string]any](t, w)
+	if len(members) != 2 {
+		t.Fatalf("expected 2 members, got %v", members)
+	}
+	for _, m := range members {
+		if m["user_id"] == agentUserID.String() {
+			requireUserMark(t, m, "", "agent", "wrench")
+		} else {
+			requireUserMark(t, m, "", "person", "")
+		}
 	}
 }

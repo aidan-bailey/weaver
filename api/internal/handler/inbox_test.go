@@ -20,6 +20,9 @@ import (
 type mockHandlerInboxRepo struct {
 	items      map[uuid.UUID]*model.InboxItem
 	projectIDs map[uuid.UUID]uuid.UUID
+	// assignee stands in for List's join on users: when set, every item is
+	// assigned to it.
+	assignee *model.User
 }
 
 func newMockHandlerInboxRepo() *mockHandlerInboxRepo {
@@ -57,7 +60,7 @@ func (m *mockHandlerInboxRepo) List(_ context.Context, userID uuid.UUID, _ bool,
 	var items []model.InboxItemWithWorkItem
 	for _, item := range m.items {
 		if item.UserID == userID {
-			items = append(items, model.InboxItemWithWorkItem{
+			row := model.InboxItemWithWorkItem{
 				InboxItem:      *item,
 				DisplayID:      "TEST-1",
 				Title:          "Test Item",
@@ -67,7 +70,12 @@ func (m *mockHandlerInboxRepo) List(_ context.Context, userID uuid.UUID, _ bool,
 				Priority:       model.PriorityMedium,
 				ProjectKey:     "TEST",
 				ProjectName:    "Test Project",
-			})
+			}
+			if a := m.assignee; a != nil {
+				row.AssigneeID, row.AssigneeDisplayName = &a.ID, a.DisplayName
+				row.AssigneeKind, row.AssigneeAgentIcon = a.Kind, a.AgentIcon
+			}
+			items = append(items, row)
 		}
 	}
 	return &model.InboxItemList{
@@ -405,4 +413,32 @@ func TestInboxHandler_ClearCompleted(t *testing.T) {
 	if data.Removed != 0 {
 		t.Fatalf("expected 0 removed, got %d", data.Removed)
 	}
+}
+
+func TestInboxHandler_List_MarksAgentAssignee(t *testing.T) {
+	h, info, inboxRepo := inboxTestSetup(t)
+	for wiID := range inboxRepo.projectIDs {
+		req := authRequest(httptest.NewRequest(http.MethodPost, "/api/v1/user/inbox",
+			bytes.NewBufferString(`{"work_item_id":"`+wiID.String()+`"}`)), info)
+		h.Add(httptest.NewRecorder(), req)
+	}
+	list := func() map[string]any {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.List(w, authRequest(httptest.NewRequest(http.MethodGet, "/api/v1/user/inbox", nil), info))
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+		data := decodeDataAs[struct {
+			Items []map[string]any `json:"items"`
+		}](t, w)
+		if len(data.Items) != 1 {
+			t.Fatalf("expected 1 item, got %v", data.Items)
+		}
+		return data.Items[0]
+	}
+
+	requireUserMark(t, list(), "assignee_", "person", "")
+	inboxRepo.assignee = &model.User{ID: uuid.New(), DisplayName: "Builder", Kind: model.UserKindAgent, AgentIcon: "wrench"}
+	requireUserMark(t, list(), "assignee_", "agent", "wrench")
 }

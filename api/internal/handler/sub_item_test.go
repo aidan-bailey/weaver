@@ -711,3 +711,36 @@ func TestCreateSubItem_AgentAssignee_Refused(t *testing.T) {
 		t.Errorf("stored %d items, want only the parent", len(env.itemRepo.items))
 	}
 }
+
+func TestSubItemHandler_List_MarksAgentAssignee(t *testing.T) {
+	env := newSubItemHandlerEnv(t)
+	agentUserID := uuid.New()
+	env.itemRepo.users = map[uuid.UUID]model.User{agentUserID: {Kind: model.UserKindAgent, AgentIcon: "wrench"}}
+
+	parent := env.createItem(t, "TEST", "Parent", nil)
+	var child uuid.UUID
+	for _, title := range []string{"Unassigned", "Agent's"} {
+		made, err := env.svc.CreateSubItem(context.Background(), env.info, "TEST", parent.ItemNumber, service.CreateSubItemInput{Title: title})
+		if err != nil {
+			t.Fatalf("create sub-item %q: %v", title, err)
+		}
+		child = made.ID
+	}
+	env.itemRepo.items[child].AssigneeID = &agentUserID
+
+	w := env.do(t, http.MethodGet, "/api/v1/default/projects/TEST/items/"+strconv.Itoa(parent.ItemNumber)+"/sub-items", "", env.info)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	subs := decodeDataAs[[]map[string]any](t, w)
+	if len(subs) != 2 {
+		t.Fatalf("expected 2 sub-items, got %v", subs)
+	}
+	for _, s := range subs {
+		if s["id"] == child.String() {
+			requireUserMark(t, s, "assignee_", "agent", "wrench")
+		} else {
+			requireUserMark(t, s, "assignee_", "person", "")
+		}
+	}
+}

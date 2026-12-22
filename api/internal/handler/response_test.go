@@ -158,3 +158,31 @@ func TestUnmarshalNullableDate_BadFormat(t *testing.T) {
 		t.Fatalf("expected 400, got %d", w.Code)
 	}
 }
+
+// requireUserMark fails unless obj marks the user it names with kind and icon,
+// under prefix+"kind" and prefix+"agent_icon". An empty icon must be absent.
+func requireUserMark(t *testing.T, obj map[string]any, prefix, kind, icon string) {
+	t.Helper()
+	if got := obj[prefix+"kind"]; got != kind {
+		t.Errorf("%skind = %v, want %q in %v", prefix, got, kind, obj)
+	}
+	got, present := obj[prefix+"agent_icon"]
+	if icon == "" && present {
+		t.Errorf("%sagent_icon = %v, want it omitted in %v", prefix, got, obj)
+	}
+	if icon != "" && got != icon {
+		t.Errorf("%sagent_icon = %v, want %q in %v", prefix, got, icon, obj)
+	}
+}
+
+// decodeDataAs decodes a response's data member into T.
+func decodeDataAs[T any](t *testing.T, w *httptest.ResponseRecorder) T {
+	t.Helper()
+	var resp struct {
+		Data T `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decoding %d %s: %v", w.Code, w.Body.String(), err)
+	}
+	return resp.Data
+}

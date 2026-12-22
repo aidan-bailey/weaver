@@ -47,8 +47,8 @@ const (
 
 // PullRequest is a request to land a session's branch on a base branch of a
 // source repository. RepositoryName, RepositoryFullName, AuthorName,
-// AuthorAvatarURL, CommentCount and RepositoryProvider are read-only joins that
-// a write ignores. The GitHub fields mirror the GitHub pull request the row
+// AuthorAvatarURL, AuthorKind, AuthorAgentIcon, CommentCount and
+// RepositoryProvider are read-only joins that a write ignores. The GitHub fields mirror the GitHub pull request the row
 // stands for: GitHubNumber is nil until it is created or adopted, and
 // GitHubErrorKey is nil while the last step toward GitHub went well.
 type PullRequest struct {
@@ -66,6 +66,8 @@ type PullRequest struct {
 	AuthorID           *uuid.UUID
 	AuthorName         *string
 	AuthorAvatarURL    *string
+	AuthorKind         string
+	AuthorAgentIcon    string
 	State              string
 	OpenedCommit       *string
 	HeadCommit         *string
@@ -122,13 +124,15 @@ type PullRequestItem struct {
 }
 
 // PullRequestEvent is one entry of a pull request's timeline. ActorID is nil
-// for the worker. ActorName and ActorAvatarURL are read-only joins.
+// for the worker. The Actor name, avatar, kind and icon are read-only joins.
 type PullRequestEvent struct {
 	ID             uuid.UUID
 	PullRequestID  uuid.UUID
 	ActorID        *uuid.UUID
 	ActorName      *string
 	ActorAvatarURL *string
+	ActorKind      string
+	ActorAgentIcon string
 	EventType      string
 	Metadata       map[string]any
 	CreatedAt      time.Time
@@ -146,14 +150,16 @@ type PullRequestFilter struct {
 }
 
 // PullRequestComment is a comment on a pull request. AuthorID is nil once the
-// author's account is gone. AuthorName and AuthorAvatarURL are read-only joins
-// that a write ignores.
+// author's account is gone. The Author name, avatar, kind and icon are
+// read-only joins that a write ignores.
 type PullRequestComment struct {
 	ID              uuid.UUID
 	PullRequestID   uuid.UUID
 	AuthorID        *uuid.UUID
 	AuthorName      *string
 	AuthorAvatarURL *string
+	AuthorKind      string
+	AuthorAgentIcon string
 	Body            string
 	EditCount       int
 	CreatedAt       time.Time

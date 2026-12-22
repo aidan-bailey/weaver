@@ -134,6 +134,8 @@ type SubItemDetail struct {
 	Priority            string          `json:"priority"`
 	AssigneeID          *uuid.UUID      `json:"assignee_id,omitempty"`
 	AssigneeDisplayName *string         `json:"assignee_display_name,omitempty"`
+	AssigneeKind        string          `json:"assignee_kind"`
+	AssigneeAgentIcon   string          `json:"assignee_agent_icon,omitempty"`
 	Position            int             `json:"position"`
 	SubItemSummary      *SubItemSummary `json:"sub_item_summary,omitempty"`
 	BlockerSummary      BlockerSummary  `json:"blocker_summary"`
@@ -175,6 +177,8 @@ type WorkItem struct {
 	AssigneeID        *uuid.UUID             `json:"assignee_id,omitempty"`
 	ReporterID        uuid.UUID              `json:"reporter_id"`
 	ReporterName      string                 `json:"reporter_name"`
+	ReporterKind      string                 `json:"reporter_kind"`
+	ReporterAgentIcon string                 `json:"reporter_agent_icon,omitempty"`
 	PortalContactID   *uuid.UUID             `json:"portal_contact_id,omitempty"`
 	Visibility        string                 `json:"visibility"`
 	Labels            []string               `json:"labels"`        // qualified names, derived from LabelDetails
@@ -276,4 +280,6 @@ type WorkItemList struct {
 type WorkItemEventWithActor struct {
 	WorkItemEvent
 	ActorDisplayName *string `json:"actor_display_name,omitempty"`
+	ActorKind        string  `json:"actor_kind"`
+	ActorAgentIcon   string  `json:"actor_agent_icon,omitempty"`
 }

@@ -64,6 +64,9 @@ type User struct {
 	Kind string `json:"kind"`
 	// AgentID is the session agent an agent user stands for; nil for a person.
 	AgentID *uuid.UUID `json:"agent_id,omitempty"`
+	// AgentIcon is the icon of the agent user's agent, read-only; empty for a
+	// person.
+	AgentIcon string `json:"-"`
 }
 
 // IsAgent reports whether the user is an agent.

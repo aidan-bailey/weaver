@@ -40,6 +40,8 @@ type pullRequestAuthorResponse struct {
 	ID          uuid.UUID `json:"id"`
 	DisplayName string    `json:"display_name"`
 	AvatarURL   *string   `json:"avatar_url"`
+	Kind        string    `json:"kind"`
+	AgentIcon   string    `json:"agent_icon,omitempty"`
 }
 
 // pullRequestBase is what a pull request row and a pull request page share.
@@ -179,7 +181,8 @@ func toPullRequestBase(p *model.PullRequest, githubOn bool) pullRequestBase {
 		GitHub:          toPullRequestGitHub(p, githubOn, false),
 	}
 	if p.AuthorID != nil {
-		a := &pullRequestAuthorResponse{ID: *p.AuthorID, AvatarURL: avatarURL(p.AuthorAvatarURL, *p.AuthorID, 0)}
+		a := &pullRequestAuthorResponse{ID: *p.AuthorID, AvatarURL: avatarURL(p.AuthorAvatarURL, *p.AuthorID, 0),
+			Kind: userKind(p.AuthorKind), AgentIcon: p.AuthorAgentIcon}
 		if p.AuthorName != nil {
 			a.DisplayName = *p.AuthorName
 		}
@@ -741,7 +744,8 @@ func toPullRequestEventResponse(e *model.PullRequestEvent) pullRequestEventRespo
 		resp.Metadata = map[string]any{}
 	}
 	if e.ActorID != nil {
-		a := &pullRequestAuthorResponse{ID: *e.ActorID, AvatarURL: avatarURL(e.ActorAvatarURL, *e.ActorID, 0)}
+		a := &pullRequestAuthorResponse{ID: *e.ActorID, AvatarURL: avatarURL(e.ActorAvatarURL, *e.ActorID, 0),
+			Kind: userKind(e.ActorKind), AgentIcon: e.ActorAgentIcon}
 		if e.ActorName != nil {
 			a.DisplayName = *e.ActorName
 		}
@@ -787,7 +791,8 @@ func toPullRequestCommentResponse(c *model.PullRequestComment) pullRequestCommen
 		ID: c.ID, Body: c.Body, EditCount: c.EditCount, CreatedAt: c.CreatedAt.UTC(), UpdatedAt: c.UpdatedAt.UTC(),
 	}
 	if c.AuthorID != nil {
-		a := &pullRequestAuthorResponse{ID: *c.AuthorID, AvatarURL: avatarURL(c.AuthorAvatarURL, *c.AuthorID, 0)}
+		a := &pullRequestAuthorResponse{ID: *c.AuthorID, AvatarURL: avatarURL(c.AuthorAvatarURL, *c.AuthorID, 0),
+			Kind: userKind(c.AuthorKind), AgentIcon: c.AuthorAgentIcon}
 		if c.AuthorName != nil {
 			a.DisplayName = *c.AuthorName
 		}

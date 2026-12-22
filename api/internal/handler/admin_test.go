@@ -1100,3 +1100,30 @@ func TestAdminUpdateUserProjectRoleHandler_AgentToAdminRefused(t *testing.T) {
 		t.Errorf("role %q, want it unchanged", role)
 	}
 }
+
+func TestAdminListUsersHandler_MarksAgents(t *testing.T) {
+	h, userRepo, _, _ := adminTestSetup(t)
+	admin := addTestUser(userRepo, model.RoleAdmin, true)
+	agent := addTestAgentUser(userRepo, true)
+	agent.AgentIcon = "wrench"
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/users", nil)
+	req = req.WithContext(adminCtx(admin.ID))
+	w := httptest.NewRecorder()
+	h.ListUsers(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	users := decodeDataAs[[]map[string]any](t, w)
+	if len(users) != 2 {
+		t.Fatalf("expected 2 users, got %v", users)
+	}
+	for _, u := range users {
+		if u["id"] == agent.ID.String() {
+			requireUserMark(t, u, "", "agent", "wrench")
+		} else {
+			requireUserMark(t, u, "", "person", "")
+		}
+	}
+}

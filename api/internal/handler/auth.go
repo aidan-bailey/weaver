@@ -79,6 +79,15 @@ type portalProjectInfo struct {
 	Namespace   string `json:"namespace"`
 }
 
+// userKind is the kind a response states for a user. It is a person where the
+// read found no user (a null join).
+func userKind(kind string) string {
+	if kind == "" {
+		return model.UserKindPerson
+	}
+	return kind
+}
+
 // userResponse is the authenticated user's own record. HasPassword tells the
 // client whether to offer "change password" or "set password"; it is deliberately
 // absent from otherUserResponse so one user cannot probe another's sign-in method.
@@ -88,6 +97,8 @@ type userResponse struct {
 	DisplayName          string              `json:"display_name"`
 	GlobalRole           string              `json:"global_role"`
 	AvatarURL            *string             `json:"avatar_url,omitempty"`
+	Kind                 string              `json:"kind"`
+	AgentIcon            string              `json:"agent_icon,omitempty"`
 	HasPassword          bool                `json:"has_password"`
 	PortalProjects       []portalProjectInfo `json:"portal_projects,omitempty"`
 	TotalProjectCount    int                 `json:"total_project_count,omitempty"`
@@ -101,6 +112,8 @@ func toUserResponse(u *model.User) userResponse {
 		DisplayName: u.DisplayName,
 		GlobalRole:  u.GlobalRole,
 		HasPassword: u.PasswordHash != "",
+		Kind:        userKind(u.Kind),
+		AgentIcon:   u.AgentIcon,
 	}
 	resp.AvatarURL = avatarURL(u.AvatarURL, u.ID, u.UpdatedAt.Unix())
 	return resp
@@ -113,6 +126,8 @@ type otherUserResponse struct {
 	DisplayName string    `json:"display_name"`
 	GlobalRole  string    `json:"global_role"`
 	AvatarURL   *string   `json:"avatar_url,omitempty"`
+	Kind        string    `json:"kind"`
+	AgentIcon   string    `json:"agent_icon,omitempty"`
 }
 
 func toOtherUserResponse(u *model.User) otherUserResponse {
@@ -122,6 +137,8 @@ func toOtherUserResponse(u *model.User) otherUserResponse {
 		DisplayName: u.DisplayName,
 		GlobalRole:  u.GlobalRole,
 		AvatarURL:   avatarURL(u.AvatarURL, u.ID, u.UpdatedAt.Unix()),
+		Kind:        userKind(u.Kind),
+		AgentIcon:   u.AgentIcon,
 	}
 }
 

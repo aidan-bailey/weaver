@@ -1872,3 +1872,47 @@ func TestUnlinkConnectedAccount_InvalidID(t *testing.T) {
 		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
 	}
 }
+
+// GET /users and GET /auth/me say each user's kind and an agent's icon.
+func TestSearchUsersAndMeHandlers_MarkAgents(t *testing.T) {
+	userRepo := newMockUserRepo()
+	authSvc := service.NewAuthService(userRepo, newMockAPIKeyRepo(), newMockOAuthAccountRepo(),
+		"test-secret-that-is-at-least-32!", 1*time.Hour, nil)
+	h := NewAuthHandler(authSvc, nil, nil, nil, "http://localhost:5173")
+
+	agentID := uuid.New()
+	person := &model.User{ID: uuid.New(), Email: "bo@test.com", DisplayName: "Bo Builder",
+		GlobalRole: model.RoleUser, IsActive: true, Kind: model.UserKindPerson}
+	agent := &model.User{ID: uuid.New(), Email: model.AgentUserEmail(agentID), DisplayName: "Builder",
+		GlobalRole: model.RoleUser, IsActive: true, Kind: model.UserKindAgent, AgentID: &agentID, AgentIcon: "wrench"}
+	for _, u := range []*model.User{person, agent} {
+		if err := userRepo.Create(context.Background(), u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func(serve http.HandlerFunc, path string, u *model.User) *httptest.ResponseRecorder {
+		t.Helper()
+		req := authRequest(httptest.NewRequest(http.MethodGet, path, nil),
+			&model.AuthInfo{UserID: u.ID, Email: u.Email, GlobalRole: u.GlobalRole, Kind: u.Kind})
+		w := httptest.NewRecorder()
+		serve(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, w.Code, w.Body.String())
+		}
+		return w
+	}
+
+	found := decodeDataAs[[]map[string]any](t, get(h.SearchUsers, "/api/v1/users?q=build", person))
+	if len(found) != 2 {
+		t.Fatalf("expected both users, got %v", found)
+	}
+	for _, u := range found {
+		if u["id"] == agent.ID.String() {
+			requireUserMark(t, u, "", "agent", "wrench")
+		} else {
+			requireUserMark(t, u, "", "person", "")
+		}
+	}
+	requireUserMark(t, decodeDataAs[map[string]any](t, get(h.Me, "/api/v1/auth/me", person)), "", "person", "")
+	requireUserMark(t, decodeDataAs[map[string]any](t, get(h.Me, "/api/v1/auth/me", agent)), "", "agent", "wrench")
+}

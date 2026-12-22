@@ -53,6 +53,9 @@ type AuthInfo struct {
 	KeyType             string   // "", "user", or "system"
 	KeyID               uuid.UUID
 	KeyName             string
+	// Kind is the kind of the user a user API key belongs to; empty for a JWT
+	// or a system key. Only AuthService.ValidateAPIKey sets it.
+	Kind string
 	// ViaAgent is the assistant agent whose chat holds this request's user
 	// key; nil for a person, a JWT or a system key. Only the key lookup in
 	// AuthService.ValidateAPIKey sets it.
@@ -62,6 +65,12 @@ type AuthInfo struct {
 // IsSystemKey returns true if this auth info represents a system API key.
 func (a *AuthInfo) IsSystemKey() bool {
 	return a.KeyType == KeyTypeSystem
+}
+
+// IsAgent reports whether an agent user made the request. A nil AuthInfo is not
+// an agent.
+func (a *AuthInfo) IsAgent() bool {
+	return a != nil && a.Kind == UserKindAgent
 }
 
 // HasPermission checks whether the auth info allows the given HTTP method.

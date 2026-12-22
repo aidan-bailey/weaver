@@ -410,6 +410,32 @@ func TestCreateAndValidateAPIKey(t *testing.T) {
 	}
 }
 
+func TestValidateAPIKey_CarriesTheUsersKind(t *testing.T) {
+	for _, kind := range []string{model.UserKindPerson, model.UserKindAgent} {
+		t.Run(kind, func(t *testing.T) {
+			svc, userRepo, apiKeyRepo := newTestAuthService()
+			user := createTestUser(t, userRepo, "test@example.com", "password123", model.RoleUser)
+			user.Kind = kind
+			// Put the key in the repository directly: what is under test is
+			// reading a key, not who may create one.
+			fullKey := "wvk_" + kind
+			if err := apiKeyRepo.Create(context.Background(), &model.APIKey{
+				ID: uuid.New(), UserID: &user.ID, Type: model.KeyTypeUser, KeyHash: HashAPIKey(fullKey),
+			}); err != nil {
+				t.Fatalf("creating key: %v", err)
+			}
+
+			info, err := svc.ValidateAPIKey(context.Background(), fullKey)
+			if err != nil {
+				t.Fatalf("expected no error, got %v", err)
+			}
+			if info.Kind != kind {
+				t.Errorf("AuthInfo.Kind = %q, want %q", info.Kind, kind)
+			}
+		})
+	}
+}
+
 func TestValidateAPIKey_Expired(t *testing.T) {
 	svc, userRepo, _ := newTestAuthService()
 	user := createTestUser(t, userRepo, "test@example.com", "password123", model.RoleUser)

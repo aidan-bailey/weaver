@@ -456,6 +456,7 @@ func (s *AuthService) ValidateAPIKey(ctx context.Context, key string) (*model.Au
 		KeyType:     model.KeyTypeUser,
 		KeyID:       apiKey.ID,
 		KeyName:     apiKey.Name,
+		Kind:        user.Kind,
 		ViaAgent:    via,
 	}, nil
 }
@@ -1230,7 +1231,7 @@ func (s *AuthService) findOrCreateOAuthUser(ctx context.Context, provider string
 		}
 		email := info.Email
 		if email == "" || !info.EmailVerified {
-			email = provider + "_" + info.ProviderUserID + "@oauth.weaver.local"
+			email = provider + "_" + info.ProviderUserID + "@" + model.OAuthEmailDomain
 		}
 
 		user = &model.User{

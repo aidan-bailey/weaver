@@ -24,7 +24,8 @@ func NewUserRepository(db *sql.DB) *UserRepository {
 func (r *UserRepository) GetByEmail(ctx context.Context, email string) (*model.User, error) {
 	row := r.db.QueryRowContext(ctx,
 		`SELECT id, email, display_name, password_hash, global_role, avatar_url,
-		        is_active, force_password_change, max_projects, max_namespaces, last_login_at, created_at, updated_at
+		        is_active, force_password_change, max_projects, max_namespaces, last_login_at, created_at, updated_at,
+		        kind, agent_id
 		 FROM users WHERE email = $1`, email)
 
 	return scanUser(row)
@@ -34,19 +35,24 @@ func (r *UserRepository) GetByEmail(ctx context.Context, email string) (*model.U
 func (r *UserRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.User, error) {
 	row := r.db.QueryRowContext(ctx,
 		`SELECT id, email, display_name, password_hash, global_role, avatar_url,
-		        is_active, force_password_change, max_projects, max_namespaces, last_login_at, created_at, updated_at
+		        is_active, force_password_change, max_projects, max_namespaces, last_login_at, created_at, updated_at,
+		        kind, agent_id
 		 FROM users WHERE id = $1`, id)
 
 	return scanUser(row)
 }
 
-// Create inserts a new user.
+// Create inserts a new user. A user with no Kind is a person, and Create sets
+// it on user.
 func (r *UserRepository) Create(ctx context.Context, user *model.User) error {
+	if user.Kind == "" {
+		user.Kind = model.UserKindPerson
+	}
 	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO users (id, email, display_name, password_hash, global_role, avatar_url, is_active, force_password_change)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		`INSERT INTO users (id, email, display_name, password_hash, global_role, avatar_url, is_active, force_password_change, kind, agent_id)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
 		user.ID, user.Email, user.DisplayName, sql.NullString{String: user.PasswordHash, Valid: user.PasswordHash != ""},
-		user.GlobalRole, user.AvatarURL, user.IsActive, user.ForcePasswordChange)
+		user.GlobalRole, user.AvatarURL, user.IsActive, user.ForcePasswordChange, user.Kind, user.AgentID)
 	if err != nil {
 		return fmt.Errorf("inserting user: %w", err)
 	}
@@ -101,7 +107,7 @@ func (r *UserRepository) Search(ctx context.Context, callerID uuid.UUID, query s
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT u.id, u.email, u.display_name, u.password_hash, u.global_role, u.avatar_url,
 		        u.is_active, u.force_password_change, u.max_projects, u.max_namespaces,
-		        u.last_login_at, u.created_at, u.updated_at,
+		        u.last_login_at, u.created_at, u.updated_at, u.kind, u.agent_id,
 		        COALESCE(array_agg(DISTINCT ns.slug) FILTER (WHERE ns.slug IS NOT NULL), '{}') AS namespace_slugs
 		 FROM users u
 		 JOIN project_members pm1 ON pm1.user_id = u.id
@@ -131,7 +137,7 @@ func (r *UserRepository) Search(ctx context.Context, callerID uuid.UUID, query s
 		var namespaceSlugs pq.StringArray
 		if err := rows.Scan(
 			&u.ID, &u.Email, &u.DisplayName, &passwordHash, &u.GlobalRole,
-			&avatarURL, &u.IsActive, &u.ForcePasswordChange, &maxProjects, &maxNamespaces, &lastLoginAt, &u.CreatedAt, &u.UpdatedAt,
+			&avatarURL, &u.IsActive, &u.ForcePasswordChange, &maxProjects, &maxNamespaces, &lastLoginAt, &u.CreatedAt, &u.UpdatedAt, &u.Kind, &u.AgentID,
 			&namespaceSlugs,
 		); err != nil {
 			return nil, fmt.Errorf("scanning user row: %w", err)
@@ -160,7 +166,8 @@ func (r *UserRepository) Search(ctx context.Context, callerID uuid.UUID, query s
 func (r *UserRepository) ListAll(ctx context.Context) ([]model.User, error) {
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT id, email, display_name, password_hash, global_role, avatar_url,
-		        is_active, force_password_change, max_projects, max_namespaces, last_login_at, created_at, updated_at
+		        is_active, force_password_change, max_projects, max_namespaces, last_login_at, created_at, updated_at,
+		        kind, agent_id
 		 FROM users
 		 ORDER BY display_name ASC`)
 	if err != nil {
@@ -179,6 +186,7 @@ func (r *UserRepository) ListAll(ctx context.Context) ([]model.User, error) {
 		if err := rows.Scan(
 			&u.ID, &u.Email, &u.DisplayName, &passwordHash, &u.GlobalRole,
 			&avatarURL, &u.IsActive, &u.ForcePasswordChange, &maxProjects, &maxNamespaces, &lastLoginAt, &u.CreatedAt, &u.UpdatedAt,
+			&u.Kind, &u.AgentID,
 		); err != nil {
 			return nil, fmt.Errorf("scanning user row: %w", err)
 		}
@@ -321,6 +329,7 @@ func scanUser(row *sql.Row) (*model.User, error) {
 	err := row.Scan(
 		&u.ID, &u.Email, &u.DisplayName, &passwordHash, &u.GlobalRole,
 		&avatarURL, &u.IsActive, &u.ForcePasswordChange, &maxProjects, &maxNamespaces, &lastLoginAt, &u.CreatedAt, &u.UpdatedAt,
+		&u.Kind, &u.AgentID,
 	)
 	if err == sql.ErrNoRows {
 		return nil, model.ErrNotFound

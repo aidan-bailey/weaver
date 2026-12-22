@@ -1,9 +1,18 @@
 // Sends from the agent chat: draws each message at once, posts it, and follows it in loom's list and the loaded
 // turns until its turn takes its place. The rules are pure, in `utils/agentSends.ts`; the record is in
-// `utils/agentSendStore.ts`, outside React, so a send outlives the component that made it.
+// `utils/agentSendStore.ts`, outside React, so a send outlives the component that made it. A `next_step` message is
+// also kept in `localStorage` (`utils/agentSteered.ts`), for the one Claude reads mid-turn. It also stops a turn, and
+// cancels or sends on a waiting message.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useTranslation } from 'react-i18next'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { getAgentSession, sendAgentReply } from '@/api/agentSessions'
+import {
+  cancelAgentMessage,
+  getAgentSession,
+  interruptAgent,
+  sendAgentMessageNow,
+  sendAgentReply,
+} from '@/api/agentSessions'
 import type { Session } from '@/api/loomTypes'
 import { agentSessionQueryKey } from '@/utils/agentSession'
 import { getSends, subscribeSends, updateSends } from '@/utils/agentSendStore'
@@ -12,6 +21,7 @@ import {
   adopt,
   anchor,
   begin,
+  cancelled,
   carries,
   drop,
   fail,
@@ -23,8 +33,20 @@ import {
   rows as waitingRows,
   settle,
   type LocalSend,
+  type SendsState,
   type WaitingRow,
 } from '@/utils/agentSends'
+import {
+  followSteered,
+  loadSteered,
+  restoreSends,
+  saveSteered,
+  settleSteered,
+  steeredAfter,
+  stopAfter,
+  type SteeredMessage,
+} from '@/utils/agentSteered'
+import { getLocalizedError } from '@/utils/apiError'
 import type { HeldTurns } from '@/utils/loomTurns'
 import type { ChatSendMode } from '@/utils/sendMode'
 
@@ -64,6 +86,24 @@ function nextRead(sends: LocalSend[], readAt: number): number | null {
   return owed.length === 0 ? null : Math.min(...owed)
 }
 
+/** Changes the browser's stored record of the session's `next_step` messages. */
+function record(sessionKey: string, fn: (list: SteeredMessage[]) => SteeredMessage[]): void {
+  const list = loadSteered(localStorage, sessionKey)
+  const next = fn(list)
+  if (next !== list) saveSteered(localStorage, sessionKey, next, Date.now())
+}
+
+/** Applies `fn` to the session's sends and keeps the stored record with them, written first: a render reads it. */
+function apply(sessionKey: string, fn: (s: SendsState) => SendsState): void {
+  const before = getSends(sessionKey)
+  const next = fn(before)
+  if (next === before) return
+  record(sessionKey, (list) => followSteered(list, next.sends, next.conversation, Date.now()))
+  updateSends(sessionKey, () => next)
+}
+
+const NONE_STEERED = new Map<number, SteeredMessage[]>()
+
 let made = 0
 
 export interface AgentSends {
@@ -76,6 +116,19 @@ export interface AgentSends {
   /** Sends the row's text again; `row.retry` says in which mode. */
   retry: (row: WaitingRow) => void
   dismiss: (row: WaitingRow) => void
+  /** The messages read mid-turn, by the id of the turn each is drawn after. */
+  steered: Map<number, SteeredMessage[]>
+  /** The turn after which to say it was stopped, null for none. */
+  stopAfter: number | null
+  stop: () => void
+  /** A stop is still out. */
+  stopping: boolean
+  /** What the last stop, cancel or send has to say, shown under the box. */
+  notice: string | null
+  cancel: (row: WaitingRow) => void
+  sendNow: (row: WaitingRow) => void
+  /** The key of the row a cancel or send-now is out for. */
+  acting: string | null
 }
 
 interface UseAgentSendsArgs {
@@ -90,10 +143,14 @@ interface UseAgentSendsArgs {
 }
 
 export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, session, turns }: UseAgentSendsArgs): AgentSends {
+  const { t } = useTranslation()
   const qc = useQueryClient()
   const subscribe = useCallback((listener: () => void) => subscribeSends(sessionKey, listener), [sessionKey])
   const state = useSyncExternalStore(subscribe, () => getSends(sessionKey))
   const [sent, setSent] = useState(0)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [stopping, setStopping] = useState(false)
+  const [acting, setActing] = useState<string | null>(null)
   const modes = hasSendModes(session)
   const undelivered = session.undelivered
   const follow = turns !== undefined
@@ -124,6 +181,15 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
     awaitingPage.get(sessionKey)?.forEach((done) => done(newestTurn(held)))
   }, [sessionKey, held])
 
+  // Once there are turns to draw beside: the messages that still waited when the page was left, or that a host with
+  // no transcript sent. Before `observe`, which notes where each stands.
+  const restored = useRef('')
+  useLayoutEffect(() => {
+    if (held === undefined || restored.current === sessionKey) return
+    restored.current = sessionKey
+    updateSends(sessionKey, (s) => restoreSends(s, loadSteered(localStorage, sessionKey), held.turns))
+  }, [sessionKey, held])
+
   // On each read of the view, also one with an unchanged list: a message delivered at once is never listed, and
   // only a read after it was accepted shows that it left. On a change of the sends' states and ids too, for an
   // unanswered one to adopt an entry already listed. Before the paint, or its failed row and the entry both show.
@@ -131,15 +197,21 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
   // the chat's, would undo what the chat noted.
   const changes = state.sends.map((s) => `${s.key} ${s.state} ${s.id}`).join('\n')
   useLayoutEffect(() => {
-    if (!follow) updateSends(sessionKey, (s) => adopt(s, undelivered, Date.now()))
+    if (!follow) apply(sessionKey, (s) => adopt(s, undelivered, Date.now()))
     else if (view?.loom) {
       const listed = view.loom.undelivered
-      updateSends(sessionKey, (s) => observe(s, listed, Date.now(), viewAt))
+      apply(sessionKey, (s) => observe(s, listed, Date.now(), viewAt))
     }
   }, [sessionKey, follow, view, viewAt, undelivered, changes])
 
   useEffect(() => {
-    if (held !== undefined) updateSends(sessionKey, (s) => settle(s, held.turns, readAt, modes).state)
+    if (held === undefined) return
+    const before = getSends(sessionKey)
+    const { state: after, steered } = settle(before, held.turns, readAt, modes)
+    if (after === before) return
+    // The record first: the render that drops a row draws its message in the transcript.
+    record(sessionKey, (list) => settleSteered(list, before.sends, after.sends, steered, held.conversation, Date.now()))
+    updateSends(sessionKey, () => after)
   }, [sessionKey, held, readAt, modes])
 
   // A turn carries a message loom still lists: the list is stale, and its entries are always drawn, so read the
@@ -179,7 +251,18 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
     if (turns !== undefined && turns.held === undefined) await firstPage(sessionKey, key)
     try {
       const answer = await sendAgentReply(projectKey, itemNumber, text, mode, namespace)
-      updateSends(sessionKey, (s) => accept(s, key, answer, { follow, modes }, Date.now()))
+      const out = getSends(sessionKey).sends.find((s) => s.key === key)
+      apply(sessionKey, (s) => accept(s, key, answer, { follow, modes }, Date.now()))
+      // A host with no transcript ends the send at once, so only the record can lead the chat to it, and only a
+      // message sent mid-turn can be read mid-turn.
+      if (!follow && session.status === 'Running' && !answer.command && out) {
+        const message: LocalSend = { ...out, state: 'accepted', id: answer.id }
+        record(sessionKey, (list) => followSteered(list, [message], '', Date.now()))
+      }
+      if (answer.refused) {
+        const why = t(`errors.${answer.refused.key}`, { message: answer.refused.message })
+        setNotice(t('agent.reply.waits', { why }))
+      }
       turns?.refresh()
     } catch (error: unknown) {
       updateSends(sessionKey, (s) => fail(s, key, error))
@@ -191,6 +274,7 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
     const asked = modes ? mode : null
     const key = `local-${Date.now()}-${++made}`
     const knownIds = (undelivered ?? []).map((entry) => entry.id)
+    setNotice(null)
     updateSends(sessionKey, (s) => begin(s, { key, text, mode: asked, knownIds, sinceTurn: newestTurn(held) }))
     setSent((n) => n + 1)
     void post(key, text, asked)
@@ -208,6 +292,51 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
     send(row.text, mode)
   }
 
+  async function stop(): Promise<void> {
+    setStopping(true)
+    try {
+      const { interrupted } = await interruptAgent(projectKey, itemNumber, namespace)
+      setNotice(interrupted ? null : t('agent.reply.notWorking'))
+    } catch (error: unknown) {
+      setNotice(getLocalizedError(error, t, 'agent.reply.actionFailed'))
+    }
+    setStopping(false)
+    readSession()
+    refresh.current?.()
+  }
+
+  /** A cancel or a send-now of a row's message. */
+  async function act(row: WaitingRow, call: () => Promise<unknown>): Promise<void> {
+    setActing(row.key)
+    setNotice(null)
+    try {
+      await call()
+    } catch (error: unknown) {
+      setNotice(getLocalizedError(error, t, 'agent.reply.actionFailed'))
+    }
+    setActing(null)
+    readSession()
+    refresh.current?.()
+  }
+
+  function cancel(row: WaitingRow): void {
+    void act(row, async () => {
+      await cancelAgentMessage(projectKey, itemNumber, row.id, namespace)
+      record(sessionKey, (list) => list.filter((m) => m.id !== row.id))
+      apply(sessionKey, (s) => cancelled(s, row.id))
+    })
+  }
+
+  function sendNow(row: WaitingRow): void {
+    void act(row, () => sendAgentMessageNow(projectKey, itemNumber, row.id, namespace))
+  }
+
+  // Read on each render: the record lives in storage, and `settle` writes it before it drops the send.
+  const steered =
+    held === undefined
+      ? NONE_STEERED
+      : steeredAfter(loadSteered(localStorage, sessionKey), held.turns, held.conversation, held.earlier)
+
   const all = waitingRows(state, undelivered, held?.turns ?? [])
   return {
     // With no transcript there is no turn for a handed message to give way to, so it has no row.
@@ -217,5 +346,13 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
     send,
     retry,
     dismiss,
+    steered,
+    stopAfter: held === undefined ? null : stopAfter(session.interrupted_at, held.turns),
+    stop: () => void stop(),
+    stopping,
+    notice,
+    cancel,
+    sendNow,
+    acting,
   }
 }

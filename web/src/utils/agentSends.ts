@@ -144,6 +144,12 @@ export function hide(state: SendsState, id: string): SendsState {
   return { ...state, hidden: [...state.hidden, id] }
 }
 
+/** Loom cancelled the message: its send is gone, and its entry is not drawn while a view still lists it. */
+export function cancelled(state: SendsState, id: string): SendsState {
+  const kept = state.sends.filter((s) => s.id !== id)
+  return hide(kept.length === state.sends.length ? state : { ...state, sends: kept }, id)
+}
+
 /**
  * Whether loom's entry may be the message of a send it has given no id for: not listed before it was sent, with
  * its text and mode. Loom lists a `now` message as `when_finished` (it is sent held and then the turn is cut),

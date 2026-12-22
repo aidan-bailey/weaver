@@ -98,7 +98,7 @@ test.describe('A message sent from the agent chat', () => {
       await send(dock, 'mid turn');
       await expect(rowsOf(dock)).toHaveCount(1);
       await expect(rowsOf(dock)).toContainText('mid turn');
-      await expect(rowsOf(dock)).toContainText('When finished');
+      await expect(rowsOf(dock)).toContainText('Next step');
 
       await expect.poll(async () => (await stubSession(request, id)).undelivered.length).toBe(1);
       const [message] = (await stubSession(request, id)).undelivered;

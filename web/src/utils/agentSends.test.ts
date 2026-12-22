@@ -6,6 +6,7 @@ import {
   adopt,
   anchor,
   begin,
+  cancelled,
   carries,
   drop,
   fail,
@@ -554,5 +555,17 @@ describe('hide', () => {
     const state = hide(accepted(), 'a')
     expect(rows(state, list, [])).toEqual([])
     expect(hide(state, 'a')).toBe(state)
+  })
+})
+
+describe('cancelled', () => {
+  it('ends the send and stops drawing the entry a view still lists', () => {
+    const state = cancelled(accepted(), 'a')
+    expect(state.sends).toEqual([])
+    expect(rows(state, [entry('a')], [])).toEqual([])
+  })
+
+  it('hides an entry another device sent', () => {
+    expect(rows(cancelled(NO_SENDS, 'b'), [entry('b')], [])).toEqual([])
   })
 })

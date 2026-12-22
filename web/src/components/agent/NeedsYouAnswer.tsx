@@ -49,8 +49,9 @@ function ReplyWithRows({ sessionKey, projectKey, itemNumber, namespace, session,
     <>
       <WaitingRows
         rows={sends.rows}
-        actions={{ onRetry: sends.retry, onDismiss: sends.dismiss }}
+        actions={{ onRetry: sends.retry, onDismiss: sends.dismiss, onCancel: sends.cancel, onSendNow: sends.sendNow }}
         working={session.status === 'Running'}
+        acting={sends.acting}
         errorFallback="agent.reply.failed"
       />
       <ReplyBox sessionKey={sessionKey} session={session} sends={sends} draft={draft} />

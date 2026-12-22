@@ -2,6 +2,7 @@
 import { useState, type ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Item as ItemData, ItemKind, Step, Turn } from '@/api/loomTypes'
+import type { SteeredMessage } from '@/utils/agentSteered'
 import { clock, turnLabel } from '@/utils/loomTurns'
 import { LoomMarkdown } from './LoomMarkdown'
 import { BORDER, ERROR_TEXT, MUTED } from '@/components/ui/styles'
@@ -9,20 +10,26 @@ import { FAINT } from './styles'
 
 const FOLD_LINES = 12
 
-function Prompt({ turn }: { turn: Turn }): ReactElement {
+interface SaidProps {
+  legend: string
+  text: string
+  cut?: boolean
+  command?: boolean
+  testId?: string
+}
+
+/** What someone said to Claude, boxed under who and when; a long text folds. */
+function Said({ legend, text, cut = false, command = false, testId }: SaidProps): ReactElement {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
-  const lines = turn.text.split('\n')
+  const lines = text.split('\n')
   const folded = lines.length > FOLD_LINES && !open
-  const shown = folded ? lines.slice(0, FOLD_LINES).join('\n') : turn.text
-  const at = clock(turn.at)
-  const label = turnLabel(turn)
-  const who = label.text ?? t(label.key ?? '', label.params)
+  const shown = folded ? lines.slice(0, FOLD_LINES).join('\n') : text
   return (
-    <fieldset className={`rounded-lg border ${BORDER} px-3 pb-2`}>
-      <legend className={`px-1 text-[11px] uppercase ${FAINT}`}>{at === '' ? who : `${who} · ${at}`}</legend>
-      <div className={`text-sm break-words whitespace-pre-wrap text-gray-900 dark:text-gray-100 ${turn.command ? 'font-mono' : ''}`}>
-        {turn.cut && !folded ? shown + '…' : shown}
+    <fieldset className={`rounded-lg border ${BORDER} px-3 pb-2`} data-testid={testId}>
+      <legend className={`px-1 text-[11px] uppercase ${FAINT}`}>{legend}</legend>
+      <div className={`text-sm break-words whitespace-pre-wrap text-gray-900 dark:text-gray-100 ${command ? 'font-mono' : ''}`}>
+        {cut && !folded ? shown + '…' : shown}
       </div>
       {folded && (
         <button type="button" className={`text-xs ${MUTED} hover:underline`} onClick={() => setOpen(true)}>
@@ -31,6 +38,14 @@ function Prompt({ turn }: { turn: Turn }): ReactElement {
       )}
     </fieldset>
   )
+}
+
+function Prompt({ turn }: { turn: Turn }): ReactElement {
+  const { t } = useTranslation()
+  const at = clock(turn.at)
+  const label = turnLabel(turn)
+  const who = label.text ?? t(label.key ?? '', label.params)
+  return <Said legend={at === '' ? who : `${who} · ${at}`} text={turn.text} cut={turn.cut} command={turn.command} />
 }
 
 /** useFold is a fold's open state: the reader's choice once made, else auto. */
@@ -165,8 +180,18 @@ function ClaudeSide({ turn, live, remote }: { turn: Turn; live: boolean; remote:
   )
 }
 
+interface TurnListProps {
+  turns: Turn[]
+  live: boolean
+  remote: string
+  /** The messages read mid-turn, which no turn holds, by the id of the turn each follows. */
+  steered?: Map<number, SteeredMessage[]>
+  /** The turn after which to say it was stopped. */
+  stopAfter?: number | null
+}
+
 /** TurnList is a conversation's turns, oldest first: each prompt in a box, Claude's items below it. */
-export function TurnList({ turns, live, remote }: { turns: Turn[]; live: boolean; remote: string }): ReactElement {
+export function TurnList({ turns, live, remote, steered, stopAfter = null }: TurnListProps): ReactElement {
   const { t } = useTranslation()
   return (
     <div>
@@ -174,6 +199,16 @@ export function TurnList({ turns, live, remote }: { turns: Turn[]; live: boolean
         <article key={turn.id} className="mb-4">
           {turn.partial ? <p className={`text-[11px] ${MUTED}`}>{t('agent.turns.startEarlier')}</p> : <Prompt turn={turn} />}
           <ClaudeSide turn={turn} live={live && i === turns.length - 1} remote={remote} />
+          {steered?.get(turn.id)?.map((message) => (
+            <div key={message.id} className="mt-2">
+              <Said legend={t('agent.turns.readMidTurn')} text={message.text} testId="steered-message" />
+            </div>
+          ))}
+          {turn.id === stopAfter && (
+            <p data-testid="turn-stopped" className={`mt-2 text-xs ${MUTED}`}>
+              {t('agent.turns.stopped')}
+            </p>
+          )}
         </article>
       ))}
     </div>

@@ -106,7 +106,12 @@ export function AgentConversation({ sessionKey, projectKey, itemNumber, namespac
     metrics.current = measure(el)
   }, [sends.sent, covered])
   // A row grows when its send fails, by the reason and its buttons: a reader at the end stays there.
-  const drawnRows = sends.rows.map((row) => `${row.key} ${row.kind} ${row.why}`).join('\n')
+  // So does the transcript when a message or the stop line is added to it.
+  const drawnRows = [
+    ...sends.rows.map((row) => `${row.key} ${row.kind} ${row.why}`),
+    ...Array.from(sends.steered.values(), (list) => list.map((m) => m.id).join(' ')),
+    `stopped ${sends.stopAfter}`,
+  ].join('\n')
   const seenRows = useRef(drawnRows)
   useLayoutEffect(() => {
     const el = pane.current
@@ -141,12 +146,23 @@ export function AgentConversation({ sessionKey, projectKey, itemNumber, namespac
             <p className={`text-sm ${MUTED}`}>{t('agent.turns.loading')}</p>
           ))}
         {held !== undefined && held.turns.length === 0 && <p className={`text-sm ${MUTED}`}>{t('agent.turns.empty')}</p>}
-        <TurnList turns={held?.turns ?? []} live={working} remote={session.remote_url} />
+        <TurnList
+          turns={held?.turns ?? []}
+          live={working}
+          remote={session.remote_url}
+          steered={sends.steered}
+          stopAfter={sends.stopAfter}
+        />
         <WaitingRows
           rows={sends.rows}
-          actions={canAnswer ? { onRetry: sends.retry, onDismiss: sends.dismiss } : undefined}
+          actions={
+            canAnswer
+              ? { onRetry: sends.retry, onDismiss: sends.dismiss, onCancel: sends.cancel, onSendNow: sends.sendNow }
+              : undefined
+          }
           working={working}
           disabled={readOnly}
+          acting={sends.acting}
           errorFallback="agent.reply.failed"
         />
         {held !== undefined && error != null && (

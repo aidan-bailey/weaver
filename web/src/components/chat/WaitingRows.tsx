@@ -23,18 +23,28 @@ interface WaitingRowsProps {
   /** A turn is running. */
   working: boolean
   disabled?: boolean
+  /** The key of the row an action is out for: no other starts until it settles. */
+  acting?: string | null
   /** The i18n key shown for a failed send whose error says nothing. */
   errorFallback: string
 }
 
-type RowProps = Pick<WaitingRowsProps, 'actions' | 'disabled' | 'errorFallback'> & { row: WaitingRow }
+type RowProps = Pick<WaitingRowsProps, 'actions' | 'working' | 'disabled' | 'errorFallback'> & {
+  row: WaitingRow
+  /** An action is out. */
+  busy: boolean
+}
 
-function Row({ row, actions, disabled, errorFallback }: RowProps): ReactElement {
+function Row({ row, actions, working, disabled, busy, errorFallback }: RowProps): ReactElement {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const lines = row.text.split('\n')
   const folded = lines.length > FOLD_LINES && !open
   const failed = row.kind === 'failed' || (row.kind === 'waiting' && row.why !== '')
+  const waits = row.kind === 'waiting' && !failed
+  // With no turn running there is nothing to cut, and a message loom no longer holds can't be cancelled.
+  const sendNow = waits && working ? actions?.onSendNow : undefined
+  const cancel = waits && row.held ? actions?.onCancel : undefined
 
   let status = ''
   if (row.kind === 'sending') status = t('chat.waiting.sending')
@@ -60,6 +70,16 @@ function Row({ row, actions, disabled, errorFallback }: RowProps): ReactElement 
       {status !== '' && (
         <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
           <span className={`min-w-0 text-xs break-words ${failed ? ERROR_TEXT : MUTED}`}>{status}</span>
+          {sendNow && (
+            <Button variant="ghost" size="sm" disabled={disabled || busy} onClick={() => sendNow(row)}>
+              {t('chat.waiting.sendNow')}
+            </Button>
+          )}
+          {cancel && (
+            <Button variant="ghost" size="sm" disabled={disabled || busy} onClick={() => cancel(row)}>
+              {t('chat.waiting.cancel')}
+            </Button>
+          )}
           {failed && actions && (
             <>
               {row.retry !== null && (
@@ -79,12 +99,20 @@ function Row({ row, actions, disabled, errorFallback }: RowProps): ReactElement 
 }
 
 /** The messages a chat has sent that its transcript does not show yet, oldest first. */
-export function WaitingRows({ rows, actions, disabled, errorFallback }: WaitingRowsProps): ReactElement | null {
+export function WaitingRows({ rows, actions, working, disabled, acting = null, errorFallback }: WaitingRowsProps): ReactElement | null {
   if (rows.length === 0) return null
   return (
     <div data-testid="waiting-rows" className="space-y-2">
       {rows.map((row) => (
-        <Row key={row.key} row={row} actions={actions} disabled={disabled} errorFallback={errorFallback} />
+        <Row
+          key={row.key}
+          row={row}
+          actions={actions}
+          working={working}
+          disabled={disabled}
+          busy={acting !== null}
+          errorFallback={errorFallback}
+        />
       ))}
     </div>
   )

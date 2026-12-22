@@ -120,10 +120,14 @@ func (s *PullRequestService) UpdateComment(ctx context.Context, info *model.Auth
 }
 
 // DeleteComment deletes a comment. Its author, a project owner or admin and a
-// system administrator may.
+// system administrator may, and an agent user not while the project's delete
+// switch is on.
 func (s *PullRequestService) DeleteComment(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID, number int, commentID uuid.UUID) error {
-	_, role, pr, err := s.loadAs(ctx, info, projectKey, repoID, number, true)
+	project, role, pr, err := s.loadAs(ctx, info, projectKey, repoID, number, true)
 	if err != nil {
+		return err
+	}
+	if err := requirePerson(info, project, AgentActDelete); err != nil {
 		return err
 	}
 	c, err := s.comment(ctx, pr.ID, commentID)

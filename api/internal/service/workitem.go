@@ -1399,7 +1399,8 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 	return &enriched[0], warnings, nil
 }
 
-// Delete soft-deletes a work item.
+// Delete soft-deletes a work item. An agent user is refused while the project's
+// delete switch is on.
 func (s *WorkItemService) Delete(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) error {
 	project, err := s.projects.GetByKey(ctx, projectKey)
 	if err != nil {
@@ -1411,6 +1412,16 @@ func (s *WorkItemService) Delete(ctx context.Context, info *model.AuthInfo, proj
 		return err
 	}
 
+	if err := requirePerson(info, project, AgentActDelete); err != nil {
+		return err
+	}
+
+	return s.deleteItem(ctx, info, project, itemNumber)
+}
+
+// deleteItem is Delete without its checks on the caller: Delete makes them, and
+// a split that failed takes back the items it made itself, whoever asked.
+func (s *WorkItemService) deleteItem(ctx context.Context, info *model.AuthInfo, project *model.Project, itemNumber int) error {
 	item, err := s.items.GetByProjectAndNumber(ctx, project.ID, itemNumber)
 	if err != nil {
 		return err
@@ -1469,7 +1480,7 @@ func (s *WorkItemService) Delete(ctx context.Context, info *model.AuthInfo, proj
 	publishEmbedDelete(ctx, s.publisher, s.embedCache, model.EntityTypeWorkItem, item.ID)
 
 	log.Ctx(ctx).Info().
-		Str("project_key", projectKey).
+		Str("project_key", project.Key).
 		Int("item_number", itemNumber).
 		Str("user_id", info.UserID.String()).
 		Msg("work item deleted")
@@ -1840,7 +1851,9 @@ func (s *WorkItemService) UpdateComment(ctx context.Context, info *model.AuthInf
 	return s.comments.GetByID(ctx, commentID)
 }
 
-// DeleteComment soft-deletes a comment. Only the author or project owner/admin can delete.
+// DeleteComment soft-deletes a comment, inline ones included. Only the author or
+// project owner/admin can delete, and an agent user not while the project's
+// delete switch is on.
 func (s *WorkItemService) DeleteComment(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, commentID uuid.UUID) error {
 	project, err := s.projects.GetByKey(ctx, projectKey)
 	if err != nil {
@@ -1848,6 +1861,10 @@ func (s *WorkItemService) DeleteComment(ctx context.Context, info *model.AuthInf
 	}
 
 	if err := s.requireMembership(ctx, info, project.ID); err != nil {
+		return err
+	}
+
+	if err := requirePerson(info, project, AgentActDelete); err != nil {
 		return err
 	}
 
@@ -2320,7 +2337,9 @@ func (s *WorkItemService) GetAttachmentFile(ctx context.Context, info *model.Aut
 	return attachment, reader, nil
 }
 
-// DeleteAttachment soft-deletes an attachment. Only the uploader or project owner/admin can delete.
+// DeleteAttachment soft-deletes an attachment. Only the uploader or project
+// owner/admin can delete, and an agent user not while the project's delete switch
+// is on.
 func (s *WorkItemService) DeleteAttachment(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, attachmentID uuid.UUID) error {
 	project, err := s.projects.GetByKey(ctx, projectKey)
 	if err != nil {
@@ -2328,6 +2347,10 @@ func (s *WorkItemService) DeleteAttachment(ctx context.Context, info *model.Auth
 	}
 
 	if err := s.requireMembership(ctx, info, project.ID); err != nil {
+		return err
+	}
+
+	if err := requirePerson(info, project, AgentActDelete); err != nil {
 		return err
 	}
 

@@ -1948,9 +1948,10 @@ func (s *AgentSessionService) JobLog(ctx context.Context, info *model.AuthInfo, 
 }
 
 // Land asks loom to land the active session's branch on its base. It requires
-// owner/admin/member and is LandSession for the item's active session.
+// owner/admin/member, and a person while the project's merge switch is on, and
+// is LandSession for the item's active session.
 func (s *AgentSessionService) Land(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, head string) (json.RawMessage, error) {
-	row, err := s.active(ctx, info, projectKey, itemNumber, agentWriteRoles)
+	row, err := s.activeForAct(ctx, info, projectKey, itemNumber, AgentActMerge)
 	if err != nil {
 		return nil, err
 	}
@@ -1960,9 +1961,10 @@ func (s *AgentSessionService) Land(ctx context.Context, info *model.AuthInfo, pr
 // LandSession asks loom to land row's branch on its base and relays loom's
 // {base, head, already, notices} unchanged, after recording the base and head
 // on the row (recordLand). head, when not empty, is the commit the caller reviewed,
-// and loom refuses a land whose branch has moved. Callers check roles and pass a
-// row whose LoomSessionID is set. It answers loom_not_configured without loom, and
-// agent_session_closing for a row that is closing.
+// and loom refuses a land whose branch has moved. Callers check roles and the
+// project's merge switch (requirePerson), and pass a row whose LoomSessionID is
+// set. It answers loom_not_configured without loom, and agent_session_closing for
+// a row that is closing.
 //
 // It never ends the row, and does not use relayError, for Diff's reason: a 404
 // here may be a loom that lacks the land route while the session is live.
@@ -1994,8 +1996,8 @@ func (s *AgentSessionService) LandSession(ctx context.Context, row *model.LoomSe
 
 // Push asks loom to commit the active session's uncommitted changes and push
 // its branch to origin, and relays loom's {notices} unchanged, after recording on
-// the row that a push ran (recordPush). Requires owner/admin/member, and a session
-// that is not closing.
+// the row that a push ran (recordPush). Requires owner/admin/member, a person while
+// the project's push switch is on, and a session that is not closing.
 //
 // It never ends the row, and does not use relayError, for Diff's reason: a 404
 // here may be a loom that lacks the push route while the session is live.
@@ -2004,7 +2006,7 @@ func (s *AgentSessionService) LandSession(ctx context.Context, row *model.LoomSe
 // loom_unreachable, while an unreachable or unreadable answer may follow a push
 // loom is still carrying out, and is agent_push_unconfirmed.
 func (s *AgentSessionService) Push(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (json.RawMessage, error) {
-	row, err := s.active(ctx, info, projectKey, itemNumber, agentWriteRoles)
+	row, err := s.activeForAct(ctx, info, projectKey, itemNumber, AgentActPush)
 	if err != nil {
 		return nil, err
 	}
@@ -2136,6 +2138,28 @@ func (s *AgentSessionService) active(ctx context.Context, info *model.AuthInfo, 
 	if err != nil {
 		return nil, err
 	}
+	return s.relayRow(ctx, item)
+}
+
+// activeForAct is active for a write a project can keep for people: it also
+// refuses an agent user while the project's switch for act is on.
+func (s *AgentSessionService) activeForAct(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, act AgentAct) (*model.LoomSession, error) {
+	if !s.Enabled() {
+		return nil, errLoomNotConfigured()
+	}
+	project, item, err := s.itemFor(ctx, info, projectKey, itemNumber, agentWriteRoles)
+	if err != nil {
+		return nil, err
+	}
+	if err := requirePerson(info, project, act); err != nil {
+		return nil, err
+	}
+	return s.relayRow(ctx, item)
+}
+
+// relayRow is the item's session, refused unless it is active and created in
+// loom.
+func (s *AgentSessionService) relayRow(ctx context.Context, item *model.WorkItem) (*model.LoomSession, error) {
 	row, err := s.latest(ctx, item.ID)
 	if err != nil {
 		return nil, err

@@ -1685,6 +1685,11 @@ func handleWorkItemError(w http.ResponseWriter, r *http.Request, err error, logM
 		return
 	}
 	if errors.Is(err, model.ErrForbidden) {
+		if key, _ := model.ErrorKey(err); key != "" {
+			// A key says why (the act needs a person); a bare forbidden stays generic.
+			writeErrorFromService(w, http.StatusForbidden, CodeForbidden, err)
+			return
+		}
 		writeError(w, http.StatusForbidden, CodeForbidden, "insufficient permissions")
 		return
 	}

@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 items: ADEVT-581, ADEVT-582
 epic: ADEVT-12
 ---

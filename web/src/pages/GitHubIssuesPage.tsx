@@ -155,7 +155,8 @@ export function GitHubIssuesPage() {
     {
       key: 'items',
       header: t('issues.column.items'),
-      className: 'w-28',
+      // Wide enough for a four-digit display ID.
+      className: 'w-32',
       hiddenOnMobile: true,
       render: (issue) => (
         <div className="flex flex-wrap items-center gap-x-2">

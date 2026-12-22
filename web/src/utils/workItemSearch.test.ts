@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { SearchResult } from '@/api/search'
-import { linkableWorkItems, parseWorkItemTitle } from './workItemSearch'
+import { linkableWorkItems, parseWorkItemTitle, projectWorkItems } from './workItemSearch'
 
 function hit(over: Partial<SearchResult>): SearchResult {
   return {
@@ -52,5 +52,30 @@ describe('linkableWorkItems', () => {
   it('keeps every namespace when none is active', () => {
     const results = [hit({ entity_id: 'x', namespace_slug: 'other' })]
     expect(linkableWorkItems(results, { namespace: undefined, exclude: new Set() })).toHaveLength(1)
+  })
+})
+
+describe('projectWorkItems', () => {
+  const item = (n: number, title = `Item ${n}`) => ({ id: `id${n}`, display_id: `P-${n}`, title })
+  const ids = (...args: Parameters<typeof projectWorkItems>) => projectWorkItems(...args).map((r) => r.displayId)
+
+  it('keeps the list in its order', () => {
+    expect(projectWorkItems([item(3), item(2)], { exact: null, exclude: new Set() })).toEqual([
+      { id: 'id3', displayId: 'P-3', title: 'Item 3' },
+      { id: 'id2', displayId: 'P-2', title: 'Item 2' },
+    ])
+  })
+
+  it('puts the exactly named item first, also when the list lacks it', () => {
+    expect(ids([item(12), item(11)], { exact: item(1), exclude: new Set() })).toEqual(['P-1', 'P-12', 'P-11'])
+  })
+
+  it('names the exact item once when the list holds it too', () => {
+    expect(ids([item(12), item(1), item(11)], { exact: item(1), exclude: new Set() })).toEqual(['P-1', 'P-12', 'P-11'])
+  })
+
+  it('drops the excluded IDs, the exact item too', () => {
+    expect(ids([item(12), item(1)], { exact: item(1), exclude: new Set(['P-1']) })).toEqual(['P-12'])
+    expect(ids([item(12), item(1)], { exact: null, exclude: new Set(['P-12']) })).toEqual(['P-1'])
   })
 })

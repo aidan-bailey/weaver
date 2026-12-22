@@ -4,6 +4,7 @@ import { test, expect, getAdminToken, type TestProject, type TestUser } from '..
 import * as api from '../../lib/api';
 import { waitForPageReady, withSyncedIssues } from '../../lib/githubIssues';
 import { createLoggedInUser } from '../../lib/loom';
+import { createAssistantAdmin } from '../../lib/assistant';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 const TITLE = 'Login returns 500 on expired token';
@@ -244,6 +245,41 @@ test.describe('GitHub issue links on a work item', () => {
     } finally {
       await api.deleteProject(request, testUser.token, other.key);
     }
+  });
+
+  test('a system admin who is no member links an item from the issue page', async ({ browser, request, testUser, testProject }) => {
+    await withSyncedIssues(request, testUser.token, testProject.key, async (repo) => {
+      const item = await createItem(request, testUser, testProject);
+      const displayId = `${testProject.key}-${item.item_number}`;
+      // Newer, and it mentions the first item's ID: the list alone would put it first.
+      await api.createWorkItem(request, testUser.token, testProject.key, { title: `Follow-up to ${displayId}`, type: 'task' });
+      // An admin of this test's own: the setup admin's open dock and the like stay out of it.
+      const admin = await createAssistantAdmin(request, getAdminToken(), `e2e-admin-${randomUUID().slice(0, 8)}@test.local`, 'E2E Admin');
+      const context = await browser.newContext({
+        storageState: { cookies: [], origins: [{ origin: BASE_URL, localStorage: [{ name: 'weaver_token', value: admin.token }] }] },
+      });
+      try {
+        const page = await context.newPage();
+        await page.goto(issuePage(testProject.key, repo.id));
+        await waitForPageReady(page);
+        const options = page.getByRole('listbox').getByRole('option');
+
+        await itemPicker(page).fill('Linker');
+        await expect(options).toHaveCount(1);
+        await expect(options).toContainText(displayId);
+
+        await itemPicker(page).fill(displayId);
+        await expect(options).toContainText(['Linker', 'Follow-up to']);
+        await expect(options).toHaveCount(2);
+        await options.first().click();
+        await expect(workItems(page)).toHaveCount(1);
+        await expect(workItems(page).getByRole('link', { name: displayId, exact: true })).toBeVisible();
+        expect(await api.listItemIssues(request, testUser.token, testProject.key, item.item_number)).toHaveLength(1);
+      } finally {
+        await context.close();
+        await api.deactivateUser(request, getAdminToken(), admin.id).catch(() => {});
+      }
+    });
   });
 
   test('the list shows linked items and filters by work', async ({ page, request, testUser, testProject }) => {

@@ -2,6 +2,7 @@ import type { ReactElement } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import type { AgentSession, AgentSessionPR, AgentSessionPullRequest } from '@/api/agentSessions'
+import { Tooltip } from '@/components/ui/Tooltip'
 import { shortBase } from '@/utils/agentChanges'
 import { pullRequestLabelKey } from '@/utils/agentPullRequest'
 import { pullRequestPath } from '@/utils/pullRequests'
@@ -25,7 +26,7 @@ export function AgentWhereabouts({ session, testId = 'agent-whereabouts' }: Agen
   )
 }
 
-/** The branch name and the short head after it, with the full head in a styled tooltip below it (the dock's scrolling box would clip one above the header); nothing when both are null. */
+/** The branch name and the short head after it, with the full head in a tooltip; nothing when both are null. */
 export function AgentBranchHead({ branch, head }: { branch: string | null; head: string | null }): ReactElement | null {
   const { t } = useTranslation()
   if (!branch && !head) return null
@@ -33,12 +34,11 @@ export function AgentBranchHead({ branch, head }: { branch: string | null; head:
     <>
       {branch && <span className={`font-mono text-xs ${MUTED}`}>{t('agent.branch', { branch })}</span>}
       {head && (
-        <span data-testid="agent-head" className={`relative group/head font-mono text-xs ${MUTED}`}>
-          {t('agent.branchHead', { head: shortBase(head) })}
-          <span className="pointer-events-none absolute z-30 top-full left-1/2 -translate-x-1/2 mt-1.5 px-2 py-1 text-xs text-white bg-gray-900 dark:bg-gray-700 rounded whitespace-nowrap opacity-0 group-hover/head:opacity-100 transition-opacity">
-            {head}
+        <Tooltip content={head} position="bottom">
+          <span data-testid="agent-head" className={`font-mono text-xs ${MUTED}`}>
+            {t('agent.branchHead', { head: shortBase(head) })}
           </span>
-        </span>
+        </Tooltip>
       )}
     </>
   )

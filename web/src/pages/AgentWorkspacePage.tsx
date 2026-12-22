@@ -133,7 +133,7 @@ export function AgentWorkspacePage() {
           chats={chatList}
           loom={loom}
           error={error}
-          current={shown}
+          current={chatColumn ? shown : null}
           className={`${railClass}${chatColumn ? ' lg:border-r' : ''}`}
         />
         {chatColumn && (
@@ -142,7 +142,7 @@ export function AgentWorkspacePage() {
               <>
                 <Link
                   to={AGENT_WORKSPACE_PATH}
-                  className="mb-2 flex items-center gap-1 text-sm text-indigo-600 hover:underline lg:hidden dark:text-indigo-400"
+                  className="mb-1 flex items-center gap-1 py-1 text-sm text-indigo-600 hover:underline lg:hidden dark:text-indigo-400"
                 >
                   <ArrowLeft className="h-4 w-4" aria-hidden />
                   {t('agentWorkspace.backToList')}

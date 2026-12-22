@@ -14,9 +14,14 @@ export const AGENT_DOT: Record<MeaningColor, string> = {
   indigo: 'bg-indigo-500',
 }
 
+/** The Agents tables' item cell: it takes the room the other columns leave, and its text truncates (on a phone, wraps) in that instead of widening the table. */
+export const ITEM_CELL = 'w-full max-w-0'
+/** An Agents table column that a phone does without: the row opens the workspace, which shows the session's cost and its Close button. */
+export const WIDE_CELL = 'hidden md:table-cell'
+
 /** "Close finished agents" as a heading's text button; the heading's uppercase and tracking are switched off for it. */
 export const CLOSE_FINISHED_TEXT_CLASS =
-  'text-[11px] font-medium normal-case tracking-normal text-indigo-600 hover:underline focus:outline-none focus:ring-2 focus:ring-indigo-500 rounded dark:text-indigo-400'
+  '-my-1 py-1 text-[11px] font-medium normal-case tracking-normal text-indigo-600 hover:underline focus:outline-none focus:ring-2 focus:ring-indigo-500 rounded dark:text-indigo-400'
 
 /** "Close finished agents" in a table's header, looking like the workspace link beside it (Button's `secondary` variant at size `sm`). */
 export const CLOSE_FINISHED_BUTTON_CLASS =

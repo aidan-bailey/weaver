@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import type { AssistantTab } from '@/api/assistantTypes'
 import { AgentMark } from '@/components/agent/AgentMark'
 import { AgentOpenItemLink } from '@/components/agent/AgentOpenItemLink'
+import { ITEM_CELL, WIDE_CELL } from '@/components/agent/styles'
 import { NamespaceBadge } from '@/components/NamespaceBadge'
 import { Badge } from '@/components/ui/Badge'
 import { Tooltip } from '@/components/ui/Tooltip'
@@ -32,7 +33,7 @@ export function AgentChatRow({ tab, global }: { tab: AssistantTab; global: boole
   const namespace = namespaces.find((ns) => ns.slug === item.namespace)
   return (
     <tr data-testid="agent-chat-row" className="bg-white dark:bg-gray-900">
-      <td className={TD_CLASS}>
+      <td className={`${TD_CLASS} ${ITEM_CELL}`}>
         <div className="flex min-w-0 items-start gap-1">
           <Link
             to={workspacePath(dockItem)}
@@ -46,32 +47,32 @@ export function AgentChatRow({ tab, global }: { tab: AssistantTab; global: boole
                 <span className="block text-gray-500 dark:text-gray-400">{item.namespace} · {item.display_id}</span>
               )
             ) : (
-              <span className="flex min-w-0 gap-2">
+              <span className="flex min-w-0 flex-col md:flex-row md:gap-2">
                 <span className="shrink-0 font-mono text-gray-500 dark:text-gray-400">{item.display_id}</span>
-                <span className="truncate">{item.title}</span>
+                <span className="break-words md:truncate">{item.title}</span>
               </span>
             )}
-            {global && <span className="block truncate">{item.title}</span>}
+            {global && <span className="block break-words md:truncate">{item.title}</span>}
             <AgentMark agent={tab.agent} className="text-xs text-gray-500 dark:text-gray-400" />
           </Link>
           <AgentOpenItemLink to={itemPath(item.namespace, item.project_key, item.number)} displayId={item.display_id} />
         </div>
       </td>
-      <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300`}>—</td>
-      <td className={TD_CLASS}>
+      <td className={`${TD_CLASS} ${WIDE_CELL} text-gray-700 dark:text-gray-300`}>—</td>
+      <td className={`${TD_CLASS} whitespace-nowrap`}>
         <Badge color={MEANING_COLOR[chatMeaning(tab)]}>{chatWord(tab, t)}</Badge>
         {(state === 'needs_you' || state === 'approval') && tab.attention?.gist && (
-          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{tab.attention.gist}</p>
+          <p className="mt-1 whitespace-normal text-xs text-gray-500 dark:text-gray-400">{tab.attention.gist}</p>
         )}
       </td>
-      <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300`}>
+      <td className={`${TD_CLASS} ${WIDE_CELL} text-gray-700 dark:text-gray-300`}>
         <Tooltip content={new Date(tab.created_at).toLocaleString(i18n.language)}>
           <span className="cursor-default">{formatRelativeTime(tab.created_at)}</span>
         </Tooltip>
       </td>
-      <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300`}>—</td>
+      <td className={`${TD_CLASS} ${WIDE_CELL} text-gray-700 dark:text-gray-300`}>—</td>
       {/* No close control: a chat closes from the dock's list. */}
-      <td className={TD_CLASS} />
+      <td className={`${TD_CLASS} ${WIDE_CELL}`} />
     </tr>
   )
 }

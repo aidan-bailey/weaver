@@ -75,7 +75,7 @@ export function AssistantSkillsManager({ scopeRef, canManage }: AssistantSkillsM
         >
           {skills.map((skill) => (
             <li key={skill.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 flex-1 basis-64">
                 <p className="flex items-center gap-2 text-sm font-medium text-gray-900 dark:text-gray-100">
                   <span className="truncate font-mono">/{skill.name}</span>
                   <Badge>{t('assistantSkills.version', { version: skill.version })}</Badge>
@@ -87,7 +87,7 @@ export function AssistantSkillsManager({ scopeRef, canManage }: AssistantSkillsM
                   <MemoryTime iso={skill.updated_at} />
                 </p>
               </div>
-              <div className="flex gap-2">
+              <div className="ml-auto flex gap-2">
                 {canManage && (
                   <Button variant="secondary" size="sm" onClick={() => setEditing({ skill })}>
                     {t('common.edit')}

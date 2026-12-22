@@ -146,7 +146,7 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
           </Button>
         )}
         {link && (
-          <a href={link} target="_blank" rel="noopener noreferrer" className="ml-auto inline-flex items-center gap-1 text-sm text-indigo-600 dark:text-indigo-400 hover:underline">
+          <a href={link} target="_blank" rel="noopener noreferrer" className="-my-1 ml-auto inline-flex items-center gap-1 py-1 text-sm text-indigo-600 dark:text-indigo-400 hover:underline">
             {t('agent.openInLoom')}
             <ExternalLink className="h-3.5 w-3.5" />
           </a>

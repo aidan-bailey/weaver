@@ -119,8 +119,8 @@ export function AgentEnvManager({ scopeRef, title, name, onDirtyChange }: AgentE
         >
           {variables.map((variable) => (
             <li key={variable.name} className="flex flex-wrap items-center gap-3 px-4 py-3">
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
-                <span className="font-mono text-sm font-medium text-gray-900 dark:text-gray-100">{variable.name}</span>
+              <div className="flex min-w-0 flex-1 basis-64 flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="min-w-0 break-all font-mono text-sm font-medium text-gray-900 dark:text-gray-100">{variable.name}</span>
                 {variable.secret ? (
                   <>
                     <span className="font-mono text-sm text-gray-500 dark:text-gray-400">{MASK}</span>
@@ -143,7 +143,7 @@ export function AgentEnvManager({ scopeRef, title, name, onDirtyChange }: AgentE
               <span className="shrink-0 text-xs text-gray-500 dark:text-gray-400">
                 {t('agentEnv.manager.updated', { time: new Date(variable.updated_at).toLocaleString(i18n.language) })}
               </span>
-              <div className="flex shrink-0 gap-2">
+              <div className="ml-auto flex shrink-0 gap-2">
                 <Button variant="secondary" size="sm" onClick={() => open({ kind: 'form', variable })}>
                   {t('common.edit')}
                 </Button>

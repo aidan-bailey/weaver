@@ -123,8 +123,8 @@ function AssistantModelSettings({ st, cfg }: { st: AssistantStatusView; cfg: Mod
           </div>
           {savedField === 'effort' && <Check className="mb-2.5 h-4 w-4 text-green-500" />}
         </div>
-        <form className="flex items-end gap-2" onSubmit={submitModel}>
-          <div className="w-56">
+        <form className="flex max-w-full items-end gap-2" onSubmit={submitModel}>
+          <div className="w-56 min-w-0">
             <Input
               id={`${cfg.idPrefix}-model-input`}
               data-testid={`${cfg.idPrefix}-model-input`}
@@ -264,9 +264,9 @@ function AssistantLimitSetting({ st, cfg }: { st: AssistantStatusView; cfg: Limi
 
   const fallback = st[cfg.defaultField]
   return (
-    <form className="space-y-1" onSubmit={submit}>
+    <form className="max-w-full space-y-1" onSubmit={submit}>
       <div className="flex items-end gap-2">
-        <div className="w-56">
+        <div className="w-56 min-w-0">
           <Input
             id={cfg.id}
             data-testid={cfg.id}

@@ -73,8 +73,8 @@ export function RelationList({ projectKey, itemNumber, readOnly = false }: Relat
     const done = isCompleted(linked.statusCategory)
     return (
       <div key={r.id} className="group/relation flex items-center justify-between text-sm py-1.5">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className={`shrink-0 ${done ? 'text-gray-300 dark:text-gray-600' : 'text-gray-500 dark:text-gray-400'}`}>{linked.label}</span>
+        <div className="flex flex-wrap xl:flex-nowrap items-center gap-x-2 gap-y-0.5 min-w-0 flex-1">
+          <span className="shrink-0 text-gray-500 dark:text-gray-400">{linked.label}</span>
           <Link
             to={displayIdToPath(linked.displayId)}
             className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-bold transition-colors shrink-0 ${
@@ -90,7 +90,7 @@ export function RelationList({ projectKey, itemNumber, readOnly = false }: Relat
           </span>
           <Link
             to={displayIdToPath(linked.displayId)}
-            className={`truncate transition-colors ${
+            className={`order-last basis-full xl:order-none xl:basis-auto truncate transition-colors ${
               done
                 ? 'line-through text-gray-400 dark:text-gray-500'
                 : 'text-gray-700 dark:text-gray-300 hover:text-indigo-600 dark:hover:text-indigo-400'
@@ -101,7 +101,7 @@ export function RelationList({ projectKey, itemNumber, readOnly = false }: Relat
         </div>
         {!readOnly && (
           <button
-            className="group/del relative inline-flex items-center justify-center w-7 h-7 rounded-md text-red-400 hover:text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:text-red-300 dark:hover:bg-red-900/30 transition-colors sm:opacity-0 sm:group-hover/relation:opacity-100 shrink-0 ml-2"
+            className="group/del relative inline-flex items-center justify-center w-7 h-7 rounded-md text-red-400 hover:text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:text-red-300 dark:hover:bg-red-900/30 transition-colors can-hover:opacity-0 group-hover/relation:opacity-100 focus-visible:opacity-100 shrink-0 ml-2"
             onClick={() => deleteMutation.mutate(r.id)}
             aria-label={t('common.remove')}
           >
@@ -134,7 +134,7 @@ export function RelationList({ projectKey, itemNumber, readOnly = false }: Relat
           </div>
           <div className="flex items-center gap-2">
             <div className="flex-1 sm:w-40 sm:flex-none">
-              <Select value={relationType} onChange={(e) => setRelationType(e.target.value)}>
+              <Select value={relationType} onChange={(e) => setRelationType(e.target.value)} aria-label={t('relations.typeLabel')}>
                 {RELATION_TYPES.map((tp) => (
                   <option key={tp} value={tp}>{t(`relations.types.${tp}`)}</option>
                 ))}

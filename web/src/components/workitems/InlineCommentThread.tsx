@@ -141,16 +141,18 @@ export function InlineCommentThread({
       <div className="divide-y divide-indigo-100 dark:divide-indigo-800">
         {thread.map((c) => (
           <div key={c.id} className="px-3 py-2" data-testid="inline-comment-thread-item">
-            <div className="flex items-center gap-2 mb-1">
-              <Avatar name={authorName(c.author_id)} avatarUrl={authorAvatar(c.author_id)} size="xs" />
-              <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                {authorName(c.author_id)}
-              </span>
-              {(() => {
-                const viaName = commentViaAgentName(c.via_agent)
-                return viaName ? <ViaAgentMark name={viaName} /> : null
-              })()}
-              <ScrollableDate date={c.created_at} />
+            <div className="flex items-start gap-2 mb-1">
+              <span className="mt-px inline-flex shrink-0"><Avatar name={authorName(c.author_id)} avatarUrl={authorAvatar(c.author_id)} size="xs" /></span>
+              <div className="flex flex-wrap items-center gap-x-2 min-w-0">
+                <span className="text-sm font-medium text-gray-700 dark:text-gray-300 truncate">
+                  {authorName(c.author_id)}
+                </span>
+                {(() => {
+                  const viaName = commentViaAgentName(c.via_agent)
+                  return viaName ? <span className="flex items-center gap-2 min-w-0"><ViaAgentMark name={viaName} /></span> : null
+                })()}
+                <ScrollableDate date={c.created_at} className="shrink-0" />
+              </div>
             </div>
             <div className="prose prose-sm dark:prose-invert max-w-none text-gray-900 dark:text-gray-100 break-words pl-7">
               <Markdown remarkPlugins={[remarkGfm]} components={mdComponents}>

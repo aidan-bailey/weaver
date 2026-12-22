@@ -49,6 +49,7 @@ import { CopyButton } from '@/components/ui/CopyButton'
 import { SLAIndicator } from '@/components/SLAIndicator'
 import { ScrollableRow } from '@/components/ui/ScrollableRow'
 import { useAuth } from '@/contexts/AuthContext'
+import { useBrand } from '@/contexts/BrandContext'
 import { Settings2, User, Calendar, CalendarPlus, History, Lock, Unlock, Globe, Target } from 'lucide-react'
 import { InboxButton } from '@/components/workitems/InboxButton'
 import { WatchButton } from '@/components/workitems/WatchButton'
@@ -82,6 +83,7 @@ export function WorkItemDetailPage() {
   const { data: allWorkflows } = useProjectWorkflows(projectKey ?? '')
   const { data: milestones } = useMilestones(projectKey ?? '')
   const { user } = useAuth()
+  const { brandName } = useBrand()
   const updateMutation = useUpdateWorkItem(projectKey ?? '')
   // The failed transition actions of the last status change, with the item they belong to:
   // the page stays mounted when the route moves to another item, so they show only for that item.
@@ -236,13 +238,12 @@ export function WorkItemDetailPage() {
   // Root comment id whose inline conversation thread is open in the description.
   const [openThreadRootId, setOpenThreadRootId] = useState<string | null>(null)
 
-  // Update browser tab title with work item display ID
+  // Update browser tab title with work item display ID. No reset on the way out: the app shell titles every other page.
   useEffect(() => {
     if (item) {
-      document.title = `${currentDisplayId} ${item.title} - Weaver`
+      document.title = `${currentDisplayId} ${item.title} - ${brandName}`
     }
-    return () => { document.title = 'Weaver' }
-  }, [item, currentDisplayId])
+  }, [item, currentDisplayId, brandName])
 
   // Clean up deep-link search params after reading them
   useEffect(() => {
@@ -621,9 +622,11 @@ export function WorkItemDetailPage() {
 
             {/* Title */}
             {!readOnly && editingTitle ? (
-              <div className="flex gap-2 items-center">
+              <div className="flex flex-wrap sm:flex-nowrap gap-2 items-center">
+                {/* On a phone the field has the row to itself and its buttons go below it. */}
                 <input
-                  className="text-xl font-semibold text-gray-900 dark:text-gray-100 border-b border-indigo-500 outline-none flex-1 bg-transparent"
+                  aria-label={t('activity.fields.title')}
+                  className="text-xl font-semibold text-gray-900 dark:text-gray-100 border-b border-indigo-500 outline-none min-w-0 basis-full sm:basis-0 grow bg-transparent"
                   value={titleDraft}
                   onChange={(e) => setTitleDraft(e.target.value)}
                   onKeyDown={(e) => {
@@ -637,6 +640,7 @@ export function WorkItemDetailPage() {
                   autoFocus
                 />
                 <Button size="sm" onClick={() => { updateMutation.mutate({ itemNumber, input: { title: titleDraft } }); setEditingTitle(false); showTitleConfirm() }}>{t('common.save')}</Button>
+                <Button size="sm" variant="ghost" onClick={() => setEditingTitle(false)}>{t('common.cancel')}</Button>
               </div>
             ) : (
               <div className="flex items-center gap-2">
@@ -687,7 +691,8 @@ export function WorkItemDetailPage() {
                 <div className="space-y-2">
                   <textarea
                     ref={descTextareaRef}
-                    className="block w-full rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-2 text-sm"
+                    // Grows with the text up to most of the window; rows is for a browser without field-sizing.
+                    className="block w-full field-sizing-content min-h-40 max-h-[60dvh] overscroll-contain rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-2 text-sm"
                     rows={6}
                     value={descDraft}
                     onChange={(e) => setDescDraft(e.target.value)}
@@ -718,7 +723,7 @@ export function WorkItemDetailPage() {
                 </div>
               ) : (
                 <div
-                  className="relative group/descbody border border-transparent hover:border-gray-300 dark:hover:border-gray-600 rounded p-2 min-h-[2rem]"
+                  className="relative group/descbody border border-transparent sm:hover:border-gray-300 sm:dark:hover:border-gray-600 rounded py-2 sm:px-2 min-h-[2rem]"
                   onDoubleClick={readOnly ? undefined : startEditingDescription}
                 >
                   {item.description ? (
@@ -749,7 +754,7 @@ export function WorkItemDetailPage() {
 
             {/* Sub-items */}
             <SubItemList
-              key={currentDisplayId}
+              key={`sub-items-${currentDisplayId}`}
               projectKey={projectKey ?? ''}
               itemNumber={itemNumber}
               parentPriority={item.priority}
@@ -758,30 +763,36 @@ export function WorkItemDetailPage() {
             />
 
             {/* Possible problems */}
-            <ItemProblems key={currentDisplayId} projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />
+            <ItemProblems key={`problems-${currentDisplayId}`} projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />
 
             {/* Tabs */}
             <div>
-              <div className="border-b border-gray-200 dark:border-gray-700 mb-4 flex items-center justify-between">
-                <nav className="flex gap-6 pr-8 overflow-x-auto scrollbar-none">
-                  {tabs.map((tab) => (
-                    <button
-                      key={tab.key}
-                      className={`pb-2 text-sm font-medium border-b-2 whitespace-nowrap ${
-                        activeTab === tab.key
-                          ? 'border-indigo-500 text-indigo-600 dark:text-indigo-400'
-                          : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300'
-                      }`}
-                      onClick={() => setActiveTab(tab.key)}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
+              <div className="border-b border-gray-200 dark:border-gray-700 mb-4 flex items-center justify-between gap-4">
+                {/* -mt-2 takes back the tabs' top padding, which puts the row's arrows level with the labels. */}
+                <nav className="min-w-0 flex-1 -mt-2">
+                  {/* The Documents tab joins once its list has loaded, so the count is part of what brings the current tab into view. */}
+                  <ScrollableRow contentClassName="!gap-6" gradientFrom="from-gray-50 dark:from-gray-900" revealCurrentOn={`${activeTab}:${tabs.length}`}>
+                    {tabs.map((tab) => (
+                      <button
+                        key={tab.key}
+                        aria-current={activeTab === tab.key ? 'page' : undefined}
+                        className={`shrink-0 py-2 text-sm font-medium border-b-2 whitespace-nowrap ${
+                          activeTab === tab.key
+                            ? 'border-indigo-500 text-indigo-600 dark:text-indigo-400'
+                            : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300'
+                        }`}
+                        onClick={() => setActiveTab(tab.key)}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </ScrollableRow>
                 </nav>
                 {(activeTab === 'comments' || activeTab === 'activity' || activeTab === 'attachments' || activeTab === 'time') && (
-                  <Tooltip content={sortOrder === 'desc' ? t('common.showingNewestFirst') : t('common.showingOldestFirst')}>
+                  <Tooltip className="relative inline-flex shrink-0" content={sortOrder === 'desc' ? t('common.showingNewestFirst') : t('common.showingOldestFirst')}>
                     <button
-                      className="text-xs text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 pb-2 flex items-center gap-1"
+                      aria-label={sortOrder === 'desc' ? t('common.showingNewestFirst') : t('common.showingOldestFirst')}
+                      className="whitespace-nowrap text-xs text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 pb-2 pl-3 -ml-3 lg:pl-0 lg:ml-0 flex items-center gap-1"
                       onClick={() => setSortOrder((s) => (s === 'desc' ? 'asc' : 'desc'))}
                     >
                     <span className="text-base lg:text-xs">{sortOrder === 'desc' ? '\u2193' : '\u2191'}</span>

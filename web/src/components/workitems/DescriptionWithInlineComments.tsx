@@ -295,7 +295,7 @@ export function DescriptionWithInlineComments({
                 className={`group/conv relative ml-1.5 inline-flex items-center justify-center w-5 h-5 rounded align-middle text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 dark:text-gray-500 dark:hover:text-indigo-400 dark:hover:bg-indigo-900/30 transition-opacity focus:opacity-100 disabled:opacity-50 ${
                   isConverting
                     ? 'opacity-100'
-                    : 'sm:opacity-0 sm:group-hover/checkbox:opacity-100'
+                    : 'can-hover:opacity-0 group-hover/checkbox:opacity-100'
                 }`}
               >
                 {isConverting ? (
@@ -535,45 +535,47 @@ export function DescriptionWithInlineComments({
     [composer, createInline, onOpenThread],
   )
 
-  // The gutter and its reserved space only exist once the description has at
-  // least one anchored comment — an empty description gets no left inset.
-  const hasInlineComments = roots.length > 0
+  // The gutter's space is reserved only for a comment that draws a marker in
+  // it: an outdated one has none, and its text keeps the full width.
+  const hasMarkers = roots.some((c) => c.anchor?.status === 'active')
 
   return (
-    // -ml-2 cancels the description box's left padding so the gutter sits
-    // flush against the box edge (only when there is a gutter to show).
-    <div ref={wrapperRef} className={`relative ${hasInlineComments ? '-ml-2' : ''}`}>
-      {/* Left gutter with a comment marker per anchored line. */}
-      <div className="absolute left-0 top-0 bottom-0 w-6" aria-hidden={gutter.length === 0}>
-        {gutter.map((m) => (
-          <button
-            key={m.rootId}
-            type="button"
-            data-testid="inline-comment-gutter-icon"
-            title={t('inlineComments.gutterTooltip', { count: m.count })}
-            className="absolute left-0 inline-flex items-center justify-center w-6 h-6 rounded-md text-indigo-500 hover:text-indigo-700 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 transition-colors"
-            style={{ top: m.top }}
-            onClick={() => onOpenThread?.(openThreadRootId === m.rootId ? null : m.rootId)}
-          >
-            <svg className="w-4 h-4" viewBox="0 0 20 20" fill="currentColor">
-              <path d="M2 4a2 2 0 012-2h12a2 2 0 012 2v8a2 2 0 01-2 2H7l-4 4v-4H4a2 2 0 01-2-2V4z" />
-            </svg>
-            {m.count > 1 && (
-              <span
-                data-testid="inline-comment-gutter-count"
-                className="absolute -top-1 -right-1 inline-flex items-center justify-center min-w-[14px] h-[14px] px-0.5 rounded-full bg-indigo-600 text-white text-[9px] font-semibold leading-none"
-              >
-                {m.count}
-              </span>
-            )}
-          </button>
-        ))}
-      </div>
+    // -ml-2 cancels the description box's left padding (it has none on a phone)
+    // so the gutter sits flush against the box edge, only when there is one.
+    <div ref={wrapperRef} className={`relative ${hasMarkers ? 'sm:-ml-2' : ''}`}>
+      {/* Left gutter with a comment marker per anchored line. Not drawn empty: it would lie over the text's start and take its clicks. */}
+      {gutter.length > 0 && (
+        <div className="absolute left-0 top-0 bottom-0 w-6">
+          {gutter.map((m) => (
+            <button
+              key={m.rootId}
+              type="button"
+              data-testid="inline-comment-gutter-icon"
+              title={t('inlineComments.gutterTooltip', { count: m.count })}
+              className="absolute left-0 inline-flex items-center justify-center w-6 h-6 rounded-md text-indigo-500 hover:text-indigo-700 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 transition-colors"
+              style={{ top: m.top }}
+              onClick={() => onOpenThread?.(openThreadRootId === m.rootId ? null : m.rootId)}
+            >
+              <svg className="w-4 h-4" viewBox="0 0 20 20" fill="currentColor">
+                <path d="M2 4a2 2 0 012-2h12a2 2 0 012 2v8a2 2 0 01-2 2H7l-4 4v-4H4a2 2 0 01-2-2V4z" />
+              </svg>
+              {m.count > 1 && (
+                <span
+                  data-testid="inline-comment-gutter-count"
+                  className="absolute -top-1 -right-1 inline-flex items-center justify-center min-w-[14px] h-[14px] px-0.5 rounded-full bg-indigo-600 text-white text-[9px] font-semibold leading-none"
+                >
+                  {m.count}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+      )}
 
       {convertError && (
         <p
           data-testid="convert-checkbox-error"
-          className={`text-xs text-red-600 dark:text-red-400 mb-1.5 ${hasInlineComments ? 'pl-9' : ''}`}
+          className={`text-xs text-red-600 dark:text-red-400 mb-1.5 ${hasMarkers ? 'pl-7 sm:pl-9' : ''}`}
         >
           {convertError}
         </p>
@@ -582,7 +584,7 @@ export function DescriptionWithInlineComments({
       <div
         ref={proseRef}
         data-testid="description-body"
-        className={`prose prose-sm dark:prose-invert max-w-none text-gray-700 dark:text-gray-300 break-words ${hasInlineComments ? 'pl-9' : ''}`}
+        className={`prose prose-sm dark:prose-invert max-w-none text-gray-700 dark:text-gray-300 break-words ${hasMarkers ? 'pl-7 sm:pl-9' : ''}`}
       >
         <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSourcePos]} components={markdownComponents}>
           {description}
@@ -601,7 +603,8 @@ export function DescriptionWithInlineComments({
             setPending(null)
           }}
           className="absolute z-20 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-xs shadow-lg"
-          style={{ top: pending.pos.top, left: pending.pos.left }}
+          // Kept inside the text column: 8rem holds the label in every language.
+          style={{ top: pending.pos.top, left: `min(${pending.pos.left}px, calc(100% - 8rem))` }}
         >
           <svg className="w-3.5 h-3.5" viewBox="0 0 20 20" fill="currentColor">
             <path d="M2 4a2 2 0 012-2h12a2 2 0 012 2v8a2 2 0 01-2 2H7l-4 4v-4H4a2 2 0 01-2-2V4z" />
@@ -612,7 +615,8 @@ export function DescriptionWithInlineComments({
 
       {/* Floating composer for a new inline comment. */}
       {composer && (
-        <div className="absolute z-30" style={{ top: composer.pos.top, left: composer.pos.left }}>
+        // Kept inside the text column (w-80 is 20rem): past it a phone's screen ends, and on a desktop the Properties panel paints over it.
+        <div className="absolute z-30 w-80 max-w-full" style={{ top: composer.pos.top, left: `min(${composer.pos.left}px, max(0px, calc(100% - 20rem)))` }}>
           <InlineCommentComposer
             selectedText={composer.draft.selectedText}
             submitting={createInline.isPending}

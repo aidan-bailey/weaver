@@ -312,35 +312,37 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
                 </div>
               )}
               <div className="flex items-center justify-between gap-2 mb-1">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Avatar name={authorName(c.author_id)} avatarUrl={authorAvatarUrl(c.author_id)} size="xs" />
-                  <span className="text-sm font-medium text-gray-700 dark:text-gray-300 shrink-0">{authorName(c.author_id)}</span>
-                  {(() => {
-                    const viaName = commentViaAgentName(c.via_agent)
-                    return viaName ? <ViaAgentMark name={viaName} /> : null
-                  })()}
-                  <ScrollableDate date={c.created_at} />
-                  {c.edit_count > 0 && <span className="text-xs text-gray-400 dark:text-gray-500 italic shrink-0">{t('comments.editCount', { count: c.edit_count })}</span>}
-                  {c.visibility !== 'internal' && (() => {
-                    // On portal items, public comments are shown with the portal badge
-                    const displayAs = (itemVisibility === 'portal' && c.visibility === 'public') ? 'portal' : c.visibility
-                    return (
-                      <span className={`inline-flex items-center gap-1 text-xs shrink-0 ${
-                        displayAs === 'portal' ? 'text-yellow-500 dark:text-yellow-400' :
-                        displayAs === 'public' ? 'text-red-500 dark:text-red-400' :
-                        'text-indigo-500'
-                      }`}>
-                        {displayAs === 'portal' && <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z" /></svg>}
-                        {displayAs === 'public' && <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10" /><path d="M2 12h20M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z" /></svg>}
-                        {t(`workitems.visibilities.${displayAs}`)}
-                      </span>
-                    )
-                  })()}
+                <div className="flex items-start gap-2 min-w-0">
+                  <span className="mt-px inline-flex shrink-0"><Avatar name={authorName(c.author_id)} avatarUrl={authorAvatarUrl(c.author_id)} size="xs" /></span>
+                  <div className="flex flex-wrap items-center gap-x-2 min-w-0">
+                    <span className="text-sm font-medium text-gray-700 dark:text-gray-300 truncate">{authorName(c.author_id)}</span>
+                    {(() => {
+                      const viaName = commentViaAgentName(c.via_agent)
+                      return viaName ? <span className="flex items-center gap-2 min-w-0"><ViaAgentMark name={viaName} /></span> : null
+                    })()}
+                    <ScrollableDate date={c.created_at} className="shrink-0" />
+                    {c.edit_count > 0 && <span className="text-xs text-gray-500 dark:text-gray-400 italic shrink-0">{t('comments.editCount', { count: c.edit_count })}</span>}
+                    {c.visibility !== 'internal' && (() => {
+                      // On portal items, public comments are shown with the portal badge
+                      const displayAs = (itemVisibility === 'portal' && c.visibility === 'public') ? 'portal' : c.visibility
+                      return (
+                        <span className={`inline-flex items-center gap-1 text-xs shrink-0 ${
+                          displayAs === 'portal' ? 'text-yellow-500 dark:text-yellow-400' :
+                          displayAs === 'public' ? 'text-red-500 dark:text-red-400' :
+                          'text-indigo-500'
+                        }`}>
+                          {displayAs === 'portal' && <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z" /></svg>}
+                          {displayAs === 'public' && <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10" /><path d="M2 12h20M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z" /></svg>}
+                          {t(`workitems.visibilities.${displayAs}`)}
+                        </span>
+                      )
+                    })()}
+                  </div>
                 </div>
                 <div className="flex items-center shrink-0">
                   {user && c.author_id === user.id && (
                     <button
-                      className="group/edit relative inline-flex items-center justify-center w-7 h-7 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:text-gray-500 dark:hover:text-gray-300 dark:hover:bg-gray-700 transition-colors sm:opacity-0 sm:group-hover/comment:opacity-100"
+                      className="group/edit relative inline-flex items-center justify-center w-7 h-7 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:text-gray-500 dark:hover:text-gray-300 dark:hover:bg-gray-700 transition-colors can-hover:opacity-0 group-hover/comment:opacity-100 focus-visible:opacity-100"
                       onClick={() => { setEditingId(c.id); setEditBody(c.body); setEditVisibility(c.visibility === 'public' ? 'public' : 'internal') }}
                     >
                       <svg className="w-4 h-4" fill="none" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5">
@@ -353,7 +355,7 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
                   )}
                   {user && c.author_id === user.id && (
                     <button
-                      className="group/del relative inline-flex items-center justify-center w-7 h-7 rounded-md text-red-400 hover:text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:text-red-300 dark:hover:bg-red-900/30 transition-colors sm:opacity-0 sm:group-hover/comment:opacity-100"
+                      className="group/del relative inline-flex items-center justify-center w-7 h-7 rounded-md text-red-400 hover:text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:text-red-300 dark:hover:bg-red-900/30 transition-colors can-hover:opacity-0 group-hover/comment:opacity-100 focus-visible:opacity-100"
                       onClick={() => setDeletingId(c.id)}
                     >
                       <svg className="w-4 h-4" fill="none" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5">

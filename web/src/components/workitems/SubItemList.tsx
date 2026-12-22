@@ -410,7 +410,7 @@ export function SubItemList({
           </button>
 
           {total > 0 && (
-            <div className="inline-flex items-center gap-2">
+            <div className="inline-flex items-center gap-2 min-w-0">
               <span className="text-xs text-gray-500 dark:text-gray-400">
                 {t('relations.childrenProgress', { completed, total })}
               </span>
@@ -459,7 +459,7 @@ export function SubItemList({
 
           {/* Inline Create Form */}
           {!readOnly && showCreateForm && (
-            <form onSubmit={handleCreateSubmit} className="flex flex-col sm:flex-row sm:items-center gap-2 pb-1">
+            <form onSubmit={handleCreateSubmit} className="flex flex-wrap items-center gap-2 pb-1">
               <input
                 ref={createInputRef}
                 type="text"
@@ -471,50 +471,56 @@ export function SubItemList({
                   }
                 }}
                 placeholder={t('subItems.titlePlaceholder')}
-                className="flex-1 min-w-0 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 px-2.5 py-1.5 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                className="grow-[999] basis-48 min-w-0 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 px-2.5 py-1.5 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
               />
-              <div className="flex items-center gap-2">
-                <Select
-                  value={createType}
-                  onChange={(e) => setCreateType(e.target.value)}
-                  className="py-1.5 text-xs"
-                  aria-label={t('workitems.form.type')}
-                >
-                  {TYPES.map((tp) => (
-                    <option key={tp} value={tp}>
-                      {t(`workitems.types.${tp}`)}
-                    </option>
-                  ))}
-                </Select>
-                {editableProjects.length > 1 && (
+              <div className="flex flex-wrap grow items-center gap-2">
+                <div className="flex-1 min-w-[7.5rem] sm:flex-initial sm:min-w-0">
                   <Select
-                    value={createProjectKey}
-                    onChange={(e) => setCreateProjectKey(e.target.value)}
+                    value={createType}
+                    onChange={(e) => setCreateType(e.target.value)}
                     className="py-1.5 text-xs"
-                    aria-label={t('workitems.form.project')}
+                    aria-label={t('workitems.form.type')}
                   >
-                    {editableProjects.map((proj) => (
-                      <option key={proj.id} value={proj.key}>
-                        {proj.key}
+                    {TYPES.map((tp) => (
+                      <option key={tp} value={tp}>
+                        {t(`workitems.types.${tp}`)}
                       </option>
                     ))}
                   </Select>
+                </div>
+                {editableProjects.length > 1 && (
+                  <div className="flex-1 min-w-[7.5rem] sm:flex-initial sm:min-w-0">
+                    <Select
+                      value={createProjectKey}
+                      onChange={(e) => setCreateProjectKey(e.target.value)}
+                      className="py-1.5 text-xs"
+                      aria-label={t('workitems.form.project')}
+                    >
+                      {editableProjects.map((proj) => (
+                        <option key={proj.id} value={proj.key}>
+                          {proj.key}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
                 )}
-                <Button
-                  type="submit"
-                  size="sm"
-                  disabled={!createTitle.trim() || createMutation.isPending}
-                >
-                  {createMutation.isPending ? t('common.creating') : t('common.create')}
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setShowCreateForm(false)}
-                >
-                  {t('common.cancel')}
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={!createTitle.trim() || createMutation.isPending}
+                  >
+                    {createMutation.isPending ? t('common.creating') : t('common.create')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setShowCreateForm(false)}
+                  >
+                    {t('common.cancel')}
+                  </Button>
+                </div>
               </div>
             </form>
           )}
@@ -634,7 +640,7 @@ export function SubItemList({
                           isDragTarget ? 'border-t-2 border-indigo-500' : ''
                         } ${draggedId === child.id ? 'opacity-50' : ''}`}
                       >
-                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <div className="flex flex-wrap xl:flex-nowrap items-center gap-x-2 gap-y-0.5 min-w-0 flex-1">
                           {!readOnly && (
                             <Tooltip content={t('subItems.dragToReorder')}>
                               <span className="inline-flex items-center text-gray-400 dark:text-gray-500 cursor-grab shrink-0">
@@ -665,7 +671,7 @@ export function SubItemList({
                           <Link
                             to={childPath}
                             {...middleClickProps(() => openInNewWindow(childPath))}
-                            className={`truncate transition-colors ${
+                            className={`order-last basis-full xl:order-none xl:basis-auto truncate transition-colors ${
                               strikethrough
                                 ? 'line-through text-gray-400 dark:text-gray-500'
                                 : isDone
@@ -714,7 +720,7 @@ export function SubItemList({
                                 }}
                                 disabled={unlinkMutation.isPending}
                                 aria-label={t('subItems.unlink')}
-                                className="inline-flex items-center justify-center w-6 h-6 rounded-md text-gray-400 hover:text-red-600 hover:bg-red-50 dark:text-gray-500 dark:hover:text-red-400 dark:hover:bg-red-900/30 transition-opacity sm:opacity-0 sm:group-hover/subitem:opacity-100 focus:opacity-100 disabled:opacity-50"
+                                className="inline-flex items-center justify-center w-6 h-6 rounded-md text-gray-400 hover:text-red-600 hover:bg-red-50 dark:text-gray-500 dark:hover:text-red-400 dark:hover:bg-red-900/30 transition-opacity can-hover:opacity-0 group-hover/subitem:opacity-100 focus:opacity-100 disabled:opacity-50"
                               >
                                 <X className="h-3.5 w-3.5" />
                               </button>

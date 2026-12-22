@@ -146,10 +146,11 @@ export function AttachmentList({ projectKey, itemNumber, sortOrder = 'desc', hig
               </button>
             </ScrollableRow>
             {editingCommentId === a.id ? (
-              <div className="flex items-center gap-1 mt-0.5">
+              <div className="flex flex-wrap sm:flex-nowrap items-center gap-1 mt-0.5">
                 <input
                   type="text"
-                  className="text-xs border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 rounded px-1.5 py-0.5 flex-1"
+                  aria-label={t('attachments.editDescription')}
+                  className="text-xs border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 rounded px-1.5 py-0.5 min-w-0 basis-full sm:basis-0 grow"
                   value={editCommentDraft}
                   onChange={(e) => setEditCommentDraft(e.target.value)}
                   onKeyDown={(e) => {
@@ -184,7 +185,7 @@ export function AttachmentList({ projectKey, itemNumber, sortOrder = 'desc', hig
                 }}
               >{a.comment}</p>
             ) : null}
-            <p className="text-xs text-gray-400 dark:text-gray-500 mt-0.5">
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
               {formatFileSize(a.size_bytes)} &middot; {uploaderName(a.uploader_id)} &middot; {new Date(a.created_at).toLocaleString()}
             </p>
           </div>
@@ -192,6 +193,7 @@ export function AttachmentList({ projectKey, itemNumber, sortOrder = 'desc', hig
             {canManageAttachment(a.uploader_id) && (
               <Tooltip content={t('attachments.editDescription')}>
                 <button
+                  aria-label={t('attachments.editDescription')}
                   className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
                   onClick={() => {
                     setEditingCommentId(a.id)
@@ -206,6 +208,7 @@ export function AttachmentList({ projectKey, itemNumber, sortOrder = 'desc', hig
             )}
             <Tooltip content={t('preview.download')}>
               <button
+                aria-label={t('preview.download')}
                 className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
                 onClick={() => handleDownload(a.id, a.filename)}
               >
@@ -217,6 +220,7 @@ export function AttachmentList({ projectKey, itemNumber, sortOrder = 'desc', hig
             {canManageAttachment(a.uploader_id) && (
               <Tooltip content={t('common.delete')}>
                 <button
+                  aria-label={t('common.delete')}
                   className="p-1 text-red-400 hover:text-red-600 dark:hover:text-red-300 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
                   onClick={() => setDeleteTarget(a)}
                 >

@@ -48,6 +48,18 @@ function formatEventLabel(event: WorkItemEvent, t: TFunction, language: string):
   if (event.event_type === 'repository_unlinked') return t('activity.unlinkedRepository')
   if (event.event_type === 'pull_request_linked') return t('activity.linkedPullRequest')
   if (event.event_type === 'pull_request_unlinked') return t('activity.unlinkedPullRequest')
+  if (event.event_type === 'attachment_added') return t('activity.addedAttachment')
+  if (event.event_type === 'attachment_removed') return t('activity.removedAttachment')
+  if (event.event_type === 'inline_comment_added') return t('activity.addedInlineComment')
+  if (event.event_type === 'inline_comment_replied') return t('activity.repliedInlineComment')
+  if (event.event_type === 'inline_comment_outdated') return t('activity.outdatedInlineComment')
+  if (event.event_type === 'relation_added') return t('activity.addedRelation')
+  if (event.event_type === 'relation_removed') return t('activity.removedRelation')
+  if (event.event_type === 'time_logged') return t('activity.loggedTime')
+  if (event.event_type === 'time_entry_updated') return t('activity.editedTimeEntry')
+  if (event.event_type === 'time_entry_deleted') return t('activity.deletedTimeEntry')
+  if (event.event_type === 'watcher_added') return t('activity.addedWatcher')
+  if (event.event_type === 'watcher_removed') return t('activity.removedWatcher')
   if (event.event_type === 'labeled') return t('activity.labeled')
   if (event.event_type === 'unlabeled') return t('activity.unlabeled')
   if (event.event_type === 'sub_item_added') return t('activity.subItemAdded')
@@ -108,7 +120,7 @@ export function ActivityTimeline({ projectKey, itemNumber, sortOrder = 'desc', o
               </div>
               <FieldChangeDiff event={event} members={members} t={t} onExpand={setDiffTarget} />
               <CommentPreview event={event} t={t} onExpand={setDiffTarget} />
-              <span className="text-xs text-gray-400 dark:text-gray-500">{new Date(event.created_at).toLocaleString()}</span>
+              <span className="text-xs text-gray-500 dark:text-gray-400">{new Date(event.created_at).toLocaleString()}</span>
             </div>
           )
         })}
@@ -508,7 +520,7 @@ function AttachmentLink({ event, onClick }: { event: WorkItemEvent; onClick?: (a
       <>
         {' '}
         <button
-          className="text-indigo-600 dark:text-indigo-400 hover:underline"
+          className="text-left text-indigo-600 dark:text-indigo-400 hover:underline"
           onClick={() => onClick(attachmentId)}
         >
           {filename}

@@ -26,6 +26,14 @@ describe('resolveActivityValue', () => {
     expect(resolveActivityValue('assignee_id', 'u1', members, t)).toBe('Ada')
   })
 
+  it('shows an estimate in hours and minutes', () => {
+    expect(resolveActivityValue('estimated_seconds', '14400', undefined, t)).toBe('4h')
+    expect(resolveActivityValue('estimated_seconds', '5400', undefined, t)).toBe('1h 30m')
+    expect(resolveActivityValue('estimated_seconds', '1800', undefined, t)).toBe('30m')
+    // Past a day it stays in hours, as in the Properties panel.
+    expect(resolveActivityValue('estimated_seconds', '129600', undefined, t)).toBe('36h')
+  })
+
   it('leaves an untranslated field alone', () => {
     expect(resolveActivityValue('title', 'Hello', undefined, t)).toBe('Hello')
   })

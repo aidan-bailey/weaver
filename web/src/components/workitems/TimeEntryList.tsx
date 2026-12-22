@@ -122,39 +122,42 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
     <div className="space-y-4">
       {!readOnly && (
         <div className="pb-3 border-b border-gray-100 dark:border-gray-700 space-y-2">
-          <div className="flex gap-2 items-center">
-            <Input
-              type="text"
-              className="flex-1 min-w-0 sm:flex-none sm:w-24 sm:shrink-0"
-              value={duration}
-              onChange={(e) => setDuration(e.target.value)}
-              placeholder={t('timeTracking.durationPlaceholder')}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && parseDurationString(duration)) {
-                  e.preventDefault()
-                  handleCreate()
-                }
-              }}
-            />
-            <Input
-              type="date"
-              className="flex-1 min-w-0 sm:flex-none sm:shrink-0"
-              value={startedAt}
-              onChange={(e) => setStartedAt(e.target.value)}
-            />
-            <Input
-              className="hidden sm:block flex-1 min-w-0"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder={t('timeTracking.descriptionPlaceholder')}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && parseDurationString(duration)) {
-                  e.preventDefault()
-                  handleCreate()
-                }
-              }}
-            />
-            <span className="hidden sm:contents">
+          <div className="flex flex-wrap gap-2 items-center">
+            <div className="grow basis-32 min-w-0">
+              <Input
+                type="text"
+                value={duration}
+                onChange={(e) => setDuration(e.target.value)}
+                placeholder={t('timeTracking.durationPlaceholder')}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && parseDurationString(duration)) {
+                    e.preventDefault()
+                    handleCreate()
+                  }
+                }}
+              />
+            </div>
+            <div className="grow basis-36 min-w-0">
+              <Input
+                type="date"
+                value={startedAt}
+                onChange={(e) => setStartedAt(e.target.value)}
+              />
+            </div>
+            <div className="hidden sm:flex grow-[999] basis-72 min-w-0 items-center gap-2">
+              <div className="flex-1 min-w-0">
+                <Input
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder={t('timeTracking.descriptionPlaceholder')}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && parseDurationString(duration)) {
+                      e.preventDefault()
+                      handleCreate()
+                    }
+                  }}
+                />
+              </div>
               <Button
                 className="py-2 text-sm shrink-0"
                 onClick={handleCreate}
@@ -162,21 +165,22 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
               >
                 {createMutation.isPending ? t('timeTracking.logging') : t('timeTracking.logTime')}
               </Button>
-            </span>
+            </div>
           </div>
           <div className="flex gap-2 items-center sm:hidden">
-            <Input
-              className="flex-1 min-w-0"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder={t('timeTracking.descriptionPlaceholder')}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && parseDurationString(duration)) {
-                  e.preventDefault()
-                  handleCreate()
-                }
-              }}
-            />
+            <div className="flex-1 min-w-0">
+              <Input
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder={t('timeTracking.descriptionPlaceholder')}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && parseDurationString(duration)) {
+                    e.preventDefault()
+                    handleCreate()
+                  }
+                }}
+              />
+            </div>
             <Button
               className="py-2 text-sm shrink-0"
               onClick={handleCreate}
@@ -198,18 +202,20 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
           className="group/entry border-b border-gray-100 dark:border-gray-700 pb-3"
         >
           <div className="flex items-center justify-between gap-2 mb-1">
-            <div className="flex items-center gap-2 min-w-0">
-              <Avatar name={authorName(entry.user_id)} avatarUrl={authorAvatarUrl(entry.user_id)} size="xs" />
-              <span className="text-sm font-medium text-gray-700 dark:text-gray-300 shrink-0">{authorName(entry.user_id)}</span>
-              <span className="text-sm font-semibold text-indigo-600 dark:text-indigo-400 shrink-0">
-                {formatDuration(entry.duration_seconds)}
-              </span>
-              <ScrollableDate date={entry.started_at} />
+            <div className="flex items-start gap-2 min-w-0">
+              <span className="mt-px inline-flex shrink-0"><Avatar name={authorName(entry.user_id)} avatarUrl={authorAvatarUrl(entry.user_id)} size="xs" /></span>
+              <div className="flex flex-wrap items-center gap-x-2 min-w-0">
+                <span className="text-sm font-medium text-gray-700 dark:text-gray-300 truncate">{authorName(entry.user_id)}</span>
+                <span className="text-sm font-semibold text-indigo-600 dark:text-indigo-400 shrink-0">
+                  {formatDuration(entry.duration_seconds)}
+                </span>
+                <ScrollableDate date={entry.started_at} className="shrink-0" />
+              </div>
             </div>
             {user && entry.user_id === user.id && !readOnly && editingId !== entry.id && (
               <div className="flex items-center shrink-0">
                 <button
-                  className="group/edit relative inline-flex items-center justify-center w-7 h-7 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:text-gray-500 dark:hover:text-gray-300 dark:hover:bg-gray-700 transition-colors sm:opacity-0 sm:group-hover/entry:opacity-100"
+                  className="group/edit relative inline-flex items-center justify-center w-7 h-7 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:text-gray-500 dark:hover:text-gray-300 dark:hover:bg-gray-700 transition-colors can-hover:opacity-0 group-hover/entry:opacity-100 focus-visible:opacity-100"
                   onClick={() => startEdit(entry)}
                 >
                   <svg className="w-4 h-4" fill="none" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5">
@@ -220,7 +226,7 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
                   </span>
                 </button>
                 <button
-                  className="group/del relative inline-flex items-center justify-center w-7 h-7 rounded-md text-red-400 hover:text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:text-red-300 dark:hover:bg-red-900/30 transition-colors sm:opacity-0 sm:group-hover/entry:opacity-100"
+                  className="group/del relative inline-flex items-center justify-center w-7 h-7 rounded-md text-red-400 hover:text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:text-red-300 dark:hover:bg-red-900/30 transition-colors can-hover:opacity-0 group-hover/entry:opacity-100 focus-visible:opacity-100"
                   onClick={() => setDeletingId(entry.id)}
                 >
                   <svg className="w-4 h-4" fill="none" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5">
@@ -238,38 +244,41 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
           )}
           {editingId === entry.id && (
             <div className="mt-2 space-y-2">
-              <div className="flex gap-2 items-center">
-                <Input
-                  type="text"
-                  className="flex-1 min-w-0 sm:flex-none sm:w-24 sm:shrink-0"
-                  value={editDuration}
-                  onChange={(e) => setEditDuration(e.target.value)}
-                  placeholder={t('timeTracking.durationPlaceholder')}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') { e.preventDefault(); handleUpdate() }
-                    if (e.key === 'Escape') setEditingId(null)
-                  }}
-                />
-                <Input
-                  type="date"
-                  className="flex-1 min-w-0 sm:flex-none sm:shrink-0"
-                  value={editStartedAt}
-                  onChange={(e) => setEditStartedAt(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape') setEditingId(null)
-                  }}
-                />
-                <Input
-                  className="hidden sm:block flex-1 min-w-0"
-                  value={editDescription}
-                  onChange={(e) => setEditDescription(e.target.value)}
-                  placeholder={t('timeTracking.descriptionPlaceholder')}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') { e.preventDefault(); handleUpdate() }
-                    if (e.key === 'Escape') setEditingId(null)
-                  }}
-                />
-                <span className="hidden sm:contents">
+              <div className="flex flex-wrap gap-2 items-center">
+                <div className="grow basis-32 min-w-0">
+                  <Input
+                    type="text"
+                    value={editDuration}
+                    onChange={(e) => setEditDuration(e.target.value)}
+                    placeholder={t('timeTracking.durationPlaceholder')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') { e.preventDefault(); handleUpdate() }
+                      if (e.key === 'Escape') setEditingId(null)
+                    }}
+                  />
+                </div>
+                <div className="grow basis-36 min-w-0">
+                  <Input
+                    type="date"
+                    value={editStartedAt}
+                    onChange={(e) => setEditStartedAt(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') setEditingId(null)
+                    }}
+                  />
+                </div>
+                <div className="hidden sm:flex grow-[999] basis-80 min-w-0 items-center gap-2">
+                  <div className="flex-1 min-w-0">
+                    <Input
+                      value={editDescription}
+                      onChange={(e) => setEditDescription(e.target.value)}
+                      placeholder={t('timeTracking.descriptionPlaceholder')}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') { e.preventDefault(); handleUpdate() }
+                        if (e.key === 'Escape') setEditingId(null)
+                      }}
+                    />
+                  </div>
                   <Button
                     className="py-2 text-sm shrink-0 w-20"
                     onClick={handleUpdate}
@@ -284,19 +293,20 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
                   >
                     {t('common.cancel')}
                   </Button>
-                </span>
+                </div>
               </div>
               <div className="flex gap-2 items-center sm:hidden">
-                <Input
-                  className="flex-1 min-w-0"
-                  value={editDescription}
-                  onChange={(e) => setEditDescription(e.target.value)}
-                  placeholder={t('timeTracking.descriptionPlaceholder')}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') { e.preventDefault(); handleUpdate() }
-                    if (e.key === 'Escape') setEditingId(null)
-                  }}
-                />
+                <div className="flex-1 min-w-0">
+                  <Input
+                    value={editDescription}
+                    onChange={(e) => setEditDescription(e.target.value)}
+                    placeholder={t('timeTracking.descriptionPlaceholder')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') { e.preventDefault(); handleUpdate() }
+                      if (e.key === 'Escape') setEditingId(null)
+                    }}
+                  />
+                </div>
                 <button
                   type="button"
                   className="shrink-0 inline-flex items-center justify-center w-9 h-9 rounded-md border border-indigo-500 text-indigo-600 hover:bg-indigo-50 dark:border-indigo-400 dark:text-indigo-400 dark:hover:bg-indigo-900/30 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"

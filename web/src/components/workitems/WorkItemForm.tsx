@@ -576,9 +576,9 @@ export function WorkItemForm({
       </div>
       <div className="shrink-0 border-t border-gray-200 px-6 py-4 dark:border-gray-700">
         {submitError && <p className="mb-2 text-sm text-red-600 dark:text-red-400">{submitError}</p>}
-        <div className="flex items-center gap-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
           {attachmentsField}
-          <div className="flex shrink-0 gap-3">{actions}</div>
+          <div className="flex shrink-0 justify-end gap-3">{actions}</div>
         </div>
       </div>
     </form>
@@ -636,6 +636,7 @@ function MultiUserPicker({ members, selectedIds, onChange, disabled }: MultiUser
             <button
               type="button"
               className="hover:text-indigo-900 dark:hover:text-indigo-100"
+              aria-label={t('labels.remove', { name: m.display_name })}
               onClick={(e) => { e.stopPropagation(); onChange(selectedIds.filter((id) => id !== m.user_id)) }}
             >
               ×

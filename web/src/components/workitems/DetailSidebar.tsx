@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useMemo } from 'react'
+import { useState, useRef, useEffect, useId, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Select } from '@/components/ui/Select'
 import { Input } from '@/components/ui/Input'
@@ -26,6 +26,7 @@ import { needsStartConfirm, statusCategory } from '@/utils/dependencies'
 import { useStartBlockedConfirm } from '@/components/workitems/StartBlockedConfirm'
 import { TransitionWarningsBanner } from '@/components/workitems/TransitionWarningsBanner'
 import { statusText } from '@/utils/workflowStatus'
+import { formatHoursMinutes } from '@/utils/activityValues'
 import { COMPLEXITIES, isComplexity } from '@/utils/complexity'
 
 interface DetailSidebarProps {
@@ -56,14 +57,6 @@ const VISIBILITIES = ['internal', 'portal', 'public'] as const
 
 const NO_LABELS: Label[] = []
 
-function formatDuration(totalSeconds: number): string {
-  const h = Math.floor(totalSeconds / 3600)
-  const m = Math.floor((totalSeconds % 3600) / 60)
-  if (h === 0) return `${m}m`
-  if (m === 0) return `${h}h`
-  return `${h}h ${m}m`
-}
-
 function parseDurationString(input: string): number | null {
   const regex = /^(?:(\d+)h)?\s*(?:(\d+)m)?$/i
   const match = input.match(regex)
@@ -81,6 +74,8 @@ function parseDurationString(input: string): number | null {
 
 export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedTransitions, members, milestones = [], typeWorkflows, allWorkflows, onUpdate, pendingStatusEdit, onDelete, readOnly = false, updateError = false, updateErrorMessage, transitionMessages = [], onDismissTransitionMessages }: DetailSidebarProps) {
   const { t } = useTranslation()
+  // On a phone the hidden side panel and the Properties dialog are both mounted, so a fixed id would be in the page twice.
+  const fieldId = useId()
   const [pendingType, setPendingType] = useState<string | null>(null)
   const [statusWarning, setStatusWarning] = useState(false)
   const [showVisibilityInfo, setShowVisibilityInfo] = useState(false)
@@ -220,17 +215,18 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
       </div>
 
       <div className="space-y-2 pb-4 border-b border-gray-100 dark:border-gray-700">
-        <Field label={t('timeTracking.estimate')}>
+        <Field label={t('timeTracking.estimate')} htmlFor={`${fieldId}-estimate`}>
           <Input
+            id={`${fieldId}-estimate`}
             type="text"
-            defaultValue={item.estimated_seconds != null ? formatDuration(item.estimated_seconds) : ''}
+            defaultValue={item.estimated_seconds != null ? formatHoursMinutes(item.estimated_seconds) : ''}
             placeholder={t('timeTracking.estimatePlaceholder')}
             error={estimateError}
             disabled={readOnly}
             onKeyDown={(e) => {
               if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
               if (e.key === 'Escape') {
-                (e.target as HTMLInputElement).value = item.estimated_seconds != null ? formatDuration(item.estimated_seconds) : ''
+                (e.target as HTMLInputElement).value = item.estimated_seconds != null ? formatHoursMinutes(item.estimated_seconds) : ''
                 setEstimateError(undefined)
                 ;(e.target as HTMLInputElement).blur()
               }
@@ -258,7 +254,7 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
           <div className="flex justify-between">
             <span>{t('timeTracking.logged')}</span>
             <span className="font-medium text-gray-700 dark:text-gray-300">
-              {formatDuration(timeData?.total_logged_seconds ?? 0)}
+              {formatHoursMinutes(timeData?.total_logged_seconds ?? 0)}
             </span>
           </div>
           {item.estimated_seconds != null && item.estimated_seconds > 0 && (() => {
@@ -277,14 +273,15 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
         </div>
       </div>
 
-      <Field label={t('workitems.form.type')}>
-        <Select value={pendingStatusEdit?.type ?? pendingType ?? item.type} onChange={(e) => handleTypeChange(e.target.value)} disabled={readOnly || pendingStatusEdit !== undefined}>
+      <Field label={t('workitems.form.type')} htmlFor={`${fieldId}-type`}>
+        <Select id={`${fieldId}-type`} value={pendingStatusEdit?.type ?? pendingType ?? item.type} onChange={(e) => handleTypeChange(e.target.value)} disabled={readOnly || pendingStatusEdit !== undefined}>
           {TYPES.map((tp) => <option key={tp} value={tp}>{t(`workitems.types.${tp}`)}</option>)}
         </Select>
       </Field>
 
-      <Field label={t('workitems.form.status')}>
+      <Field label={t('workitems.form.status')} htmlFor={`${fieldId}-status`}>
         <Select
+          id={`${fieldId}-status`}
           value={pendingStatusEdit?.status ?? (pendingType ? '' : item.status)}
           onChange={(e) => handleStatusChange(e.target.value)}
           className={statusWarning ? 'ring-2 ring-red-500 border-red-500' : ''}
@@ -312,14 +309,15 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
         )}
       </Field>
 
-      <Field label={t('workitems.form.priority')}>
-        <Select value={item.priority} onChange={(e) => onUpdate({ priority: e.target.value })} disabled={readOnly}>
+      <Field label={t('workitems.form.priority')} htmlFor={`${fieldId}-priority`}>
+        <Select id={`${fieldId}-priority`} value={item.priority} onChange={(e) => onUpdate({ priority: e.target.value })} disabled={readOnly}>
           {PRIORITIES.map((p) => <option key={p} value={p}>{t(`workitems.priorities.${p}`)}</option>)}
         </Select>
       </Field>
 
-      <Field label={t('workitems.form.complexity')}>
+      <Field label={t('workitems.form.complexity')} htmlFor={`${fieldId}-complexity`}>
         <Select
+          id={`${fieldId}-complexity`}
           value={isComplexity(item.complexity) ? item.complexity : ''}
           onChange={(e) => onUpdate({ complexity: e.target.value || null })}
           disabled={readOnly}
@@ -338,8 +336,9 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
         />
       </Field>
 
-      <Field label={t('workitems.form.milestone')}>
+      <Field label={t('workitems.form.milestone')} htmlFor={`${fieldId}-milestone`}>
         <Select
+          id={`${fieldId}-milestone`}
           value={item.milestone_id ?? ''}
           onChange={(e) => onUpdate({ milestone_id: e.target.value || null })}
           disabled={readOnly}
@@ -354,15 +353,16 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
       <div>
         <div className="flex items-center gap-1 mb-1">
           <label className="block text-xs font-medium text-gray-500 dark:text-gray-400">{t('workitems.form.visibility')}</label>
-          <button type="button" onClick={() => setShowVisibilityInfo(true)} className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-500 dark:hover:text-gray-300">
+          <button type="button" aria-label={t('workitems.form.visibility')} onClick={() => setShowVisibilityInfo(true)} className="p-1.5 -m-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-500 dark:hover:text-gray-300">
             <Info className="h-3.5 w-3.5" />
           </button>
         </div>
         <VisibilityPicker value={item.visibility} onChange={(v) => onUpdate({ visibility: v })} disabled={readOnly} />
       </div>
 
-      <Field label={t('workitems.form.dueDate')}>
+      <Field label={t('workitems.form.dueDate')} htmlFor={`${fieldId}-due-date`}>
         <Input
+          id={`${fieldId}-due-date`}
           type="date"
           value={item.due_date ?? ''}
           onChange={(e) => onUpdate({ due_date: e.target.value || null })}
@@ -414,10 +414,11 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
   )
 }
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
+/** `htmlFor` is the id of the select or input the label names; a picker that names itself goes without. */
+function Field({ label, htmlFor, children }: { label: string; htmlFor?: string; children: React.ReactNode }) {
   return (
     <div>
-      <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">{label}</label>
+      <label htmlFor={htmlFor} className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">{label}</label>
       {children}
     </div>
   )

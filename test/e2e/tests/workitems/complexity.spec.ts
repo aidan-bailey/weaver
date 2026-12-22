@@ -23,8 +23,7 @@ test.describe('Complexity levels', () => {
 
     await page.goto(`/d/projects/${key}/items/${item.item_number}`);
     const panel = page.getByRole('complementary', { name: 'Properties' });
-    // The sidebar's field labels are not tied to their selects, so take the select after the label.
-    const select = panel.getByText('Complexity', { exact: true }).locator('xpath=following::select[1]');
+    const select = panel.getByLabel('Complexity', { exact: true });
     await expect(select).toHaveValue('', { timeout: 10000 });
     await expect(select.locator('option')).toHaveText(['None', 'Low', 'Medium', 'High', 'Extra high']);
 

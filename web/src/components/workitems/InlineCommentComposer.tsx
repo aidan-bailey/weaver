@@ -11,8 +11,8 @@ interface InlineCommentComposerProps {
 }
 
 /**
- * Composer card for a brand-new inline comment. It is positioned by its
- * parent (anchored to the text selection); this component only renders the
+ * Composer card for a brand-new inline comment. It is positioned and sized by
+ * its parent (anchored to the text selection); this component only renders the
  * card body.
  */
 export function InlineCommentComposer({
@@ -31,7 +31,7 @@ export function InlineCommentComposer({
 
   return (
     <div
-      className="w-80 max-w-[90vw] rounded-md border border-indigo-300 dark:border-indigo-600 bg-white dark:bg-gray-800 shadow-lg p-3"
+      className="rounded-md border border-indigo-300 dark:border-indigo-600 bg-white dark:bg-gray-800 shadow-lg p-3"
       data-testid="inline-comment-composer"
     >
       <div className="text-xs text-gray-500 dark:text-gray-400 mb-2">

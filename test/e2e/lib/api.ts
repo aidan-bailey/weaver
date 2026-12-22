@@ -1514,8 +1514,9 @@ export async function listMembers(
   request: APIRequestContext,
   token: string,
   projectKey: string,
+  namespace = 'default',
 ): Promise<any[]> {
-  const res = await request.get(`${BASE_URL}/api/v1/default/projects/${projectKey}/members`, {
+  const res = await request.get(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/members`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok()) throw new Error(`List members failed (${res.status()}): ${await res.text()}`);

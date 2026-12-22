@@ -429,6 +429,12 @@ export function ProjectSettingsPage() {
   }
 
   function handleInviteByEmail(email: string) {
+    // The API refuses an invite with the role owner.
+    if (newMemberRole === 'owner') {
+      setMemberError(t('projects.settings.emailInviteOwnerError'))
+      return
+    }
+    setMemberError('')
     setEmailInput(email)
     setShowEmailInviteModal(true)
   }
@@ -582,14 +588,17 @@ export function ProjectSettingsPage() {
               <div className="flex flex-wrap gap-2 items-start">
                 <UserSearchInput
                   excludeUserIds={[...memberIds, ...stagedUsers.map((u) => u.id)]}
-                  currentNamespaceSlug={project.namespace_slug}
+                  currentNamespaceSlug={hasMultipleNamespaces ? project.namespace_slug : undefined}
                   onSelectMember={handleStageUser}
                   onInviteEmail={handleInviteByEmail}
                 />
                 <div className="ms-auto flex gap-2 items-start">
                   <RoleSelect
                     value={newMemberRole}
-                    onChange={setNewMemberRole}
+                    onChange={(role) => {
+                      setMemberError('') // it can be about the role chosen before
+                      setNewMemberRole(role)
+                    }}
                     roles={assignableRoles}
                     isOwner={isOwner}
                   />

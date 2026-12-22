@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,6 +24,8 @@ type mockProjectRepo struct {
 	projects  map[uuid.UUID]*model.Project
 	byKey     map[string]*model.Project
 	scopeRows []model.ScopedProject // returned by ListScope
+	nsSlug    string                // the namespace of every project, for ResolveNamespacesByIDs; empty: none known
+	nsErr     error                 // ResolveNamespacesByIDs answers it, when set
 }
 
 func newMockProjectRepo() *mockProjectRepo {
@@ -149,8 +152,15 @@ func (m *mockProjectRepo) ResolveNamespaces(_ context.Context, _ []string) (map[
 	return nil, nil
 }
 
-func (m *mockProjectRepo) ResolveNamespacesByIDs(_ context.Context, _ []uuid.UUID) (map[uuid.UUID]model.ProjectNamespaceInfo, error) {
-	return nil, nil
+func (m *mockProjectRepo) ResolveNamespacesByIDs(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]model.ProjectNamespaceInfo, error) {
+	if m.nsErr != nil || m.nsSlug == "" {
+		return nil, m.nsErr
+	}
+	infos := make(map[uuid.UUID]model.ProjectNamespaceInfo, len(ids))
+	for _, id := range ids {
+		infos[id] = model.ProjectNamespaceInfo{NamespaceSlug: m.nsSlug}
+	}
+	return infos, nil
 }
 
 type mockProjectMemberRepo struct {
@@ -385,6 +395,14 @@ func (noopUserSettingRepo) Delete(context.Context, uuid.UUID, *uuid.UUID, string
 
 func projectTestSetup(t *testing.T) (*ProjectHandler, *model.AuthInfo) {
 	t.Helper()
+	h, info, _ := projectTestSetupWithRepo(t)
+	return h, info
+}
+
+// projectTestSetupWithRepo is projectTestSetup, with the project store so a
+// test can say which namespace its projects are in.
+func projectTestSetupWithRepo(t *testing.T) (*ProjectHandler, *model.AuthInfo, *mockProjectRepo) {
+	t.Helper()
 
 	projectRepo := newMockProjectRepo()
 	memberRepo := newMockProjectMemberRepo()
@@ -409,7 +427,7 @@ func projectTestSetup(t *testing.T) (*ProjectHandler, *model.AuthInfo) {
 		IsActive:    true,
 	})
 
-	return h, info
+	return h, info, projectRepo
 }
 
 func createTestProject(t *testing.T, h *ProjectHandler, info *model.AuthInfo) {
@@ -541,6 +559,61 @@ func TestGetProject_Handler(t *testing.T) {
 	data := resp["data"].(map[string]interface{})
 	if data["key"] != "TEST" {
 		t.Fatalf("expected key 'TEST', got %v", data["key"])
+	}
+}
+
+// Every answer that carries one project names its namespace: the settings page
+// reads the slug to tell who is outside the namespace and gets an invite, and
+// it keeps the answer of a create or an update as the project it shows.
+func TestProject_Handler_NamesTheNamespace(t *testing.T) {
+	requests := []struct {
+		name, method, body string
+		call               func(*ProjectHandler) http.HandlerFunc
+		status             int
+	}{
+		{"create", http.MethodPost, `{"name":"Second","key":"SECND"}`, func(h *ProjectHandler) http.HandlerFunc { return h.Create }, http.StatusCreated},
+		{"get", http.MethodGet, "", func(h *ProjectHandler) http.HandlerFunc { return h.Get }, http.StatusOK},
+		{"update", http.MethodPatch, `{"name":"Renamed"}`, func(h *ProjectHandler) http.HandlerFunc { return h.Update }, http.StatusOK},
+	}
+	lookups := []struct {
+		name string
+		slug string
+		err  error
+		want any
+	}{
+		{"known", "acme", nil, "acme"},
+		{"lookup fails", "acme", errors.New("connection reset"), nil},
+	}
+	for _, rq := range requests {
+		for _, lk := range lookups {
+			t.Run(rq.name+"/"+lk.name, func(t *testing.T) {
+				h, info, repo := projectTestSetupWithRepo(t)
+				createTestProject(t, h, info)
+				repo.nsSlug, repo.nsErr = lk.slug, lk.err
+
+				req := httptest.NewRequest(rq.method, "/api/v1/acme/projects/TEST", bytes.NewBufferString(rq.body))
+				rctx := chi.NewRouteContext()
+				rctx.URLParams.Add("projectKey", "TEST")
+				ctx := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
+				req = req.WithContext(model.ContextWithAuthInfo(ctx, info))
+				w := httptest.NewRecorder()
+
+				rq.call(h)(w, req)
+
+				if w.Code != rq.status {
+					t.Fatalf("expected %d, got %d: %s", rq.status, w.Code, w.Body.String())
+				}
+				var resp struct {
+					Data map[string]any `json:"data"`
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+					t.Fatal(err)
+				}
+				if got := resp.Data["namespace_slug"]; got != lk.want {
+					t.Errorf("namespace_slug = %v, want %v", got, lk.want)
+				}
+			})
+		}
 	}
 }
 

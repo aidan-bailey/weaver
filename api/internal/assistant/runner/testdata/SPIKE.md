@@ -142,7 +142,8 @@ Give the line a top-level `uuid`. Below, `1111…` is the first line's and `2222
 
 - **With a `uuid`, the CLI reports each line's life**, with no extra flag:
   `{"type":"command_lifecycle","command_uuid":"2222…","state":…}` is `queued` as soon as the line is written, `started` when a
-  turn takes it in, and `completed` when it is answered. A line whose turn `now` stopped ends `cancelled` instead.
+  turn takes it in, and `completed` when it is answered. A line whose turn `now` or an interrupt stopped ends `cancelled`
+  instead, and one that `cancel_queued` dropped goes from `queued` to `cancelled` with no `started`.
 - **Each `result` lists the lines its turn took in** in `user_message_uuids`, and the first of them in `user_message_uuid`. Those
   are the lines it answers unless the turn was stopped:
 
@@ -271,26 +272,35 @@ not run.
 **For all four:**
 
 - Write every user line with a `uuid` that Weaver keeps with the message, and follow each line by its `command_lifecycle`:
-  `queued`, `started`, then `completed` or `cancelled`.
+  `queued`, `started`, then `completed` or `cancelled`. A line dropped by `cancel_queued` gets no `started`.
 - A `result` ends one turn, not the conversation's work: another line may be waiting, and `queued_turn_count` doesn't say so.
   `Manager`'s single `inFlight` flag, cleared on the first `result`, can't carry this.
 - Inferred: the process is free when every line written has reached `completed` or `cancelled`. Every line with a `uuid` did in these
-  runs, except where the process was killed. But no run had a failed turn (an API error, a usage limit, not signed in), so what
-  such a turn's line reports is unknown. Don't rely on every line reaching one of the two states: a runner that waits only for them
-  could stay busy forever, so it needs another way out.
+  runs, except where the process was killed. But no run with a `uuid` had a failed turn (an API error, a usage limit, not
+  signed in), so what such a turn's line reports is unknown. Don't rely on every line reaching one of the two states: a runner that
+  waits only for them could stay busy forever.
+- Inferred, a likely way out: also release a line on the `result` that lists it in `user_message_uuids`. Every line that was
+  `started` here was listed in one, except where the process was killed, and the older `turn_not_signed_in.jsonl` (no `uuid`) shows a
+  failed turn that does end with a `result` (`is_error` true, `terminal_reason` `api_error`).
 - Read `terminal_reason` before `is_error`. `aborted_streaming` and `aborted_tools` are stops, whatever `subtype` and `is_error`
   say; today's `Parser` would report an interrupt's `result` as `turn_failed`.
 - **Close the waiting approval card yourself** on Stop and on `now`. The CLI cancels its `approve` call, but `mcp-go` v0.44.0, which
   serves it in the runner, has no handler for `notifications/cancelled` and the runner adds none, so the card
   would stay until it is answered, `ApprovalTimeout` passes or the process ends.
+- **Close it after the stopped `result`, not before** (or with the kill, if it comes to that). Write the interrupt or the `now` line
+  first. Closing the card
+  (`cancelPending`) answers `approve` with a deny, and `Manager.Stop` does that before its kill. Before an interrupt, the deny could
+  reach the CLI first, as an ordinary refusal, and the turn would carry on until the interrupt is read. Not confirmed: an answer
+  that reaches the CLI after it cancelled the call, whether from closing the card or from the user; no run answered `approve`
+  then.
 
 **Next step: go.**
 
 - Write: `{"type":"user","message":{"role":"user","content":"…"},"uuid":"…"}`. Tried mid-call, at the `tool_use` line, during
   text, and with no turn running.
-- Read: `started` says a turn took it in. If a turn was running and goes on to another model request, that is after the
-  `tool_result`, with no new `system/init`, and one `result` lists both lines. Otherwise the line gets its own turn after the
-  `result`.
+- Read: `started` says a turn took it in. In the runs that was after the `tool_result`, with no new `system/init` and one `result`
+  that lists both lines, or else after the `result`, in a turn of the line's own. Which of the two is inferred, as above: it joins if
+  the running turn makes another model request.
 - Weaver: show the message as waiting until `started`; one reply can answer two messages.
 - Not confirmed: a line written while an approval waits; two or more lines waiting at once.
 
@@ -302,19 +312,20 @@ not run.
   text (one run, `turn_midturn_now_text.jsonl`).
 - What became of the stopped request differed by where `now` came:
 
-  | `now` written | The new turn | Runs | Fixture |
-  |---|---|---|---|
-  | while `read_thing` ran | called it again and answered both lines | all five mid-call, and one at the `tool_use` line whose call had just started | `turn_midturn_now.jsonl`, `turn_midturn_uuid_now.jsonl`, `turn_midturn_uuid_now_2_1_334.jsonl` |
-  | at the `tool_use` line, before the call started | answered F, and did not call it | two | `turn_midturn_now_streaming.jsonl` |
-  | during text | answered F alone | one | `turn_midturn_now_text.jsonl` |
-  | while an approval waited | answered F, and did not ask for the write again | one | `turn_midturn_now_approval.jsonl` |
+  | `now` written | Stopped `result` | The new turn | Runs | Fixture |
+  |---|---|---|---|---|
+  | with `read_thing` running when the turn stopped | `aborted_tools` | called it again and answered both lines | five mid-call; one at the `tool_use` line, whose call started 2 ms after `now` was written | `turn_midturn_now.jsonl`, `turn_midturn_uuid_now.jsonl`, `turn_midturn_uuid_now_2_1_334.jsonl` |
+  | at the `tool_use` line, the call never started | `aborted_streaming` | answered F, and did not call it | two | `turn_midturn_now_streaming.jsonl` |
+  | during text | `aborted_streaming` | answered F alone | one | `turn_midturn_now_text.jsonl` |
+  | while an approval waited | `aborted_tools` | answered F, and did not ask for the write again | one | `turn_midturn_now_approval.jsonl` |
 
 - Weaver: mark the earlier message as stopped, keep its partial text, and don't promise that its request is carried on or that it is
   dropped. **A stopped tool may run a second time**, as `read_thing` did; a write cut off *while it ran* was not tried.
 - The alternative is a plain line, then a plain interrupt. Mid-call, the only place tried, the line ran next and `read_thing` was not
   called again (four runs, `turn_interrupt_queued.jsonl`). Recommended: `now`, as one line can't be separated from its stop.
 - Not confirmed: a second `now` while the first one's turn runs, or `now` with other lines waiting. Until tried, refuse or hold a
-  second `now` until the first has `completed`.
+  second `now` until the first has `completed` or been `cancelled`. Also `now` before the turn's first output (the model thinking, or
+  a new process starting), and `now` after a waiting line has joined the running turn.
 
 **When finished: go.**
 
@@ -336,8 +347,8 @@ not run.
   Stop button promises.
 - Read: the `control_response` with that `request_id`; with `cancel_queued`, `cancelled` names the messages that were dropped (a plain
   interrupt's response has no `cancelled`: read that as none). Then the running turn's `result` with `aborted_streaming` or
-  `aborted_tools`, and its line's `cancelled`. In the one run where the turn had already ended (a plain interrupt, 0.5 s after the
-  `result`), the response came and **no `result` followed**: don't wait for one without a limit.
+  `aborted_tools`, and the `cancelled` of the one line that turn had taken in. In the one run where the turn had already ended (a
+  plain interrupt, 0.5 s after the `result`), the response came and **no `result` followed**: don't wait for one without a limit.
 - Weaver: show the turn as stopped, not failed; keep the partial text; give the dropped messages back to the user or mark them
   not sent. The process and the session stay, so the next message needs no resume.
 - Keep the kill as the fallback when no `control_response` comes within a few seconds (the slowest took 395 ms). After it, the
@@ -345,6 +356,22 @@ not run.
 - `now` can't be Stop: it needs a message, and it started a turn in every run.
 - Not confirmed: `cancel_queued` with nothing waiting, during text, while an approval waits, or with no turn running. A Stop can meet
   the first when the waiting message starts just before it. Also a Stop while a write runs, and with two or more messages waiting.
+- Not confirmed either, and likely to be common: a Stop before the turn's first text (the model thinking, or a new process
+  starting), as every Stop during text came after the third `text_delta`; and a Stop after a waiting line has joined the turn, where
+  it is unknown whether both lines end `cancelled`.
+
+### For the runner's design (read from the code, not run)
+
+Read in `manager.go`, as it is on 2026-12-22:
+
+- **A line accepted mid-turn would skip the check of what the process runs on.** `retireStale` restarts a process whose credential,
+  Context7 value or tool set differs from the request's, but returns early while `inFlight` is set, and `Send` then refuses the
+  turn. Once `Send` accepts it, a message that asks for another one would run on the old process.
+- **The first `result` arms the idle timer.** `read` clears `inFlight` and calls `armIdle` on it, though another line may be running.
+  If that line's turn outlasts `IdleTimeout` with no approval pending, the timer stops the process in the middle of it. A crash in
+  that turn would not be reported either, as `read` reports one only while `inFlight` is set.
+- **"Approve for this chat" would survive a Stop.** `approveAll` is reset only when the process exits. Today's Stop ends the process;
+  an interrupt doesn't. Decide which is wanted.
 
 ## Fixtures
 

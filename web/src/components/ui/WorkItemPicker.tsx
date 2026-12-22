@@ -127,7 +127,7 @@ export function WorkItemPicker({
                 <li key={item.id} role="option" aria-selected={idx === activeIndex}>
                   <button
                     type="button"
-                    className={`w-full text-left px-3 py-2 text-sm ${idx === activeIndex ? 'bg-gray-100 dark:bg-gray-700' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}
+                    className={`w-full text-start px-3 py-2 text-sm ${idx === activeIndex ? 'bg-gray-100 dark:bg-gray-700' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}
                     onClick={() => {
                       onSelect(item.displayId)
                       setOpen(false)

@@ -51,7 +51,7 @@ export function ExpandableConfigCard({
       <div className={`flex justify-between p-6${headerExtra ? ' items-stretch' : ' items-center'}`}>
         <button
           type="button"
-          className="flex flex-1 items-center gap-2 text-left"
+          className="flex flex-1 items-center gap-2 text-start"
           onClick={onToggleExpand}
         >
           {expanded ? (

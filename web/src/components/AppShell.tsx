@@ -316,13 +316,13 @@ function AppShellContent() {
                 <span className="hidden lg:block max-w-48 xl:max-w-80 truncate">{user?.display_name}</span>
               </button>
               {menuOpen && (
-                <div className="absolute right-0 top-full mt-1 w-max min-w-48 max-w-64 bg-white/95 dark:bg-gray-800/95 sm:bg-white/40 sm:dark:bg-gray-800/40 backdrop-blur-sm rounded-md shadow-lg border border-gray-200 dark:border-gray-600 py-1 z-50">
+                <div className="absolute end-0 top-full mt-1 w-max min-w-48 max-w-64 bg-white/95 dark:bg-gray-800/95 sm:bg-white/40 sm:dark:bg-gray-800/40 backdrop-blur-sm rounded-md shadow-lg border border-gray-200 dark:border-gray-600 py-1 z-50">
                   <div className="px-4 py-2 text-xs text-gray-500 dark:text-gray-400 border-b border-gray-100 dark:border-gray-700 wrap-anywhere">
                     {user?.email}
                   </div>
                   <button
                     onClick={() => { setMenuOpen(false); guardedNavigate('/preferences') }}
-                    className="w-full text-left px-4 py-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
+                    className="w-full text-start px-4 py-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
                   >
                     <UserCog className="h-4 w-4 text-gray-400 dark:text-gray-500" />
                     {t('nav.preferences')}
@@ -330,7 +330,7 @@ function AppShellContent() {
                   {user?.global_role === 'admin' && (
                     <button
                       onClick={() => { setMenuOpen(false); guardedNavigate('/admin') }}
-                      className="w-full text-left px-4 py-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
+                      className="w-full text-start px-4 py-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
                     >
                       <Settings className="h-4 w-4 text-gray-400 dark:text-gray-500" />
                       {t('nav.systemSettings')}
@@ -338,7 +338,7 @@ function AppShellContent() {
                   )}
                   <button
                     onClick={() => { setMenuOpen(false); setWelcomeOpen(true) }}
-                    className="w-full text-left px-4 py-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
+                    className="w-full text-start px-4 py-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
                   >
                     <HelpCircle className="h-4 w-4 text-gray-400 dark:text-gray-500" />
                     {t('nav.help')}
@@ -346,7 +346,7 @@ function AppShellContent() {
                   <div className="border-t border-gray-100 dark:border-gray-700" />
                   <button
                     onClick={handleLogout}
-                    className="w-full text-left px-4 py-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
+                    className="w-full text-start px-4 py-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
                   >
                     <LogOut className="h-4 w-4 text-gray-400 dark:text-gray-500" />
                     {t('nav.signOut')}

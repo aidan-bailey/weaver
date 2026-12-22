@@ -5,6 +5,8 @@ interface Props {
   value: string
   onChange: (tz: string) => void
   disabled?: boolean
+  /** The field's label, "Timezone" by default: the button names itself by it and the zone it shows. */
+  label?: string
 }
 
 const TIMEZONES: string[] = (() => {
@@ -27,13 +29,15 @@ const TIMEZONES: string[] = (() => {
   }
 })()
 
-export function TimezoneSelect({ value, onChange, disabled = false }: Props) {
+export function TimezoneSelect({ value, onChange, disabled = false, label }: Props) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
   const containerRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLUListElement>(null)
+
+  const shown = value || t('businessHours.selectTimezone')
 
   const filtered = search
     ? TIMEZONES.filter((tz) => tz.toLowerCase().includes(search.toLowerCase()))
@@ -61,7 +65,8 @@ export function TimezoneSelect({ value, onChange, disabled = false }: Props) {
       <button
         type="button"
         disabled={disabled}
-        className="w-full text-left rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-1.5 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 truncate disabled:opacity-60 disabled:cursor-not-allowed"
+        aria-label={`${label ?? t('businessHours.timezone')}: ${shown}`}
+        className="w-full text-start rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-1.5 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 truncate disabled:opacity-60 disabled:cursor-not-allowed"
         onClick={() => {
           setOpen(!open)
           if (!open) {
@@ -69,7 +74,7 @@ export function TimezoneSelect({ value, onChange, disabled = false }: Props) {
           }
         }}
       >
-        {value || t('businessHours.selectTimezone')}
+        {shown}
       </button>
 
       {open && (
@@ -100,7 +105,7 @@ export function TimezoneSelect({ value, onChange, disabled = false }: Props) {
                 <li key={tz}>
                   <button
                     type="button"
-                    className={`w-full text-left px-3 py-1.5 text-sm hover:bg-indigo-50 dark:hover:bg-indigo-900/30 ${
+                    className={`w-full text-start px-3 py-1.5 text-sm hover:bg-indigo-50 dark:hover:bg-indigo-900/30 ${
                       tz === value ? 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 font-medium' : 'text-gray-900 dark:text-gray-100'
                     }`}
                     onClick={() => handleSelect(tz)}

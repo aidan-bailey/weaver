@@ -9,8 +9,10 @@ import { lockPageScroll } from '@/utils/scrollLock'
 interface ModalProps {
   open: boolean
   onClose: () => void
-  /** Also the dialog's accessible name. Without one the modal draws no header, so no close button, and the dialog has no name. */
+  /** Also the dialog's accessible name. Without one the modal draws no header, so no close button: name it with `label`. */
   title?: ReactNode
+  /** The accessible name of a dialog without a `title`. */
+  label?: string
   position?: 'center' | 'top'
   size?: 'default' | 'full' | 'wide'
   /** Rendered in the header between the title and the close button. */
@@ -42,7 +44,7 @@ const sizeClasses: Record<NonNullable<ModalProps['size']>, string> = {
   wide: 'max-w-[67.2rem] w-full mx-4 p-0 max-h-[min(90dvh,calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--modal-gap,0px)))] md:h-[min(90dvh,56rem,calc(100dvh-var(--safe-top)-var(--safe-bottom)-var(--modal-gap,0px)))] flex flex-col overflow-hidden',
 }
 
-export function Modal({ open, onClose, title, position = 'center', size = 'default', headerRight, dismissable = true, onEscape, className, containerClassName, children }: ModalProps) {
+export function Modal({ open, onClose, title, label, position = 'center', size = 'default', headerRight, dismissable = true, onEscape, className, containerClassName, children }: ModalProps) {
   const { t } = useTranslation()
   const titleId = useId()
   const { incrementModalOpen, decrementModalOpen } = useKeyboardShortcutContext()
@@ -73,7 +75,7 @@ export function Modal({ open, onClose, title, position = 'center', size = 'defau
   return createPortal(
     <div className={`fixed inset-0 z-50 flex justify-center pb-(--safe-bottom) pl-(--safe-left) pr-(--safe-right) ${position === 'top' ? 'items-start pt-[calc(1rem+var(--safe-top))] [--modal-gap:1rem]' : 'items-center pt-(--safe-top)'} ${containerClassName ?? ''}`}>
       <div className="fixed inset-0 bg-black/50" onClick={dismissable ? onClose : undefined} />
-      <div role="dialog" aria-modal="true" aria-labelledby={title ? titleId : undefined} className={`relative bg-white dark:bg-gray-800/40 dark:backdrop-blur-sm rounded-lg shadow-xl ${sizeClasses[size]} ${className ?? ''}`}>
+      <div role="dialog" aria-modal="true" aria-labelledby={title ? titleId : undefined} aria-label={title ? undefined : label} className={`relative bg-white dark:bg-gray-800/40 dark:backdrop-blur-sm rounded-lg shadow-xl ${sizeClasses[size]} ${className ?? ''}`}>
         {title && (
           // 'wide' owns its own padding and separates the header with a rule so
           // the body can scroll under a pinned header and footer.

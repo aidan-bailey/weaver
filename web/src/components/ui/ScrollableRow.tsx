@@ -9,11 +9,15 @@ interface ScrollableRowProps {
   /** Tailwind gradient from-* class for the background, e.g. 'from-white dark:from-gray-800' */
   gradientFrom?: string
   /**
-   * For a row of links: whenever this changes (pass the location's pathname), the row scrolls sideways
-   * until its current link (`aria-current="page"`) is in the middle. Only the row moves, never the page.
+   * For a row of links: whenever this changes (pass the location's pathname) and the current link
+   * (`aria-current="page"`) isn't whole in view, the row scrolls sideways until it is in the middle. A link in view
+   * stays put, so a double click never lands on its neighbour. Only the row moves, never the page.
    */
   revealCurrentOn?: string
 }
+
+/** The width of the fade at either end (w-5), at the largest font size: a link under it isn't whole in view. */
+const FADE = 25
 
 export const ScrollableRow = forwardRef<HTMLDivElement, ScrollableRowProps>(function ScrollableRow({ children, className = '', contentClassName = '', gradientFrom = 'from-white dark:from-gray-800', revealCurrentOn }, forwardedRef) {
   const ref = useRef<HTMLDivElement>(null)
@@ -23,17 +27,33 @@ export const ScrollableRow = forwardRef<HTMLDivElement, ScrollableRowProps>(func
   const checkScroll = useCallback(() => {
     const el = ref.current
     if (!el) return
-    setCanScrollLeft(el.scrollLeft > 0)
-    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 1)
+    // Right to left, the row starts at its right end and scrollLeft runs from 0 to negative.
+    const rtl = getComputedStyle(el).direction === 'rtl'
+    const done = Math.abs(el.scrollLeft)
+    const before = done > 1
+    const after = done + el.clientWidth < el.scrollWidth - 1
+    setCanScrollLeft(rtl ? after : before)
+    setCanScrollRight(rtl ? before : after)
   }, [])
 
+  // What the row holds can outgrow it while the row's own box stays the same: a count that loads late, a new tab.
   useEffect(() => {
     checkScroll()
     const el = ref.current
     if (!el) return
-    const observer = new ResizeObserver(checkScroll)
-    observer.observe(el)
-    return () => observer.disconnect()
+    const sizes = new ResizeObserver(checkScroll)
+    const observe = () => {
+      sizes.disconnect()
+      sizes.observe(el)
+      for (const child of el.children) sizes.observe(child)
+    }
+    observe()
+    const children = new MutationObserver(observe)
+    children.observe(el, { childList: true })
+    return () => {
+      children.disconnect()
+      sizes.disconnect()
+    }
   }, [checkScroll])
 
   useEffect(() => {
@@ -43,6 +63,7 @@ export const ScrollableRow = forwardRef<HTMLDivElement, ScrollableRowProps>(func
     if (!current) return
     const row = el.getBoundingClientRect()
     const link = current.getBoundingClientRect()
+    if (link.left >= row.left + FADE && link.right <= row.right - FADE) return
     el.scrollLeft += link.left + link.width / 2 - (row.left + row.width / 2)
     checkScroll()
   }, [revealCurrentOn, checkScroll])

@@ -57,6 +57,26 @@ test.describe('On a phone', () => {
     expect(await sidewaysRange(page)).toBeLessThanOrEqual(0);
   });
 
+  test('an agent\'s long name on a comment wraps clear of the comment\'s buttons', async ({ page, request, testUser, testProject }) => {
+    const agent = 'Release notes and changelog writer for the web application platform';
+    const item = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Agent item', type: 'task' });
+    await api.addComment(request, testUser.token, testProject.key, item.item_number, 'Written by an agent.');
+    await page.route(/\/api\/v1\/.*\/items\/\d+\/comments(\?|$)/, async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      for (const comment of body.data) comment.via_agent = { key: 'writer', name: agent };
+      await route.fulfill({ response, json: body });
+    });
+    await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
+    const comment = page.getByTestId('comment').filter({ hasText: 'Written by an agent.' });
+    const name = comment.getByText(agent, { exact: false });
+    await expect(name).toBeVisible({ timeout: 15000 });
+    const nameBox = await box(name);
+    const edit = await box(comment.getByRole('button', { name: 'Edit', exact: true }));
+    expect(nameBox.x + nameBox.width).toBeLessThanOrEqual(edit.x);
+    expect(await sidewaysRange(page)).toBeLessThanOrEqual(0);
+  });
+
   test('the New item dialog shows its whole title beside the project key', async ({ page, testProject }) => {
     await page.goto(`/d/projects/${testProject.key}/items`);
     await page.getByRole('button', { name: 'New', exact: true }).click();
@@ -172,6 +192,23 @@ test.describe('On a small phone', () => {
       expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth), name).toBe(true);
     }
     expect(await sidewaysRange(page)).toBeLessThanOrEqual(0);
+  });
+});
+
+test.describe('On the smallest phone', () => {
+  // isMobile: without it the desktop scrollbar's gutter hides the first 15px of an overflow.
+  test.use({ viewport: { width: 320, height: 640 }, hasTouch: true, isMobile: true });
+
+  test('a page over every namespace wraps its title in a language with long words', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('weaver_language', 'es'));
+    for (const path of ['/d/agents', '/d/repositories']) {
+      await page.goto(path);
+      const title = page.getByRole('heading', { level: 1 });
+      await expect(title, path).toContainText('Todos los espacios de nombres', { timeout: 15000 });
+      const { x, width } = await box(title);
+      expect(x + width, path).toBeLessThanOrEqual(320);
+      expect(await sidewaysRange(page), path).toBeLessThanOrEqual(0);
+    }
   });
 });
 

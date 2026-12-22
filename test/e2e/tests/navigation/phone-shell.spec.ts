@@ -83,6 +83,45 @@ test.describe('On a phone', () => {
     await expect(accountButton(page)).toBeFocused();
   });
 
+  test('in Arabic the account menu opens inside the screen', async ({ page, testUser, testProject }) => {
+    await page.addInitScript(() => localStorage.setItem('weaver_language', 'ar'));
+    await withLongAccount(page, testUser.email);
+    await page.goto(`/d/projects/${testProject.key}/items`);
+    await expect(accountButton(page)).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await accountButton(page).tap();
+      const email = topBar(page).getByText(testUser.email, { exact: true });
+      await expect(email, `${width}`).toBeInViewport({ ratio: 0.99 });
+      expect(await sidewaysRange(page), `${width}`).toBeLessThanOrEqual(0);
+      await page.keyboard.press('Escape');
+      await expect(email).toHaveCount(0);
+    }
+  });
+
+  test('the menu opens with the row of the current page in view', async ({ page, testProject }) => {
+    // Too short for every row, and Settings is the last.
+    await page.setViewportSize({ width: 390, height: 560 });
+    await page.goto(`/d/projects/${testProject.key}/settings`);
+    const menu = page.getByRole('button', { name: 'Menu', exact: true });
+    await expect(menu).toBeVisible({ timeout: 15000 });
+    await menu.tap();
+    const current = page.getByRole('link', { name: 'Settings', exact: true }).filter({ visible: true });
+    await expect(current).toHaveAttribute('aria-current', 'page');
+    await expect(current).toBeInViewport({ ratio: 0.95 });
+  });
+
+  test('the page a command line tool signs in through keeps a long email inside its card', async ({ page }) => {
+    const email = 'aleksandrakonstantinopoulouweber@longcompanyname.example';
+    await withLongAccount(page, email);
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.goto('/auth/cli/authorize?callback_port=4000&client_name=weaver');
+    const line = page.getByText(email, { exact: false });
+    await expect(line).toBeVisible({ timeout: 15000 });
+    expect(await line.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  });
+
   test('the search palette says nothing was found only once it has searched, and gives a title its own line', async ({ page, testProject }) => {
     // The first search is held back until the test has looked at what shows meanwhile.
     let answer!: () => void;
@@ -97,7 +136,9 @@ test.describe('On a phone', () => {
     await page.goto(`/d/projects/${testProject.key}/items`);
     await expect(accountButton(page)).toBeVisible({ timeout: 15000 });
     const input = await openPalette(page);
-    const dialog = page.getByRole('dialog');
+    // It draws no title, so it has to name itself.
+    const dialog = page.getByRole('dialog', { name: 'Search', exact: true });
+    await expect(dialog).toBeVisible();
     const nothing = dialog.getByText('No results found');
 
     // One character that names no page: too short to search, so nothing was looked for.

@@ -1,5 +1,4 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
-import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useNamespacePath, toUrlSegment } from '@/hooks/useNamespacePath'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
@@ -107,7 +106,6 @@ export interface CommandPaletteProps {
  */
 export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProps) {
   const { t } = useTranslation()
-  const navigate = useNavigate()
   const { guardedNavigate } = useNavigationGuard()
   const { segment } = useNamespacePath()
   const { namespaces, setActiveNamespace, showSwitcher } = useNamespaceContext()
@@ -210,7 +208,7 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
       onClose()
       if (entry.target.kind === 'namespace') {
         // Switching namespace is context state, not a URL; the context itself
-        // navigates to that namespace's projects page.
+        // opens that namespace's projects page, and asks first like guardedNavigate.
         setActiveNamespace(entry.target.slug)
       } else {
         guardedNavigate(entry.target.to)
@@ -279,9 +277,9 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
     (result: SearchResult) => {
       onClose()
       const path = getResultPath(result)
-      if (path) navigate(path)
+      if (path) guardedNavigate(path)
     },
-    [navigate, onClose, getResultPath],
+    [guardedNavigate, onClose, getResultPath],
   )
 
   const openRow = useCallback(
@@ -338,7 +336,7 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
   }
 
   const rowClass = (index: number) =>
-    `w-full text-left flex items-center gap-3 px-3 py-2 rounded-md text-sm ${
+    `w-full text-start flex items-center gap-3 px-3 py-2 rounded-md text-sm ${
       index === selectedIndex
         ? 'bg-indigo-50 dark:bg-indigo-900/30'
         : 'hover:bg-gray-100 dark:hover:bg-gray-700'
@@ -418,7 +416,7 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
     })
 
   return (
-    <Modal open={open} onClose={onClose} position="top" className="!max-w-2xl">
+    <Modal open={open} onClose={onClose} label={t('nav.search')} position="top" className="!max-w-2xl">
       <div className="flex items-center gap-2 mb-3">
         <Search className="h-5 w-5 text-gray-400 shrink-0" />
         <input

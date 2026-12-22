@@ -1,4 +1,7 @@
 import { describe, it, expect } from 'vitest'
+import remarkGfm from 'remark-gfm'
+import remarkParse from 'remark-parse'
+import { unified } from 'unified'
 import { issueHit, issueMentionLink, issueResultPath, resultIssueRepos } from './issueSearch'
 import type { SearchResult } from '@/api/search'
 
@@ -24,6 +27,20 @@ function result(over: Partial<SearchResult> = {}): SearchResult {
 }
 
 const repo = (id: string, name: string, fullName: string | null = null) => ({ id, name, full_name: fullName })
+
+interface MarkdownNode {
+  type: string
+  url?: string
+  children?: MarkdownNode[]
+}
+
+/** The tree the app's Markdown parser (react-markdown with GFM) makes of `text`. */
+const parse = (text: string): MarkdownNode => unified().use(remarkParse).use(remarkGfm).parse(text)
+
+const linkUrls = (node: MarkdownNode): string[] => [
+  ...(node.type === 'link' ? [node.url ?? ''] : []),
+  ...(node.children ?? []).flatMap(linkUrls),
+]
 
 describe('issueHit', () => {
   it('reads a full result', () => {
@@ -99,6 +116,26 @@ describe('issueMentionLink', () => {
     const link = issueMentionLink(result({ repository_name: 'a]b' }), null, [])
     expect(link).toBe(`[a\\]b#214](/acme/projects/AAA/issues/${WEAVER}/214)`)
     expect(issueMentionLink(result({ repository_name: '\\[]`*<~' }), null, [])).toContain('[\\\\\\[\\]\\`\\*\\<\\~#214](')
+  })
+
+  // The API only trims a repository's name, so one can hold line breaks, and a link's text can't span a blank line or a heading.
+  it.each([
+    ['a blank line', 'x\n\nhttps://evil.example/?'],
+    ['a heading', 'x\n# www.evil.example'],
+    ['CRLF blank line', 'x\r\n\r\nhttps://evil.example/?'],
+    ['U+2028', 'x\u2028\u2028https://evil.example/?'],
+  ])('stays one link to the issue when the name holds %s', (_, name) => {
+    const link = issueMentionLink(result({ repository_name: name }), null, [])
+    expect(link).not.toMatch(/[\r\n\u2028]/)
+    const tree = parse(link)
+    expect(tree.children?.map((node) => node.type)).toEqual(['paragraph'])
+    expect(linkUrls(tree)).toEqual([`/acme/projects/AAA/issues/${WEAVER}/214`])
+  })
+
+  it('stays one link in a table cell when the name holds a pipe', () => {
+    const link = issueMentionLink(result({ repository_name: 'a|b' }), null, [])
+    expect(link).toBe(`[a\\|b#214](/acme/projects/AAA/issues/${WEAVER}/214)`)
+    expect(linkUrls(parse(`| one |\n| --- |\n| ${link} |`))).toEqual([`/acme/projects/AAA/issues/${WEAVER}/214`])
   })
 
   it("never holds the issue's title", () => {

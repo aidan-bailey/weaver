@@ -43,13 +43,14 @@ export function resultIssueRepos(results: readonly SearchResult[]): IssueRepo[] 
   return results.flatMap((result) => issueHit(result)?.repository ?? [])
 }
 
-// What would end the link's text, or be read as Markdown inside it.
-const LINK_TEXT_SPECIALS = /[\\[\]`*<~]/g
+// What would end the link's text, or the table cell around it, or be read as Markdown inside it.
+const LINK_TEXT_SPECIALS = /[\\[\]`*<~|]/g
 
 /**
  * What `@` inserts for an issue: `[weaver#214](<path>)`, or `''` for a result that is no issue.
  * The path is under `current.base` when the project being written in uses the repository, else the
- * result's. Repository names clash over `current.repos` and `shown`.
+ * result's. Repository names clash over `current.repos` and `shown`. A run of whitespace in the
+ * reference becomes one space: a line break in a repository's name would end the link's text.
  */
 export function issueMentionLink(
   result: SearchResult,
@@ -63,5 +64,5 @@ export function issueMentionLink(
     : issueResultPath(result)
   if (!path) return ''
   const reference = issueRef(hit, mergeIssueRepos(current?.repos ?? [], shown))
-  return `[${reference.replace(LINK_TEXT_SPECIALS, '\\$&')}](${path})`
+  return `[${reference.replace(/\s+/g, ' ').replace(LINK_TEXT_SPECIALS, '\\$&')}](${path})`
 }

@@ -100,6 +100,54 @@ describe('a send before loom answers', () => {
   })
 })
 
+describe('a send loom lists before the POST answers', () => {
+  it('is drawn once, as waiting', () => {
+    const drawn = rows(send(), [entry('n')], [])
+    expect(drawn).toHaveLength(1)
+    expect(drawn[0]).toMatchObject({ key: 'k', kind: 'waiting', id: 'n', mine: true, mode: 'when_finished' })
+  })
+
+  it('keeps the mode of a now send', () => {
+    expect(rows(send({ mode: 'now' }), [entry('n')], [])).toMatchObject([{ kind: 'waiting', mode: 'now', mine: true }])
+  })
+
+  it('takes an entry of no mode or when_finished for a send without a mode', () => {
+    for (const mode of ['', 'when_finished'] as const) {
+      expect(rows(send({ mode: null }), [entry('n', { mode })], [])).toMatchObject([{ kind: 'waiting', mine: true }])
+    }
+  })
+
+  it('leaves an entry listed before the send', () => {
+    const drawn = rows(send({ knownIds: ['n'] }), [entry('n')], [])
+    expect(drawn.map((r) => [r.kind, r.mine])).toEqual([
+      ['waiting', false],
+      ['sending', true],
+    ])
+  })
+
+  it('leaves an entry another send has, or one with another text or mode', () => {
+    const state = send({ key: 'two' }, accepted({ key: 'one' }, 'n'))
+    expect(rows(state, [entry('n')], []).map((r) => [r.key, r.kind])).toEqual([
+      ['one', 'waiting'],
+      ['two', 'sending'],
+    ])
+    const list = [entry('m', { text: 'something else' }), entry('o', { mode: 'next_step' })]
+    expect(rows(send(), list, []).map((r) => r.kind)).toEqual(['waiting', 'waiting', 'sending'])
+  })
+
+  it('gives one entry to one send, and one send one entry', () => {
+    const two = send({ key: 'two' }, send({ key: 'one' }))
+    expect(rows(two, [entry('n')], []).map((r) => [r.key, r.kind])).toEqual([
+      ['one', 'waiting'],
+      ['two', 'sending'],
+    ])
+    expect(rows(send(), [entry('n'), entry('m')], []).map((r) => [r.id, r.mine])).toEqual([
+      ['n', true],
+      ['m', false],
+    ])
+  })
+})
+
 describe('a failed send', () => {
   it('offers the same send again', () => {
     const error = httpError(503)
@@ -240,6 +288,17 @@ describe('adoption of a send that got no answer', () => {
     const first = accepted({ key: 'one' }, 'n')
     const state = fail(send({ key: 'two' }, first), 'two', httpError(503))
     expect(observe(state, [entry('n')], 1000).sends[1].state).toBe('failed')
+  })
+
+  it('takes an entry that a later send saw listed', () => {
+    const state = send({ key: 'b', text: 'second', knownIds: ['n'] }, send({ key: 'a' }))
+    const adopted = observe(fail(state, 'a', httpError(503)), [entry('n')], 1000)
+    expect(adopted.sends[0]).toMatchObject({ state: 'accepted', id: 'n' })
+  })
+
+  it('takes an entry of no mode for a send without one', () => {
+    const state = observe(unanswered({ mode: null }), [entry('n', { mode: '' })], 1000)
+    expect(state.sends[0].id).toBe('n')
   })
 
   it('gives one entry to one send only', () => {

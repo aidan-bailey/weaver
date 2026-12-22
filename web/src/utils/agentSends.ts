@@ -111,9 +111,17 @@ export function hide(state: SendsState, id: string): SendsState {
   return { ...state, hidden: [...state.hidden, id] }
 }
 
-/** Loom lists a `now` message as `when_finished`: it is sent held and then the turn is cut. */
-function sameMode(entry: Undelivered, mode: ChatSendMode | null): boolean {
-  return entry.mode === (mode === 'now' ? 'when_finished' : mode)
+/**
+ * Whether loom's entry may be the message of a send it has given no id for: not listed before it was sent, with
+ * its text and mode. Loom lists a `now` message as `when_finished` (it is sent held and then the turn is cut),
+ * and one sent without a mode as `when_finished` or ''. The caller leaves out the entries other sends have.
+ */
+function mayBe(entry: Undelivered, send: LocalSend): boolean {
+  const sameMode =
+    send.mode === null
+      ? entry.mode === 'when_finished' || entry.mode === ''
+      : entry.mode === (send.mode === 'now' ? 'when_finished' : send.mode)
+  return sameMode && !send.knownIds.includes(entry.id) && entry.text.trim() === send.text.trim()
 }
 
 /**
@@ -123,8 +131,7 @@ function sameMode(entry: Undelivered, mode: ChatSendMode | null): boolean {
  */
 export function observe(state: SendsState, undelivered: Undelivered[] | null | undefined, now: number): SendsState {
   const listed = undelivered ?? []
-  // The entries some send already has, or that were listed before one was sent.
-  const seen = new Set(state.sends.flatMap((s) => [s.id, ...s.knownIds]))
+  const taken = new Set(state.sends.map((s) => s.id))
   let changed = false
   const sends: LocalSend[] = []
   for (const send of state.sends) {
@@ -142,9 +149,9 @@ export function observe(state: SendsState, undelivered: Undelivered[] | null | u
         next = { ...send, leftAt: now }
       }
     } else if (send.state === 'failed' && send.failure === 'unanswered') {
-      const entry = listed.find((e) => !seen.has(e.id) && e.text.trim() === send.text.trim() && sameMode(e, send.mode))
+      const entry = listed.find((e) => !taken.has(e.id) && mayBe(e, send))
       if (entry) {
-        seen.add(entry.id)
+        taken.add(entry.id)
         const failure = entry.failed ? 'other' : null
         next = { ...send, state: 'accepted', id: entry.id, queued: entry.queued, error: null, failure }
       }
@@ -192,15 +199,35 @@ export function settle(state: SendsState, turns: Turn[], readAt: number, modes: 
 }
 
 /**
+ * The sends still out that loom already lists, by entry id: each takes the oldest entry that may be its message,
+ * in the order sent. An entry goes to one send.
+ */
+function claims(state: SendsState, listed: Undelivered[]): Map<string, LocalSend> {
+  const taken = new Set([...state.hidden, ...state.sends.map((s) => s.id)])
+  const claimed = new Map<string, LocalSend>()
+  for (const send of state.sends) {
+    if (send.state !== 'sending') continue
+    const entry = listed.find((e) => !taken.has(e.id) && mayBe(e, send))
+    if (entry) {
+      taken.add(entry.id)
+      claimed.set(entry.id, send)
+    }
+  }
+  return claimed
+}
+
+/**
  * The rows under the transcript: loom's entries first, then this browser's messages that loom doesn't list. A
  * message is never drawn both ways, nor beside the turn that carries it.
  */
 export function rows(state: SendsState, undelivered: Undelivered[] | null | undefined, turns: Turn[]): WaitingRow[] {
   const listed = undelivered ?? []
+  const claimed = claims(state, listed)
+  const drawnAsWaiting = new Set(Array.from(claimed.values(), (s) => s.key))
   const waiting = listed
     .filter((entry) => !state.hidden.includes(entry.id))
     .map((entry): WaitingRow => {
-      const send = state.sends.find((s) => s.id === entry.id)
+      const send = state.sends.find((s) => s.id === entry.id) ?? claimed.get(entry.id)
       const why = entry.failed ?? ''
       return {
         key: send?.key ?? entry.id,
@@ -229,7 +256,7 @@ export function rows(state: SendsState, undelivered: Undelivered[] | null | unde
     }
     switch (send.state) {
       case 'sending':
-        return [{ ...row, kind: 'sending' }]
+        return drawnAsWaiting.has(send.key) ? [] : [{ ...row, kind: 'sending' }]
       case 'failed': {
         // Every session takes when_finished, so that is what a refusal of another mode offers.
         const other = send.failure === 'refused' && send.mode !== null && send.mode !== 'when_finished'

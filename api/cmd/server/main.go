@@ -525,6 +525,12 @@ func main() {
 
 	// The assistant agents come first: a session start resolves its session agent through them.
 	assistantAgentRepo := repository.NewAssistantAgentRepository(db)
+	// Migrations seed session agents with no user; each gets its user here.
+	agentUsersCreated, err := assistantAgentRepo.EnsureAgentUsers(ctx)
+	if err != nil {
+		log.Fatal().Err(err).Msg("failed to bring agent users into line with their agents")
+	}
+	log.Info().Int("created", agentUsersCreated).Msg("agent users are in line with their agents")
 	assistantAgents := service.NewAssistantAgentService(service.AssistantAgentDeps{Repo: assistantAgentRepo, Actions: transitionActionRepo})
 
 	// Chats and Storage are set even when loom is off: archives stay readable.

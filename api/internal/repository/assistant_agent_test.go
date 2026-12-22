@@ -62,6 +62,32 @@ func TestAssistantAgentQueries_PlaceColumns(t *testing.T) {
 	}
 }
 
+// TestAgentUserQueries_Shape pins what the DB tests can't show: the insert
+// repeats the predicate of the agent's partial unique index, without which
+// Postgres finds no index to arbitrate on; no query but the insert sets a user
+// active; and EnsureAgentUsers's lock takes the agents in one order.
+func TestAgentUserQueries_Shape(t *testing.T) {
+	if !strings.Contains(insertAgentUserQuery, "ON CONFLICT (agent_id) WHERE agent_id IS NOT NULL DO NOTHING") {
+		t.Errorf("insertAgentUserQuery does not arbitrate on the agent's unique index: %s", insertAgentUserQuery)
+	}
+	if !strings.Contains(lockSessionAgentsQuery, "ORDER BY id FOR UPDATE") {
+		t.Errorf("lockSessionAgentsQuery does not lock in id order: %s", lockSessionAgentsQuery)
+	}
+	for name, q := range map[string]string{
+		"renameAgentUserQuery":             renameAgentUserQuery,
+		"deactivateAgentUserQuery":         deactivateAgentUserQuery,
+		"renameAgentUsersQuery":            renameAgentUsersQuery,
+		"deactivateDeletedAgentUsersQuery": deactivateDeletedAgentUsersQuery,
+	} {
+		if strings.Contains(q, "is_active = true") {
+			t.Errorf("%s makes a user active: %s", name, q)
+		}
+		if !strings.Contains(q, "kind = 'agent'") {
+			t.Errorf("%s may write a person: %s", name, q)
+		}
+	}
+}
+
 // TestRefsByIDQuery_HasNoDeletedFilter pins that the refs read reaches a
 // soft-deleted agent: a session that ran as an agent later deleted still names
 // it. It reads one query for all ids.

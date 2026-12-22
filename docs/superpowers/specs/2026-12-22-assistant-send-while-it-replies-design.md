@@ -122,9 +122,17 @@ Claude Code is given at most **one line it has not started**. Everything else wa
   until that clears.
 - **When finished:** held until the process is free (every line written has ended), then handed.
   Two held messages go one turn after the other, in order.
+- **One rule picks the next message,** whenever something changes: the first in list order that
+  may go. A next-step message may go when nothing is handed and no approval waits; a
+  when-finished message only when the process is free. So a next-step message overtakes a
+  when-finished one sent before it, and after a Stop the list empties in its own order.
 - **Now** (a new message, or Send now on a row): the turn is interrupted, the message is written
   first, and the rest keep their order. If a line is `handed`, the interrupt carries
-  `cancel_queued: true` and that line returns to `held` in its place.
+  `cancel_queued: true` and that line returns to `held` in its place. A now message interrupts
+  once, when it is accepted or promoted; after that it is handed like a next-step message, ahead
+  of the others. So a second now before the first was written goes in front of it, and a Stop
+  while a now is on its way changes nothing: the turn is already stopping and the message still
+  goes.
 - **Stop:** the plain interrupt. A `handed` line then starts by itself; held ones follow as the
   process frees.
 - **Call: now is "interrupt, then the line", not `priority: now`.** The interrupt did not make
@@ -141,7 +149,34 @@ Claude Code is given at most **one line it has not started**. Everything else wa
   message sent right after such a change runs on the old process once.
 - **Call: when the process ends** (a crash, a close, New chat, the fallback kill) its waiting
   messages become `failed`, not delivered later: delivering later would need the sender's
-  credentials again. New chat and close delete them with the chat.
+  credentials again. New chat and close delete them with the chat. One exception: when a now's
+  interrupt ends in the fallback kill, that request still holds its sender's credentials, so the
+  API sends the now message through the normal send path, on a resumed process.
+
+### When things go wrong
+
+**Call, for all of these: on doubt, never write a message a second time.** A message that may have
+been read becomes `failed`, and the person chooses whether to send it again; a write tool that
+runs twice is worse than a Retry button. Cost: an occasional Retry for a message that was in
+fact read.
+
+| What happens | The message |
+|---|---|
+| The write to the runner fails or times out, and the runner still has the process | stays `held`; the rule above tries again at the next change |
+| The same, and the process is gone | `failed` |
+| Claude Code reports a `handed` line `cancelled` with no `started`, after our own `cancel_queued` | back to `held`, in its place |
+| The same, with no `cancel_queued` of ours | `failed` |
+| A `result` lists a `handed` line that never reported `started` | it was taken in: a transcript row, as on `started` |
+| The process ends before a `handed` line started | `failed` |
+| The runner restarts (every process is gone) | every waiting message of its chats is `failed` |
+| The API restarts | the table stays. `held` messages stay held. For a `handed` one the API asks the runner, which reports each live process's unfinished lines: still unfinished, it stays `handed`; started meanwhile (the missed events are replayed), a transcript row; unknown to the runner, `failed` |
+
+- **The turn's opening line** (a plain send, already a transcript row) is followed like a handed
+  line but is never taken back. A Stop or a now that arrives before it has `started` (a new
+  process is still starting) waits for that, then acts.
+- **Retry** on a `failed` row is a route, `POST …/waiting/{id}/retry`: the API renders the kept
+  message again with the caller's credentials, removes the failed row and sends it as a next-step
+  send (a normal send when nothing runs). **Dismiss** is the cancel route.
 
 ## The runner
 
@@ -175,20 +210,25 @@ Claude Code is given at most **one line it has not started**. Everything else wa
   tags?, picks?, skill?}`. Tags, picks, the skill and the page context are rendered into the
   line's text when the message is accepted, as for any send, and kept with it.
 - **New routes,** each for both route families: `POST …/interrupt` (200 `{interrupted}`, false
-  when nothing runs), `POST …/waiting/{id}/cancel` (204; 409 unless `held` or `failed`),
-  `POST …/waiting/{id}/now` (200; 409 if it is no longer waiting).
+  when nothing runs), `POST …/waiting/{id}/cancel` (204; 409 `assistant_message_not_held` unless
+  `held` or `failed`), `POST …/waiting/{id}/now` (200; 409 `assistant_message_not_waiting` unless
+  `held` or `handed`), `POST …/waiting/{id}/retry` (as a send answers; 409 unless `failed`).
 - **The conversation view** gains `waiting` (the list, in order), `running_tools`
   (`{tool_use_id, tool, summary}`, in start order) and `can_steer`.
 - **New events.** `user_message` carries a stored user message; `waiting` carries the whole
   list. Both are snapshots a tab can apply twice without harm, so they need no place in the
-  runner's sequence. `turn_done` gains `stopped`. A stopped reply's text is stored as an assistant
-  message marked `interrupted`, and announced like any reply.
+  runner's sequence. `turn_done` gains `stopped`. A stopped turn always leaves a stored assistant
+  message marked `interrupted`, announced like any reply: it holds the reply's text so far, or
+  no text when there was none (stopped during a tool, or before the first word), and the panel
+  draws "Stopped" under it either way.
 - **A plain send's message is stored before the runner is called** and removed if the call
   fails, so a fast reply cannot sort before its question.
 - **Bookkeeping.** "A turn is in flight" now means the process is not free or a message is
   being handed; the tab list's flag follows it. The turn generation, the run mark and the
   attention judge are touched only when a turn starts from a free process, which includes the
-  delivery of a held message. **Call:** a stopped turn is not judged for attention.
+  delivery of a held message. **Call:** a busy stretch is judged for attention once, when the
+  process becomes free, on its last reply; a stretch that ended in a Stop is not judged. The
+  panel and the tab list go idle at the same moment, not at an earlier `turn_done`.
 - **New error keys,** in every locale: `assistant_send_mode_invalid`,
   `assistant_steer_unavailable` (an older runner, or a run), `assistant_message_not_held`,
   `assistant_message_not_waiting`, `assistant_waiting_full`.
@@ -197,9 +237,11 @@ Claude Code is given at most **one line it has not started**. Everything else wa
 
 **Call: a run's turn takes no mid-turn message and has no Stop in the box.** A run answers its
 approvals by the unattended rule while its turn is the current one, and requeues on a busy chat;
-steering it would need rules for both. While a run's turn is in flight `can_steer` is false and
-a send is refused as today. Cost if wrong: a person watching a run must wait for it or stop the
-run where runs are stopped today.
+steering it would need rules for both. While a run's turn is in flight `can_steer` is false; a
+send without `mode` is refused as today (`assistant_turn_in_flight`), and a send with `mode`, an
+interrupt, a Send now and a Retry are refused with `assistant_steer_unavailable`, which is also
+what a tab that still shows Stop gets. Dismissing a `failed` row works at any time. Cost if
+wrong: a person watching a run must wait for it or stop the run where runs are stopped today.
 
 ## The panel
 
@@ -213,6 +255,9 @@ run where runs are stopped today.
 - **Events:** `user_message` adds the bubble and marks the turn running (this also fixes the
   second tab today); `waiting` replaces the list; `tool_started` and `tool_finished` drive the
   running lines; a pending approval, which the transcript already knows, drives the approval line.
+  **Call:** while an approval waits, only the approval line shows. The tool it gates has already
+  been announced as started, and the approval event does not say which tool it is, so its
+  running line would be false. Cost: a second tool truly running beside it is hidden for the wait.
 - **Call: the shared menu's two hints that say "the agent" are reworded for both chats** ("Read
   at the next step", "Idle: every mode sends at once."), in every locale, and the E2E that
   asserts the old text follows. Cost: none known.

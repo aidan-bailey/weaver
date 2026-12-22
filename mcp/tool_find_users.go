@@ -12,7 +12,7 @@ import (
 
 func findUsersTool(string) mcp.Tool {
 	return rawTool("find_users",
-		"Find users by name or email; each prints with the email to pass as a user reference. Without query: who you are (name, email, role) and the Weaver instance.",
+		"Find users or agents by name or email; each prints with the email to pass as a user reference. Without query: who you are (name, email, role) and the Weaver instance.",
 		`{"type":"object","properties":{
 "query":{"type":"string","description":"Part of a name or email"}}}`)
 }
@@ -52,7 +52,7 @@ func handleFindUsers(_ context.Context, request mcp.CallToolRequest) (*mcp.CallT
 	}
 	var out output
 	if len(users) == 0 {
-		out.add(fmt.Sprintf("No user matches %q. The search covers you and the users who share a project with you, by name or email.\n", query))
+		out.add(fmt.Sprintf("No user matches %q. The search covers you, the people who share a project with you and every active agent, by name or email.\n", query))
 		return out.result(), nil
 	}
 	out.add(fmt.Sprintf("Users matching %q (%d):\n\n", query, len(users)))
@@ -67,6 +67,9 @@ func handleFindUsers(_ context.Context, request mcp.CallToolRequest) (*mcp.CallT
 		}
 		if u.ID == you {
 			line += " (you)"
+		}
+		if u.Kind == kindAgent {
+			line += " (agent)"
 		}
 		if !out.add(line + "\n") {
 			break

@@ -86,6 +86,26 @@ func TestFindUsers_NoMatchAndErrors(t *testing.T) {
 	}
 }
 
+// The search lists agents beside people (the API's "kind"); a name can be both,
+// so each agent line says so.
+func TestFindUsers_MarksAgents(t *testing.T) {
+	api := newFakeAPI(t)
+	api.data("GET /api/v1/auth/me", map[string]any{"id": "me1", "email": "zed@x.io", "display_name": "Zed", "kind": "person"})
+	api.data("GET /api/v1/users", []map[string]any{
+		{"id": "u1", "email": "imogen@x.io", "display_name": "Imogen", "kind": "person"},
+		{"id": "u2", "email": "agent-a1@agents.weaver.local", "display_name": "Implementer", "kind": "agent", "agent_icon": "wrench"},
+	})
+	text, isErr := runTool(t, handleFindUsers, map[string]any{"query": "im"})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	for _, want := range []string{"- Imogen <imogen@x.io>\n", "- Implementer <agent-a1@agents.weaver.local> (agent)\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result lacks %q:\n%s", want, text)
+		}
+	}
+}
+
 // The four read tools' definitions are valid JSON Schema objects and stay
 // small. Each has its own cap, a little over its size when the cap was set
 // (noted beside it), so a tool that grows shows here and not only in the

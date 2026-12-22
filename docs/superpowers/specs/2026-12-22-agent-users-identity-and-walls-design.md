@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 item: personal/ADEVT-1609, personal/ADEVT-1610
 epic: personal/ADEVT-1608
 repository: aidan-bailey/weaver

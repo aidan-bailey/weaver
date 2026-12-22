@@ -61,6 +61,7 @@
   "errors.issue_repo_not_in_project": "That issue's repository is not assigned to this project.",
   "errors.issue_not_found": "That GitHub issue was not found.",
   "errors.issue_links_too_many": "An item can be created with at most {{max}} GitHub issues.",
+  "errors.issue_work_invalid": "Work must be none, todo, in_progress or done.",
   "errors.repo_token_unsupported": "Access tokens are only supported for GitHub repositories.",
   "errors.code_intelligence_admin_only": "Only a system administrator can change code intelligence.",
   "errors.repo_sync_unsupported": "Metadata can only be fetched for GitHub repositories.",

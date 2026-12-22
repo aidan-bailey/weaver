@@ -556,6 +556,7 @@
   "errors.issue_repo_not_in_project": "Le dépôt de ce ticket n'est pas attribué à ce projet.",
   "errors.issue_not_found": "Ce ticket GitHub est introuvable.",
   "errors.issue_links_too_many": "Un élément peut être créé avec au maximum {{max}} tickets GitHub.",
+  "errors.issue_work_invalid": "Le travail doit être none, todo, in_progress ou done.",
   "errors.repo_token_unsupported": "Les jetons d'accès ne sont pris en charge que pour les dépôts GitHub.",
   "errors.code_intelligence_admin_only": "Seul un administrateur système peut modifier l'intelligence du code.",
   "errors.repo_sync_unsupported": "Les métadonnées ne peuvent être récupérées que pour les dépôts GitHub.",

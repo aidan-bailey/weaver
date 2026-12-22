@@ -556,6 +556,7 @@
   "errors.issue_repo_not_in_project": "مستودع هذه المشكلة غير مُسند إلى هذا المشروع.",
   "errors.issue_not_found": "لم يتم العثور على مشكلة GitHub هذه.",
   "errors.issue_links_too_many": "يمكن إنشاء العنصر بعدد لا يتجاوز {{max}} من مشكلات GitHub.",
+  "errors.issue_work_invalid": "يجب أن يكون العمل none أو todo أو in_progress أو done.",
   "errors.repo_token_unsupported": "رموز الوصول مدعومة لمستودعات GitHub فقط.",
   "errors.code_intelligence_admin_only": "يمكن لمسؤول النظام فقط تغيير ذكاء الشيفرة.",
   "errors.repo_sync_unsupported": "لا يمكن جلب البيانات الوصفية إلا لمستودعات GitHub.",

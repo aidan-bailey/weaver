@@ -556,6 +556,7 @@
   "errors.issue_repo_not_in_project": "해당 이슈의 저장소는 이 프로젝트에 할당되지 않았습니다.",
   "errors.issue_not_found": "해당 GitHub 이슈를 찾을 수 없습니다.",
   "errors.issue_links_too_many": "항목을 만들 때 연결할 수 있는 GitHub 이슈는 최대 {{max}}개입니다.",
+  "errors.issue_work_invalid": "작업은 none, todo, in_progress 또는 done이어야 합니다.",
   "errors.repo_token_unsupported": "액세스 토큰은 GitHub 저장소에서만 지원됩니다.",
   "errors.code_intelligence_admin_only": "코드 인텔리전스는 시스템 관리자만 변경할 수 있습니다.",
   "errors.repo_sync_unsupported": "메타데이터는 GitHub 저장소에서만 가져올 수 있습니다.",

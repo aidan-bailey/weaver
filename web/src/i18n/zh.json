@@ -556,6 +556,7 @@
   "errors.issue_repo_not_in_project": "该 Issue 所在的仓库未分配给此项目。",
   "errors.issue_not_found": "未找到该 GitHub Issue。",
   "errors.issue_links_too_many": "创建工作项时最多可关联 {{max}} 个 GitHub Issue。",
+  "errors.issue_work_invalid": "工作状态必须是 none、todo、in_progress 或 done。",
   "errors.repo_token_unsupported": "访问令牌仅支持 GitHub 仓库。",
   "errors.code_intelligence_admin_only": "只有系统管理员才能更改代码智能。",
   "errors.repo_sync_unsupported": "仅能获取 GitHub 仓库的元数据。",

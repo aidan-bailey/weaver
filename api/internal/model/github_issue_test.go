@@ -31,3 +31,14 @@ func TestDeriveIssueSyncStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestValidGitHubIssueWork(t *testing.T) {
+	for v, want := range map[string]bool{
+		GitHubIssueWorkNone: true, GitHubIssueWorkTodo: true, GitHubIssueWorkInProgress: true,
+		GitHubIssueWorkDone: true, "": false, "cancelled": false, "Done": false,
+	} {
+		if got := ValidGitHubIssueWork(v); got != want {
+			t.Errorf("ValidGitHubIssueWork(%q) = %v, want %v", v, got, want)
+		}
+	}
+}

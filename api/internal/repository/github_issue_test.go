@@ -1,7 +1,9 @@
 package repository
 
 import (
+	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -32,7 +34,14 @@ func TestIssueNumberQuery(t *testing.T) {
 	}
 }
 
-func fullIssueFilter() (model.GitHubIssueFilter, []uuid.UUID) {
+func issueScope(repoIDs ...uuid.UUID) model.GitHubIssueScope {
+	if len(repoIDs) == 0 {
+		repoIDs = []uuid.UUID{uuid.New()}
+	}
+	return model.GitHubIssueScope{ProjectID: uuid.New(), RepoIDs: repoIDs}
+}
+
+func fullIssueFilter() (model.GitHubIssueFilter, model.GitHubIssueScope) {
 	repoID, cursor := uuid.New(), uuid.New()
 	f := model.GitHubIssueFilter{
 		State:        model.GitHubIssueStateClosed,
@@ -43,12 +52,12 @@ func fullIssueFilter() (model.GitHubIssueFilter, []uuid.UUID) {
 		Cursor:       &cursor,
 		Limit:        20,
 	}
-	return f, []uuid.UUID{repoID, uuid.New()}
+	return f, issueScope(repoID, uuid.New())
 }
 
 func TestListIssuesQuery_Shape(t *testing.T) {
-	f, ids := fullIssueFilter()
-	sql, args := listIssuesQuery(ids, f)
+	f, scope := fullIssueFilter()
+	sql, args := listIssuesQuery(scope, f)
 	for _, want := range []string{
 		"gi.source_repository_id = ANY(",
 		"ORDER BY gi.github_updated_at DESC, gi.id DESC",
@@ -83,8 +92,8 @@ func TestListIssuesQuery_Shape(t *testing.T) {
 }
 
 func TestListIssuesQuery_NumberOnlyWhenQueryIsOne(t *testing.T) {
-	ids := []uuid.UUID{uuid.New()}
-	sql, args := listIssuesQuery(ids, model.GitHubIssueFilter{Query: "#99999999999999999999"})
+	scope := issueScope()
+	sql, args := listIssuesQuery(scope, model.GitHubIssueFilter{Query: "#99999999999999999999"})
 	if strings.Contains(sql, "gi.number = $") {
 		t.Errorf("an overflowing number must be a text search only:\n%s", sql)
 	}
@@ -94,19 +103,19 @@ func TestListIssuesQuery_NumberOnlyWhenQueryIsOne(t *testing.T) {
 	if args[len(args)-2] != "#99999999999999999999" {
 		t.Errorf("the query text is not bound: %v", args)
 	}
-	sql, _ = listIssuesQuery(ids, model.GitHubIssueFilter{Query: "a & b | !c:*"})
+	sql, _ = listIssuesQuery(scope, model.GitHubIssueFilter{Query: "a & b | !c:*"})
 	if strings.Contains(sql, "gi.number = $") || strings.Contains(sql, "a & b") {
 		t.Errorf("operators must be bound text only:\n%s", sql)
 	}
-	sql, _ = listIssuesQuery(ids, model.GitHubIssueFilter{Query: "214"})
+	sql, _ = listIssuesQuery(scope, model.GitHubIssueFilter{Query: "214"})
 	if !strings.Contains(sql, "(gi.number = $") || !strings.Contains(sql, " OR ") {
 		t.Errorf("a number must match by number or text:\n%s", sql)
 	}
 }
 
 func TestListIssuesQuery_DefaultsToOpenAndClampsLimit(t *testing.T) {
-	ids := []uuid.UUID{uuid.New()}
-	sql, args := listIssuesQuery(ids, model.GitHubIssueFilter{})
+	scope := issueScope()
+	sql, args := listIssuesQuery(scope, model.GitHubIssueFilter{})
 	if !strings.Contains(sql, "gi.state = $") || args[1] != "open" {
 		t.Errorf("an empty state must bind open: %s %v", sql, args)
 	}
@@ -114,7 +123,7 @@ func TestListIssuesQuery_DefaultsToOpenAndClampsLimit(t *testing.T) {
 		t.Errorf("limit 0 fetches %v rows, want %d", args[len(args)-1], model.DefaultGitHubIssuePageLimit+1)
 	}
 
-	sql, args = listIssuesQuery(ids, model.GitHubIssueFilter{State: model.GitHubIssueStateAll, Limit: 500})
+	sql, args = listIssuesQuery(scope, model.GitHubIssueFilter{State: model.GitHubIssueStateAll, Limit: 500})
 	if strings.Contains(sql, "gi.state = ") {
 		t.Errorf("state all adds no state clause: %s", sql)
 	}
@@ -124,8 +133,8 @@ func TestListIssuesQuery_DefaultsToOpenAndClampsLimit(t *testing.T) {
 }
 
 func TestCountsIssuesQuery_IgnoresStateCursorAndLimit(t *testing.T) {
-	f, ids := fullIssueFilter()
-	sql, args := countIssuesQuery(ids, f)
+	f, scope := fullIssueFilter()
+	sql, args := countIssuesQuery(scope, f)
 	for _, want := range []string{
 		"gi.source_repository_id = ANY(",
 		"count(*) FILTER (WHERE gi.state = 'open')",
@@ -162,13 +171,98 @@ func TestIssueReadQueries_BindTheirKeys(t *testing.T) {
 
 func TestListIssuesQuery_OmitsBody(t *testing.T) {
 	// The list response never sends the body, which can be 64K per issue.
-	sql, _ := listIssuesQuery([]uuid.UUID{uuid.New()}, model.GitHubIssueFilter{})
+	sql, _ := listIssuesQuery(issueScope(), model.GitHubIssueFilter{})
 	cols, _, _ := strings.Cut(sql, " FROM ")
 	if strings.Contains(cols, "body") {
 		t.Errorf("the list query selects the body: %s", cols)
 	}
 	if !strings.Contains(getIssueByNumberQuery, "gi.body") {
 		t.Error("the detail query lost the body")
+	}
+}
+
+func TestIssueQueries_WorkUnsetAreUnchanged(t *testing.T) {
+	scope := issueScope()
+	list, args := listIssuesQuery(scope, model.GitHubIssueFilter{})
+	want := `SELECT ` + githubIssueListColumns + ` FROM github_issues gi WHERE gi.source_repository_id = ANY($1) AND gi.state = $2` +
+		` ORDER BY gi.github_updated_at DESC, gi.id DESC LIMIT $3`
+	if list != want || len(args) != 3 {
+		t.Errorf("list query with %d args:\n%s\nwant\n%s", len(args), list, want)
+	}
+	count, args := countIssuesQuery(scope, model.GitHubIssueFilter{})
+	want = `SELECT count(*) FILTER (WHERE gi.state = 'open'), count(*) FILTER (WHERE gi.state = 'closed')
+	FROM github_issues gi WHERE gi.source_repository_id = ANY($1)`
+	if count != want || len(args) != 1 {
+		t.Errorf("count query with %d args:\n%s\nwant\n%s", len(args), count, want)
+	}
+}
+
+func TestIssueQueries_WorkBindsTheProjectAndTheValue(t *testing.T) {
+	scope := issueScope()
+	f := model.GitHubIssueFilter{Work: model.GitHubIssueWorkInProgress}
+	list, listArgs := listIssuesQuery(scope, f)
+	count, countArgs := countIssuesQuery(scope, f)
+	for name, q := range map[string]struct {
+		sql  string
+		args []any
+	}{"list": {list, listArgs}, "count": {count, countArgs}} {
+		for _, want := range []string{"work_item_github_issues", "work_item_categories", "COALESCE(w.work, 'none') = $"} {
+			if !strings.Contains(q.sql, want) {
+				t.Errorf("%s query lacks %q:\n%s", name, want, q.sql)
+			}
+		}
+		if strings.Contains(q.sql, scope.ProjectID.String()) {
+			t.Errorf("%s query holds the project ID in its text:\n%s", name, q.sql)
+		}
+		if !slices.Contains(q.args, any(scope.ProjectID)) || !slices.Contains(q.args, any(model.GitHubIssueWorkInProgress)) {
+			t.Errorf("%s args %v lack the project ID or the value", name, q.args)
+		}
+	}
+}
+
+func TestWorkCountsIssuesQuery_HonoursStateAndIgnoresWork(t *testing.T) {
+	scope := issueScope()
+	sql, args := workCountsIssuesQuery(scope, model.GitHubIssueFilter{Work: model.GitHubIssueWorkDone})
+	if strings.Contains(sql, "COALESCE(w.work, 'none') = $") || slices.Contains(args, any(model.GitHubIssueWorkDone)) {
+		t.Errorf("the work filter narrows its own totals: %s %v", sql, args)
+	}
+	if !strings.Contains(sql, "gi.state = $") || !slices.Contains(args, any(model.GitHubIssueStateOpen)) {
+		t.Errorf("an empty state must bind open: %s %v", sql, args)
+	}
+	for _, value := range []string{"none", "todo", "in_progress", "done"} {
+		if !strings.Contains(sql, "count(*) FILTER (WHERE COALESCE(w.work, 'none') = '"+value+"')") {
+			t.Errorf("no total for %s:\n%s", value, sql)
+		}
+	}
+	for _, bad := range []string{"LIMIT", "ORDER BY"} {
+		if strings.Contains(sql, bad) {
+			t.Errorf("work count query holds %q:\n%s", bad, sql)
+		}
+	}
+	sql, _ = workCountsIssuesQuery(scope, model.GitHubIssueFilter{State: model.GitHubIssueStateAll})
+	if strings.Contains(sql, "gi.state = ") {
+		t.Errorf("state all adds no state clause: %s", sql)
+	}
+}
+
+// With nothing to look in there is nothing to ask: these pass a nil database.
+func TestIssueRepository_EmptyScopeAndIDsAnswerWithoutAQuery(t *testing.T) {
+	r, ctx, f := NewGitHubIssueRepository(nil), context.Background(), model.GitHubIssueFilter{}
+	empty := model.GitHubIssueScope{ProjectID: uuid.New()}
+	if issues, more, err := r.List(ctx, empty, f); err != nil || more || len(issues) != 0 {
+		t.Errorf("List = %v, %v, %v", issues, more, err)
+	}
+	if c, err := r.Counts(ctx, empty, f); err != nil || c != (model.GitHubIssueCounts{}) {
+		t.Errorf("Counts = %+v, %v", c, err)
+	}
+	if c, err := r.WorkCounts(ctx, empty, f); err != nil || c != (model.GitHubIssueWorkCounts{}) {
+		t.Errorf("WorkCounts = %+v, %v", c, err)
+	}
+	if work, err := r.WorkByIssues(ctx, uuid.New(), nil); err != nil || len(work) != 0 {
+		t.Errorf("WorkByIssues = %v, %v", work, err)
+	}
+	if items, err := r.ItemsByIssues(ctx, uuid.New(), nil); err != nil || len(items) != 0 {
+		t.Errorf("ItemsByIssues = %v, %v", items, err)
 	}
 }
 

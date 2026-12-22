@@ -84,10 +84,45 @@ func issueNumberQuery(q string) (int, bool) {
 	return n, true
 }
 
-// issueFilterClauses builds the WHERE conditions that List and Counts share,
-// and the bind arguments they number. Filter values reach the SQL only as
-// arguments; the text holds placeholders.
+// issueWorkJoin joins, as w, how far the linked items of the project bound at
+// placeholder p are. An issue with no counting item has no row: its work is 'none'.
+func issueWorkJoin(p string) string {
+	return ` LEFT JOIN (
+		SELECT l.github_issue_id, CASE
+			WHEN bool_or(c.category IN ('todo', '')) THEN 'todo'
+			WHEN bool_or(c.category = 'in_progress') THEN 'in_progress'
+			ELSE 'done' END AS work
+		FROM work_item_github_issues l
+		JOIN work_item_categories c ON c.work_item_id = l.work_item_id
+		WHERE c.project_id = ` + p + ` AND c.category <> 'cancelled'
+		GROUP BY l.github_issue_id) w ON w.github_issue_id = gi.id`
+}
+
+// issueWorkValue is an issue's work in a query that holds issueWorkJoin.
+const issueWorkValue = `COALESCE(w.work, 'none')`
+
+// issueItemsQuery reads the items of a project ($1) linked to each of the
+// issues ($2). The view leaves out deleted items and projects; cancelled
+// items are in it.
+const issueItemsQuery = `SELECT l.github_issue_id, wi.item_number, p.key || '-' || wi.item_number::text,
+		wi.title, wi.status, c.category
+	FROM work_item_github_issues l
+	JOIN work_item_categories c ON c.work_item_id = l.work_item_id
+	JOIN work_items wi ON wi.id = l.work_item_id AND wi.deleted_at IS NULL
+	JOIN projects p ON p.id = wi.project_id AND p.deleted_at IS NULL
+	WHERE c.project_id = $1 AND l.github_issue_id = ANY($2)
+	ORDER BY wi.item_number`
+
+// issueWorkByIssuesQuery reads the work of each of the issues ($2) for a
+// project ($1).
+var issueWorkByIssuesQuery = `SELECT gi.id, ` + issueWorkValue + ` FROM github_issues gi` +
+	issueWorkJoin("$1") + ` WHERE gi.id = ANY($2)`
+
+// issueFilterClauses builds the join and the WHERE conditions that List,
+// Counts and WorkCounts share, and the bind arguments they number. Filter
+// values reach the SQL only as arguments; the text holds placeholders.
 type issueFilterClauses struct {
+	join  string
 	conds []string
 	args  []any
 }
@@ -100,11 +135,28 @@ func (c *issueFilterClauses) bind(v any) string {
 
 func (c *issueFilterClauses) add(cond string) { c.conds = append(c.conds, cond) }
 
+// joinWork joins the work of the project's linked items, for a condition or a
+// total on issueWorkValue.
+func (c *issueFilterClauses) joinWork(projectID uuid.UUID) { c.join = issueWorkJoin(c.bind(projectID)) }
+
+// from is the FROM clause of a query over the issues, aliased gi.
+func (c *issueFilterClauses) from() string { return `FROM github_issues gi` + c.join }
+
+// addState narrows to the state: open when empty, no clause for "all".
+func (c *issueFilterClauses) addState(state string) {
+	if state == "" {
+		state = model.GitHubIssueStateOpen
+	}
+	if state != model.GitHubIssueStateAll {
+		c.add("gi.state = " + c.bind(state))
+	}
+}
+
 // issueFilterClausesFor starts a clause set with the repository scope ($1)
-// and adds the repository, label, assignee and query filters.
-func issueFilterClausesFor(repoIDs []uuid.UUID, f model.GitHubIssueFilter, beforeFilters func(*issueFilterClauses)) *issueFilterClauses {
+// and adds the repository, label, assignee, query and work filters.
+func issueFilterClausesFor(scope model.GitHubIssueScope, f model.GitHubIssueFilter, beforeFilters func(*issueFilterClauses)) *issueFilterClauses {
 	c := &issueFilterClauses{}
-	c.add("gi.source_repository_id = ANY(" + c.bind(pq.Array(repoIDs)) + ")")
+	c.add("gi.source_repository_id = ANY(" + c.bind(pq.Array(scope.RepoIDs)) + ")")
 	if beforeFilters != nil {
 		beforeFilters(c)
 	}
@@ -128,6 +180,10 @@ func issueFilterClausesFor(repoIDs []uuid.UUID, f model.GitHubIssueFilter, befor
 			c.add(fts)
 		}
 	}
+	if f.Work != "" {
+		c.joinWork(scope.ProjectID)
+		c.add(issueWorkValue + " = " + c.bind(f.Work))
+	}
 	return c
 }
 
@@ -146,40 +202,48 @@ func issuePageLimit(f model.GitHubIssueFilter) int {
 // ($2, "open" when empty, no clause for "all"), then the filters, the cursor
 // and, last, the row limit (one more than the page, to tell whether more
 // follow).
-func listIssuesQuery(repoIDs []uuid.UUID, f model.GitHubIssueFilter) (string, []any) {
-	state := f.State
-	if state == "" {
-		state = model.GitHubIssueStateOpen
-	}
-	c := issueFilterClausesFor(repoIDs, f, func(c *issueFilterClauses) {
-		if state != model.GitHubIssueStateAll {
-			c.add("gi.state = " + c.bind(state))
-		}
-	})
+func listIssuesQuery(scope model.GitHubIssueScope, f model.GitHubIssueFilter) (string, []any) {
+	c := issueFilterClausesFor(scope, f, func(c *issueFilterClauses) { c.addState(f.State) })
 	if f.Cursor != nil {
 		c.add("(gi.github_updated_at, gi.id) < (SELECT c.github_updated_at, c.id FROM github_issues c WHERE c.id = " + c.bind(*f.Cursor) + ")")
 	}
 	limit := issuePageLimit(f)
-	sqlText := `SELECT ` + githubIssueListColumns + ` FROM github_issues gi WHERE ` + c.where() +
+	sqlText := `SELECT ` + githubIssueListColumns + ` ` + c.from() + ` WHERE ` + c.where() +
 		` ORDER BY gi.github_updated_at DESC, gi.id DESC LIMIT ` + c.bind(limit+1)
 	return sqlText, c.args
 }
 
 // countIssuesQuery builds the Counts statement: the open and closed totals for
-// the repository, label, assignee and query filters.
-func countIssuesQuery(repoIDs []uuid.UUID, f model.GitHubIssueFilter) (string, []any) {
-	c := issueFilterClausesFor(repoIDs, f, nil)
+// the repository, label, assignee, query and work filters.
+func countIssuesQuery(scope model.GitHubIssueScope, f model.GitHubIssueFilter) (string, []any) {
+	c := issueFilterClausesFor(scope, f, nil)
 	sqlText := `SELECT count(*) FILTER (WHERE gi.state = 'open'), count(*) FILTER (WHERE gi.state = 'closed')
-	FROM github_issues gi WHERE ` + c.where()
+	` + c.from() + ` WHERE ` + c.where()
+	return sqlText, c.args
+}
+
+// workCountsIssuesQuery builds the WorkCounts statement: the totals by work
+// for the state ("open" when empty), repository, label, assignee and query
+// filters.
+func workCountsIssuesQuery(scope model.GitHubIssueScope, f model.GitHubIssueFilter) (string, []any) {
+	f.Work = ""
+	c := issueFilterClausesFor(scope, f, func(c *issueFilterClauses) { c.addState(f.State) })
+	c.joinWork(scope.ProjectID)
+	total := func(value string) string {
+		return "count(*) FILTER (WHERE " + issueWorkValue + " = '" + value + "')"
+	}
+	sqlText := `SELECT ` + total(model.GitHubIssueWorkNone) + `, ` + total(model.GitHubIssueWorkTodo) + `, ` +
+		total(model.GitHubIssueWorkInProgress) + `, ` + total(model.GitHubIssueWorkDone) + `
+	` + c.from() + ` WHERE ` + c.where()
 	return sqlText, c.args
 }
 
 // List returns a page ordered by (github_updated_at DESC, id DESC) and whether more rows follow.
-func (r *GitHubIssueRepository) List(ctx context.Context, repoIDs []uuid.UUID, f model.GitHubIssueFilter) ([]model.GitHubIssue, bool, error) {
-	if len(repoIDs) == 0 {
+func (r *GitHubIssueRepository) List(ctx context.Context, scope model.GitHubIssueScope, f model.GitHubIssueFilter) ([]model.GitHubIssue, bool, error) {
+	if len(scope.RepoIDs) == 0 {
 		return nil, false, nil
 	}
-	query, args := listIssuesQuery(repoIDs, f)
+	query, args := listIssuesQuery(scope, f)
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, false, fmt.Errorf("listing github issues: %w", err)
@@ -206,16 +270,80 @@ func (r *GitHubIssueRepository) List(ctx context.Context, repoIDs []uuid.UUID, f
 }
 
 // Counts ignores f.State, f.Cursor and f.Limit.
-func (r *GitHubIssueRepository) Counts(ctx context.Context, repoIDs []uuid.UUID, f model.GitHubIssueFilter) (model.GitHubIssueCounts, error) {
+func (r *GitHubIssueRepository) Counts(ctx context.Context, scope model.GitHubIssueScope, f model.GitHubIssueFilter) (model.GitHubIssueCounts, error) {
 	var counts model.GitHubIssueCounts
-	if len(repoIDs) == 0 {
+	if len(scope.RepoIDs) == 0 {
 		return counts, nil
 	}
-	query, args := countIssuesQuery(repoIDs, f)
+	query, args := countIssuesQuery(scope, f)
 	if err := r.db.QueryRowContext(ctx, query, args...).Scan(&counts.Open, &counts.Closed); err != nil {
 		return model.GitHubIssueCounts{}, fmt.Errorf("counting github issues: %w", err)
 	}
 	return counts, nil
+}
+
+// WorkCounts ignores f.Work, f.Cursor and f.Limit.
+func (r *GitHubIssueRepository) WorkCounts(ctx context.Context, scope model.GitHubIssueScope, f model.GitHubIssueFilter) (model.GitHubIssueWorkCounts, error) {
+	var counts model.GitHubIssueWorkCounts
+	if len(scope.RepoIDs) == 0 {
+		return counts, nil
+	}
+	query, args := workCountsIssuesQuery(scope, f)
+	if err := r.db.QueryRowContext(ctx, query, args...).Scan(&counts.None, &counts.Todo, &counts.InProgress, &counts.Done); err != nil {
+		return model.GitHubIssueWorkCounts{}, fmt.Errorf("counting github issues by work: %w", err)
+	}
+	return counts, nil
+}
+
+// WorkByIssues returns the work of the project's linked items on each issue.
+func (r *GitHubIssueRepository) WorkByIssues(ctx context.Context, projectID uuid.UUID, issueIDs []uuid.UUID) (map[uuid.UUID]string, error) {
+	out := make(map[uuid.UUID]string, len(issueIDs))
+	if len(issueIDs) == 0 {
+		return out, nil
+	}
+	rows, err := r.db.QueryContext(ctx, issueWorkByIssuesQuery, projectID, pq.Array(issueIDs))
+	if err != nil {
+		return nil, fmt.Errorf("reading github issue work: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		var work string
+		if err := rows.Scan(&id, &work); err != nil {
+			return nil, fmt.Errorf("scanning github issue work: %w", err)
+		}
+		out[id] = work
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading github issue work: %w", err)
+	}
+	return out, nil
+}
+
+// ItemsByIssues returns the project's items linked to each issue, by item
+// number, the cancelled ones included. An issue with none has no entry.
+func (r *GitHubIssueRepository) ItemsByIssues(ctx context.Context, projectID uuid.UUID, issueIDs []uuid.UUID) (map[uuid.UUID][]model.GitHubIssueItem, error) {
+	out := make(map[uuid.UUID][]model.GitHubIssueItem)
+	if len(issueIDs) == 0 {
+		return out, nil
+	}
+	rows, err := r.db.QueryContext(ctx, issueItemsQuery, projectID, pq.Array(issueIDs))
+	if err != nil {
+		return nil, fmt.Errorf("listing github issue items: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		var i model.GitHubIssueItem
+		if err := rows.Scan(&id, &i.ItemNumber, &i.DisplayID, &i.Title, &i.Status, &i.Category); err != nil {
+			return nil, fmt.Errorf("scanning github issue item: %w", err)
+		}
+		out[id] = append(out[id], i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing github issue items: %w", err)
+	}
+	return out, nil
 }
 
 // FilterOptions returns the labels and assignees the repositories' issues

@@ -989,9 +989,9 @@ that writes to GitHub is `PullsClient`, see Pull requests.
   whose lease is free.
 - **API** (`api/internal/handler/github_issue.go`, under
   `/api/v1/{namespace}/projects/{projectKey}/issues`): `GET /` (filters `state`, `repository`,
-  `label`, `assignee`, `q`; newest update first, cursor-paged), `GET /summary` (open and closed
-  counts, each repository's sync state, and `sync_enabled`: false when an administrator has
-  switched issue sync off, so the copy is a snapshot), `GET /filters` (the labels and assignees of the
+  `label`, `assignee`, `q`, `work`; newest update first, cursor-paged), `GET /summary` (open and
+  closed counts, `work_counts`, each repository's sync state, and `sync_enabled`: false when an
+  administrator has switched issue sync off, so the copy is a snapshot), `GET /filters` (the labels and assignees of the
   project's copied issues, most used first, at most 200 of each, narrowed by `repository` when
   given), `GET /{repoId}/{number}` (one issue with its
   thread; a number above 2147483647 is a 400) and `POST /sync` (202 with the number of
@@ -1000,6 +1000,15 @@ that writes to GitHub is `PullsClient`, see Pull requests.
   project member with a role other than `customer` can read; anyone else gets 404. Responses
   carry the repository as `githubIssueRepoResponse`, never `model.SourceRepo`, whose encrypted
   token must not be encoded.
+- **Work**: every issue carries `work`, how far the project's linked items are (`none`, `todo`,
+  `in_progress` or `done`), and `items`, those items by number with their status and its category.
+  `issueWorkJoin` (`api/internal/repository/github_issue.go`) is the only copy of the rule: deleted
+  and cancelled items don't count, none that counts is `none`, any in category `todo` (or in a
+  status its workflow lacks) gives `todo`, else any `in_progress` gives `in_progress`, else `done`.
+  `items` keeps the cancelled ones. Another project that shares the repository has its own `work`
+  and items. The `work` filter narrows the list and `counts`; `work_counts` ignores it and follows
+  `state` (open when unset), as `counts` ignores `state`. Another value is 400
+  `issue_work_invalid`.
 - **Links to work items** (table `work_item_github_issues`, migration
   `000128_work_item_github_issues`; design:
   `docs/superpowers/specs/2026-12-22-github-issues-links-and-references-design.md`): an item links

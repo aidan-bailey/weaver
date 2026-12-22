@@ -395,6 +395,12 @@ export function MessageBox({
     }
   }
 
+  // The button goes disabled and then away with the turn: focus moves to the field rather than the page.
+  const stopFromButton = () => {
+    stop?.onStop()
+    field.current?.focusEnd()
+  }
+
   const sendButton =
     styles.send === 'icon' ? (
       <button
@@ -456,7 +462,7 @@ export function MessageBox({
           (styles.send === 'icon' ? (
             <button
               type="button"
-              onClick={stop.onStop}
+              onClick={stopFromButton}
               disabled={stop.busy}
               aria-label={t('chat.send.stop')}
               className="rounded-md border border-gray-300 p-[7px] text-gray-700 hover:bg-gray-100 disabled:opacity-50 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700"
@@ -464,7 +470,7 @@ export function MessageBox({
               <Square className="h-4 w-4" />
             </button>
           ) : (
-            <Button variant="secondary" disabled={stop.busy} onClick={stop.onStop}>
+            <Button variant="secondary" disabled={stop.busy} onClick={stopFromButton}>
               {t('chat.send.stop')}
             </Button>
           ))}

@@ -4,6 +4,7 @@ import type { User } from '@/api/auth'
 import * as authApi from '@/api/auth'
 import { setToken, clearToken, getToken } from '@/api/client'
 import { restorePushSubscription, turnOffPush } from '@/utils/pushDevice'
+import { resetChosenSendMode } from '@/utils/sendModeStore'
 
 /** How long signing out waits for this device's push subscription to be removed. */
 const PUSH_OFF_WAIT_MS = 2000
@@ -84,6 +85,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     clearTimeout(timer)
     clearToken()
+    resetChosenSendMode()
     setUser(null)
     setForcePasswordChange(false)
   }, [])

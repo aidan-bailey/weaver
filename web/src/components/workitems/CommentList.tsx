@@ -46,6 +46,8 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
   const createMutation = useCreateComment(projectKey, itemNumber)
   const updateMutation = useUpdateComment(projectKey, itemNumber)
   const deleteMutation = useDeleteComment(projectKey, itemNumber)
+  // Set at once: isPending comes with the next render, and a double click before it would post the comment twice.
+  const posting = useRef(false)
 
   // Use lifted state from parent if provided, otherwise fall back to local state
   const [localBody, setLocalBody] = useState('')
@@ -109,7 +111,7 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
       clearTimeout(highlightTimer)
       clearTimeout(cleanupTimer)
     }
-  }, [highlightedCommentId, onHighlightClear])
+  }, [highlightedCommentId, onHighlightClear, isLoading])
 
   useEffect(() => {
     const el = addCommentRef.current
@@ -176,11 +178,15 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
   function addComment() {
     if (createMutation.isPending || uploading) return
     const post = async () => {
+      if (posting.current) return
+      posting.current = true
       try {
         await createMutation.mutateAsync({ body: newBody, visibility: showVisibilityToggle ? commentVisibility : undefined })
         setNewBody('')
       } catch {
         // Shown under the field from the mutation's error state.
+      } finally {
+        posting.current = false
       }
     }
     if (showVisibilityToggle && commentVisibility === 'public') setConfirmAction(() => () => void post())

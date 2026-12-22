@@ -17,6 +17,7 @@ import { CheckCircle2, Circle, CircleDot, ListPlus, Loader2, XCircle } from 'luc
 import { getMarkdownComponents } from '@/components/ui/markdownComponents'
 import { useComments, useCreateInlineComment } from '@/hooks/useWorkItems'
 import { useMembers } from '@/hooks/useProjects'
+import { UnsavedFormsTab } from '@/contexts/UnsavedFormsContext'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { usePreference } from '@/hooks/usePreferences'
 import { rehypeSourcePos, resolveSelection, findAnchorRange, findLineElement, type AnchorDraft } from '@/lib/inlineAnchor'
@@ -372,11 +373,13 @@ export function DescriptionWithInlineComments({
     () => orderedRoots.findIndex((c) => c.id === openThreadRootId),
     [orderedRoots, openThreadRootId],
   )
+  const steppedRef = useRef<'prev' | 'next' | null>(null)
   const navigateThread = useCallback(
     (delta: number) => {
       if (orderedRoots.length === 0) return
       const base = openIndex < 0 ? 0 : openIndex
       const next = (base + delta + orderedRoots.length) % orderedRoots.length
+      steppedRef.current = delta < 0 ? 'prev' : 'next'
       onOpenThread?.(orderedRoots[next].id)
     },
     [orderedRoots, openIndex, onOpenThread],
@@ -502,15 +505,34 @@ export function DescriptionWithInlineComments({
   }, [openRoot, description, comments])
 
   const threadRef = useRef<HTMLDivElement>(null)
+  const threadShown = openRoot !== null && threadTop !== null
+  // All threads share one scrolling box, and each has its own arrows: the next thread opens at its top, and an arrow
+  // that was pressed keeps the focus, so that pressing it again goes on.
+  useLayoutEffect(() => {
+    const box = threadRef.current
+    if (!threadShown || !box) return
+    const stepped = steppedRef.current
+    steppedRef.current = null
+    box.scrollTop = 0
+    if (!stepped) return
+    // A thread kept for its typed reply is hidden, and its arrows have no box.
+    for (const arrow of box.querySelectorAll<HTMLElement>(`[data-step="${stepped}"]`)) {
+      if (arrow.getClientRects().length > 0) arrow.focus({ preventScroll: true })
+    }
+  }, [openThreadRootId, threadShown])
+
   useEffect(() => {
     if (openRoot && threadRef.current) {
       threadRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
     }
   }, [openRoot, threadTop])
 
+  // Set at once: isPending comes with the next render, and a double click before it would post the comment twice.
+  const submitting = useRef(false)
   const handleSubmit = useCallback(
     (body: string) => {
-      if (!composer) return
+      if (!composer || submitting.current) return
+      submitting.current = true
       const { draft } = composer
       createInline.mutate(
         {
@@ -529,11 +551,17 @@ export function DescriptionWithInlineComments({
             setPending(null)
             onOpenThread?.(created.id)
           },
+          onSettled: () => {
+            submitting.current = false
+          },
         },
       )
     },
     [composer, createInline, onOpenThread],
   )
+
+  // The page opens the description's editor on a double click, which would drop what is typed in these two boxes.
+  const keepDoubleClick = (e: React.MouseEvent) => e.stopPropagation()
 
   // The gutter's space is reserved only for a comment that draws a marker in
   // it: an outdated one has none, and its text keeps the full width.
@@ -603,6 +631,7 @@ export function DescriptionWithInlineComments({
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
             createInline.reset()
+            submitting.current = false
             setComposer(pending)
             setPending(null)
           }}
@@ -620,7 +649,11 @@ export function DescriptionWithInlineComments({
       {/* Floating composer for a new inline comment. */}
       {composer && (
         // Kept inside the text column (w-80 is 20rem): past it a phone's screen ends, and on a desktop the Properties panel paints over it.
-        <div className="absolute z-30 w-80 max-w-full" style={{ top: composer.pos.top, left: `min(${composer.pos.left}px, max(0px, calc(100% - 20rem)))` }}>
+        <div
+          className="absolute z-30 w-80 max-w-full"
+          style={{ top: composer.pos.top, left: `min(${composer.pos.left}px, max(0px, calc(100% - 20rem)))` }}
+          onDoubleClick={keepDoubleClick}
+        >
           <InlineCommentComposer
             selectedText={composer.draft.selectedText}
             submitting={createInline.isPending}
@@ -632,29 +665,34 @@ export function DescriptionWithInlineComments({
       )}
 
       {/* Inline conversation thread — a floating overlay so it never resizes
-          the description body. */}
-      {openRoot && threadTop !== null && (
-        <div
-          ref={threadRef}
-          // Starts where the text does: after the gutter only when there is one.
-          className={`absolute z-30 w-[26rem] max-h-[75dvh] overflow-y-auto ${hasMarkers ? 'left-7 sm:left-9 max-w-[calc(100%-2.5rem)]' : 'start-0 max-w-full'}`}
-          style={{ top: threadTop }}
-        >
-          <InlineCommentThread
-            projectKey={projectKey}
-            itemNumber={itemNumber}
-            root={openRoot}
-            replies={repliesByRoot.get(openRoot.id) ?? []}
-            members={members ?? []}
-            readOnly={readOnly}
-            onClose={() => onOpenThread?.(null)}
-            position={openIndex + 1}
-            total={orderedRoots.length}
-            onPrev={() => navigateThread(-1)}
-            onNext={() => navigateThread(1)}
-          />
-        </div>
-      )}
+          the description body. A thread that isn't open stays mounted while it holds a typed reply, so that the
+          reply, and the reason it didn't save, stay with their own comment. */}
+      <div
+        ref={threadRef}
+        hidden={!threadShown}
+        // Starts where the text does: after the gutter only when there is one.
+        className={`absolute z-30 w-[26rem] max-h-[75dvh] overflow-y-auto ${hasMarkers ? 'left-7 sm:left-9 max-w-[calc(100%-2.5rem)]' : 'start-0 max-w-full'}`}
+        style={{ top: threadTop ?? 0 }}
+        onDoubleClick={keepDoubleClick}
+      >
+        {orderedRoots.map((root, i) => (
+          <UnsavedFormsTab key={root.id} active={root.id === openThreadRootId}>
+            <InlineCommentThread
+              projectKey={projectKey}
+              itemNumber={itemNumber}
+              root={root}
+              replies={repliesByRoot.get(root.id) ?? []}
+              members={members ?? []}
+              readOnly={readOnly}
+              onClose={() => onOpenThread?.(null)}
+              position={i + 1}
+              total={orderedRoots.length}
+              onPrev={() => navigateThread(-1)}
+              onNext={() => navigateThread(1)}
+            />
+          </UnsavedFormsTab>
+        ))}
+      </div>
     </div>
   )
 }

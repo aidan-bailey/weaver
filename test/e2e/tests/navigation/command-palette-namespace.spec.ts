@@ -105,7 +105,7 @@ test.describe('Command palette — namespace rows', () => {
       await page.goto(`/d/projects/${key}/items/${item.item_number}`);
       const draft = page.getByPlaceholder(/^Add a comment/);
       await draft.fill('Half an answer', { timeout: 15000 });
-      const ask = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Unsaved comment', exact: true }) });
+      const asks = (name: string) => page.getByRole('dialog').filter({ has: page.getByRole('heading', { name, exact: true }) });
       // By its button: the shortcut stays quiet while a text box has the focus.
       const switchNamespace = async () => {
         await page.getByRole('button', { name: 'Search', exact: true }).filter({ visible: true }).click();
@@ -113,12 +113,24 @@ test.describe('Command palette — namespace rows', () => {
         await navRow(page, `Switch to ${nsName}`).click();
       };
 
+      let ask = asks('Unsaved comment');
       await switchNamespace();
       await ask.getByRole('button', { name: 'Keep editing', exact: true }).click();
       await expect(ask).toHaveCount(0);
       expect(new URL(page.url()).pathname).toBe(`/d/projects/${key}/items/${item.item_number}`);
       await expect(draft).toHaveValue('Half an answer');
       expect(await page.evaluate(() => localStorage.getItem('weaver_namespace'))).not.toBe(nsSlug);
+
+      // The page keeps a comment itself, but a form's text goes with the form: a switch that ran before the answer
+      // resets the item under it.
+      await page.getByRole('button', { name: 'Time', exact: true }).click();
+      const work = page.getByPlaceholder('What did you work on?').filter({ visible: true });
+      await work.fill('Half an hour');
+      ask = asks('Discard unsaved changes?');
+      await switchNamespace();
+      await ask.getByRole('button', { name: 'Keep editing', exact: true }).click();
+      await expect(ask).toHaveCount(0);
+      await expect(work).toHaveValue('Half an hour');
 
       await switchNamespace();
       await ask.getByRole('button', { name: 'Discard', exact: true }).click();

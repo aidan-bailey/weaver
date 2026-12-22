@@ -17,6 +17,37 @@ const setUpPair = async (request: APIRequestContext, testUser: TestUser, testPro
 const heading = (page: Page, name: string) => page.getByRole('heading', { level: 1, name, exact: true });
 const titleField = (page: Page) => page.getByRole('textbox', { name: 'Title', exact: true });
 const commentBox = (page: Page) => page.getByPlaceholder(/^Add a comment/);
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true }).filter({ visible: true });
+const durationField = (page: Page) => page.getByPlaceholder('e.g. 30m, 2h').filter({ visible: true });
+const workField = (page: Page) => page.getByPlaceholder('What did you work on?').filter({ visible: true });
+const alerts = (page: Page) => page.getByRole('alert').filter({ visible: true });
+/** Selects the description's first line, which offers to comment on it. */
+const selectDescription = (page: Page) =>
+  page.getByTestId('description-body').evaluate((body) => {
+    const text = document.createTreeWalker(body, NodeFilter.SHOW_TEXT).nextNode()!;
+    window.getSelection()!.setBaseAndExtent(text, 0, text, text.textContent!.length);
+  });
+const isSave = (method: string, url: string) => method === 'POST' && /\/items\/\d+\/(time-entries|comments|sub-items|attachments)$/.test(new URL(url).pathname);
+
+/** Holds what the item's forms post until `succeed` or `fail`. `sent()`, called before the save, resolves once one is held. */
+const holdSaves = async (page: Page) => {
+  let answer: (ok: boolean) => void = () => {};
+  let arrived: () => void = () => {};
+  await page.route('**/items/**', async (route) => {
+    if (!isSave(route.request().method(), route.request().url())) return route.fallback();
+    const ok = await new Promise<boolean>((resolve) => { answer = resolve; arrived(); });
+    return ok ? route.fallback() : route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: 'the disk is full' } } });
+  });
+  return {
+    sent: () => new Promise<void>((resolve) => { arrived = resolve; }),
+    succeed: () => answer(true),
+    fail: async () => {
+      const failed = page.waitForResponse((r) => r.status() === 500);
+      answer(false);
+      await failed;
+    },
+  };
+};
 
 /** Loads item B and follows its link to item A, so that the browser's Back returns to B without a reload. */
 const openAFromB = async (page: Page, projectKey: string, b: number) => {
@@ -98,18 +129,13 @@ test('a link on the page asks before it drops a changed title', async ({ page, r
 test('a link on the page asks before it drops a half-typed time entry, sub-item, file note or inline comment', async ({ page, request, testUser, testProject }) => {
   const { a } = await setUpPair(request, testUser, testProject);
   const dialog = page.getByRole('dialog');
-  const selectDescription = () =>
-    page.getByTestId('description-body').evaluate((body) => {
-      const text = document.createTreeWalker(body, NodeFilter.SHOW_TEXT).nextNode()!;
-      window.getSelection()!.setBaseAndExtent(text, 0, text, text.textContent!.length);
-    });
   const forms = [
     { open: () => page.getByRole('button', { name: 'Time', exact: true }).click(), field: page.getByPlaceholder('What did you work on?').filter({ visible: true }) },
     { open: () => page.getByRole('button', { name: 'Create', exact: true }).click(), field: page.getByPlaceholder('Sub-item title...') },
     { open: () => page.getByRole('button', { name: 'Attachments', exact: true }).click(), field: page.getByPlaceholder('Optional comment/description...') },
     {
       open: async () => {
-        await selectDescription();
+        await selectDescription(page);
         await page.getByTestId('inline-comment-add-button').click();
       },
       field: page.getByTestId('inline-comment-composer').locator('textarea'),
@@ -225,6 +251,210 @@ test('a time entry or an inline comment that fails to save keeps its text and sa
   await expect(thread.locator('textarea')).toHaveValue('A reply');
 });
 
+test('a save that fails behind another tab leaves the text there with the reason', async ({ page, request, testUser, testProject }) => {
+  const { a } = await setUpPair(request, testUser, testProject);
+  const { sent, fail } = await holdSaves(page);
+  await page.goto(`/d/projects/${testProject.key}/items/${a}`);
+  await expect(heading(page, 'Item A')).toBeVisible({ timeout: 15000 });
+
+  await button(page, 'Time').click();
+  await durationField(page).fill('30m');
+  await workField(page).fill('Wrote the report');
+  let saving = sent();
+  await button(page, 'Log Time').click();
+  await saving;
+  await button(page, 'Comments').click();
+  await expect(workField(page)).toHaveCount(0);
+  await fail();
+  await button(page, 'Time').click();
+  await expect(alerts(page)).toHaveText('the disk is full');
+  await expect(durationField(page)).toHaveValue('30m');
+  await expect(workField(page)).toHaveValue('Wrote the report');
+
+  await button(page, 'Comments').click();
+  await commentBox(page).fill('An answer');
+  saving = sent();
+  await button(page, 'Add Comment').click();
+  await saving;
+  await button(page, 'Time').click();
+  await fail();
+  await button(page, 'Comments').click();
+  await expect(alerts(page)).toHaveText('the disk is full');
+  await expect(commentBox(page)).toHaveValue('An answer');
+});
+
+test('a link followed while a time entry, sub-item, file note or inline comment saves asks, and goes on once it is saved', async ({ page, request, testUser, testProject }) => {
+  const { a } = await setUpPair(request, testUser, testProject);
+  const { sent, succeed } = await holdSaves(page);
+  const dialog = page.getByRole('dialog');
+  const saveTime = async () => {
+    await button(page, 'Time').click();
+    await durationField(page).fill('30m');
+    await button(page, 'Log Time').click();
+  };
+  const saveSubItem = async () => {
+    await button(page, 'Create').click();
+    await page.getByPlaceholder('Sub-item title...').fill('Item C');
+    await page.getByPlaceholder('Sub-item title...').press('Enter');
+  };
+  const saveFile = async () => {
+    await button(page, 'Attachments').click();
+    await page.getByPlaceholder('Optional comment/description...').fill('A note');
+    await page.locator('input[type="file"]').filter({ visible: true }).setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('a line') });
+  };
+  const saveInlineComment = async () => {
+    await selectDescription(page);
+    await page.getByTestId('inline-comment-add-button').click();
+    const composer = page.getByTestId('inline-comment-composer');
+    await composer.locator('textarea').fill('About these words');
+    await composer.getByRole('button', { name: 'Comment', exact: true }).click();
+  };
+  for (const save of [saveTime, saveSubItem, saveFile, saveInlineComment]) {
+    await page.goto(`/d/projects/${testProject.key}/items/${a}`);
+    await expect(heading(page, 'Item A')).toBeVisible({ timeout: 15000 });
+    const saving = sent();
+    await save();
+    await saving;
+    // By keyboard: the inline comment's box lies over the link.
+    await page.getByRole('link', { name: 'Item B', exact: true }).press('Enter');
+    await expect(dialog.getByRole('heading', { name: 'Discard unsaved changes?', exact: true })).toBeVisible();
+    succeed();
+    await expect(heading(page, 'Item B')).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+  }
+});
+
+test('a reply stays with the inline comment it was typed under, and so does the reason it did not save', async ({ page, request, testUser, testProject }) => {
+  const item = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Two threads', type: 'task', description: 'First words.\n\nSecond words.' });
+  await api.addInlineComment(request, testUser.token, testProject.key, item.item_number, 'About the first', { start_line: 1, end_line: 1, snippet: 'First words.' });
+  await api.addInlineComment(request, testUser.token, testProject.key, item.item_number, 'About the second', { start_line: 3, end_line: 3, snippet: 'Second words.' });
+  const { sent, fail, succeed } = await holdSaves(page);
+  await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
+  await expect(heading(page, 'Two threads')).toBeVisible({ timeout: 15000 });
+  const thread = page.getByTestId('inline-comment-thread').filter({ visible: true });
+  const reply = thread.locator('textarea');
+  const post = thread.getByRole('button', { name: 'Reply', exact: true });
+  const next = thread.getByRole('button', { name: 'Next comment', exact: true });
+  const previous = thread.getByRole('button', { name: 'Previous comment', exact: true });
+
+  await page.getByTestId('inline-comment-gutter-icon').first().click();
+  await expect(thread).toContainText('About the first');
+  await reply.fill('For the first');
+  let saving = sent();
+  await post.click();
+  await saving;
+  await next.click();
+  await expect(thread).toContainText('About the second');
+  await expect(reply).toHaveValue('');
+  await fail();
+  await previous.click();
+  await expect(thread.getByRole('alert')).toHaveText('the disk is full');
+  await expect(reply).toHaveValue('For the first');
+  await next.click();
+  await expect(reply).toHaveValue('');
+  await expect(thread.getByRole('alert')).toHaveCount(0);
+
+  // A double click picks a word: it doesn't open the description's editor, which would drop the reply.
+  await previous.click();
+  await reply.dblclick();
+  await expect(reply).toHaveValue('For the first');
+  saving = sent();
+  await post.click();
+  await saving;
+  succeed();
+  await expect(thread.getByTestId('inline-comment-thread-item')).toHaveCount(2);
+  await expect(reply).toHaveValue('');
+});
+
+test('each inline comment opens at its top, and an arrow pressed again goes on to the next one', async ({ page, request, testUser, testProject }) => {
+  const item = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Long threads', type: 'task', description: 'First words.\n\nSecond words.\n\nThird words.' });
+  const lines = Array.from({ length: 40 }, (_, i) => `Line ${i + 1}`).join('\n\n');
+  for (const [i, name] of ['First', 'Second', 'Third'].entries()) {
+    const line = 2 * i + 1;
+    await api.addInlineComment(request, testUser.token, testProject.key, item.item_number, `About the ${name}\n\n${lines}\n\nEnd of the ${name}`, { start_line: line, end_line: line, snippet: `${name} words.` });
+  }
+  await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
+  await expect(heading(page, 'Long threads')).toBeVisible({ timeout: 15000 });
+  const thread = page.getByTestId('inline-comment-thread').filter({ visible: true });
+  const close = thread.getByRole('button', { name: 'Close', exact: true });
+  const markers = page.getByTestId('inline-comment-gutter-icon');
+
+  await markers.first().click();
+  await thread.getByText('End of the First', { exact: true }).scrollIntoViewIfNeeded();
+  await expect(close).not.toBeInViewport();
+  await markers.first().click();
+  await expect(thread).toHaveCount(0);
+  await markers.nth(1).click();
+  await expect(thread).toContainText('About the Second');
+  await expect(close).toBeInViewport();
+
+  const next = thread.getByRole('button', { name: 'Next comment', exact: true });
+  await next.focus();
+  for (const position of ['3 / 3', '1 / 3', '2 / 3']) {
+    await page.keyboard.press('Enter');
+    await expect(thread.getByTestId('inline-comment-position')).toHaveText(position);
+    await expect(next).toBeFocused();
+  }
+});
+
+test('a double click posts a comment, an inline comment, a reply and a time entry once, and time needs its date', async ({ page, request, testUser, testProject }) => {
+  const { a } = await setUpPair(request, testUser, testProject);
+  let posts = 0;
+  page.on('request', (r) => { if (isSave(r.method(), r.url())) posts++; });
+  await page.goto(`/d/projects/${testProject.key}/items/${a}`);
+  await expect(heading(page, 'Item A')).toBeVisible({ timeout: 15000 });
+
+  await commentBox(page).fill('An answer');
+  await button(page, 'Add Comment').dblclick();
+  await expect(commentBox(page)).toHaveValue('');
+  expect(posts).toBe(1);
+
+  await selectDescription(page);
+  await page.getByTestId('inline-comment-add-button').click();
+  const composer = page.getByTestId('inline-comment-composer');
+  await composer.locator('textarea').fill('About these words');
+  await composer.getByRole('button', { name: 'Comment', exact: true }).dblclick();
+  const thread = page.getByTestId('inline-comment-thread');
+  await expect(thread).toContainText('About these words');
+  expect(posts).toBe(2);
+  await thread.locator('textarea').fill('A reply');
+  await thread.getByRole('button', { name: 'Reply', exact: true }).dblclick();
+  await expect(thread.getByTestId('inline-comment-thread-item')).toHaveCount(2);
+  expect(posts).toBe(3);
+  await thread.getByRole('button', { name: 'Close', exact: true }).click();
+
+  await button(page, 'Time').click();
+  const date = page.locator('main input[type="date"]').filter({ visible: true }).first();
+  const today = await date.inputValue();
+  await durationField(page).fill('30m');
+  await expect(button(page, 'Log Time')).toBeEnabled();
+  await date.fill('');
+  await expect(button(page, 'Log Time')).toBeDisabled();
+  await date.fill(today);
+  await button(page, 'Log Time').dblclick();
+  await expect(durationField(page)).toHaveValue('');
+  expect(posts).toBe(4);
+});
+
+test('the next sub-item title can be typed only once the last one is saved', async ({ page, request, testUser, testProject }) => {
+  const { a } = await setUpPair(request, testUser, testProject);
+  const { sent, succeed } = await holdSaves(page);
+  await page.goto(`/d/projects/${testProject.key}/items/${a}`);
+  await expect(heading(page, 'Item A')).toBeVisible({ timeout: 15000 });
+  await button(page, 'Create').click();
+  const field = page.getByPlaceholder('Sub-item title...');
+  await field.fill('First');
+  const saving = sent();
+  await field.press('Enter');
+  await saving;
+  await expect(field).not.toBeEditable();
+  succeed();
+  await expect(field).toHaveValue('');
+  await expect(field).toBeFocused();
+  await page.keyboard.type('Second');
+  await expect(field).toHaveValue('Second');
+});
+
 test('a title, description or comment that fails to save keeps its text and says why, and then saves', async ({ page, request, testUser, testProject }) => {
   const item = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Old title', type: 'task', description: 'Old text.' });
   const path = `/api/v1/default/projects/${testProject.key}/items/${item.item_number}`;
@@ -308,6 +538,32 @@ test('a link clicked while a title saves asks, and goes on once the text is save
   await expect(heading(page, 'Item B')).toBeVisible();
   await expect(question).toHaveCount(0);
   await expect.poll(async () => (await api.getWorkItem(request, testUser.token, testProject.key, a)).title).toBe('Item A2');
+});
+
+test('the question goes with its page: after Back the next item stays open', async ({ page, request, testUser, testProject }) => {
+  const { b } = await setUpPair(request, testUser, testProject);
+  await openAFromB(page, testProject.key, b);
+  await commentBox(page).fill('Half an answer');
+  const dialog = page.getByRole('dialog');
+  const milestones = page.getByRole('link', { name: 'Milestones', exact: true });
+  await milestones.click();
+  await expect(dialog.getByRole('heading', { name: 'Unsaved comment', exact: true })).toBeVisible();
+
+  await page.goBack();
+  await expect(dialog).toHaveCount(0);
+  await expect(heading(page, 'Item B')).toBeVisible();
+  await button(page, 'Time').click();
+  await expect(workField(page)).toBeVisible();
+  await button(page, 'Comments').click();
+  expect(page.url()).toContain(`/items/${b}`);
+
+  // The way forward finds the text and no question, and the next way out asks anew.
+  await page.goForward();
+  await expect(commentBox(page)).toHaveValue('Half an answer');
+  await expect(dialog).toHaveCount(0);
+  await milestones.click();
+  await dialog.getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(page).toHaveURL(/\/milestones$/);
 });
 
 test("a field that was opened and not typed in neither asks nor saves over somebody else's change", async ({ page, request, testUser, testProject }) => {
@@ -537,6 +793,111 @@ test('a search result on the item already open keeps a half-typed comment and as
   await expect(heading(page, word)).toBeVisible();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(commentBox(page)).toHaveValue('Half an answer');
+});
+
+test('a found comment of the item already open opens its tab and is marked', async ({ page, request, testUser, testProject }) => {
+  const { a } = await setUpPair(request, testUser, testProject);
+  const found = await api.addComment(request, testUser.token, testProject.key, a, 'The words looked for');
+  for (let i = 0; i < 3; i++) await api.addComment(request, testUser.token, testProject.key, a, 'Later words. '.repeat(120));
+  // Comments are found by the semantic index, which the E2E stack runs without.
+  await page.route('**/api/v1/search?*', async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.data.semantic = {
+      available: true,
+      status: 'complete',
+      total: 1,
+      results: [{ entity_type: 'comment', entity_id: found.id, project_id: null, score: 0.9, snippet: 'The words looked for', project_key: testProject.key, item_number: a, namespace_slug: 'default' }],
+    };
+    await route.fulfill({ response, json: body });
+  });
+  // The comments answer after the tab has opened: the page still goes to the one that was found.
+  let load: () => void = () => {};
+  const held = new Promise<void>((resolve) => { load = resolve; });
+  await page.route(`**/items/${a}/comments`, async (route) => {
+    await held;
+    return route.fallback();
+  });
+  await page.goto(`/d/projects/${testProject.key}/items/${a}`);
+  await expect(heading(page, 'Item A')).toBeVisible({ timeout: 15000 });
+  await button(page, 'Time').click();
+  await button(page, 'Search').click();
+  const palette = page.getByRole('dialog', { name: 'Search', exact: true });
+  await palette.getByRole('textbox').fill('looked for');
+  await palette.getByText('The words looked for').click();
+  await expect(palette).toHaveCount(0);
+
+  await expect(button(page, 'Comments')).toHaveAttribute('aria-current', 'page');
+  load();
+  const comment = page.getByTestId('comment').filter({ hasText: 'The words looked for' });
+  await expect(comment).toHaveClass(/ring-1/);
+  await expect(comment).toBeInViewport();
+  // The link has done its work: it leaves the address, and the tab is the reader's again.
+  await expect(page).toHaveURL(new RegExp(`/items/${a}$`));
+  await button(page, 'Time').click();
+  await expect(workField(page)).toBeVisible();
+  await expect(button(page, 'Time')).toHaveAttribute('aria-current', 'page');
+});
+
+test("a link in the dock beside the item asks before it drops a half-typed comment, and Ctrl+click doesn't", async ({ page, request, testUser, testProject }) => {
+  const { a, b } = await setUpPair(request, testUser, testProject);
+  // The assistant is an admin's, and off in this project: its chat is answered here.
+  const id = '3f0c3a52-6c1e-4c8e-9a47-2d5b8f0e7a11';
+  const at = new Date().toISOString();
+  const path = `/d/projects/${testProject.key}/items/${b}`;
+  const chat = {
+    id, kind: 'item', agent: { key: 'assistant', name: 'Assistant', icon: 'sparkles' },
+    item: { namespace: 'default', project_key: testProject.key, number: a, display_id: `${testProject.key}-${a}`, title: 'Item A' },
+    turn_in_flight: false, awaiting_approval: false, last_active_at: at, created_at: at,
+  };
+  const transcript = {
+    messages: [
+      { id: 'm1', role: 'user', content: { text: 'See Item B', tags: [{ kind: 'item', label: 'Item B', path }] }, created_at: at },
+      { id: 'm2', role: 'assistant', content: { text: `Look at [the sub-item](${path}).` }, created_at: at },
+    ],
+    turn_in_flight: false, partial_text: '', pending_approvals: [], last_seq: 1,
+  };
+  await page.route('**/api/v1/auth/me', async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    await route.fulfill({ response, json: { data: { ...body.data, global_role: 'admin' } } });
+  });
+  await page.route('**/api/v1/settings/public', async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    await route.fulfill({ response, json: { data: { ...body.data, assistant_available: true } } });
+  });
+  await page.route('**/api/v1/assistant/**', (route) => {
+    const { pathname } = new URL(route.request().url());
+    const answer = (data: unknown) => route.fulfill({ json: { data } });
+    if (pathname.endsWith('/conversations')) return answer([chat]);
+    if (pathname.endsWith('/items/open')) return answer(chat);
+    if (pathname.endsWith(`/conversations/${id}`)) return answer(transcript);
+    if (pathname.endsWith('/agents')) return answer([]);
+    return answer({ configured: true, enabled: true, reachable: true, signed_in: true });
+  });
+  await page.goto(`/d/projects/${testProject.key}/items/${a}?tab=assistant`);
+  await expect(heading(page, 'Item A')).toBeVisible({ timeout: 15000 });
+  await commentBox(page).fill('Half an answer');
+  const dock = page.getByTestId('dock');
+  const dialog = page.getByRole('dialog');
+  const reply = dock.getByRole('link', { name: 'the sub-item', exact: true });
+  for (const link of [dock.getByTestId('assistant-user-tag'), reply]) {
+    await link.click();
+    await expect(dialog.getByRole('heading', { name: 'Unsaved comment', exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Keep editing', exact: true }).click();
+    await expect(commentBox(page)).toHaveValue('Half an answer');
+  }
+
+  const opened = page.context().waitForEvent('page');
+  await reply.click({ modifiers: ['ControlOrMeta'] });
+  await (await opened).close();
+  await expect(dialog).toHaveCount(0);
+  await expect(commentBox(page)).toHaveValue('Half an answer');
+
+  await reply.click();
+  await dialog.getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(heading(page, 'Item B')).toBeVisible();
 });
 
 test('a search result asks before it drops a changed title', async ({ page, request, testUser, testProject }) => {

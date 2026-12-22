@@ -17,7 +17,10 @@ export function useUnsavedForms(): { hasUnsavedForm: boolean; reportForm: Report
   return { hasUnsavedForm: unsaved.length > 0, reportForm }
 }
 
-/** For a form: says whether it holds typed text, until it goes away. Outside such a page it does nothing. */
+/**
+ * For a form: says whether it holds typed text, until it goes away. Text being saved counts too: the save can fail, and
+ * clearing the text once it has succeeded ends the report. Outside such a page it does nothing.
+ */
 export function useUnsavedForm(unsaved: boolean) {
   const report = useContext(UnsavedFormsContext)
   const id = useId()
@@ -30,8 +33,9 @@ export function useUnsavedForm(unsaved: boolean) {
 }
 
 /**
- * A tab's content. It stays mounted but hidden behind another tab while a form in it holds typed text (or while `keep`
- * is set), so that a look at the other tab doesn't drop the text. The page around it still hears of the form.
+ * A tab's content, or one of several threads. It stays mounted but hidden behind another while a form in it holds typed
+ * text (or while `keep` is set), so that a look at the other drops neither the text nor the reason it didn't save. The
+ * page around it still hears of the form.
  */
 export function UnsavedFormsTab({ active, keep = false, children }: { active: boolean; keep?: boolean; children: ReactNode }) {
   const { hasUnsavedForm, reportForm } = useUnsavedForms()

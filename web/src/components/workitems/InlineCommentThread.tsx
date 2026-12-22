@@ -58,7 +58,9 @@ export function InlineCommentThread({
   const [replyBody, setReplyBody] = useState('')
   const replyRef = useRef<HTMLTextAreaElement>(null)
   const createReply = useCreateInlineComment(projectKey, itemNumber)
-  useUnsavedForm(replyBody.trim() !== '' && !createReply.isPending)
+  // Set at once: isPending comes with the next render, and a double click before it would post the reply twice.
+  const sending = useRef(false)
+  useUnsavedForm(replyBody.trim() !== '')
   const mdComponents = useMemo(() => getMarkdownComponents(), [])
 
   const outdated = root.anchor?.status === 'outdated'
@@ -73,10 +75,11 @@ export function InlineCommentThread({
   }
 
   function submitReply() {
-    if (!replyBody.trim() || createReply.isPending) return
+    if (!replyBody.trim() || sending.current) return
+    sending.current = true
     createReply.mutate(
       { body: replyBody, parent_comment_id: root.id, visibility: root.visibility },
-      { onSuccess: () => setReplyBody('') },
+      { onSuccess: () => setReplyBody(''), onSettled: () => { sending.current = false } },
     )
   }
 
@@ -105,6 +108,7 @@ export function InlineCommentThread({
               type="button"
               aria-label={t('inlineComments.prevComment')}
               data-testid="inline-comment-prev"
+              data-step="prev"
               className="inline-flex items-center justify-center w-5 h-5 rounded hover:bg-indigo-100 dark:hover:bg-indigo-900/40 hover:text-indigo-600"
               onClick={onPrev}
             >
@@ -119,6 +123,7 @@ export function InlineCommentThread({
               type="button"
               aria-label={t('inlineComments.nextComment')}
               data-testid="inline-comment-next"
+              data-step="next"
               className="inline-flex items-center justify-center w-5 h-5 rounded hover:bg-indigo-100 dark:hover:bg-indigo-900/40 hover:text-indigo-600"
               onClick={onNext}
             >

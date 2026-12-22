@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useMemo, useEffect } from 'react'
+import { useState, useCallback, useRef, useMemo, useEffect, useLayoutEffect } from 'react'
 import { useConfirmFeedback } from '@/hooks/useConfirmFeedback'
 import { useKeyboardShortcut } from '@/hooks/useKeyboardShortcut'
 import { ConfirmCheck } from '@/components/ui/ConfirmCheck'
@@ -67,7 +67,6 @@ import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { UnsavedFormsProvider, UnsavedFormsTab, useUnsavedForms } from '@/contexts/UnsavedFormsContext'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
-import { isPlainLeftClick } from '@/utils/middleClick'
 import { trackStickyHeaderHeight } from '@/utils/stickyHeader'
 
 /** The text typed on an item and not saved yet. The title's and the description's fields are open while theirs is set. */
@@ -82,7 +81,9 @@ const NO_EDITS: ItemEdits = {}
 const isTyped = (edits: ItemEdits, field: 'title' | 'description') =>
   edits[field] !== undefined && edits[field] !== edits.opened?.[field]
 
-type Tab = 'comments' | 'activity' | 'relations' | 'repositories' | 'pull-requests' | 'documents' | 'attachments' | 'time' | 'watchers'
+const TABS = ['comments', 'activity', 'relations', 'repositories', 'pull-requests', 'documents', 'attachments', 'time', 'watchers'] as const
+type Tab = (typeof TABS)[number]
+const isTab = (tab: string | null): tab is Tab => (TABS as readonly (string | null)[]).includes(tab)
 
 export function WorkItemDetailPage() {
   const { t, i18n } = useTranslation()
@@ -215,19 +216,15 @@ export function WorkItemDetailPage() {
   const subItemsCompleted = item?.sub_item_summary?.completed ?? 0
 
   const [searchParams, setSearchParams] = useSearchParams()
-  const initialTab = searchParams.get('tab') as Tab | null
-  const initialHighlight = searchParams.get('highlight')
+  const linkTab = searchParams.get('tab')
+  const linkHighlight = searchParams.get('highlight')
   // ?tab=agent predates the dock: the Agents pages and the Feed link here with it, and it opens the item's agent view.
-  const openDockFromLink = useRef(searchParams.get('tab') === 'agent')
+  const openDockFromLink = useRef(linkTab === 'agent')
   // ?tab=assistant is the Feed's Open chat link: it opens the dock on the item's chat.
-  const openChatFromLink = useRef(searchParams.get('tab') === 'assistant')
+  const openChatFromLink = useRef(linkTab === 'assistant')
   // &agent=<key> names whose chat on the item it opens (the Feed's link for a Designer's or Planner's chat).
   const chatAgentFromLink = useRef(searchParams.get('agent'))
-  const [activeTab, setActiveTab] = useState<Tab>(
-    initialTab && ['comments', 'activity', 'relations', 'repositories', 'pull-requests', 'documents', 'attachments', 'time', 'watchers'].includes(initialTab)
-      ? initialTab
-      : 'comments'
-  )
+  const [activeTab, setActiveTab] = useState<Tab>(isTab(linkTab) ? linkTab : 'comments')
   // The item's stored session documents, whether or not the loom integration is on: a closed session's copies remain.
   const { data: documentSessions, isSuccess: documentsLoaded, isError: documentsFailed } = useAgentDocuments(projectKey ?? '', itemNumber, {
     enabled: !!projectKey && itemNumber > 0,
@@ -265,10 +262,10 @@ export function WorkItemDetailPage() {
   const [draggingOver, setDraggingOver] = useState(false)
   const [copiedId, setCopiedId] = useState(false)
   const [highlightedAttachmentId, setHighlightedAttachmentId] = useState<string | null>(
-    initialTab === 'attachments' ? initialHighlight : null
+    linkTab === 'attachments' ? linkHighlight : null
   )
   const [highlightedCommentId, setHighlightedCommentId] = useState<string | null>(
-    initialTab === 'comments' ? initialHighlight : null
+    linkTab === 'comments' ? linkHighlight : null
   )
   const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null)
   // Root comment id whose inline conversation thread is open in the description.
@@ -297,10 +294,15 @@ export function WorkItemDetailPage() {
     document.title = `${currentDisplayId}${itemTitle ? ` ${itemTitle}` : ''} - ${brandName}`
   }, [itemTitle, currentDisplayId, brandName])
 
-  // Clean up deep-link search params after reading them
+  // A link's ?tab= and &highlight= also arrive on the page already open (a found comment of this item). They apply once
+  // and leave the address, so that they never undo a tab chosen since.
   useEffect(() => {
-    if (initialTab) setSearchParams({}, { replace: true })
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+    if (!linkTab) return
+    if (isTab(linkTab)) setActiveTab(linkTab)
+    if (linkTab === 'comments') setHighlightedCommentId(linkHighlight)
+    if (linkTab === 'attachments') setHighlightedAttachmentId(linkHighlight)
+    setSearchParams({}, { replace: true })
+  }, [linkTab, linkHighlight, setSearchParams])
 
   // Opens the agent view once, the first time the dock has one (not while loom settings load, nor with loom off).
   useEffect(() => {
@@ -375,9 +377,10 @@ export function WorkItemDetailPage() {
   const hasUnsaved = hasUnsavedComment || hasUnsavedText || hasUnsavedForm
   // Only a comment has wording of its own.
   const discardsOther = hasUnsavedText || hasUnsavedForm
-  const { guardRef, cancelCallbackRef, guardedNavigate, pendingPath, confirmNavigation, cancelNavigation } = useNavigationGuard()
+  const { guardRef, cancelCallbackRef, guardedNavigate, guardLinkClick, pendingPath, confirmNavigation, cancelNavigation } = useNavigationGuard()
 
-  useEffect(() => {
+  // A layout effect, so that a link clicked right after a keystroke asks too.
+  useLayoutEffect(() => {
     guardRef.current = () => hasUnsaved
     // Another form asked too: the reader stays where that one is.
     cancelCallbackRef.current = hasUnsavedComment && !discardsOther ? () => setActiveTab('comments') : null
@@ -391,15 +394,6 @@ export function WorkItemDetailPage() {
   useEffect(() => {
     if (pendingPath && !hasUnsaved) confirmNavigation()
   }, [pendingPath, hasUnsaved, confirmNavigation])
-
-  // The page's own links (a relation, a sub-item, the parent) ask first too. Capture runs before Link's handler, which skips a prevented click.
-  const guardLinkClick = (e: React.MouseEvent) => {
-    if (!hasUnsaved || !isPlainLeftClick(e)) return
-    const a = (e.target as Element).closest?.('a[href]') as HTMLAnchorElement | null
-    if (!a || a.target === '_blank' || a.origin !== window.location.origin || a.pathname.startsWith('/api/') || a.pathname === itemPath) return
-    e.preventDefault()
-    guardedNavigate(a.pathname + a.search + a.hash)
-  }
 
   // Browser refresh/tab close warning
   useEffect(() => {
@@ -532,6 +526,7 @@ export function WorkItemDetailPage() {
     <UnsavedFormsProvider value={reportForm}>
     <div
       className="space-y-4 relative overflow-x-clip"
+      // The page's own links (a relation, a sub-item, the parent) ask first too.
       onClickCapture={guardLinkClick}
       onDragEnter={readOnly ? undefined : handlePageDragEnter}
       onDragLeave={readOnly ? undefined : handlePageDragLeave}
@@ -910,7 +905,7 @@ export function WorkItemDetailPage() {
                 )}
               </div>
 
-              <UnsavedFormsTab active={activeTab === 'comments'} keep={commentEditDirty}>
+              <UnsavedFormsTab active={activeTab === 'comments'} keep={hasUnsavedComment}>
                 <CommentList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} highlightedCommentId={highlightedCommentId} onHighlightClear={() => setHighlightedCommentId(null)} onImageClick={handleImageClick} onAttachmentLinkClick={handleAttachmentLinkClick} draft={commentDraft} onDraftChange={setCommentDraft} onEditDirtyChange={setCommentEditDirty} readOnly={readOnly} itemVisibility={item?.visibility} onViewInline={setOpenThreadRootId} />
               </UnsavedFormsTab>
               {activeTab === 'activity' && <ActivityTimeline projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} onAttachmentClick={(id) => { setActiveTab('attachments'); setHighlightedAttachmentId(id) }} onCommentClick={(id) => { setActiveTab('comments'); setHighlightedCommentId(id) }} />}

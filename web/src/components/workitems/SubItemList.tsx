@@ -105,7 +105,7 @@ export function SubItemList({
   const [createType, setCreateType] = useState('task')
   const [createProjectKey, setCreateProjectKey] = useState(projectKey)
   const createInputRef = useRef<HTMLInputElement>(null)
-  useUnsavedForm(showCreateForm && createTitle.trim() !== '' && !createMutation.isPending)
+  useUnsavedForm(showCreateForm && createTitle.trim() !== '')
 
   // Link existing form state
   const [showLinkForm, setShowLinkForm] = useState(false)
@@ -466,6 +466,7 @@ export function SubItemList({
                 ref={createInputRef}
                 type="text"
                 value={createTitle}
+                readOnly={createMutation.isPending}
                 onChange={(e) => setCreateTitle(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Escape' && !e.nativeEvent.isComposing) {

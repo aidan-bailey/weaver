@@ -28,7 +28,7 @@ export function InlineCommentComposer({
   const { t } = useTranslation()
   const [body, setBody] = useState('')
   const ref = useRef<HTMLTextAreaElement>(null)
-  useUnsavedForm(body.trim() !== '' && !submitting)
+  useUnsavedForm(body.trim() !== '')
 
   useEffect(() => {
     ref.current?.focus()

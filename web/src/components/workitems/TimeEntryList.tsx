@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check, X } from 'lucide-react'
 import { ScrollableDate } from '@/components/ui/ScrollableDate'
@@ -43,6 +43,9 @@ function parseDurationString(input: string): number | null {
   return h * 3600 + m * 60
 }
 
+/** False for a cleared date field, whose value is empty. */
+const isDate = (value: string) => !Number.isNaN(Date.parse(value))
+
 export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', readOnly = false }: TimeEntryListProps) {
   const { t } = useTranslation()
   const { user } = useAuth()
@@ -51,6 +54,8 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
   const createMutation = useCreateTimeEntry(projectKey, itemNumber)
   const updateMutation = useUpdateTimeEntry(projectKey, itemNumber)
   const deleteMutation = useDeleteTimeEntry(projectKey, itemNumber)
+  // Set at once: isPending comes with the next render, and a double click before it would log the time twice.
+  const creating = useRef(false)
 
   const [duration, setDuration] = useState('')
   const [startedAt, setStartedAt] = useState(() => new Date().toISOString().slice(0, 10))
@@ -71,7 +76,8 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
       editStartedAt !== new Date(edited.started_at).toISOString().slice(0, 10) ||
       editDescription !== (edited.description ?? ''))
   const newUnsaved = duration.trim() !== '' || description.trim() !== ''
-  useUnsavedForm((newUnsaved && !createMutation.isPending) || (editUnsaved && !updateMutation.isPending))
+  // Also while it saves: the save can still fail.
+  useUnsavedForm(newUnsaved || editUnsaved)
   const sorted = sortOrder === 'desc' ? [...entries].reverse() : entries
 
   function authorName(authorId: string): string {
@@ -85,7 +91,8 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
 
   function handleCreate() {
     const durationSeconds = parseDurationString(duration)
-    if (!durationSeconds || createMutation.isPending) return
+    if (!durationSeconds || !isDate(startedAt) || creating.current) return
+    creating.current = true
     createMutation.mutate(
       {
         started_at: new Date(startedAt).toISOString(),
@@ -97,6 +104,9 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
           setDuration('')
           setDescription('')
           setStartedAt(new Date().toISOString().slice(0, 10))
+        },
+        onSettled: () => {
+          creating.current = false
         },
       },
     )
@@ -114,7 +124,7 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
   function handleUpdate() {
     if (!editingId) return
     const durationSeconds = parseDurationString(editDuration)
-    if (!durationSeconds || updateMutation.isPending) return
+    if (!durationSeconds || !isDate(editStartedAt) || updateMutation.isPending) return
     updateMutation.mutate(
       {
         entryId: editingId,
@@ -176,7 +186,7 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
               <Button
                 className="py-2 text-sm shrink-0"
                 onClick={handleCreate}
-                disabled={!parseDurationString(duration) || createMutation.isPending}
+                disabled={!parseDurationString(duration) || !isDate(startedAt) || createMutation.isPending}
               >
                 {createMutation.isPending ? t('timeTracking.logging') : t('timeTracking.logTime')}
               </Button>
@@ -200,7 +210,7 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
             <Button
               className="py-2 text-sm shrink-0"
               onClick={handleCreate}
-              disabled={!parseDurationString(duration) || createMutation.isPending}
+              disabled={!parseDurationString(duration) || !isDate(startedAt) || createMutation.isPending}
             >
               {createMutation.isPending ? t('timeTracking.logging') : t('timeTracking.logTime')}
             </Button>
@@ -305,7 +315,7 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
                   <Button
                     className="py-2 text-sm shrink-0 w-20"
                     onClick={handleUpdate}
-                    disabled={!parseDurationString(editDuration) || updateMutation.isPending}
+                    disabled={!parseDurationString(editDuration) || !isDate(editStartedAt) || updateMutation.isPending}
                   >
                     {updateMutation.isPending ? t('common.saving') : t('common.save')}
                   </Button>
@@ -335,7 +345,7 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
                   type="button"
                   className="shrink-0 inline-flex items-center justify-center w-9 h-9 rounded-md border border-indigo-500 text-indigo-600 hover:bg-indigo-50 dark:border-indigo-400 dark:text-indigo-400 dark:hover:bg-indigo-900/30 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                   onClick={handleUpdate}
-                  disabled={!parseDurationString(editDuration) || updateMutation.isPending}
+                  disabled={!parseDurationString(editDuration) || !isDate(editStartedAt) || updateMutation.isPending}
                   aria-label={t('common.save')}
                 >
                   <Check className="w-4 h-4" />

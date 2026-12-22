@@ -41,8 +41,8 @@ export function AttachmentList({ projectKey, itemNumber, sortOrder = 'desc', hig
   const [editCommentDraft, setEditCommentDraft] = useState('')
   const [deleteTarget, setDeleteTarget] = useState<Attachment | null>(null)
   const edited = attachments?.find((a) => a.id === editingCommentId)
-  const noteUnsaved = edited !== undefined && editCommentDraft !== (edited.comment ?? '') && !updateCommentMutation.isPending
-  useUnsavedForm((comment.trim() !== '' && !uploadMutation.isPending) || noteUnsaved)
+  const noteUnsaved = edited !== undefined && editCommentDraft !== (edited.comment ?? '')
+  useUnsavedForm(comment.trim() !== '' || noteUnsaved)
   const highlightRef = useCallback((node: HTMLDivElement | null) => {
     if (node) {
       node.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -111,6 +111,7 @@ export function AttachmentList({ projectKey, itemNumber, sortOrder = 'desc', hig
             className="block w-full rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-1.5 text-sm"
             placeholder={t('attachments.commentPlaceholder')}
             value={comment}
+            readOnly={uploadMutation.isPending}
             onChange={(e) => setComment(e.target.value)}
           />
           <div className="flex items-center gap-2">

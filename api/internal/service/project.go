@@ -439,8 +439,9 @@ func (s *ProjectService) ResolveEffectiveLimit(ctx context.Context, info *model.
 	return s.resolveProjectLimit(ctx, info.UserID)
 }
 
-// Update modifies a project. Requires owner or admin role.
-func (s *ProjectService) Update(ctx context.Context, info *model.AuthInfo, projectKey string, name, key *string, description *string, clearDescription bool, defaultWorkflowID *uuid.UUID, businessHours *model.BusinessHoursConfig, clearBusinessHours bool) (*model.Project, error) {
+// Update modifies a project. walls changes only the switches it names, and nil
+// changes none. Requires owner or admin role.
+func (s *ProjectService) Update(ctx context.Context, info *model.AuthInfo, projectKey string, name, key *string, description *string, clearDescription bool, defaultWorkflowID *uuid.UUID, businessHours *model.BusinessHoursConfig, clearBusinessHours bool, walls *model.AgentWallsPatch) (*model.Project, error) {
 	project, err := s.projects.GetByKey(ctx, projectKey)
 	if err != nil {
 		return nil, err
@@ -486,6 +487,7 @@ func (s *ProjectService) Update(ctx context.Context, info *model.AuthInfo, proje
 		}
 		project.BusinessHours = businessHours
 	}
+	project.AgentWalls = walls.Apply(project.AgentWalls)
 
 	if err := s.projects.Update(ctx, project); err != nil {
 		return nil, fmt.Errorf("updating project: %w", err)

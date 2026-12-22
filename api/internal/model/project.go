@@ -39,10 +39,51 @@ type Project struct {
 	// read-only here; ProjectSourceRepoRepository.SetHome writes it.
 	HomeSourceRepositoryID *uuid.UUID           `json:"home_source_repository_id,omitempty"`
 	BusinessHours          *BusinessHoursConfig `json:"business_hours,omitempty"`
-	ItemCounter            int                  `json:"item_counter"`
-	CreatedAt              time.Time            `json:"created_at"`
-	UpdatedAt              time.Time            `json:"updated_at"`
-	DeletedAt              *time.Time           `json:"-"`
+	// AgentWalls are the acts that need a person in this project. Its zero
+	// value has every wall down, so AgentWallsLoaded says whether they were
+	// read: until it is set nothing may take a false wall for an open one.
+	AgentWalls       AgentWalls `json:"agent_walls"`
+	AgentWallsLoaded bool       `json:"-"`
+	ItemCounter      int        `json:"item_counter"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+	DeletedAt        *time.Time `json:"-"`
+}
+
+// AgentWalls are a project's four switches. While one is on, an agent user
+// can't do that act in the project: a person has to.
+type AgentWalls struct {
+	Merge  bool `json:"merge"`  // landing a session's branch
+	Push   bool `json:"push"`   // pushing a session's branch
+	Done   bool `json:"done"`   // finishing or cancelling an item
+	Delete bool `json:"delete"` // deleting an item, a comment or an attachment
+}
+
+// AgentWallsPatch is a change to some of the switches; a nil field leaves its
+// switch as it is.
+type AgentWallsPatch struct {
+	Merge  *bool `json:"merge"`
+	Push   *bool `json:"push"`
+	Done   *bool `json:"done"`
+	Delete *bool `json:"delete"`
+}
+
+// Apply returns walls with p's changes made. A nil patch changes nothing.
+func (p *AgentWallsPatch) Apply(walls AgentWalls) AgentWalls {
+	if p == nil {
+		return walls
+	}
+	for _, c := range []struct {
+		to   *bool
+		wall *bool
+	}{
+		{p.Merge, &walls.Merge}, {p.Push, &walls.Push}, {p.Done, &walls.Done}, {p.Delete, &walls.Delete},
+	} {
+		if c.to != nil {
+			*c.wall = *c.to
+		}
+	}
+	return walls
 }
 
 // ProjectNamespaceInfo maps a project key to its namespace slug, display name, icon, and color.

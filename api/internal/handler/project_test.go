@@ -36,6 +36,10 @@ func (m *mockProjectRepo) Create(_ context.Context, project *model.Project) erro
 	now := time.Now()
 	project.CreatedAt = now
 	project.UpdatedAt = now
+	if !project.AgentWallsLoaded { // the columns default to true
+		project.AgentWalls = model.AgentWalls{Merge: true, Push: true, Done: true, Delete: true}
+		project.AgentWallsLoaded = true
+	}
 	m.projects[project.ID] = project
 	m.byKey[project.Key] = project
 	return nil

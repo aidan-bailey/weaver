@@ -17,6 +17,11 @@ function createItem(request: Parameters<typeof api.createWorkItem>[0], user: Tes
   return api.createWorkItem(request, user.token, project.key, { title: 'Linker', type: 'task' });
 }
 
+const itemPicker = (page: Page) => page.getByRole('textbox', { name: "Link an item: search this project's items", exact: true });
+const workItems = (page: Page) => page.getByRole('list', { name: 'Work items', exact: true }).getByRole('listitem');
+const issuePage = (projectKey: string, repoId: string) => `/d/projects/${projectKey}/issues/${repoId}/1`;
+const itemHref = (projectKey: string, itemNumber: number) => `/d/projects/${projectKey}/items/${itemNumber}`;
+
 const issuesTab = (projectKey: string, itemNumber: number) => `/d/projects/${projectKey}/items/${itemNumber}?tab=issues`;
 
 /** The API's answer to the item's linked issues, or to the project's members, which decide what the page offers. */
@@ -45,6 +50,7 @@ test.describe('GitHub issue links on a work item', () => {
       await expect(rows.getByText('bug', { exact: true })).toBeVisible();
       await expect(rows.getByRole('link')).toHaveAttribute('href', issueHref);
       await expect(searchBox(page)).toHaveValue('');
+      await expect(searchBox(page)).toBeFocused();
 
       // A linked issue is not offered again, here by its number.
       const searched = page.waitForResponse((r) => {
@@ -82,11 +88,36 @@ test.describe('GitHub issue links on a work item', () => {
       await expect(option).toContainText('Dark mode toggle');
       await expect(option).toContainText('Closed');
 
-      // The keyboard picks it too.
+      // The keyboard picks it too. The link is held in flight: the input stays usable, and a second pick does nothing.
+      const posts: unknown[] = [];
+      let release = () => {};
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      await page.route(
+        (url) => url.pathname.endsWith(`/items/${item.item_number}/issues`),
+        async (route) => {
+          if (route.request().method() === 'POST') {
+            posts.push(route.request().postDataJSON());
+            await held;
+          }
+          await route.continue();
+        },
+      );
       await searchBox(page).press('ArrowDown');
       await expect(option).toHaveAttribute('aria-selected', 'true');
       await searchBox(page).press('Enter');
+      await expect.poll(() => posts.length).toBe(1);
+      await expect(searchBox(page)).toBeEnabled();
+      await expect(searchBox(page)).toBeFocused();
+
+      await searchBox(page).fill('1');
+      await expect(page.getByRole('option', { name: `${repo.name}#1` })).toBeVisible();
+      await searchBox(page).press('ArrowDown');
+      await searchBox(page).press('Enter');
+      await expect(page.getByRole('option', { name: `${repo.name}#1` })).toHaveCount(0);
+      release();
+
       await expect(linkedRows(page)).toHaveCount(1);
+      expect(posts).toHaveLength(1);
       await expect(linkedRows(page)).toContainText('Dark mode toggle');
       await expect(linkedRows(page).getByText('Closed', { exact: true })).toBeVisible();
     });
@@ -139,6 +170,166 @@ test.describe('GitHub issue links on a work item', () => {
 
         await expect(linkedRows(page)).toContainText(TITLE);
         await expect(searchBox(page)).toHaveCount(0);
+        await expect(page.getByRole('button', { name: /^Unlink / })).toHaveCount(0);
+      } finally {
+        await context.close();
+        await api.deactivateUser(request, getAdminToken(), viewer.id).catch(() => {});
+      }
+    });
+  });
+
+  test('an issue page links and unlinks a work item, and the item shows the issue', async ({ page, request, testUser, testProject }) => {
+    // A second project with an item of the same title: the picker searches this project alone.
+    const other = await api.createProject(request, testUser.token, `${testProject.key.slice(0, 4)}X`, `Other ${testProject.key}`);
+    try {
+      await createItem(request, testUser, other);
+      await withSyncedIssues(request, testUser.token, testProject.key, async (repo) => {
+        const item = await createItem(request, testUser, testProject);
+        const displayId = `${testProject.key}-${item.item_number}`;
+        await page.goto(issuePage(testProject.key, repo.id));
+        await waitForPageReady(page);
+        await expect(page.getByRole('heading', { level: 2, name: 'Work items', exact: true })).toBeVisible();
+        await expect(page.getByText('No work items are linked to this issue.')).toBeVisible();
+
+        await itemPicker(page).fill('Linker');
+        await expect(page.getByRole('option').filter({ hasText: 'Linker' })).toHaveCount(1);
+        await page.getByRole('option', { name: displayId }).click();
+        const rows = workItems(page);
+        await expect(rows).toHaveCount(1);
+        await expect(rows.getByRole('link', { name: displayId, exact: true })).toHaveAttribute('href', itemHref(testProject.key, item.item_number));
+        await expect(rows.getByText('Linker', { exact: true })).toBeVisible();
+        await expect(rows.getByText('Backlog', { exact: true })).toBeVisible();
+        await expect(itemPicker(page)).toHaveValue('');
+        await expect(itemPicker(page)).toBeFocused();
+
+        await page.goto(issuesTab(testProject.key, item.item_number));
+        await waitForPageReady(page);
+        await expect(linkedRows(page)).toHaveCount(1);
+        await expect(linkedRows(page)).toContainText(`${repo.name}#1`);
+
+        await page.goto(issuePage(testProject.key, repo.id));
+        await waitForPageReady(page);
+        await page.getByRole('button', { name: `Unlink ${displayId}`, exact: true }).click();
+        await expect(page.getByText('No work items are linked to this issue.')).toBeVisible();
+        await expect(rows).toHaveCount(0);
+        expect(await api.listItemIssues(request, testUser.token, testProject.key, item.item_number)).toEqual([]);
+      });
+    } finally {
+      await api.deleteProject(request, testUser.token, other.key);
+    }
+  });
+
+  test('the list shows linked items and filters by work', async ({ page, request, testUser, testProject }) => {
+    await withSyncedIssues(request, testUser.token, testProject.key, async (repo) => {
+      const a = await createItem(request, testUser, testProject);
+      const b = await createItem(request, testUser, testProject);
+      await api.linkItemIssue(request, testUser.token, testProject.key, a.item_number, repo.id, 1);
+      await api.linkItemIssue(request, testUser.token, testProject.key, b.item_number, repo.id, 2);
+      for (const status of ['in_progress', 'in_review', 'done']) {
+        await api.updateWorkItem(request, testUser.token, testProject.key, b.item_number, { status });
+      }
+      const row = (title: string) => page.getByRole('row').filter({ hasText: title });
+      const rowOne = row(TITLE);
+      const rowTwo = row('Dark mode toggle');
+      const itemLink = (itemNumber: number) => page.getByRole('link', { name: `${testProject.key}-${itemNumber}`, exact: true });
+
+      await page.goto(`/d/projects/${testProject.key}/issues?state=all`);
+      await waitForPageReady(page);
+      await expect(rowOne.getByRole('link', { name: `${testProject.key}-${a.item_number}`, exact: true })).toHaveAttribute('href', itemHref(testProject.key, a.item_number));
+      await expect(rowTwo.getByRole('link', { name: `${testProject.key}-${b.item_number}`, exact: true })).toHaveAttribute('href', itemHref(testProject.key, b.item_number));
+
+      const work = page.getByRole('combobox', { name: 'Work', exact: true });
+      const filterBy = async (value: string) => {
+        const listed = page.waitForResponse((r) => {
+          const url = new URL(r.url());
+          return url.pathname.startsWith('/api/') && url.pathname.endsWith(`/projects/${testProject.key}/issues`) && url.searchParams.get('work') === value;
+        });
+        await work.selectOption({ label: { none: 'No item', todo: 'To do', done: 'Done' }[value]! });
+        await listed;
+        await expect(page).toHaveURL(new RegExp(`work=${value}`));
+      };
+
+      await filterBy('todo');
+      await expect(rowOne).toBeVisible();
+      await expect(rowTwo).toHaveCount(0);
+      await filterBy('done');
+      await expect(rowTwo).toBeVisible();
+      await expect(rowOne).toHaveCount(0);
+      await filterBy('none');
+      await expect(page.getByText('No issues match these filters.')).toBeVisible();
+      await expect(rowOne).toHaveCount(0);
+      await expect(rowTwo).toHaveCount(0);
+
+      await filterBy('done');
+      await page.reload();
+      await waitForPageReady(page);
+      await expect(work).toHaveValue('done');
+      await expect(rowTwo).toBeVisible();
+      await expect(rowOne).toHaveCount(0);
+
+      // A row names three items and counts the rest; a click on one opens the item, not the issue.
+      for (let i = 0; i < 3; i++) {
+        const more = await createItem(request, testUser, testProject);
+        await api.linkItemIssue(request, testUser.token, testProject.key, more.item_number, repo.id, 1);
+      }
+      await page.goto(`/d/projects/${testProject.key}/issues`);
+      await waitForPageReady(page);
+      await expect(rowOne.getByRole('link', { name: new RegExp(`^${testProject.key}-\\d+$`) })).toHaveCount(3);
+      await expect(rowOne.getByText('+1', { exact: true })).toBeVisible();
+      await itemLink(a.item_number).click();
+      await expect(page).toHaveURL(new RegExp(`${itemHref(testProject.key, a.item_number)}$`));
+    });
+  });
+
+  test('at 1280px a linked issue shows its item and a whole title', async ({ page, request, testUser, testProject }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await withSyncedIssues(request, testUser.token, testProject.key, async (repo) => {
+      const item = await createItem(request, testUser, testProject);
+      await api.linkItemIssue(request, testUser.token, testProject.key, item.item_number, repo.id, 1);
+      await page.goto(`/d/projects/${testProject.key}/issues`);
+      await waitForPageReady(page);
+      const title = page.getByRole('link', { name: TITLE, exact: true });
+      const itemLink = page.getByRole('link', { name: `${testProject.key}-${item.item_number}`, exact: true });
+      const comments = page.getByRole('columnheader', { name: 'Comments', exact: true });
+      // Neither is cut: each link ends inside its cell, and the title has no hidden overflow of its own.
+      const whole = async () => {
+        for (const link of [title, itemLink]) {
+          await expect(link).toBeInViewport({ ratio: 1 });
+          const l = (await link.boundingBox())!;
+          const c = (await page.getByRole('cell').filter({ has: link }).boundingBox())!;
+          expect(l.x + l.width).toBeLessThanOrEqual(c.x + c.width);
+        }
+        expect(await title.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+      };
+      await whole();
+      await expect(page.getByRole('columnheader', { name: 'Work items', exact: true })).toBeVisible();
+      await expect(comments).toBeHidden();
+
+      await page.setViewportSize({ width: 1600, height: 900 });
+      await expect(comments).toBeVisible();
+      await whole();
+    });
+  });
+
+  test('a viewer reads the Work items section and cannot change it', async ({ browser, request, testUser, testProject }) => {
+    await withSyncedIssues(request, testUser.token, testProject.key, async (repo) => {
+      const item = await createItem(request, testUser, testProject);
+      await api.linkItemIssue(request, testUser.token, testProject.key, item.item_number, repo.id, 1);
+      const viewer = await createLoggedInUser(request, getAdminToken(), `e2e-viewer-${randomUUID().slice(0, 8)}@test.local`, 'E2E Viewer');
+      const context = await browser.newContext({
+        storageState: { cookies: [], origins: [{ origin: BASE_URL, localStorage: [{ name: 'weaver_token', value: viewer.token }] }] },
+      });
+      try {
+        await api.addMember(request, testUser.token, testProject.key, viewer.id, 'viewer');
+        const page = await context.newPage();
+        const members = answered(page, `/projects/${testProject.key}/members`);
+        await page.goto(issuePage(testProject.key, repo.id));
+        await members;
+        await waitForPageReady(page);
+
+        await expect(workItems(page).getByRole('link', { name: `${testProject.key}-${item.item_number}`, exact: true })).toBeVisible();
+        await expect(workItems(page)).toContainText('Linker');
+        await expect(itemPicker(page)).toHaveCount(0);
         await expect(page.getByRole('button', { name: /^Unlink / })).toHaveCount(0);
       } finally {
         await context.close();

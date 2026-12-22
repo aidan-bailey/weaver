@@ -17,6 +17,8 @@ import {
   issueStateKey,
   mergeIssueRepos,
   issueEventRef,
+  ISSUE_WORK_VALUES,
+  issueWorkKey,
 } from './githubIssues'
 
 const A: IssueRepo = { id: 'a', name: 'api', full_name: 'acme/api' }
@@ -78,6 +80,26 @@ describe('issue filter params', () => {
     const f: IssueFilter = { state: 'all', label: 'good first issue', q: '#12' }
     expect(issueFilterFromParams(issueFilterToParams(f))).toEqual(f)
   })
+  it.each(['none', 'todo', 'in_progress', 'done'] as const)('round-trips work=%s beside the other filters', (work) => {
+    const f: IssueFilter = { state: 'all', repository: UUID, label: 'bug', assignee: 'octo', q: 'login', work }
+    expect(issueFilterToParams(f).get('work')).toBe(work)
+    expect(issueFilterFromParams(issueFilterToParams(f))).toEqual(f)
+  })
+  it('drops an unknown work value', () => {
+    expect(issueFilterFromParams(new URLSearchParams('work=started&label=bug'))).toEqual({ label: 'bug' })
+    expect(issueFilterFromParams(new URLSearchParams('work='))).toEqual({})
+  })
+})
+
+describe('issueWorkKey', () => {
+  it("lists the values in the board's order", () => expect(ISSUE_WORK_VALUES).toEqual(['none', 'todo', 'in_progress', 'done']))
+  it('names each value', () =>
+    expect(ISSUE_WORK_VALUES.map(issueWorkKey)).toEqual([
+      'issues.work.none',
+      'issues.work.todo',
+      'issues.work.inProgress',
+      'issues.work.done',
+    ]))
 })
 
 describe('issueSyncLine', () => {

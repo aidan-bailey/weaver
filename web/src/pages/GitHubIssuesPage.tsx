@@ -20,6 +20,9 @@ import { issueFilterFromParams, issueFilterToParams, issuePagePath, issueRef } f
 const MANAGE_LINK_CLASS =
   'inline-flex items-center justify-center font-medium rounded-md px-2.5 py-1.5 text-xs bg-white text-gray-700 border border-gray-300 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 dark:bg-gray-800 dark:text-gray-200 dark:border-gray-600 dark:hover:bg-gray-700 dark:focus:ring-offset-gray-900'
 
+/** Linked items a row names; the rest are counted. */
+const MAX_ROW_ITEMS = 3
+
 function EmptyBox({ children }: { children: React.ReactNode }) {
   return (
     <div className="border border-dashed border-gray-300 dark:border-gray-600 rounded-lg p-6 text-center">{children}</div>
@@ -118,10 +121,33 @@ export function GitHubIssuesPage() {
       render: (issue) => <IssueUsers users={issue.assignees} />,
     },
     {
+      key: 'items',
+      header: t('issues.column.items'),
+      className: 'w-28',
+      hiddenOnMobile: true,
+      render: (issue) => (
+        <div className="flex flex-wrap items-center gap-x-2">
+          {issue.items.slice(0, MAX_ROW_ITEMS).map((item) => (
+            <Link
+              key={item.item_number}
+              to={p(`/projects/${projectKey}/items/${item.item_number}`)}
+              onClick={(e) => e.stopPropagation()}
+              className="text-indigo-600 hover:underline dark:text-indigo-400"
+            >
+              {item.display_id}
+            </Link>
+          ))}
+          {issue.items.length > MAX_ROW_ITEMS && (
+            <span className="text-gray-500 dark:text-gray-400">+{issue.items.length - MAX_ROW_ITEMS}</span>
+          )}
+        </div>
+      ),
+    },
+    {
       key: 'comments',
       header: t('issues.column.comments'),
       className: 'w-28',
-      hiddenOnMobile: true,
+      hiddenBelow: '2xl',
       render: (issue) => issue.comment_count,
     },
     {

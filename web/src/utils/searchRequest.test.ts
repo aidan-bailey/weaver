@@ -25,6 +25,16 @@ describe('buildSearchParams', () => {
     expect(params({ query: 'ab', project: '  TF  ' }).project).toBe('TF')
   })
 
+  it('sends the namespace slug beside the project key', () => {
+    expect(params({ query: 'ab', project: 'TF', namespace: ' acme ' })).toEqual({ q: 'ab', project: 'TF', namespace: 'acme' })
+  })
+
+  it('omits an absent or blank namespace', () => {
+    for (const namespace of [undefined, null, '', '   ']) {
+      expect(params({ query: 'ab', project: 'TF', namespace })).toEqual({ q: 'ab', project: 'TF' })
+    }
+  })
+
   it('carries entity types and limit alongside the project scope', () => {
     expect(params({ query: 'ab', entityTypes: ['work_item', 'milestone'], limit: 20, project: 'TF' }))
       .toEqual({ q: 'ab', entity_type: 'work_item,milestone', limit: '20', project: 'TF' })

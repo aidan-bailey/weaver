@@ -1,7 +1,22 @@
-import type { GitHubIssue, IssueFilter, IssueRepo, IssueSummaryRepo } from '@/api/githubIssues'
+import type { GitHubIssue, IssueFilter, IssueRepo, IssueSummaryRepo, IssueWork } from '@/api/githubIssues'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const MAX_ISSUE_NUMBER = 2147483647
+
+/** The values of `work`, in the board's order. */
+export const ISSUE_WORK_VALUES: readonly IssueWork[] = ['none', 'todo', 'in_progress', 'done']
+
+const ISSUE_WORK_KEYS: Record<IssueWork, string> = {
+  none: 'issues.work.none',
+  todo: 'issues.work.todo',
+  in_progress: 'issues.work.inProgress',
+  done: 'issues.work.done',
+}
+
+/** The i18n key of a `work` value. */
+export function issueWorkKey(work: IssueWork): string {
+  return ISSUE_WORK_KEYS[work]
+}
 
 /** The repository's catalog name, or its `full_name` (else the name) when another repository in `repos` has the same name, compared without case. */
 export function repoLabel(repo: IssueRepo, repos: IssueRepo[]): string {
@@ -58,7 +73,7 @@ export function parseIssueRoute(
   return { repoId, number: n }
 }
 
-/** Reads state (closed, all), repository (a UUID), label, assignee and q; anything else is dropped. */
+/** Reads state (closed, all), repository (a UUID), label, assignee, q and work; anything else is dropped. */
 export function issueFilterFromParams(params: URLSearchParams): IssueFilter {
   const filter: IssueFilter = {}
   const state = params.get('state')
@@ -71,6 +86,8 @@ export function issueFilterFromParams(params: URLSearchParams): IssueFilter {
   if (assignee) filter.assignee = assignee
   const q = params.get('q')?.trim()
   if (q) filter.q = q
+  const work = ISSUE_WORK_VALUES.find((w) => w === params.get('work'))
+  if (work) filter.work = work
   return filter
 }
 
@@ -82,6 +99,7 @@ export function issueFilterToParams(filter: IssueFilter): URLSearchParams {
   if (filter.label) params.set('label', filter.label)
   if (filter.assignee) params.set('assignee', filter.assignee)
   if (filter.q) params.set('q', filter.q)
+  if (filter.work) params.set('work', filter.work)
   return params
 }
 

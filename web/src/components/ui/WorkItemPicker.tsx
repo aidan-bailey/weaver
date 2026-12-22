@@ -7,7 +7,7 @@ import { useDebounce } from '@/hooks/useDebounce'
 import { Spinner } from '@/components/ui/Spinner'
 import { linkableWorkItems } from '@/utils/workItemSearch'
 
-/** Searches work items in every project of the active namespace. */
+/** Searches work items in every project of the active namespace, or in `projectKey` alone. */
 interface WorkItemPickerProps {
   /** The current item's display ID, left out of the results. */
   excludeDisplayId?: string
@@ -15,6 +15,10 @@ interface WorkItemPickerProps {
   onChange: (value: string) => void
   onSelect: (displayId: string) => void
   placeholder?: string
+  /** Searches only this project of the active namespace. */
+  projectKey?: string
+  /** The input's accessible name. */
+  label?: string
 }
 
 export function WorkItemPicker({
@@ -23,6 +27,8 @@ export function WorkItemPicker({
   onChange,
   onSelect,
   placeholder,
+  projectKey,
+  label,
 }: WorkItemPickerProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
@@ -33,11 +39,19 @@ export function WorkItemPicker({
 
   const { activeNamespace } = useNamespaceContext()
   const debouncedSearch = useDebounce(value, 300).trim()
-  const shouldSearch = open && debouncedSearch.length >= 2
+  // A project key without its namespace could resolve to another namespace's project.
+  const shouldSearch = open && debouncedSearch.length >= 2 && (!projectKey || !!activeNamespace)
 
   const { data, isFetching } = useQuery({
-    queryKey: ['work-item-picker-search', activeNamespace?.slug ?? 'default', debouncedSearch],
-    queryFn: ({ signal }) => unifiedSearch(debouncedSearch, { entityTypes: ['work_item'], limit: 10, signal }),
+    queryKey: ['work-item-picker-search', activeNamespace?.slug ?? 'default', projectKey ?? '', debouncedSearch],
+    queryFn: ({ signal }) =>
+      unifiedSearch(debouncedSearch, {
+        entityTypes: ['work_item'],
+        limit: 10,
+        project: projectKey,
+        namespace: projectKey ? activeNamespace?.slug : undefined,
+        signal,
+      }),
     enabled: shouldSearch,
   })
 
@@ -105,6 +119,7 @@ export function WorkItemPicker({
         ref={inputRef}
         className="block w-full rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 px-3 py-2 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
         placeholder={placeholder ?? t('workItemPicker.searchPlaceholder')}
+        aria-label={label}
         value={value}
         onChange={(e) => {
           onChange(e.target.value)
@@ -127,6 +142,8 @@ export function WorkItemPicker({
                 <li key={item.id} role="option" aria-selected={idx === activeIndex}>
                   <button
                     type="button"
+                    // The focus stays in the input, not on an option that is about to go.
+                    onMouseDown={(e) => e.preventDefault()}
                     className={`w-full text-left px-3 py-2 text-sm ${idx === activeIndex ? 'bg-gray-100 dark:bg-gray-700' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}
                     onClick={() => {
                       onSelect(item.displayId)

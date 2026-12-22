@@ -7,6 +7,8 @@ interface DataResponse<T> {
 export type IssueState = 'open' | 'closed'
 export type IssueStateFilter = IssueState | 'all'
 export type IssueSyncStatus = 'pending' | 'syncing' | 'ok' | 'error'
+/** How far the project's linked items are; `none` when no item counts. The API works it out. */
+export type IssueWork = 'none' | 'todo' | 'in_progress' | 'done'
 
 /** The catalog repository an issue was copied from. */
 export interface IssueRepo {
@@ -26,6 +28,16 @@ export interface IssueLabel {
   color: string
 }
 
+/** A work item of this project linked to an issue. */
+export interface IssueItem {
+  display_id: string
+  item_number: number
+  title: string
+  status: string
+  /** `''` when the item's workflow lacks its status. */
+  status_category: string
+}
+
 export interface GitHubIssue {
   id: string
   repository: IssueRepo
@@ -42,6 +54,8 @@ export interface GitHubIssue {
   created_at: string
   updated_at: string
   closed_at: string | null
+  work: IssueWork
+  items: IssueItem[]
 }
 
 export interface GitHubIssueComment {
@@ -93,6 +107,7 @@ export interface IssueSummary {
   /** False while an administrator has turned issue sync off. */
   sync_enabled: boolean
   counts: { open: number; closed: number }
+  work_counts: Record<IssueWork, number>
   repositories: IssueSummaryRepo[]
 }
 
@@ -108,6 +123,7 @@ export interface IssueFilter {
   label?: string
   assignee?: string
   q?: string
+  work?: IssueWork
 }
 
 export interface IssuePage {
@@ -127,6 +143,7 @@ function filterParams(filter: IssueFilter, cursor?: string) {
   if (filter.label) params.label = filter.label
   if (filter.assignee) params.assignee = filter.assignee
   if (filter.q) params.q = filter.q
+  if (filter.work) params.work = filter.work
   if (cursor) params.cursor = cursor
   return params
 }

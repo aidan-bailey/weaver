@@ -36,6 +36,8 @@ export function ItemIssueList({ projectKey, itemNumber, readOnly = false }: Item
   if (isPending) return <Spinner size="sm" />
 
   function link(issue: GitHubIssue) {
+    // One link at a time. The picker stays enabled, so it keeps the keyboard focus.
+    if (linkMutation.isPending) return
     setError('')
     linkMutation.mutate({ itemNumber, repositoryId: issue.repository.id, number: issue.number }, { onError })
   }
@@ -88,7 +90,6 @@ export function ItemIssueList({ projectKey, itemNumber, readOnly = false }: Item
               projectKey={projectKey}
               repositories={repositories}
               exclude={new Set((links ?? []).map((row) => row.id))}
-              disabled={linkMutation.isPending}
               onSelect={link}
             />
           )}

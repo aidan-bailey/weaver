@@ -56,6 +56,8 @@ export async function unifiedSearch(
      * never silently falls back to the unscoped search.
      */
     project?: string | null
+    /** Namespace slug; narrows the search, and `project`'s key resolves inside it. */
+    namespace?: string | null
     signal?: AbortSignal
   },
 ): Promise<UnifiedSearchResponse> {
@@ -64,6 +66,7 @@ export async function unifiedSearch(
     entityTypes: options?.entityTypes,
     limit: options?.limit,
     project: options?.project,
+    namespace: options?.namespace,
   })
   const res = await api.get<DataResponse<UnifiedSearchResponse>>(`/search?${params}`, {
     signal: options?.signal,

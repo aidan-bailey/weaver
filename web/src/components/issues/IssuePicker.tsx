@@ -14,12 +14,11 @@ interface IssuePickerProps {
   repositories: IssueRepo[]
   /** IDs of issues left out of the results. */
   exclude: Set<string>
-  disabled?: boolean
   onSelect: (issue: GitHubIssue) => void
 }
 
 /** Searches the project's issues, open and closed, by number or title, and picks one. */
-export function IssuePicker({ projectKey, repositories, exclude, disabled, onSelect }: IssuePickerProps) {
+export function IssuePicker({ projectKey, repositories, exclude, onSelect }: IssuePickerProps) {
   const { t } = useTranslation()
   const listId = useId()
   const [value, setValue] = useState('')
@@ -104,6 +103,8 @@ export function IssuePicker({ projectKey, repositories, exclude, disabled, onSel
           <li key={issue.id} id={`${listId}-${idx}`} role="option" aria-selected={idx === activeIndex}>
             <button
               type="button"
+              // The focus stays in the input, not on an option that is about to go.
+              onMouseDown={(e) => e.preventDefault()}
               className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm ${idx === activeIndex ? 'bg-gray-100 dark:bg-gray-700' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}
               onClick={() => pick(issue)}
               onMouseEnter={() => setHighlightIndex(idx)}
@@ -131,7 +132,6 @@ export function IssuePicker({ projectKey, repositories, exclude, disabled, onSel
         aria-autocomplete="list"
         aria-activedescendant={shown && activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
         placeholder={t('issues.link.search')}
-        disabled={disabled}
         value={value}
         onChange={(e) => {
           setValue(e.target.value)
@@ -140,7 +140,7 @@ export function IssuePicker({ projectKey, repositories, exclude, disabled, onSel
         }}
         onFocus={() => setOpen(true)}
         onKeyDown={handleKeyDown}
-        className="block w-full rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 px-3 py-2 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 disabled:opacity-50"
+        className="block w-full rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 px-3 py-2 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
       />
       {shown && (
         <div className="absolute z-20 mt-1 w-full rounded-md border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 shadow-lg">

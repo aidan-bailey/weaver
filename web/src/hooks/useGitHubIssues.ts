@@ -86,15 +86,19 @@ interface ItemIssueChange {
   number: number
 }
 
-/** A link change shows on the item (its links and activity) and on the issue (its items), so both are refetched. */
+/**
+ * A link change shows on the item (its links and activity) and on the issue (its items), so both are refetched.
+ * `isPending` lasts until they have been, so a row's button is not enabled again before the row goes.
+ */
 function useItemIssueChange<T>(projectKey: string, mutationFn: (change: ItemIssueChange) => Promise<T>) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn,
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['projects', projectKey, 'items'] })
-      qc.invalidateQueries({ queryKey: issueKeys.all(projectKey) })
-    },
+    onSuccess: () =>
+      Promise.all([
+        qc.invalidateQueries({ queryKey: ['projects', projectKey, 'items'] }),
+        qc.invalidateQueries({ queryKey: issueKeys.all(projectKey) }),
+      ]),
   })
 }
 

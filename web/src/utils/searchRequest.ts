@@ -17,6 +17,8 @@ export interface UnifiedSearchRequest {
    * Omitted when absent or blank, which is the unscoped, global search.
    */
   project?: string | null
+  /** Namespace slug. A project key alone resolves in any namespace. Omitted when absent or blank. */
+  namespace?: string | null
 }
 
 /** Build the query string for a unified search request. */
@@ -27,5 +29,7 @@ export function buildSearchParams(req: UnifiedSearchRequest): URLSearchParams {
   if (req.limit) params.set('limit', String(req.limit))
   const project = req.project?.trim()
   if (project) params.set('project', project)
+  const namespace = req.namespace?.trim()
+  if (namespace) params.set('namespace', namespace)
   return params
 }

@@ -182,6 +182,16 @@ func writeForbidden(w http.ResponseWriter, err error, fallback string) {
 	writeError(w, http.StatusForbidden, CodeForbidden, fallback)
 }
 
+// writeKeyedForbidden answers 403 with err's error_key when err is a keyed
+// refusal, and reports whether it did.
+func writeKeyedForbidden(w http.ResponseWriter, err error) bool {
+	if key, _ := model.ErrorKey(err); key == "" || !errors.Is(err, model.ErrForbidden) {
+		return false
+	}
+	writeErrorFromService(w, http.StatusForbidden, CodeForbidden, err)
+	return true
+}
+
 // Refresh issues a new JWT token for an authenticated user. Only a session
 // token can be refreshed: a token minted for a caller who authenticated with an
 // API key would be a browser session, which may do what a key may not (Send to
@@ -201,6 +211,9 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, model.ErrAccountDisabled) {
 			writeError(w, http.StatusForbidden, CodeForbidden, "account is disabled")
+			return
+		}
+		if writeKeyedForbidden(w, err) {
 			return
 		}
 		log.Ctx(r.Context()).Error().Err(err).Msg("token refresh failed")
@@ -522,6 +535,9 @@ func (h *AuthHandler) CreateAPIKey(w http.ResponseWriter, r *http.Request) {
 			writeErrorFromService(w, http.StatusBadRequest, CodeValidationError, err)
 			return
 		}
+		if writeKeyedForbidden(w, err) {
+			return
+		}
 		log.Ctx(r.Context()).Error().Err(err).Msg("failed to create api key")
 		writeError(w, http.StatusInternalServerError, CodeInternalError, "internal server error")
 		return
@@ -620,6 +636,9 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, model.ErrValidation) {
 			writeErrorFromService(w, http.StatusBadRequest, CodeValidationError, err)
+			return
+		}
+		if writeKeyedForbidden(w, err) {
 			return
 		}
 		log.Ctx(r.Context()).Error().Err(err).Msg("failed to change password")

@@ -300,6 +300,21 @@ func (r *UserRepository) CountByRole(ctx context.Context, role string) (int, err
 	return count, nil
 }
 
+// AgentIsLive reports whether the user's agent exists and is not deleted. It
+// is false for a person.
+func (r *UserRepository) AgentIsLive(ctx context.Context, userID uuid.UUID) (bool, error) {
+	var live bool
+	err := r.db.QueryRowContext(ctx,
+		`SELECT EXISTS (
+		     SELECT 1 FROM users u
+		     JOIN assistant_agents a ON a.id = u.agent_id AND a.deleted_at IS NULL
+		     WHERE u.id = $1)`, userID).Scan(&live)
+	if err != nil {
+		return false, fmt.Errorf("checking the user's agent: %w", err)
+	}
+	return live, nil
+}
+
 // UpdatePasswordHash sets a user's password hash and force_password_change flag.
 func (r *UserRepository) UpdatePasswordHash(ctx context.Context, id uuid.UUID, hash string, forceChange bool) error {
 	result, err := r.db.ExecContext(ctx,

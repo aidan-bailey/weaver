@@ -288,6 +288,21 @@ func createTestUser(t *testing.T, repo *mockUserRepo, email, password, role stri
 	return user
 }
 
+func TestGenerateJWT_RefusesAnAgentUser(t *testing.T) {
+	svc, _, _ := newTestAuthService()
+	agentID := uuid.New()
+
+	token, err := svc.generateJWT(&model.User{ID: uuid.New(), Email: model.AgentUserEmail(agentID),
+		GlobalRole: model.RoleUser, IsActive: true, Kind: model.UserKindAgent, AgentID: &agentID})
+
+	if !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("err = %v, want ErrForbidden", err)
+	}
+	if token != "" {
+		t.Fatalf("a token was signed for an agent user: %s", token)
+	}
+}
+
 func TestLogin_Success(t *testing.T) {
 	svc, userRepo, _ := newTestAuthService()
 	createTestUser(t, userRepo, "test@example.com", "password123", model.RoleUser)

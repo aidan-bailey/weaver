@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,13 +22,21 @@ import (
 type mockAdminUserRepo struct {
 	byID    map[uuid.UUID]*model.User
 	byEmail map[string]*model.User
+	// agentDeleted marks the agent users whose agent was deleted.
+	agentDeleted map[uuid.UUID]bool
 }
 
 func newMockAdminUserRepo() *mockAdminUserRepo {
 	return &mockAdminUserRepo{
-		byID:    make(map[uuid.UUID]*model.User),
-		byEmail: make(map[string]*model.User),
+		byID:         make(map[uuid.UUID]*model.User),
+		byEmail:      make(map[string]*model.User),
+		agentDeleted: make(map[uuid.UUID]bool),
 	}
+}
+
+func (m *mockAdminUserRepo) AgentIsLive(_ context.Context, userID uuid.UUID) (bool, error) {
+	u, ok := m.byID[userID]
+	return ok && u.IsAgent() && !m.agentDeleted[userID], nil
 }
 
 func (m *mockAdminUserRepo) GetByID(_ context.Context, id uuid.UUID) (*model.User, error) {
@@ -928,5 +937,122 @@ func TestAdminGetStats(t *testing.T) {
 	}
 	if int64(data["storage_bytes"].(float64)) != 6291456 {
 		t.Fatalf("expected 6291456 storage_bytes, got %v", data["storage_bytes"])
+	}
+}
+
+// --- Agent users ---
+
+func addTestAgentUser(repo *mockAdminUserRepo, active bool) *model.User {
+	u := addTestUser(repo, model.RoleUser, active)
+	agentID := uuid.New()
+	u.Kind, u.AgentID = model.UserKindAgent, &agentID
+	return u
+}
+
+// patchUser sends PATCH /admin/users/{userId} as an admin.
+func patchUser(h *AdminHandler, repo *mockAdminUserRepo, userID uuid.UUID, body string) *httptest.ResponseRecorder {
+	admin := addTestUser(repo, model.RoleAdmin, true)
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/admin/users/"+userID.String(), bytes.NewBufferString(body))
+	req = req.WithContext(withChiParam(adminCtx(admin.ID), "userId", userID.String()))
+	w := httptest.NewRecorder()
+	h.UpdateUser(w, req)
+	return w
+}
+
+func TestAdminResetPassword_AgentUser_Refused(t *testing.T) {
+	h, userRepo, _, _ := adminTestSetup(t)
+	admin := addTestUser(userRepo, model.RoleAdmin, true)
+	agent := addTestAgentUser(userRepo, true)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/users/"+agent.ID.String()+"/reset-password", nil)
+	req = req.WithContext(withChiParam(adminCtx(admin.ID), "userId", agent.ID.String()))
+	w := httptest.NewRecorder()
+	h.ResetUserPassword(w, req)
+
+	assertRefused(t, w, http.StatusForbidden, "agent_user_no_sign_in")
+	if strings.Contains(w.Body.String(), "temporary_password") {
+		t.Errorf("a refused reset must not return a password: %s", w.Body.String())
+	}
+	if agent.PasswordHash != "" || agent.ForcePasswordChange {
+		t.Error("the agent user's password was written")
+	}
+}
+
+func TestAdminUpdateUser_AgentRole_Refused(t *testing.T) {
+	h, userRepo, _, _ := adminTestSetup(t)
+	agent := addTestAgentUser(userRepo, true)
+
+	// is_active in the same request must not be applied either.
+	w := patchUser(h, userRepo, agent.ID, `{"global_role":"admin","is_active":false}`)
+
+	assertRefused(t, w, http.StatusBadRequest, "agent_user_fixed")
+	if agent.GlobalRole != model.RoleUser || !agent.IsActive {
+		t.Errorf("the agent user was written: role %q, active %v", agent.GlobalRole, agent.IsActive)
+	}
+}
+
+func TestAdminUpdateUser_AgentLimits_Refused(t *testing.T) {
+	for name, body := range map[string]string{
+		"max_projects":   `{"max_projects":5,"is_active":false}`,
+		"max_namespaces": `{"max_namespaces":5,"is_active":false}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, userRepo, _, _ := adminTestSetup(t)
+			agent := addTestAgentUser(userRepo, true)
+
+			w := patchUser(h, userRepo, agent.ID, body)
+
+			assertRefused(t, w, http.StatusBadRequest, "agent_user_fixed")
+			if agent.MaxProjects != nil || !agent.IsActive {
+				t.Errorf("the agent user was written: max_projects %v, active %v", agent.MaxProjects, agent.IsActive)
+			}
+		})
+	}
+}
+
+func TestAdminUpdateUser_AgentDisable_Allowed(t *testing.T) {
+	// An agent may be deactivated whether or not its agent still exists.
+	for name, deleted := range map[string]bool{"live agent": false, "deleted agent": true} {
+		t.Run(name, func(t *testing.T) {
+			h, userRepo, _, _ := adminTestSetup(t)
+			agent := addTestAgentUser(userRepo, true)
+			userRepo.agentDeleted[agent.ID] = deleted
+
+			w := patchUser(h, userRepo, agent.ID, `{"is_active":false}`)
+
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200: %s", w.Code, w.Body.String())
+			}
+			if agent.IsActive {
+				t.Error("the agent user is still active")
+			}
+		})
+	}
+}
+
+func TestAdminUpdateUser_AgentEnable_LiveAgentAllowed(t *testing.T) {
+	h, userRepo, _, _ := adminTestSetup(t)
+	agent := addTestAgentUser(userRepo, false)
+
+	w := patchUser(h, userRepo, agent.ID, `{"is_active":true}`)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	if !agent.IsActive {
+		t.Error("the agent user was not enabled")
+	}
+}
+
+func TestAdminUpdateUser_AgentEnable_DeletedAgentRefused(t *testing.T) {
+	h, userRepo, _, _ := adminTestSetup(t)
+	agent := addTestAgentUser(userRepo, false)
+	userRepo.agentDeleted[agent.ID] = true
+
+	w := patchUser(h, userRepo, agent.ID, `{"is_active":true}`)
+
+	assertRefused(t, w, http.StatusConflict, "agent_user_agent_deleted")
+	if agent.IsActive {
+		t.Error("the deleted agent's user was enabled")
 	}
 }

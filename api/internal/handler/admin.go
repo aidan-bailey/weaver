@@ -141,6 +141,9 @@ func (h *AdminHandler) ResetUserPassword(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusNotFound, CodeNotFound, "user not found")
 			return
 		}
+		if writeKeyedForbidden(w, err) {
+			return
+		}
 		log.Ctx(r.Context()).Error().Err(err).Msg("failed to reset user password")
 		writeError(w, http.StatusInternalServerError, CodeInternalError, "internal server error")
 		return
@@ -186,6 +189,10 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, model.ErrValidation) {
 			writeErrorFromService(w, http.StatusBadRequest, CodeValidationError, err)
+			return
+		}
+		if key, _ := model.ErrorKey(err); key != "" && errors.Is(err, model.ErrConflict) {
+			writeErrorFromService(w, http.StatusConflict, CodeConflict, err)
 			return
 		}
 		log.Ctx(r.Context()).Error().Err(err).Msg("failed to update user")

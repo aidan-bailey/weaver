@@ -25,6 +25,11 @@ func newMockAdminUserRepo() *mockAdminUserRepo {
 	}
 }
 
+func (m *mockAdminUserRepo) AgentIsLive(_ context.Context, userID uuid.UUID) (bool, error) {
+	u, ok := m.byID[userID]
+	return ok && u.IsAgent(), nil
+}
+
 func (m *mockAdminUserRepo) GetByID(_ context.Context, id uuid.UUID) (*model.User, error) {
 	u, ok := m.byID[id]
 	if !ok {

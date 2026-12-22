@@ -202,6 +202,45 @@ func TestDB_AgentUser_FollowsItsAgent(t *testing.T) {
 	}
 }
 
+// An agent user's agent is live until it is deleted. A person has none, and
+// neither has a user that does not exist.
+func TestDB_AgentIsLive(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.Migrated(t)
+	agents := NewAssistantAgentRepository(db)
+	users := NewUserRepository(db)
+
+	agent := newAgent("implementer", "Implementer", "session")
+	if err := agents.Create(ctx, agent); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	agentUser := oneAgentUser(t, db, agent.ID)
+	person := &model.User{ID: uuid.New(), Email: "person@example.com", DisplayName: "Person",
+		GlobalRole: model.RoleUser, IsActive: true}
+	if err := users.Create(ctx, person); err != nil {
+		t.Fatalf("creating a person: %v", err)
+	}
+
+	check := func(when string, id uuid.UUID, want bool) {
+		t.Helper()
+		got, err := users.AgentIsLive(ctx, id)
+		if err != nil {
+			t.Fatalf("AgentIsLive %s: %v", when, err)
+		}
+		if got != want {
+			t.Errorf("AgentIsLive %s = %v, want %v", when, got, want)
+		}
+	}
+	check("for a live agent's user", agentUser.ID, true)
+	check("for a person", person.ID, false)
+	check("for no user", uuid.New(), false)
+
+	if err := agents.SoftDelete(ctx, agent.ID); err != nil {
+		t.Fatalf("SoftDelete: %v", err)
+	}
+	check("after the agent was deleted", agentUser.ID, false)
+}
+
 // An agent whose user can't be written isn't written either.
 func TestDB_AgentUser_CreateIsOneTransaction(t *testing.T) {
 	ctx := context.Background()

@@ -3674,6 +3674,43 @@ func TestAgentSession_RecordsSendWithoutItsText(t *testing.T) {
 	}
 }
 
+func TestAgentSession_RecordsStopAndMessageActions(t *testing.T) {
+	e := newASEnv(t)
+	act := e.logged()
+	row := e.start(t)
+	member := e.starter(model.ProjectRoleMember)
+	ctx := context.Background()
+	const msg = "00000000000000ab"
+
+	if _, err := e.svc.Interrupt(ctx, member, "PROJ", 23); err != nil {
+		t.Fatal(err)
+	}
+	en := act.only(t, "session.interrupt")
+	wantSessionEntry(t, en, "session.interrupt", model.ServerLogTriggerRequest, model.ServerLogOutcomeOK, "", e.item.ID, &row.ID)
+	if en.Metadata != nil || en.UserID == nil || *en.UserID != member.UserID {
+		t.Fatalf("entry = %+v, want the caller and no metadata", en)
+	}
+
+	if err := e.svc.CancelMessage(ctx, member, "PROJ", 23, msg); err != nil {
+		t.Fatal(err)
+	}
+	en = act.only(t, "session.message_cancel")
+	wantSessionEntry(t, en, "session.message_cancel", model.ServerLogTriggerRequest, model.ServerLogOutcomeOK, "", e.item.ID, &row.ID)
+	if en.Metadata["message"] != msg || len(en.Metadata) != 1 {
+		t.Fatalf("metadata = %+v, want the message's id only", en.Metadata)
+	}
+
+	// The fake's session lists no such message: the refusal is recorded.
+	if _, err := e.svc.MessageNow(ctx, member, "PROJ", 23, msg); err == nil {
+		t.Fatal("MessageNow succeeded")
+	}
+	en = act.only(t, "session.message_now")
+	wantSessionEntry(t, en, "session.message_now", model.ServerLogTriggerRequest, model.ServerLogOutcomeError, "agent_message_not_waiting", e.item.ID, &row.ID)
+	if en.Metadata["message"] != msg || len(en.Metadata) != 1 {
+		t.Fatalf("metadata = %+v, want the message's id only", en.Metadata)
+	}
+}
+
 func TestAgentSession_RecordsAnswerWithItsAskOnly(t *testing.T) {
 	e := newASEnv(t)
 	act := e.logged()

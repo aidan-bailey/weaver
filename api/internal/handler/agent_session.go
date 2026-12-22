@@ -25,6 +25,10 @@ import (
 // agentRelayMaxBody caps a send or answer body relayed to loom.
 const agentRelayMaxBody = 256 << 10
 
+// agentMessagePattern is loom's id of a sent message. It goes into loom's URL
+// path, so nothing else is passed on.
+var agentMessagePattern = regexp.MustCompile(`^[0-9a-fA-F]{16}$`)
+
 // landHeadPattern is a full commit hash: SHA-1 or SHA-256, lowercase hex.
 var landHeadPattern = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
@@ -898,6 +902,67 @@ func sendRequestBody(w http.ResponseWriter, r *http.Request) (agentSendRequest, 
 		return req, false
 	}
 	return req, true
+}
+
+type agentInterruptResponse struct {
+	Interrupted bool `json:"interrupted"`
+}
+
+// Interrupt handles POST …/agent-session/interrupt: it stops the running turn.
+func (h *AgentSessionHandler) Interrupt(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	interrupted, err := h.svc.Interrupt(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to interrupt agent session")
+		return
+	}
+	writeData(w, http.StatusOK, agentInterruptResponse{Interrupted: interrupted})
+}
+
+// agentMessageRequest is agentRequest for a route that names a message. On
+// false it has answered.
+func agentMessageRequest(w http.ResponseWriter, r *http.Request) (*model.AuthInfo, int, string, bool) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return nil, 0, "", false
+	}
+	msg := chi.URLParam(r, "msg")
+	if !agentMessagePattern.MatchString(msg) {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid message id")
+		return nil, 0, "", false
+	}
+	return info, itemNumber, msg, true
+}
+
+// CancelMessage handles POST …/agent-session/messages/{msg}/cancel
+func (h *AgentSessionHandler) CancelMessage(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, msg, ok := agentMessageRequest(w, r)
+	if !ok {
+		return
+	}
+	if err := h.svc.CancelMessage(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber, msg); err != nil {
+		handleAgentSessionError(w, r, err, "failed to cancel agent message")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// MessageNow handles POST …/agent-session/messages/{msg}/now: it sends a
+// waiting message now.
+func (h *AgentSessionHandler) MessageNow(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, msg, ok := agentMessageRequest(w, r)
+	if !ok {
+		return
+	}
+	interrupted, err := h.svc.MessageNow(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber, msg)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to send agent message now")
+		return
+	}
+	writeData(w, http.StatusOK, agentInterruptResponse{Interrupted: interrupted})
 }
 
 // Answer handles POST …/agent-session/asks/{ask}/answer

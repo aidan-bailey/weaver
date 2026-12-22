@@ -752,6 +752,9 @@ func (e *ashEnv) router(info *model.AuthInfo) http.Handler {
 		r.Post("/push", e.h.Push)
 		r.Get("/launch-options", e.h.LaunchOptions)
 		r.Post("/send", e.h.Send)
+		r.Post("/interrupt", e.h.Interrupt)
+		r.Post("/messages/{msg}/cancel", e.h.CancelMessage)
+		r.Post("/messages/{msg}/now", e.h.MessageNow)
 		r.Post("/asks/{ask}/answer", e.h.Answer)
 		r.Post("/close", e.h.Close)
 		r.Post("/close/copy-now", e.h.CopyNow)
@@ -2303,6 +2306,219 @@ func TestAgentSessionHandler_SendWhileClosing409(t *testing.T) {
 	if w.Code != http.StatusConflict || ashErrorKey(t, w) != "agent_session_closing" {
 		t.Fatalf("send while closing: %d %s", w.Code, w.Body.String())
 	}
+}
+
+// ashErrorMessage is the message param of an error answer.
+func ashErrorMessage(t *testing.T, w *httptest.ResponseRecorder) string {
+	t.Helper()
+	var resp struct {
+		Error struct {
+			Params map[string]string `json:"params"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode error: %v (%s)", err, w.Body.String())
+	}
+	return resp.Error.Params["message"]
+}
+
+// refusesViewerAndClosing posts to path as a viewer (403), then closes the
+// session and posts as member (409 agent_session_closing). Loom hears neither.
+func (e *ashEnv) refusesViewerAndClosing(t *testing.T, path string, member *model.AuthInfo) {
+	t.Helper()
+	w := e.serve(http.MethodPost, ashBase+path, "", e.user(model.ProjectRoleViewer))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("viewer %s: %d %s", path, w.Code, w.Body.String())
+	}
+	if w = e.serve(http.MethodPost, ashBase+"/close", "", member); w.Code != http.StatusAccepted {
+		t.Fatalf("close: %d %s", w.Code, w.Body.String())
+	}
+	e.loom.calls = nil
+	w = e.serve(http.MethodPost, ashBase+path, "", member)
+	if w.Code != http.StatusConflict || ashErrorKey(t, w) != "agent_session_closing" {
+		t.Fatalf("%s while closing: %d %s", path, w.Code, w.Body.String())
+	}
+	if len(e.loom.calls) != 0 {
+		t.Errorf("loom was called: %v", e.loom.calls)
+	}
+}
+
+// wantSendModesUnavailable fails unless w is the answer for a loom without the
+// route and the session row is still live.
+func (e *ashEnv) wantSendModesUnavailable(t *testing.T, w *httptest.ResponseRecorder) {
+	t.Helper()
+	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_send_modes_unavailable" {
+		t.Fatalf("answer: %d %s", w.Code, w.Body.String())
+	}
+	if row := e.onlyRow(t); row.EndedAt != nil {
+		t.Fatalf("the row was ended at %v", row.EndedAt)
+	}
+}
+
+func TestAgentSessionHandler_Interrupt(t *testing.T) {
+	for _, running := range []bool{true, false} {
+		e, member := sendEnv(t)
+		e.loom.interrupted = running
+		w := e.serve(http.MethodPost, ashBase+"/interrupt", "", member)
+		if w.Code != http.StatusOK {
+			t.Fatalf("interrupt: %d %s", w.Code, w.Body.String())
+		}
+		var data map[string]any
+		srData(t, w, &data)
+		if want := map[string]any{"interrupted": running}; !reflect.DeepEqual(data, want) {
+			t.Errorf("data = %v, want %v", data, want)
+		}
+		if !slices.Equal(e.loom.calls, []string{"Interrupt"}) {
+			t.Errorf("calls = %v", e.loom.calls)
+		}
+	}
+
+	e, member := sendEnv(t)
+	e.loom.interruptErr = &loom.RejectedError{Status: 409, Message: "an ask is open"}
+	w := e.serve(http.MethodPost, ashBase+"/interrupt", "", member)
+	if w.Code != http.StatusConflict || ashErrorKey(t, w) != "agent_interrupt_refused" || ashErrorMessage(t, w) != "an ask is open" {
+		t.Fatalf("refused interrupt: %d %s", w.Code, w.Body.String())
+	}
+
+	e.loom.interruptErr = nil
+	e.refusesViewerAndClosing(t, "/interrupt", member)
+}
+
+func TestAgentSessionHandler_Interrupt_Loom404LeavesTheSessionLive(t *testing.T) {
+	e, member := sendEnv(t)
+	e.loom.interruptErr = loom.ErrNotFound
+	e.wantSendModesUnavailable(t, e.serve(http.MethodPost, ashBase+"/interrupt", "", member))
+}
+
+const ashCancelPath = "/messages/00000000000000ab/cancel"
+
+func TestAgentSessionHandler_CancelMessage(t *testing.T) {
+	e, member := sendEnv(t)
+	w := e.serve(http.MethodPost, ashBase+ashCancelPath, "", member)
+	if w.Code != http.StatusNoContent || w.Body.Len() != 0 {
+		t.Fatalf("cancel: %d %s", w.Code, w.Body.String())
+	}
+	if !slices.Equal(e.loom.cancelled, []string{"00000000000000ab"}) {
+		t.Errorf("cancelled = %v", e.loom.cancelled)
+	}
+
+	e.loom.cancelErr = &loom.RejectedError{Status: 409, Message: "it is with Claude"}
+	w = e.serve(http.MethodPost, ashBase+ashCancelPath, "", member)
+	if w.Code != http.StatusConflict || ashErrorKey(t, w) != "agent_message_not_held" || ashErrorMessage(t, w) != "it is with Claude" {
+		t.Fatalf("cancel of a message not held: %d %s", w.Code, w.Body.String())
+	}
+
+	// The id goes into loom's URL path, so only loom's own form of one passes.
+	e.loom.cancelled, e.loom.calls = nil, nil
+	for _, msg := range []string{"zz", url.PathEscape("../../kill"), "00000000000000ab0", "00000000000000ag"} {
+		w = e.serve(http.MethodPost, ashBase+"/messages/"+msg+"/cancel", "", member)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("msg %q: %d %s", msg, w.Code, w.Body.String())
+		}
+	}
+	if len(e.loom.calls) != 0 {
+		t.Errorf("loom was called: %v %v", e.loom.calls, e.loom.cancelled)
+	}
+
+	e.loom.cancelErr = nil
+	e.refusesViewerAndClosing(t, ashCancelPath, member)
+}
+
+func TestAgentSessionHandler_CancelMessage_Loom404LeavesTheSessionLive(t *testing.T) {
+	e, member := sendEnv(t)
+	e.loom.cancelErr = loom.ErrNotFound
+	e.wantSendModesUnavailable(t, e.serve(http.MethodPost, ashBase+ashCancelPath, "", member))
+}
+
+const ashNowPath = "/messages/00000000000000ab/now"
+
+// waitingRaw is loom's session object listing one undelivered message, ab.
+func waitingRaw(mode string, held bool, failed string) string {
+	return fmt.Sprintf(`{"id":42,"status":"Running","asks":[],"undelivered":[{"id":"00000000000000ab","mode":%q,"held":%t,"failed":%q}]}`, mode, held, failed)
+}
+
+func TestAgentSessionHandler_MessageNow(t *testing.T) {
+	for name, raw := range map[string]string{
+		"held until the turn ends": waitingRaw("when_finished", true, ""),
+		"waiting for a next step":  waitingRaw("next_step", false, ""),
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, member := sendEnv(t)
+			e.loom.sessionRaw, e.loom.interrupted = raw, true
+			w := e.serve(http.MethodPost, ashBase+ashNowPath, "", member)
+			if w.Code != http.StatusOK {
+				t.Fatalf("now: %d %s", w.Code, w.Body.String())
+			}
+			var data map[string]any
+			srData(t, w, &data)
+			if want := map[string]any{"interrupted": true}; !reflect.DeepEqual(data, want) {
+				t.Errorf("data = %v, want %v", data, want)
+			}
+			if !slices.Equal(e.loom.calls, []string{"Session", "Interrupt"}) {
+				t.Errorf("calls = %v", e.loom.calls)
+			}
+		})
+	}
+
+	// A message that is not waiting may already be with Claude: nothing is cut.
+	for name, raw := range map[string]string{
+		"already handed to Claude": waitingRaw("when_finished", false, ""),
+		"failed while held":        waitingRaw("when_finished", true, "no such pane"),
+		"a failed next step":       waitingRaw("next_step", false, "no such pane"),
+		"not listed":               undeliveredRaw("00000000000000cd", true),
+		"a loom with no list":      `{"id":42,"status":"Running","asks":[]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, member := sendEnv(t)
+			e.loom.sessionRaw, e.loom.interrupted = raw, true
+			w := e.serve(http.MethodPost, ashBase+ashNowPath, "", member)
+			if w.Code != http.StatusConflict || ashErrorKey(t, w) != "agent_message_not_waiting" {
+				t.Fatalf("now: %d %s", w.Code, w.Body.String())
+			}
+			if e.loom.interrupts != 0 {
+				t.Errorf("interrupted %d times, want none", e.loom.interrupts)
+			}
+		})
+	}
+
+	// The session read and the interrupt fail as interrupt's own do.
+	for name, tc := range map[string]struct {
+		sessionErr, interruptErr error
+		code                     int
+		key                      string
+	}{
+		"the session read fails":     {sessionErr: loom.ErrUnreachable, code: http.StatusServiceUnavailable, key: "loom_unreachable"},
+		"loom refuses the interrupt": {interruptErr: &loom.RejectedError{Status: 409, Message: "an ask is open"}, code: http.StatusConflict, key: "agent_interrupt_refused"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, member := sendEnv(t)
+			e.loom.sessionRaw = waitingRaw("when_finished", true, "")
+			e.loom.sessionErr, e.loom.interruptErr = tc.sessionErr, tc.interruptErr
+			w := e.serve(http.MethodPost, ashBase+ashNowPath, "", member)
+			if w.Code != tc.code || ashErrorKey(t, w) != tc.key {
+				t.Fatalf("now: %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+
+	e, member := sendEnv(t)
+	e.loom.sessionRaw = waitingRaw("when_finished", true, "")
+	for _, msg := range []string{"zz", url.PathEscape("../../kill")} {
+		w := e.serve(http.MethodPost, ashBase+"/messages/"+msg+"/now", "", member)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("msg %q: %d %s", msg, w.Code, w.Body.String())
+		}
+	}
+	if len(e.loom.calls) != 0 {
+		t.Errorf("loom was called: %v", e.loom.calls)
+	}
+	e.refusesViewerAndClosing(t, ashNowPath, member)
+}
+
+func TestAgentSessionHandler_MessageNow_Loom404LeavesTheSessionLive(t *testing.T) {
+	e, member := sendEnv(t)
+	e.loom.sessionRaw, e.loom.interruptErr = waitingRaw("when_finished", true, ""), loom.ErrNotFound
+	e.wantSendModesUnavailable(t, e.serve(http.MethodPost, ashBase+ashNowPath, "", member))
 }
 
 func TestAgentSessionHandler_ListArchives(t *testing.T) {

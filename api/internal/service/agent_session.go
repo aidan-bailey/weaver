@@ -595,6 +595,17 @@ func errAgentInterruptRefused(msg string) error {
 	return model.NewKeyedError(model.ErrConflict, "agent_interrupt_refused", "loom didn't stop the turn: "+msg, map[string]string{"message": msg})
 }
 
+// errAgentMessageNotHeld is loom answering 409 to a cancel: it no longer holds
+// the message.
+func errAgentMessageNotHeld(msg string) error {
+	return model.NewKeyedError(model.ErrConflict, "agent_message_not_held", "that message can no longer be cancelled: "+msg, map[string]string{"message": msg})
+}
+
+// errAgentMessageNotWaiting is a "send now" of a message that no longer waits.
+func errAgentMessageNotWaiting() error {
+	return model.NewKeyedError(model.ErrConflict, "agent_message_not_waiting", "that message is no longer waiting", nil)
+}
+
 // errAgentSendModesUnavailable is loom answering 404 to a route that came with
 // send modes.
 func errAgentSendModesUnavailable() error {

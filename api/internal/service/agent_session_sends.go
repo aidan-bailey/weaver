@@ -83,6 +83,86 @@ func (s *AgentSessionService) Send(ctx context.Context, info *model.AuthInfo, pr
 	return result, nil
 }
 
+// Interrupt stops the active session's running turn and reports whether one
+// was running. Requires owner/admin/member.
+func (s *AgentSessionService) Interrupt(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (bool, error) {
+	row, err := s.active(ctx, info, projectKey, itemNumber, agentWriteRoles)
+	if err != nil {
+		return false, err
+	}
+	if row.Closing() {
+		return false, errAgentSessionClosing()
+	}
+	interrupted, err := s.interruptTurn(ctx, row)
+	e := actorFromInfo(sessionEntry("session.interrupt", model.ServerLogTriggerRequest, row, nil), info)
+	s.record(ctx, withOutcome(e, err))
+	return interrupted, err
+}
+
+// CancelMessage drops the message msg that loom still holds for the active
+// session. Requires owner/admin/member. Like interruptTurn it never ends the
+// row: loom's 404 may be a loom that lacks the route.
+func (s *AgentSessionService) CancelMessage(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, msg string) error {
+	row, err := s.active(ctx, info, projectKey, itemNumber, agentWriteRoles)
+	if err != nil {
+		return err
+	}
+	if row.Closing() {
+		return errAgentSessionClosing()
+	}
+	if err = s.loom.CancelMessage(ctx, *row.LoomSessionID, msg); err != nil {
+		var rej *loom.RejectedError
+		switch {
+		case errors.Is(err, loom.ErrNotFound):
+			err = errAgentSendModesUnavailable()
+		case errors.As(err, &rej) && rej.Status == 409:
+			err = errAgentMessageNotHeld(rej.Message)
+		default:
+			err = loomError(err)
+		}
+	}
+	e := actorFromInfo(sessionEntry("session.message_cancel", model.ServerLogTriggerRequest, row, nil), info)
+	e.Metadata = map[string]any{"message": msg} // the message's id, never its text
+	s.record(ctx, withOutcome(e, err))
+	return err
+}
+
+// MessageNow sends the waiting message msg of the active session now, and
+// reports whether a turn was running. A message that is not waiting is
+// agent_message_not_waiting and cuts nothing: it may already be with the
+// agent. Requires owner/admin/member.
+func (s *AgentSessionService) MessageNow(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, msg string) (bool, error) {
+	row, err := s.active(ctx, info, projectKey, itemNumber, agentWriteRoles)
+	if err != nil {
+		return false, err
+	}
+	if row.Closing() {
+		return false, errAgentSessionClosing()
+	}
+	interrupted, err := s.interruptIfWaiting(ctx, row, msg)
+	e := actorFromInfo(sessionEntry("session.message_now", model.ServerLogTriggerRequest, row, nil), info)
+	e.Metadata = map[string]any{"message": msg}
+	s.record(ctx, withOutcome(e, err))
+	return interrupted, err
+}
+
+// interruptIfWaiting sends msg now if it still waits for the agent: loom holds
+// it, or it is a next_step message, which loom never holds and submits when the
+// turn ends or is cut.
+func (s *AgentSessionService) interruptIfWaiting(ctx context.Context, row *model.LoomSession, msg string) (bool, error) {
+	raw, _, err := s.loom.Session(ctx, *row.LoomSessionID)
+	if err != nil {
+		return false, interruptError(err)
+	}
+	list, _ := loom.SessionUndelivered(raw)
+	for _, m := range list {
+		if m.ID == msg && m.Failed == "" && (m.Held || m.Mode == agentSendNextStep) {
+			return s.deliverNow(ctx, row)
+		}
+	}
+	return false, errAgentMessageNotWaiting()
+}
+
 // interruptIfHeld sends the message msg now, but only while loom still holds
 // it: one loom did not hold is already going to the agent, and an interrupt
 // would cut the turn that reads it.
@@ -111,17 +191,23 @@ func (s *AgentSessionService) deliverNow(ctx context.Context, row *model.LoomSes
 // that lacks the route while the session is live.
 func (s *AgentSessionService) interruptTurn(ctx context.Context, row *model.LoomSession) (bool, error) {
 	interrupted, err := s.loom.Interrupt(ctx, *row.LoomSessionID)
-	if err == nil {
-		return interrupted, nil
+	if err != nil {
+		return false, interruptError(err)
 	}
+	return interrupted, nil
+}
+
+// interruptError maps a failure of an interrupt, or of the session read before
+// one, to a keyed service error.
+func interruptError(err error) error {
 	var rej *loom.RejectedError
 	switch {
 	case errors.Is(err, loom.ErrNotFound):
-		return false, errAgentSendModesUnavailable()
+		return errAgentSendModesUnavailable()
 	case errors.As(err, &rej) && rej.Status == 409:
-		return false, errAgentInterruptRefused(rej.Message)
+		return errAgentInterruptRefused(rej.Message)
 	default:
-		return false, loomError(err)
+		return loomError(err)
 	}
 }
 

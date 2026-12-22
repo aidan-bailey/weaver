@@ -306,7 +306,7 @@ func (s *TransitionOutputService) deliver(ctx context.Context, run *model.Transi
 	if run.State == model.TransitionRunPosted {
 		visibility = model.VisibilityPublic
 	}
-	info := &model.AuthInfo{UserID: bot.ID, Email: bot.Email, GlobalRole: bot.GlobalRole}
+	info := &model.AuthInfo{UserID: bot.ID, Email: bot.Email, GlobalRole: bot.GlobalRole, Kind: bot.Kind}
 	_, err = s.d.Poster.CreateComment(ctx, info, project.Key, item.ItemNumber, CreateCommentInput{
 		ID:         *run.CommentID,
 		Body:       *run.CommentBody,

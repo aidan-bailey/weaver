@@ -53,8 +53,9 @@ type AuthInfo struct {
 	KeyType             string   // "", "user", or "system"
 	KeyID               uuid.UUID
 	KeyName             string
-	// Kind is the kind of the user a user API key belongs to; empty for a JWT
-	// or a system key. Only AuthService.ValidateAPIKey sets it.
+	// Kind is the kind of the user row this was built from: a user API key's
+	// user, or a user that background work acts as. Empty for a JWT, a system
+	// key, and an AuthInfo built from a user's id alone.
 	Kind string
 	// ViaAgent is the assistant agent whose chat holds this request's user
 	// key; nil for a person, a JWT or a system key. Only the key lookup in

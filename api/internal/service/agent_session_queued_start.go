@@ -300,7 +300,7 @@ func (s *QueuedStartService) advanceOne(ctx context.Context, q *model.AgentQueue
 		s.fail(base, q, reasonTransitionDispatchError, nil)
 		return
 	}
-	info := &model.AuthInfo{UserID: user.ID, Email: user.Email, GlobalRole: user.GlobalRole}
+	info := &model.AuthInfo{UserID: user.ID, Email: user.Email, GlobalRole: user.GlobalRole, Kind: user.Kind}
 	queuedID := q.ID
 	in := StartAgentInput{
 		TransitionPrompt: q.Prompt,

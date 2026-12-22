@@ -1019,7 +1019,7 @@ func (h *AuthHandler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
 
 	// Auto-accept project invite if one was stored with the verification token
 	if result.InviteCode != "" && h.invites != nil {
-		authInfo := &model.AuthInfo{UserID: result.User.ID, GlobalRole: result.User.GlobalRole}
+		authInfo := &model.AuthInfo{UserID: result.User.ID, GlobalRole: result.User.GlobalRole, Kind: result.User.Kind}
 		inviteResult, err := h.invites.AcceptInvite(r.Context(), authInfo, result.InviteCode)
 		if err != nil {
 			log.Ctx(r.Context()).Warn().Err(err).Str("invite_code", result.InviteCode).Msg("failed to auto-accept invite after registration")

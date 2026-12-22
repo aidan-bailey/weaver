@@ -1056,3 +1056,47 @@ func TestAdminUpdateUser_AgentEnable_DeletedAgentRefused(t *testing.T) {
 		t.Error("the deleted agent's user was enabled")
 	}
 }
+
+// addAgentTestUser adds an agent user to the admin fakes.
+func addAgentTestUser(repo *mockAdminUserRepo) *model.User {
+	u := addTestUser(repo, model.RoleUser, true)
+	u.Kind = model.UserKindAgent
+	return u
+}
+
+func TestAdminAddUserToProjectHandler_AgentAsAdminRefused(t *testing.T) {
+	h, userRepo, projectRepo, memberRepo := adminTestSetup(t)
+	admin := addTestUser(userRepo, model.RoleAdmin, true)
+	agent := addAgentTestUser(userRepo)
+	project := addTestProject(projectRepo, "TEST", "Test")
+
+	w := serveAs(&model.AuthInfo{UserID: admin.ID, GlobalRole: model.RoleAdmin}, h.AddUserToProject, http.MethodPost,
+		"/admin/users/{userId}/projects", "/admin/users/"+agent.ID.String()+"/projects",
+		`{"project_id":"`+project.ID.String()+`","role":"admin"}`)
+
+	assertAgentRefusal(t, w, "agent_role_member_only")
+	if len(memberRepo.members) != 0 {
+		t.Errorf("%d memberships, want none", len(memberRepo.members))
+	}
+}
+
+func TestAdminUpdateUserProjectRoleHandler_AgentToAdminRefused(t *testing.T) {
+	h, userRepo, projectRepo, memberRepo := adminTestSetup(t)
+	admin := addTestUser(userRepo, model.RoleAdmin, true)
+	agent := addAgentTestUser(userRepo)
+	project := addTestProject(projectRepo, "TEST", "Test")
+	key := adminMemberKey(project.ID, agent.ID)
+	memberRepo.members[key] = &model.ProjectMember{
+		ID: uuid.New(), ProjectID: project.ID, UserID: agent.ID, Role: model.ProjectRoleMember,
+	}
+
+	w := serveAs(&model.AuthInfo{UserID: admin.ID, GlobalRole: model.RoleAdmin}, h.UpdateUserProjectRole, http.MethodPatch,
+		"/admin/users/{userId}/projects/{projectId}",
+		"/admin/users/"+agent.ID.String()+"/projects/"+project.ID.String(),
+		`{"role":"admin"}`)
+
+	assertAgentRefusal(t, w, "agent_role_member_only")
+	if role := memberRepo.members[key].Role; role != model.ProjectRoleMember {
+		t.Errorf("role %q, want it unchanged", role)
+	}
+}

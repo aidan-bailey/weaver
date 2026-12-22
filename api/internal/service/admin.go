@@ -180,7 +180,11 @@ func (s *AdminService) AddUserToProject(ctx context.Context, userID, projectID u
 	}
 
 	// Check user exists
-	if _, err := s.users.GetByID(ctx, userID); err != nil {
+	user, err := s.users.GetByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if err := agentProjectRole(user, role); err != nil {
 		return err
 	}
 
@@ -215,6 +219,14 @@ func (s *AdminService) UpdateUserProjectRole(ctx context.Context, userID, projec
 	// Check membership exists
 	target, err := s.members.GetByProjectAndUser(ctx, projectID, userID)
 	if err != nil {
+		return err
+	}
+
+	user, err := s.users.GetByID(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("looking up user: %w", err)
+	}
+	if err := agentProjectRole(user, role); err != nil {
 		return err
 	}
 

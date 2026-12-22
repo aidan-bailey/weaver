@@ -153,6 +153,10 @@ func (s *NamespaceService) SetSubItemDetacher(d SubItemDetacher) {
 
 // CreateNamespace creates a new namespace. Requires namespaces to be enabled.
 func (s *NamespaceService) CreateNamespace(ctx context.Context, info *model.AuthInfo, slug, displayName string) (*model.Namespace, error) {
+	if err := agentCallerNotAllowed(info); err != nil {
+		return nil, err
+	}
+
 	if err := s.requireNamespacesEnabled(ctx); err != nil {
 		return nil, err
 	}
@@ -404,16 +408,20 @@ func (s *NamespaceService) AddNamespaceMember(ctx context.Context, info *model.A
 		}
 	}
 
+	// Verify user exists
+	user, err := s.users.GetByID(ctx, targetUserID)
+	if err != nil {
+		return nil, fmt.Errorf("looking up user: %w", err)
+	}
+	if err := agentNotAllowed(user); err != nil {
+		return nil, err
+	}
+
 	// Enforce namespace limit when adding as owner
 	if role == model.NamespaceRoleOwner {
 		if err := s.checkNamespaceLimit(ctx, targetUserID); err != nil {
 			return nil, err
 		}
-	}
-
-	// Verify user exists
-	if _, err := s.users.GetByID(ctx, targetUserID); err != nil {
-		return nil, fmt.Errorf("looking up user: %w", err)
 	}
 
 	// Check if already a member
@@ -476,6 +484,14 @@ func (s *NamespaceService) UpdateNamespaceMemberRole(ctx context.Context, info *
 	// Get target member to check current role
 	target, err := s.members.GetByNamespaceAndUser(ctx, ns.ID, targetUserID)
 	if err != nil {
+		return err
+	}
+
+	user, err := s.users.GetByID(ctx, targetUserID)
+	if err != nil {
+		return fmt.Errorf("looking up user: %w", err)
+	}
+	if err := agentNotAllowed(user); err != nil {
 		return err
 	}
 
@@ -771,6 +787,10 @@ type AcceptNamespaceInviteResult struct {
 // AcceptNamespaceInvite uses an invite code to join a namespace. Requires authentication.
 // Returns ErrNotFound if the code belongs to a project invite.
 func (s *NamespaceService) AcceptNamespaceInvite(ctx context.Context, info *model.AuthInfo, code string) (*AcceptNamespaceInviteResult, error) {
+	if err := agentCallerNotAllowed(info); err != nil {
+		return nil, err
+	}
+
 	if s.invites == nil {
 		return nil, model.ErrNotFound
 	}

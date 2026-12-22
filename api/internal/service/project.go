@@ -119,6 +119,10 @@ func NewProjectService(projects ProjectRepository, members ProjectMemberReposito
 
 // Create creates a new project and adds the creator as owner.
 func (s *ProjectService) Create(ctx context.Context, info *model.AuthInfo, name, key string, description *string, defaultWorkflowID *uuid.UUID) (*model.Project, error) {
+	if err := agentCallerNotAllowed(info); err != nil {
+		return nil, err
+	}
+
 	// Enforce per-user project limit (admins are exempt)
 	if info.GlobalRole != model.RoleAdmin {
 		limit, err := s.resolveProjectLimit(ctx, info.UserID)
@@ -565,8 +569,12 @@ func (s *ProjectService) AddMember(ctx context.Context, info *model.AuthInfo, pr
 	}
 
 	// Verify user exists
-	if _, err := s.users.GetByID(ctx, userID); err != nil {
+	user, err := s.users.GetByID(ctx, userID)
+	if err != nil {
 		return nil, fmt.Errorf("looking up user: %w", err)
+	}
+	if err := agentProjectRole(user, role); err != nil {
+		return nil, err
 	}
 
 	// Check if already a member
@@ -662,6 +670,14 @@ func (s *ProjectService) UpdateMemberRole(ctx context.Context, info *model.AuthI
 	// Get target member to check current role
 	target, err := s.members.GetByProjectAndUser(ctx, project.ID, userID)
 	if err != nil {
+		return err
+	}
+
+	user, err := s.users.GetByID(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("looking up user: %w", err)
+	}
+	if err := agentProjectRole(user, role); err != nil {
 		return err
 	}
 
@@ -1271,6 +1287,10 @@ func roleRank(role string) int { return projectRoleRanks[role] }
 // AcceptInvite uses an invite code to join a project. Requires authentication.
 // Returns ErrNotFound if the code belongs to a namespace invite.
 func (s *ProjectService) AcceptInvite(ctx context.Context, info *model.AuthInfo, code string) (*AcceptInviteResult, error) {
+	if err := agentCallerNotAllowed(info); err != nil {
+		return nil, err
+	}
+
 	invite, err := s.invites.GetByCode(ctx, code)
 	if err != nil {
 		return nil, err

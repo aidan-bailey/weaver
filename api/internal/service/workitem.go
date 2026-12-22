@@ -862,6 +862,9 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := s.checkAgentStatusChange(ctx, info, project, item, input); err != nil {
+		return nil, nil, err
+	}
 
 	// Resolve the labels before anything is written, so a name that matches
 	// nothing refuses the whole request.

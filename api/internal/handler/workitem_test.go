@@ -28,6 +28,8 @@ import (
 
 type mockTypeWorkflowRepo struct {
 	mappings map[string]*model.ProjectTypeWorkflow
+
+	getErr error // returned by GetByProjectAndType when set
 }
 
 func newMockTypeWorkflowRepo() *mockTypeWorkflowRepo {
@@ -45,6 +47,9 @@ func (m *mockTypeWorkflowRepo) ListByProject(_ context.Context, projectID uuid.U
 }
 
 func (m *mockTypeWorkflowRepo) GetByProjectAndType(_ context.Context, projectID uuid.UUID, workItemType string) (*model.ProjectTypeWorkflow, error) {
+	if m.getErr != nil {
+		return nil, m.getErr
+	}
 	key := projectID.String() + ":" + workItemType
 	if tw, ok := m.mappings[key]; ok {
 		return tw, nil
@@ -65,6 +70,8 @@ func (m *mockTypeWorkflowRepo) Upsert(_ context.Context, mapping *model.ProjectT
 
 type mockWorkflowRepo struct {
 	workflows map[uuid.UUID]*model.Workflow
+
+	getByIDs int // calls to GetByID
 }
 
 func newMockWorkflowRepo() *mockWorkflowRepo {
@@ -81,6 +88,7 @@ func (m *mockWorkflowRepo) CreateWithActions(ctx context.Context, wf *model.Work
 }
 
 func (m *mockWorkflowRepo) GetByID(_ context.Context, id uuid.UUID) (*model.Workflow, error) {
+	m.getByIDs++
 	wf, ok := m.workflows[id]
 	if !ok {
 		return nil, model.ErrNotFound
@@ -1749,6 +1757,9 @@ type workItemTestEnv struct {
 	eventRepo    *mockWorkItemEventRepo
 	commentRepo  *mockCommentRepo
 	userRepo     *mockAdminUserRepo
+	slaRepo      *mockSLARepo
+
+	typeWorkflowRepo *mockTypeWorkflowRepo
 }
 
 // newWorkItemTestEnv builds a handler whose user owns project TEST.
@@ -1812,6 +1823,9 @@ func newWorkItemTestEnv(t *testing.T, itemRepo *mockWorkItemRepo) *workItemTestE
 		eventRepo:    eventRepo,
 		commentRepo:  commentRepo,
 		userRepo:     userRepo,
+		slaRepo:      slaRepo,
+
+		typeWorkflowRepo: typeWorkflowRepo,
 	}
 }
 

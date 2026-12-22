@@ -64,10 +64,11 @@ func handSignedToken(t *testing.T, u *model.User) string {
 	return raw
 }
 
-// postAuthed sends a POST through the real auth middleware.
+// postAuthed sends a POST through the real auth middleware. Its gate lets every
+// route through, so a refusal comes from the code behind it.
 func postAuthed(authSvc *service.AuthService, path string, handler http.HandlerFunc, bearer, body string) *httptest.ResponseRecorder {
 	r := chi.NewRouter()
-	r.Use(middleware.Auth(authSvc))
+	r.Use(middleware.Auth(authSvc, func(*http.Request) bool { return true }))
 	r.Post(path, handler)
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(body))
 	req.Header.Set("Authorization", "Bearer "+bearer)

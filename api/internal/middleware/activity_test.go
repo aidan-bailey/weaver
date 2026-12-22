@@ -597,7 +597,7 @@ func TestAuth_FillsActivityHolder(t *testing.T) {
 	}}
 	rec := &fakeRecorder{}
 	r := newActivityRouter(rec)
-	r.With(Auth(auth)).Get("/me", ok200)
+	r.With(Auth(auth, nil)).Get("/me", ok200)
 
 	req := httptest.NewRequest(http.MethodGet, "/me", nil)
 	req.Header.Set("Authorization", "Bearer wvk_abc")
@@ -612,7 +612,7 @@ func TestAuth_FillsActivityHolder(t *testing.T) {
 	// A refused token leaves the holder empty.
 	rec2 := &fakeRecorder{}
 	r2 := newActivityRouter(rec2)
-	r2.With(Auth(&mockAuthenticator{})).Get("/me", ok200)
+	r2.With(Auth(&mockAuthenticator{}, nil)).Get("/me", ok200)
 	req = httptest.NewRequest(http.MethodGet, "/me", nil)
 	req.Header.Set("Authorization", "Bearer wvk_bad")
 	r2.ServeHTTP(httptest.NewRecorder(), req)

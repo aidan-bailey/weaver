@@ -3,7 +3,6 @@ package main
 import (
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -12,23 +11,24 @@ import (
 	"github.com/aidan-bailey/weaver/internal/handler"
 )
 
-// walkRoutes returns every route of the API as "METHOD /pattern", sorted, with
-// trailing slashes trimmed. The router is built with zero-value deps and never
-// serves a request: a value is real only where registering the routes reads it.
-func walkRoutes(t *testing.T) []string {
-	t.Helper()
-
-	r := newRouter(routerDeps{
+// unservedRouter is the API's router built with zero-value deps. It never serves
+// a request: a value is real only where registering the routes reads it.
+func unservedRouter() chi.Router {
+	return newRouter(routerDeps{
 		cfg:        &config.Config{},                                             // body and rate limits
 		gitHandler: handler.NewGitHandler(nil, nil, handler.GitHandlerOptions{}), // its Routes reads the body caps
 	})
+}
+
+// walkRoutes returns every route of the API under its routeKey, sorted.
+func walkRoutes(t *testing.T) []string {
+	t.Helper()
+
+	r := unservedRouter()
 
 	var routes []string
 	err := chi.Walk(r, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
-		if trimmed := strings.TrimRight(route, "/"); trimmed != "" {
-			route = trimmed
-		}
-		routes = append(routes, method+" "+route)
+		routes = append(routes, routeKey(method, route))
 		return nil
 	})
 	if err != nil {

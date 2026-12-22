@@ -126,6 +126,10 @@ func newRouter(d routerDeps) chi.Router {
 	// Set up router
 	r := chi.NewRouter()
 
+	// What an agent user's API key reaches. It looks routes up in r as requests
+	// arrive, so it sees every route registered below.
+	gate := agentGate(r)
+
 	// Global middleware
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Logging(logger, activityLog, cfg.TrustedProxies))
@@ -140,7 +144,7 @@ func newRouter(d routerDeps) chi.Router {
 	r.Get("/readyz", health.Readyz)
 
 	// Prometheus metrics (authenticated via system API key)
-	r.With(middleware.Auth(authService)).Get("/metrics", metricsHandler.ServeHTTP)
+	r.With(middleware.Auth(authService, gate)).Get("/metrics", metricsHandler.ServeHTTP)
 
 	// Git smart HTTP (clone, fetch, push), authenticated by GitService with a
 	// user API key; outside /api/v1 because git builds the URL itself.
@@ -174,7 +178,7 @@ func newRouter(d routerDeps) chi.Router {
 
 		// Authenticated routes
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.Auth(authService))
+			r.Use(middleware.Auth(authService, gate))
 
 			r.Post("/auth/refresh", auth.Refresh)
 			r.Post("/auth/logout", auth.Logout)

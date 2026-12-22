@@ -16,9 +16,15 @@ type Authenticator interface {
 	ValidateSystemAPIKey(ctx context.Context, key string) (*model.AuthInfo, error)
 }
 
+// AgentGate reports whether an agent user's request may go on to its route.
+type AgentGate func(r *http.Request) bool
+
 // Auth extracts and validates authentication from the Authorization header.
 // Supports JWT tokens, user API keys (wvk_), and system API keys (wvks_).
-func Auth(authenticator Authenticator) func(http.Handler) http.Handler {
+//
+// gate is asked about each request made with an agent user's API key, and only
+// about those. A nil gate refuses every one of them.
+func Auth(authenticator Authenticator, gate AgentGate) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			authHeader := r.Header.Get("Authorization")
@@ -65,6 +71,10 @@ func Auth(authenticator Authenticator) func(http.Handler) http.Handler {
 					writeAuthError(w, http.StatusUnauthorized, "invalid or expired token")
 					return
 				}
+				if authInfo.IsAgent() && (gate == nil || !gate(r)) {
+					writeAgentRouteClosed(w)
+					return
+				}
 				if !authInfo.HasPermission(r.Method) {
 					writeAuthError(w, http.StatusForbidden, "api key does not have sufficient permissions")
 					return
@@ -106,6 +116,20 @@ func resourceFromPath(path string) string {
 	}
 
 	return ""
+}
+
+// writeAgentRouteClosed refuses an agent user's request in the shape the handler
+// package gives a keyed error, which this package can't import.
+func writeAgentRouteClosed(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusForbidden)
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"error": map[string]interface{}{
+			"code":      "FORBIDDEN",
+			"error_key": "agent_route_closed",
+			"message":   "Agents can't use this part of Weaver.",
+		},
+	})
 }
 
 func writeAuthError(w http.ResponseWriter, status int, message string) {

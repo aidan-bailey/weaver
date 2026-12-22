@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/aidan-bailey/weaver/internal/model"
@@ -46,7 +47,7 @@ func TestAuth_APIKeyPermission_ReadOnlyAllowsGET(t *testing.T) {
 		},
 	}
 
-	handler := Auth(auth)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := Auth(auth, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
@@ -69,7 +70,7 @@ func TestAuth_APIKeyPermission_ReadOnlyDeniesPOST(t *testing.T) {
 		},
 	}
 
-	handler := Auth(auth)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := Auth(auth, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
@@ -99,7 +100,7 @@ func TestAuth_APIKeyPermission_WriteAllowsPOST(t *testing.T) {
 		},
 	}
 
-	handler := Auth(auth)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := Auth(auth, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
@@ -122,7 +123,7 @@ func TestAuth_APIKeyPermission_EmptyAllowsAll(t *testing.T) {
 		},
 	}
 
-	handler := Auth(auth)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := Auth(auth, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
@@ -146,7 +147,7 @@ func TestAuth_JWTNoPermissionCheck(t *testing.T) {
 		},
 	}
 
-	handler := Auth(auth)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := Auth(auth, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
@@ -171,7 +172,7 @@ func TestAuth_SystemKey_ValidatesAndPassesThrough(t *testing.T) {
 	}
 
 	var capturedInfo *model.AuthInfo
-	handler := Auth(auth)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := Auth(auth, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		capturedInfo = model.AuthInfoFromContext(r.Context())
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -200,7 +201,7 @@ func TestAuth_SystemKey_ResourcePermissionCheck_Denied(t *testing.T) {
 		},
 	}
 
-	handler := Auth(auth)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := Auth(auth, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
@@ -230,7 +231,7 @@ func TestAuth_SystemKey_ResourcePermissionCheck_WriteAllowed(t *testing.T) {
 		},
 	}
 
-	handler := Auth(auth)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := Auth(auth, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
@@ -252,7 +253,7 @@ func TestAuth_SystemKey_UnmappedResource(t *testing.T) {
 		},
 	}
 
-	handler := Auth(auth)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := Auth(auth, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
@@ -275,7 +276,7 @@ func TestAuth_SystemKey_ItemsResource(t *testing.T) {
 		},
 	}
 
-	handler := Auth(auth)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := Auth(auth, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
@@ -294,7 +295,7 @@ func TestAuth_SystemKey_InvalidKey(t *testing.T) {
 		sysKeyInfo: nil, // will return ErrUnauthorized
 	}
 
-	handler := Auth(auth)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := Auth(auth, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
@@ -305,5 +306,97 @@ func TestAuth_SystemKey_InvalidKey(t *testing.T) {
 
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for invalid system key, got %d", w.Code)
+	}
+}
+
+// --- Agent users' keys and the gate ---
+
+// serveThroughGate sends a GET with bearer through Auth and reports the answer
+// and whether the handler behind it ran.
+func serveThroughGate(auth Authenticator, gate AgentGate, bearer string) (*httptest.ResponseRecorder, bool) {
+	reached := false
+	h := Auth(auth, gate)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/users", nil)
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w, reached
+}
+
+func agentKeyAuthenticator() *mockAuthenticator {
+	return &mockAuthenticator{apiKeyInfo: &model.AuthInfo{
+		GlobalRole: model.RoleUser, KeyType: model.KeyTypeUser, Kind: model.UserKindAgent,
+	}}
+}
+
+func assertAgentRouteClosed(t *testing.T, w *httptest.ResponseRecorder, reached bool) {
+	t.Helper()
+	if reached {
+		t.Error("the handler ran")
+	}
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", w.Code)
+	}
+	if ct := w.Header().Get("Content-Type"); ct != "application/json" {
+		t.Errorf("Content-Type = %q", ct)
+	}
+	const want = `{"error":{"code":"FORBIDDEN","error_key":"agent_route_closed","message":"Agents can't use this part of Weaver."}}`
+	if got := strings.TrimSpace(w.Body.String()); got != want {
+		t.Errorf("body = %s\nwant   %s", got, want)
+	}
+}
+
+func TestAuth_AgentKey_OpenRoutePasses(t *testing.T) {
+	var asked string
+	gate := func(r *http.Request) bool {
+		asked = r.Method + " " + r.URL.Path
+		return true
+	}
+
+	w, reached := serveThroughGate(agentKeyAuthenticator(), gate, "wvk_agent")
+
+	if w.Code != http.StatusOK || !reached {
+		t.Fatalf("status = %d, handler ran = %v; want 200 and true", w.Code, reached)
+	}
+	if asked != "GET /api/v1/users" {
+		t.Errorf("the gate was asked about %q", asked)
+	}
+}
+
+func TestAuth_AgentKey_ClosedRouteIs403WithKey(t *testing.T) {
+	w, reached := serveThroughGate(agentKeyAuthenticator(), func(*http.Request) bool { return false }, "wvk_agent")
+	assertAgentRouteClosed(t, w, reached)
+}
+
+func TestAuth_AgentKey_NilGateRefuses(t *testing.T) {
+	w, reached := serveThroughGate(agentKeyAuthenticator(), nil, "wvk_agent")
+	assertAgentRouteClosed(t, w, reached)
+}
+
+// uncalledGate fails the test when it is asked, and would refuse.
+func uncalledGate(t *testing.T) AgentGate {
+	return func(*http.Request) bool {
+		t.Error("the gate was asked")
+		return false
+	}
+}
+
+func TestAuth_PersonKey_GateNeverAsked(t *testing.T) {
+	// A kind left empty is a person's, as it is on a token.
+	for _, kind := range []string{model.UserKindPerson, ""} {
+		auth := &mockAuthenticator{apiKeyInfo: &model.AuthInfo{KeyType: model.KeyTypeUser, Kind: kind}}
+		if w, reached := serveThroughGate(auth, uncalledGate(t), "wvk_person"); w.Code != http.StatusOK || !reached {
+			t.Errorf("kind %q: status = %d, handler ran = %v; want 200 and true", kind, w.Code, reached)
+		}
+	}
+}
+
+func TestAuth_JWT_GateNeverAsked(t *testing.T) {
+	auth := &mockAuthenticator{jwtInfo: &model.AuthInfo{GlobalRole: model.RoleUser}}
+	if w, reached := serveThroughGate(auth, uncalledGate(t), "a.session.token"); w.Code != http.StatusOK || !reached {
+		t.Errorf("status = %d, handler ran = %v; want 200 and true", w.Code, reached)
 	}
 }

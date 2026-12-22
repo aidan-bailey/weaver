@@ -3,7 +3,6 @@ package handler
 import (
 	"encoding/json"
 	"errors"
-	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -171,26 +170,22 @@ func (h *InboxHandler) List(w http.ResponseWriter, r *http.Request) {
 
 	resp := toInboxListResponse(list)
 
-	// Compute SLA for inbox items, grouped by project
+	// The inbox spans namespaces, where two projects can share a key, so the SLA
+	// goes by project ID. A failed lookup leaves the rows without sla.
 	if h.sla != nil && len(list.Items) > 0 {
-		byProject := map[string][]model.WorkItem{}
-		for _, item := range list.Items {
-			byProject[item.ProjectKey] = append(byProject[item.ProjectKey], model.WorkItem{
-				ID:     item.WorkItemID,
-				Type:   item.Type,
-				Status: item.Status,
-			})
-		}
-		slaMap := map[uuid.UUID]*model.SLAInfo{}
-		for projectKey, items := range byProject {
-			if m := h.sla.ComputeSLAForItems(r.Context(), projectKey, items); m != nil {
-				maps.Copy(slaMap, m)
-			}
-		}
+		items := make([]model.WorkItem, len(list.Items))
 		for i, item := range list.Items {
-			if slaInfo, ok := slaMap[item.WorkItemID]; ok {
-				resp.Items[i].SLA = slaInfo
+			items[i] = model.WorkItem{
+				ID:        item.WorkItemID,
+				ProjectID: item.ProjectID,
+				Type:      item.Type,
+				Status:    item.Status,
+				Priority:  item.Priority,
 			}
+		}
+		slaMap := h.sla.ComputeSLAAcross(r.Context(), items)
+		for i := range resp.Items {
+			resp.Items[i].SLA = slaMap[resp.Items[i].WorkItemID]
 		}
 	}
 

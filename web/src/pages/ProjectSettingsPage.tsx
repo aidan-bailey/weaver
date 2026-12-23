@@ -664,7 +664,7 @@ export function ProjectSettingsPage() {
                 const canEditRole = canManageMembers && (!memberIsOwner || isOwner)
 
                 return (
-                  <div key={member.user_id} className="flex flex-wrap items-center justify-between gap-2 p-3">
+                  <div key={member.user_id} data-testid={`member-row-${member.user_id}`} className="flex flex-wrap items-center justify-between gap-2 p-3">
                     <div className="flex items-center gap-3 min-w-0">
                       <Avatar name={member.display_name} avatarUrl={member.avatar_url} agentIcon={member.agent_icon} size="sm" />
                       <div className="min-w-0">

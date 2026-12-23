@@ -8,6 +8,8 @@ export interface AdminUser extends MarkedUser {
   global_role: string
   avatar_url?: string
   is_active: boolean
+  /** The agent this user stands for was deleted; absent otherwise. */
+  agent_deleted?: boolean
   max_projects?: number | null
   max_namespaces?: number | null
   force_password_change: boolean

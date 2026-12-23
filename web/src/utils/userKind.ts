@@ -22,3 +22,8 @@ export function pickablePeople<T extends MarkedUser>(users: T[]): T[] {
 export function memberRoleFor(u: MarkedUser, chosen: string): string {
   return isAgent(u) ? 'member' : chosen
 }
+
+/** Whether a disabled user can be enabled: the API refuses an agent whose agent was deleted. */
+export function canEnable(u: MarkedUser & { agent_deleted?: boolean }): boolean {
+  return !(isAgent(u) && u.agent_deleted)
+}

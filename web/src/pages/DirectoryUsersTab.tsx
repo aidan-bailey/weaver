@@ -9,7 +9,7 @@ import { usePublicSettings } from '@/hooks/useSystemSettings'
 import { useDebounce } from '@/hooks/useDebounce'
 import { Avatar } from '@/components/ui/Avatar'
 import { UserName } from '@/components/ui/UserName'
-import { isAgent, memberRoleFor, type MarkedUser } from '@/utils/userKind'
+import { canEnable, isAgent, memberRoleFor, type MarkedUser } from '@/utils/userKind'
 import { Badge } from '@/components/ui/Badge'
 import { ProjectKeyBadge } from '@/components/ui/ProjectKeyBadge'
 import { Button } from '@/components/ui/Button'
@@ -560,10 +560,12 @@ export function DirectoryUsersTab() {
                       ) : (
                         <Badge color="green">{t('admin.users.active')}</Badge>
                       )
-                    ) : (
+                    ) : canEnable(u) ? (
                       <Button variant="ghost" size="sm" onClick={() => handleEnable(u.id)}>
                         <span className="text-red-600 dark:text-red-400">{t('admin.users.disabled')}</span>
                       </Button>
+                    ) : (
+                      <Badge color="red">{t('admin.users.disabled')}</Badge>
                     )}
                     {saved[`status:${u.id}`] && (
                       <Check className="h-4 w-4 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
@@ -580,6 +582,7 @@ export function DirectoryUsersTab() {
                       <Tooltip content={t('admin.users.resetPasswordButton')}>
                         <button
                           className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
+                          aria-label={t('admin.users.resetPasswordButton')}
                           onClick={() => setResetTarget(u)}
                         >
                           <KeyRound className="h-4 w-4" />
@@ -634,14 +637,17 @@ export function DirectoryUsersTab() {
                       ) : (
                         <Badge color="green">{t('admin.users.active')}</Badge>
                       )
-                    ) : (
+                    ) : canEnable(u) ? (
                       <Button variant="ghost" size="sm" onClick={() => handleEnable(u.id)}>
                         <span className="text-red-600 dark:text-red-400">{t('admin.users.disabled')}</span>
                       </Button>
+                    ) : (
+                      <Badge color="red">{t('admin.users.disabled')}</Badge>
                     )}
                     {!isSelf && !agent && (
                       <button
                         className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
+                        aria-label={t('admin.users.resetPasswordButton')}
                         onClick={() => setResetTarget(u)}
                       >
                         <KeyRound className="h-4 w-4" />

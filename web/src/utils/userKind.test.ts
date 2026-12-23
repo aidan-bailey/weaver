@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isAgent, memberRoleFor, pickablePeople, type MarkedUser } from './userKind'
+import { canEnable, isAgent, memberRoleFor, pickablePeople, type MarkedUser } from './userKind'
 
 const PERSON: MarkedUser = { kind: 'person' }
 const AGENT: MarkedUser = { kind: 'agent', agent_icon: 'wrench' }
@@ -38,5 +38,17 @@ describe('memberRoleFor', () => {
   it('adds anyone else with the chosen role', () => {
     expect(memberRoleFor(PERSON, 'admin')).toBe('admin')
     expect(memberRoleFor({}, 'viewer')).toBe('viewer')
+  })
+})
+
+describe('canEnable', () => {
+  it('is false for the user of a deleted agent', () => {
+    expect(canEnable({ ...AGENT, agent_deleted: true })).toBe(false)
+  })
+
+  it('is true for the user of a live agent and for a person', () => {
+    expect(canEnable(AGENT)).toBe(true)
+    expect(canEnable({ ...AGENT, agent_deleted: false })).toBe(true)
+    expect(canEnable(PERSON)).toBe(true)
   })
 })

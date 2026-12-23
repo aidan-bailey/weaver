@@ -228,6 +228,16 @@ func TestAgentKey_ThroughTheRealRouter(t *testing.T) {
 		gitHandler:   handler.NewGitHandler(nil, nil, handler.GitHandlerOptions{}),
 	})
 
+	send := func(key, method, target string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, target, nil)
+		if key != "" {
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
 	const closed = "agent_route_closed"
 	for _, tc := range []struct {
 		name, key, method, target string
@@ -247,34 +257,45 @@ func TestAgentKey_ThroughTheRealRouter(t *testing.T) {
 		{"person", personKey, "GET", "/api/v1/users/search", 200, ""},
 		{"person", personKey, "POST", "/api/v1/user/api-keys", 400, ""},
 		{"person, trailing slash", personKey, "GET", "/api/v1/user/preferences/", 200, ""},
-
-		// The router answers these itself, before Auth runs and for every
-		// caller alike, so no handler is reached. A change that makes one of
-		// them reach a handler must fail here.
-		{"no route", agentKey, "GET", "/api/v1/nope", 404, ""},
-		{"no route, encoded slash", agentKey, "GET", "/api/v1/users%2Fsearch", 404, ""},
-		{"no route, trailing slash", agentKey, "GET", "/api/v1/users/", 404, ""},
-		{"no such method", agentKey, "POST", "/api/v1/users", 405, ""},
-		{"no such method", agentKey, "HEAD", "/api/v1/users", 405, ""},
-		{"no route, no key", "", "GET", "/api/v1/nope", 404, ""},
-		{"no such method, no key", "", "POST", "/api/v1/users", 405, ""},
 	} {
 		t.Run(tc.name+" "+tc.method+" "+tc.target, func(t *testing.T) {
-			req := httptest.NewRequest(tc.method, tc.target, nil)
-			if tc.key != "" {
-				req.Header.Set("Authorization", "Bearer "+tc.key)
-			}
-			w := httptest.NewRecorder()
-			r.ServeHTTP(w, req)
+			w := send(tc.key, tc.method, tc.target)
 
 			var body struct {
 				Error struct {
 					Key string `json:"error_key"`
 				} `json:"error"`
 			}
-			_ = json.Unmarshal(w.Body.Bytes(), &body) // the router's own 404 and 405 are not JSON
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatalf("answer = %d, not a handler's JSON: %v (body %q)", w.Code, err, w.Body)
+			}
 			if w.Code != tc.status || body.Error.Key != tc.errorKey {
 				t.Errorf("answer = %d %q, want %d %q (body %s)", w.Code, body.Error.Key, tc.status, tc.errorKey, w.Body)
+			}
+		})
+	}
+
+	// The router answers these itself, before Auth runs and for every caller
+	// alike, so no handler is reached. A change that makes one of them reach a
+	// handler must fail here, and the body is what tells: a handler can answer
+	// 404 or 405 too, with a body of its own.
+	const notFound, notAllowed = "404 page not found\n", ""
+	for _, tc := range []struct {
+		name, key, method, target string
+		status                    int
+		body                      string
+	}{
+		{"no route", agentKey, "GET", "/api/v1/nope", 404, notFound},
+		{"no route, encoded slash", agentKey, "GET", "/api/v1/users%2Fsearch", 404, notFound},
+		{"no route, trailing slash", agentKey, "GET", "/api/v1/users/", 404, notFound},
+		{"no such method", agentKey, "POST", "/api/v1/users", 405, notAllowed},
+		{"no such method", agentKey, "HEAD", "/api/v1/users", 405, notAllowed},
+		{"no route, no key", "", "GET", "/api/v1/nope", 404, notFound},
+		{"no such method, no key", "", "POST", "/api/v1/users", 405, notAllowed},
+	} {
+		t.Run(tc.name+" "+tc.method+" "+tc.target, func(t *testing.T) {
+			if w := send(tc.key, tc.method, tc.target); w.Code != tc.status || w.Body.String() != tc.body {
+				t.Errorf("answer = %d %q, want the router's own %d %q", w.Code, w.Body, tc.status, tc.body)
 			}
 		})
 	}

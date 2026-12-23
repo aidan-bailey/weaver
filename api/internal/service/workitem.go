@@ -568,35 +568,20 @@ func (s *WorkItemService) createWorkItem(
 		customFields = map[string]interface{}{}
 	}
 
-	// Determine initial status from the type-specific workflow. A caller-supplied
-	// status overrides it, as long as the workflow declares it and it is still
-	// open — creating an item straight into a done/cancelled status would skip
-	// the resolution bookkeeping (resolved_at, SLA stop) that transitions do.
-	initialStatus := "open"
+	startingStatus := s.startingStatus
+	if info.IsAgent() {
+		startingStatus = s.agentStartingStatus
+	}
+	wfID, initialStatus, err := startingStatus(ctx, project, input.Type, input.Status)
+	if err != nil {
+		return nil, err
+	}
 	var slaTargetAt *time.Time
-	wfID, wfErr := s.resolveWorkflowID(ctx, project.ID, input.Type, project.DefaultWorkflowID)
-	if wfErr == nil {
-		if status, err := s.workflows.GetInitialStatus(ctx, wfID); err == nil {
-			initialStatus = status.Name
-		}
-		if input.Status != "" {
-			statuses, err := s.workflows.ListStatuses(ctx, wfID)
-			if err != nil {
-				return nil, fmt.Errorf("listing workflow statuses: %w", err)
-			}
-			if err := validateInitialStatus(input.Status, statuses); err != nil {
-				return nil, err
-			}
-			initialStatus = input.Status
-		}
+	if wfID != nil {
 		// Compute SLA deadline for the initial status (elapsed is 0 for new items)
-		if target, err := s.sla.GetTarget(ctx, project.ID, input.Type, wfID, initialStatus, input.Priority); err == nil {
+		if target, err := s.sla.GetTarget(ctx, project.ID, input.Type, *wfID, initialStatus, input.Priority); err == nil {
 			slaTargetAt = ComputeSLATargetAtSimple(target.TargetSeconds, target.CalendarMode, project.BusinessHours)
 		}
-	} else if input.Status != "" {
-		// Without a resolvable workflow there is nothing to validate the status
-		// against, so refuse rather than silently dropping the caller's choice.
-		return nil, fmt.Errorf("cannot set status: no workflow resolved for type %q: %w", input.Type, model.ErrValidation)
 	}
 
 	itemID := uuid.Must(uuid.NewV7())
@@ -3046,6 +3031,39 @@ func (s *WorkItemService) resolveWorkflowID(ctx context.Context, projectID uuid.
 		return *fallback, nil
 	}
 	return uuid.Nil, model.ErrNotFound
+}
+
+// startingStatus is the workflow and status a new item of itemType starts on:
+// the type-specific workflow's initial status, or requested, as long as the
+// workflow declares it and it is still open. Creating an item straight into a
+// done/cancelled status would skip the resolution bookkeeping (resolved_at, SLA
+// stop) that transitions do. The workflow is nil when none resolves. An agent
+// user's create takes agentStartingStatus instead.
+func (s *WorkItemService) startingStatus(ctx context.Context, project *model.Project, itemType, requested string) (*uuid.UUID, string, error) {
+	status := "open"
+	wfID, err := s.resolveWorkflowID(ctx, project.ID, itemType, project.DefaultWorkflowID)
+	if err != nil {
+		if requested != "" {
+			// Without a resolvable workflow there is nothing to validate the status
+			// against, so refuse rather than silently dropping the caller's choice.
+			return nil, "", fmt.Errorf("cannot set status: no workflow resolved for type %q: %w", itemType, model.ErrValidation)
+		}
+		return nil, status, nil
+	}
+	if initial, err := s.workflows.GetInitialStatus(ctx, wfID); err == nil {
+		status = initial.Name
+	}
+	if requested != "" {
+		statuses, err := s.workflows.ListStatuses(ctx, wfID)
+		if err != nil {
+			return nil, "", fmt.Errorf("listing workflow statuses: %w", err)
+		}
+		if err := validateInitialStatus(requested, statuses); err != nil {
+			return nil, "", err
+		}
+		status = requested
+	}
+	return &wfID, status, nil
 }
 
 // updateWorkflowID is the workflow an update leaves an item of itemType on:

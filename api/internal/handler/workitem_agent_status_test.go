@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 
@@ -13,8 +14,8 @@ import (
 	"github.com/aidan-bailey/weaver/internal/model"
 )
 
-// The walls on an item's status, met by PATCHing the item with an agent user's
-// key.
+// The walls on an item's status, met by PATCHing the item, or POSTing a new one,
+// with an agent user's key.
 
 // statusWallEnv is a wallEnv whose agent has joined project TEST. A task runs
 // on the project's default workflow, tasks; a bug on its own, bugs, where
@@ -226,5 +227,40 @@ func TestAgentStatusWalls_PersonIsNotLookedUp(t *testing.T) {
 	e.assertPatchRefused(`{"type":"bug","status":"review"}`, "agent_done_needs_person")
 	if e.env.workflowRepo.getByIDs == 0 {
 		t.Error("the agent's update made no strict lookup, so the count above proves nothing")
+	}
+}
+
+// An agent's new item starts on a status of the workflow its type really has.
+// When that can't be read the create is refused, not judged on the default
+// workflow, where "review" is open.
+func TestAgentStatusWalls_Create(t *testing.T) {
+	const items = "/api/v1/default/projects/TEST/items/"
+	e := newStatusWallEnv(t, model.AgentWalls{})
+	post := func(token, body string) *httptest.ResponseRecorder { return e.do(http.MethodPost, items, token, body) }
+	status := func(token, body string) any { return e.data(post(token, body), http.StatusCreated)["status"] }
+
+	if got := status(e.agentKey, `{"type":"task","title":"T","status":"review"}`); got != "review" {
+		t.Errorf("the agent's task starts on %v, want review", got)
+	}
+	before := len(e.env.itemRepo.items)
+	if w := post(e.agentKey, `{"type":"bug","title":"B","status":"review"}`); w.Code != http.StatusBadRequest {
+		t.Errorf("an agent's bug in a done status: %d %s, want 400", w.Code, w.Body)
+	}
+
+	e.env.typeWorkflowRepo.getErr = errors.New("connection refused")
+	assertRefused(t, post(e.agentKey, `{"type":"bug","title":"B","status":"review"}`), http.StatusForbidden, "agent_status_unresolved")
+	assertRefused(t, post(e.agentKey, `{"type":"bug","title":"B"}`), http.StatusForbidden, "agent_status_unresolved")
+	if n := len(e.env.itemRepo.items) - before; n != 0 {
+		t.Errorf("the refused creates stored %d items", n)
+	}
+
+	// A person's create falls back to the default workflow, as it always has,
+	// and makes no strict lookup.
+	e.env.workflowRepo.getByIDs = 0
+	if got := status(e.personKey, `{"type":"bug","title":"B","status":"review"}`); got != "review" {
+		t.Errorf("a person's bug starts on %v, want review", got)
+	}
+	if n := e.env.workflowRepo.getByIDs; n != 0 {
+		t.Errorf("a person's create made %d strict lookups, want none", n)
 	}
 }

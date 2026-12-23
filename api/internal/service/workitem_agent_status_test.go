@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -106,6 +107,16 @@ func (e *agentUpdateEnv) failMappingAfter(n int) *mappingFailsAfter {
 	return m
 }
 
+// workflowOf is the workflow mapped to itemType.
+func (e *agentUpdateEnv) workflowOf(itemType string) *model.Workflow {
+	e.t.Helper()
+	mapping, err := e.typeWorkflowRepo.GetByProjectAndType(context.Background(), e.project.ID, itemType)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return e.workflowRepo.workflows[mapping.WorkflowID]
+}
+
 func (e *agentUpdateEnv) update(input UpdateWorkItemInput) error {
 	_, err := e.svc.Update(context.Background(), e.agent, "TEST", e.item.ItemNumber, input)
 	return err
@@ -193,5 +204,90 @@ func TestUpdate_AgentStatusChange_ChecksRunOnTheCheckedWorkflow(t *testing.T) {
 			t.Errorf("err = %v, want sub_items_incomplete", err)
 		}
 		e.assertStored("task", "review", false)
+	})
+}
+
+// The change's old category decides whether the item is newly resolved: one that
+// was done already keeps the time it was resolved.
+func TestUpdate_AgentTypeChange_DoneToDoneKeepsResolvedAt(t *testing.T) {
+	e := newAgentUpdateEnv(t)
+	e.workflowOf(model.WorkItemTypeEpic).Statuses = []model.WorkflowStatus{{Name: "closed", Category: model.CategoryDone, Position: 0}}
+	resolved := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
+	e.item.Status, e.item.ResolvedAt = "done", &resolved
+	if err := e.itemRepo.Update(context.Background(), e.item); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := e.update(UpdateWorkItemInput{Type: strPtr(model.WorkItemTypeEpic)}); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	e.assertStored("epic", "closed", true)
+	got, err := e.itemRepo.GetByID(context.Background(), e.item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ResolvedAt != nil && !got.ResolvedAt.Equal(resolved) {
+		t.Errorf("resolved at %v, want the old %v", got.ResolvedAt, resolved)
+	}
+}
+
+// An agent's create never guesses the workflow: what can't be read refuses it.
+func TestCreate_AgentResolvesTheWorkflowStrictly(t *testing.T) {
+	ctx := context.Background()
+	// create makes a bug as info and returns its status.
+	create := func(e *agentUpdateEnv, info *model.AuthInfo, status string) (string, error) {
+		item, err := e.svc.Create(ctx, info, "TEST", CreateWorkItemInput{Type: model.WorkItemTypeBug, Title: "B", Status: status})
+		if err != nil {
+			return "", err
+		}
+		return item.Status, nil
+	}
+	refused := func(t *testing.T, e *agentUpdateEnv, status string) {
+		t.Helper()
+		creates := e.itemRepo.creates
+		_, err := create(e, e.agent, status)
+		if key, _ := model.ErrorKey(err); key != "agent_status_unresolved" || !errors.Is(err, model.ErrForbidden) {
+			t.Errorf("status %q: err = %v, want a forbidden agent_status_unresolved", status, err)
+		}
+		if n := e.itemRepo.creates - creates; n != 0 {
+			t.Errorf("status %q: the refused create wrote %d items", status, n)
+		}
+	}
+
+	t.Run("the type's own workflow", func(t *testing.T) {
+		e := newAgentUpdateEnv(t)
+		for status, want := range map[string]string{"": "triage", "review": "review"} {
+			if got, err := create(e, e.agent, status); err != nil || got != want {
+				t.Errorf("status %q: got %q, %v; want %q", status, got, err, want)
+			}
+		}
+		for _, status := range []string{"fixed", "new"} { // done, and the default workflow's
+			if _, err := create(e, e.agent, status); !errors.Is(err, model.ErrValidation) {
+				t.Errorf("status %q: err = %v, want a validation error", status, err)
+			}
+		}
+	})
+	t.Run("the mapping read fails", func(t *testing.T) {
+		e := newAgentUpdateEnv(t)
+		e.failMappingAfter(0)
+		refused(t, e, "")
+		refused(t, e, "new") // open on the default workflow
+	})
+	t.Run("the initial status can't be read", func(t *testing.T) {
+		e := newAgentUpdateEnv(t)
+		e.workflowOf(model.WorkItemTypeBug).Statuses = nil
+		refused(t, e, "")
+	})
+	t.Run("a person falls back to the default workflow", func(t *testing.T) {
+		e := newAgentUpdateEnv(t)
+		m := e.failMappingAfter(0)
+		person := *e.agent
+		person.Kind = model.UserKindPerson
+		if got, err := create(e, &person, ""); err != nil || got != "new" {
+			t.Errorf("got %q, %v; want the default workflow's new", got, err)
+		}
+		if m.reads != 1 {
+			t.Errorf("read the mapping %d times, want once", m.reads)
+		}
 	})
 }

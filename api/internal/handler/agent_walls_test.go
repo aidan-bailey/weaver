@@ -22,9 +22,11 @@ import (
 
 // wallEnv sends requests with real API keys through middleware.Auth into the
 // item handler, so an agent is known only by the key's user. The person owns
-// project TEST; the agent is a member of it.
+// project TEST; the agent is a member of it. The project runs on workflow, as an
+// agent can't create an item in a project without one.
 type wallEnv struct {
 	*viaAgentEnv
+	workflow  *model.Workflow
 	agentID   uuid.UUID
 	agentKey  string
 	personKey string
@@ -46,7 +48,13 @@ func newWallEnv(t *testing.T) *wallEnv {
 			t.Fatal(err)
 		}
 	}
-	e := &wallEnv{agentID: uuid.New(), agentKey: "wvk_agent-users-key", personKey: "wvk_persons-key"}
+	e := &wallEnv{agentID: uuid.New(), agentKey: "wvk_agent-users-key", personKey: "wvk_persons-key",
+		workflow: &model.Workflow{ID: uuid.New(), Name: "Default",
+			Statuses: []model.WorkflowStatus{{Name: "open", Category: model.CategoryTodo, Position: 0}}}}
+	if err := env.workflowRepo.Create(ctx, e.workflow); err != nil {
+		t.Fatal(err)
+	}
+	env.projectRepo.projects[env.projectID].DefaultWorkflowID = &e.workflow.ID
 	addUser(env.info.UserID, model.UserKindPerson, e.personKey)
 	addUser(e.agentID, model.UserKindAgent, e.agentKey)
 
@@ -174,7 +182,7 @@ func TestAgentWalls_OutsiderLearnsNothing(t *testing.T) {
 func (e *wallEnv) commentInOtherProject() (id, path string) {
 	e.t.Helper()
 	ctx := context.Background()
-	other := &model.Project{ID: uuid.New(), Name: "Other", Key: "OTHER"}
+	other := &model.Project{ID: uuid.New(), Name: "Other", Key: "OTHER", DefaultWorkflowID: &e.workflow.ID}
 	if err := e.env.projectRepo.Create(ctx, other); err != nil {
 		e.t.Fatal(err)
 	}

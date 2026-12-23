@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/model"
@@ -50,6 +51,33 @@ func (s *WorkItemService) checkAgentStatusChange(ctx context.Context, info *mode
 		return nil, err
 	}
 	return change, nil
+}
+
+// agentStartingStatus is startingStatus for an agent user's create. It never
+// guesses, so an agent can't start an item on a status that is done on the
+// item's real workflow: a workflow or an initial status that can't be read
+// refuses the create.
+func (s *WorkItemService) agentStartingStatus(ctx context.Context, project *model.Project, itemType, requested string) (*uuid.UUID, string, error) {
+	unresolved := func(err error) (*uuid.UUID, string, error) {
+		log.Ctx(ctx).Warn().Err(err).Str("project_id", project.ID.String()).Str("type", itemType).
+			Msg("refusing an agent's new item whose status could not be resolved")
+		return nil, "", errAgentStatusUnresolved
+	}
+	wf, err := NewItemWorkflowResolver(s.typeWorkflows, s.workflows).For(ctx, project, itemType)
+	if err != nil {
+		return unresolved(err)
+	}
+	if requested != "" {
+		if err := validateInitialStatus(requested, wf.Statuses); err != nil {
+			return nil, "", err
+		}
+		return &wf.ID, requested, nil
+	}
+	initial, err := s.workflows.GetInitialStatus(ctx, wf.ID)
+	if err != nil {
+		return unresolved(fmt.Errorf("the workflow's initial status: %w", err))
+	}
+	return &wf.ID, initial.Name, nil
 }
 
 // resolveStatusChange works out what input does to item's status. Unlike

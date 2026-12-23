@@ -425,6 +425,26 @@ test.describe('A message sent from the agent chat', () => {
     });
   });
 
+  test('a refused now leaves the message waiting and says why', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(60_000);
+    await withAgent(request, testUser, testProject, async ({ itemNumber, id }) => {
+      await setStubState(request, id, { ...WORKING, interrupt_refuse: 'an ask is open' });
+      await openChat(page, testProject.key, itemNumber);
+      const dock = dockOf(page);
+
+      const answered = page.waitForResponse(SEND_ROUTE);
+      await sendByKey(dock, 'cut in', 'Control+Enter');
+      await (await answered).finished();
+      // Loom took the message and holds it; only the cut was refused.
+      await expect(dock.getByRole('status').filter({ hasText: 'The message waits' })).toContainText('an ask is open', { timeout: 15000 });
+      await expect(rowsOf(dock)).toHaveCount(1);
+      await expect(rowsOf(dock)).toContainText('cut in');
+      await expect(rowsOf(dock).getByRole('button', { name: 'Send now', exact: true })).toBeVisible();
+      expect(await heldTexts(request, id)).toEqual(['cut in']);
+      expect((await stubSession(request, id)).interrupts).toBe(0);
+    });
+  });
+
   test('an older loom has no menu and no Stop', async ({ page, request, testUser, testProject }) => {
     test.setTimeout(60_000);
     await withAgent(request, testUser, testProject, async ({ itemNumber, id }) => {

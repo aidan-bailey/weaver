@@ -167,11 +167,16 @@ test.describe('Agents dock across namespaces', () => {
       await expect.poll(async () => (await stubSession())?.interrupts).toBe(1);
       await setStubState(request, id, working);
       const agentSession = `/api/v1/${slug}/projects/${key}/items/${item.item_number}/agent-session`;
-      const answered = page.waitForResponse((r) => new URL(r.url()).pathname === `${agentSession}/interrupt`);
+      // The pane reads the session again once the stop is answered: that read's namespace is checked too. The wait is
+      // set before the click, or a fast read is missed, and takes no read answered before the stop is.
+      let answered = false;
+      const reread = page.waitForResponse((r) => {
+        const { pathname } = new URL(r.url());
+        if (pathname === `${agentSession}/interrupt`) answered = true;
+        return answered && r.request().method() === 'GET' && pathname === agentSession;
+      });
       await dock.getByRole('button', { name: 'Stop', exact: true }).click();
-      // The pane reads the session again once the stop is answered: that read's namespace is checked too.
-      await answered;
-      await page.waitForResponse((r) => r.request().method() === 'GET' && new URL(r.url()).pathname === agentSession);
+      await reread;
       await expect.poll(async () => (await stubSession())?.interrupts).toBe(2);
 
       expect((await stubSession())?.sends).toEqual([

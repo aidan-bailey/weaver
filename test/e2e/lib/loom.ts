@@ -440,7 +440,7 @@ export async function deliverStubMessage(request: APIRequestContext, id: number,
  * `null` makes the session send no label at all (a loom that has none). `hold: true` makes the stub hold each later
  * send in its undelivered list instead of turning it into a turn, and `legacy: true` makes the session a loom without
  * that list, whose send answers no id and which has neither interrupt nor cancel. `interrupt_refuse` is the text the
- * stub refuses an interrupt with, as loom does while an ask is open.
+ * stub refuses an interrupt with. It also refuses one while an ask is open, whatever the status, as loom does.
  */
 export async function setStubState(
   request: APIRequestContext,

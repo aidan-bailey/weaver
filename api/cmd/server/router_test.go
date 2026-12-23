@@ -43,8 +43,8 @@ func TestRouter_BuildsAndWalks(t *testing.T) {
 
 	// A new route raises this count, and goes in one of agent_routes.go's lists:
 	// closed to agents, unless an agent needs it.
-	if len(routes) != 423 {
-		t.Errorf("router has %d routes, want 423", len(routes))
+	if len(routes) != 426 {
+		t.Errorf("router has %d routes, want 426", len(routes))
 	}
 	for _, want := range []string{
 		"GET /healthz",

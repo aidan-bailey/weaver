@@ -2516,9 +2516,17 @@ func TestAgentSessionHandler_MessageNow(t *testing.T) {
 }
 
 func TestAgentSessionHandler_MessageNow_Loom404LeavesTheSessionLive(t *testing.T) {
-	e, member := sendEnv(t)
-	e.loom.sessionRaw, e.loom.interruptErr = waitingRaw("when_finished", true, ""), loom.ErrNotFound
-	e.wantSendModesUnavailable(t, e.serve(http.MethodPost, ashBase+ashNowPath, "", member))
+	for name, tc := range map[string]struct{ sessionErr, interruptErr error }{
+		"from the session read": {sessionErr: loom.ErrNotFound},
+		"from the interrupt":    {interruptErr: loom.ErrNotFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, member := sendEnv(t)
+			e.loom.sessionRaw = waitingRaw("when_finished", true, "")
+			e.loom.sessionErr, e.loom.interruptErr = tc.sessionErr, tc.interruptErr
+			e.wantSendModesUnavailable(t, e.serve(http.MethodPost, ashBase+ashNowPath, "", member))
+		})
+	}
 }
 
 func TestAgentSessionHandler_ListArchives(t *testing.T) {

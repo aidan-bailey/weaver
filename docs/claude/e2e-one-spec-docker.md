@@ -22,7 +22,7 @@ $R --project=chromium --no-deps tests/workitems/<spec>.spec.ts
 $C down -v --rmi local --remove-orphans
 ```
 
-Run it through `loom job run`; the build takes a few minutes, each spec run seconds.
+Run it through `loom job run`; the build takes a few minutes, each spec run seconds. Each run clears `test-results/`, so copy a failure's error context before the next one. `$C build` asks the registry for the base images even with a full cache, so a DNS blip fails it; when the images are current, `up -d` alone starts the stack.
 
 ## Traps
 

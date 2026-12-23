@@ -1627,8 +1627,25 @@ mutation, asking to confirm first as the pane does) in place of the reply, and o
   which answers the branch's open one), and `OpenableSessions` lists a session with its branch's
   open pull request. A queued start carries the switch in its row and the worker's start passes it
   on; the worker gets the mirror and the pull request store for this, as the API does.
-- The relay (`…/items/{itemNumber}/agent-session`, `/turns`, `/send`, `/asks/{ask}/answer`) passes
-  loom's JSON through unchanged; the frontend's `web/src/api/loomTypes.ts` copies loom's types.
+- The relay (`…/items/{itemNumber}/agent-session`, `/turns`, `/asks/{ask}/answer`) passes
+  loom's JSON through unchanged; the frontend's `web/src/api/loomTypes.ts` copies loom's types. The
+  session object's `undelivered` list, the messages the agent has not read, reaches the browser this
+  way; an older loom leaves the key out.
+- Sends and Stop (`api/internal/service/agent_session_sends.go`) are not relayed as they come.
+  `…/agent-session/send` takes `{text, mode?}`, where `mode` is `when_finished`, `next_step` or
+  `now` (else `agent_send_mode_invalid`), and answers 200 `{id, command, interrupted?, refused?}`.
+  The handler passes loom the text and the mode alone, and no mode when the request has none or the
+  text is a slash command (`isLoomCommand`, loom's own rule). Loom refuses `now`, so Weaver composes
+  it: send held, then interrupt if loom still holds the message (`deliverNow`); an interrupt that
+  fails after loom took the message is `refused` in a 200. Three routes go with it:
+  `…/agent-session/interrupt` (200 `{interrupted}`; loom's 409 is `agent_interrupt_refused`),
+  `…/agent-session/messages/{msg}/cancel` (204; `agent_message_not_held`) and
+  `…/agent-session/messages/{msg}/now` (200 `{interrupted}`; a message that is not waiting is
+  `agent_message_not_waiting` and nothing is cut). All take `agentWriteRoles`, are refused with
+  `agent_session_closing` during a close, and log the action without the message's text. A loom 404
+  on the three, a loom without the route, is `agent_send_modes_unavailable` and never ends the row.
+  `loom.Client.Interrupt` has its own timeout, past the 30 s after which loom answers 503. Guide:
+  [`docs/claude/agent-chat-sends.md`](claude/agent-chat-sends.md).
 - `…/agent-session/stream` (`AgentSessionHandler.Stream`) is an SSE relay of loom's integration stream.
   Its frames are `ready {live}` first, `live {live}` when the feed's live state changes, `session` and
   `turns` (each carrying only `{namespace, project_key, item_number}`, so the browser re-reads through
@@ -2233,9 +2250,20 @@ never passes through a page with no item) beside the shown one, set in the same 
   is another (`showPageItem`); else to the assistant view with that half, or hiding the dock
   without. A failed close moves nothing, and a session that ends with no ask moves nothing. Both chats type into one message box,
   `MessageBox` (`web/src/components/chat/MessageBox.tsx`): the assistant's `AssistantInput` (the panel and the
-  temp chat) turns on its `/` and `@` pickers, and the agent's `ReplyBox` sets loom's byte limit and
-  the kept draft; its text field sits behind `MessageField`, the one place a richer editor would
-  replace the textarea. Designs:
+  temp chat) turns on its `/` and `@` pickers, and the agent's `ReplyBox` sets loom's byte limit, the
+  kept draft, the Send menu and Stop; its text field sits behind `MessageField`, the one place a
+  richer editor would replace the textarea. The Send menu (`SendMenu`,
+  `web/src/components/chat/SendMenu.tsx`) sends in a chosen mode and sets the mode Enter sends in, the
+  user preference `chat_send_mode` (default `next_step`; Ctrl or Cmd+Enter sends `now`). Stop, which Esc
+  in the field also presses, shows while a turn runs. Both are drawn only for a session whose loom has send modes.
+  A sent message is drawn at once: `ReplyBox` hands it to `useAgentSends`
+  (`web/src/hooks/useAgentSends.ts`), and `WaitingRows` (`web/src/components/chat/WaitingRows.tsx`)
+  draws it under the transcript as sending, not sent, waiting in loom's `undelivered` or handed over,
+  until its turn takes its place; the dock's pin and the Inbox draw the rows above their reply box.
+  The rules are pure (`web/src/utils/agentSends.ts`), and the browser's record of its own sends lives
+  outside React (`web/src/utils/agentSendStore.ts`), so a send outlives its component. A `next_step`
+  message also goes into `localStorage` (`web/src/utils/agentSteered.ts`): one Claude reads mid-turn
+  never becomes a turn, and only that browser then draws it in the transcript, marked. Designs:
   `docs/superpowers/specs/2026-12-03-item-bound-assistant-chats-design.md` and
   `docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md`.
 - An agent is a row of `assistant_agents` (migration `000097_create_assistant_agents`): a key, a

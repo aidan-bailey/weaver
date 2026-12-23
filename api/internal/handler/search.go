@@ -61,9 +61,11 @@ type errorEventPayload struct {
 // Search handles GET /api/v1/search?q=...&entity_type=work_item,comment&project=TF&namespace=acme&limit=20
 // Supports SSE streaming (Accept: text/event-stream) and regular JSON responses.
 //
+// Results of type `github_issue` come back only when `entity_type` names it.
+//
 // The optional `project` parameter takes a project key and scopes the
 // project-scoped entity types (work_item, milestone, queue, team, comment,
-// attachment) to that project. Results of type `project` stay global so a
+// attachment, github_issue) to that project. Results of type `project` stay global so a
 // client can navigate across projects. Omitting it searches everything the
 // caller can reach, which is the historical behaviour.
 //
@@ -365,13 +367,17 @@ func enrichResults(results []model.SearchResult, baseURL string) {
 			if r.ProjectKey != "" {
 				r.ResourcePath = fmt.Sprintf("%s/%s/%s", base, PathTeams, r.EntityID)
 			}
+		case model.EntityTypeGitHubIssue:
+			if r.ProjectKey != "" && r.RepositoryID != nil && r.IssueNumber != nil {
+				r.ResourcePath = fmt.Sprintf("%s/%s/%s/%d", base, PathIssues, r.RepositoryID, *r.IssueNumber)
+			}
 		}
 	}
 }
 
 // resultURL returns a search result's page in the web app, matching the
-// command palette's routes, or "" when the result lacks the project key or
-// item number its page needs. Work items, comments and attachments in a
+// command palette's routes, or "" when the result lacks the project key, item
+// number or repository and issue number its page needs. Work items, comments and attachments in a
 // project where the caller is a customer open on the portal (/support/N),
 // because customers cannot open the staff item page.
 func resultURL(baseURL string, r model.SearchResult) string {
@@ -404,6 +410,11 @@ func resultURL(baseURL string, r model.SearchResult) string {
 		return project + "/queues/" + id + "/items"
 	case model.EntityTypeTeam:
 		return project + "/teams/" + id
+	case model.EntityTypeGitHubIssue:
+		if r.RepositoryID == nil || r.IssueNumber == nil {
+			return ""
+		}
+		return fmt.Sprintf("%s/issues/%s/%d", project, r.RepositoryID, *r.IssueNumber)
 	}
 	return ""
 }

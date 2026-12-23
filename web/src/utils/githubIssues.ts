@@ -1,7 +1,22 @@
-import type { GitHubIssue, IssueFilter, IssueRepo, IssueSummaryRepo } from '@/api/githubIssues'
+import type { GitHubIssue, IssueFilter, IssueRepo, IssueSummaryRepo, IssueWork } from '@/api/githubIssues'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const MAX_ISSUE_NUMBER = 2147483647
+
+/** The values of `work`, in the board's order. */
+export const ISSUE_WORK_VALUES: readonly IssueWork[] = ['none', 'todo', 'in_progress', 'done']
+
+const ISSUE_WORK_KEYS: Record<IssueWork, string> = {
+  none: 'issues.work.none',
+  todo: 'issues.work.todo',
+  in_progress: 'issues.work.inProgress',
+  done: 'issues.work.done',
+}
+
+/** The i18n key of a `work` value. */
+export function issueWorkKey(work: IssueWork): string {
+  return ISSUE_WORK_KEYS[work]
+}
 
 /** The repository's catalog name, or its `full_name` (else the name) when another repository in `repos` has the same name, compared without case. */
 export function repoLabel(repo: IssueRepo, repos: IssueRepo[]): string {
@@ -13,6 +28,40 @@ export function repoLabel(repo: IssueRepo, repos: IssueRepo[]): string {
 /** `weaver#214`, or `acme/weaver#214` when another repository in `repos` has the same name (see `repoLabel`). */
 export function issueRef(issue: { repository: IssueRepo; number: number }, repos: IssueRepo[]): string {
   return `${repoLabel(issue.repository, repos)}#${issue.number}`
+}
+
+/**
+ * The loaded pages' issues, each once, where it first appears. The API pages from the last issue's
+ * current update time, so a sync that touches that issue makes the next page repeat ones from the top.
+ */
+export function uniqueIssues(pages: { data: GitHubIssue[] }[] | undefined): GitHubIssue[] {
+  const byId = new Map<string, GitHubIssue>()
+  for (const page of pages ?? []) {
+    for (const issue of page.data) {
+      if (!byId.has(issue.id)) byId.set(issue.id, issue)
+    }
+  }
+  return [...byId.values()]
+}
+
+/** `a`, then each repository of `b` whose id is not in the list yet. */
+export function mergeIssueRepos(a: IssueRepo[], b: IssueRepo[]): IssueRepo[] {
+  const merged = [...a]
+  for (const repo of b) {
+    if (!merged.some((r) => r.id === repo.id)) merged.push(repo)
+  }
+  return merged
+}
+
+/** A `github_issue_linked` / `github_issue_unlinked` event's issue, labelled `weaver#214` as of the event; null unless the metadata holds a UUID, a name and an issue number. */
+export function issueEventRef(
+  metadata: Record<string, unknown> | undefined,
+): { repositoryId: string; label: string; number: number } | null {
+  const { repository_id: repositoryId, repository_name: name, issue_number: number } = metadata ?? {}
+  if (typeof repositoryId !== 'string' || !UUID_RE.test(repositoryId)) return null
+  if (typeof name !== 'string' || name === '') return null
+  if (typeof number !== 'number' || !Number.isInteger(number) || number < 1 || number > MAX_ISSUE_NUMBER) return null
+  return { repositoryId, label: `${name}#${number}`, number }
 }
 
 /** The query string (`?state=all&label=bug`) the list page left in router state for the back link; `''` unless `state` is `{ issuesSearch }` holding a string that starts with `?` and has no `#`. */
@@ -38,7 +87,7 @@ export function parseIssueRoute(
   return { repoId, number: n }
 }
 
-/** Reads state (closed, all), repository (a UUID), label, assignee and q; anything else is dropped. */
+/** Reads state (closed, all), repository (a UUID), label, assignee, q and work; anything else is dropped. */
 export function issueFilterFromParams(params: URLSearchParams): IssueFilter {
   const filter: IssueFilter = {}
   const state = params.get('state')
@@ -51,17 +100,28 @@ export function issueFilterFromParams(params: URLSearchParams): IssueFilter {
   if (assignee) filter.assignee = assignee
   const q = params.get('q')?.trim()
   if (q) filter.q = q
+  const work = ISSUE_WORK_VALUES.find((w) => w === params.get('work'))
+  if (work) filter.work = work
   return filter
 }
 
-/** The inverse; omits empty values and `state=open`. */
-export function issueFilterToParams(filter: IssueFilter): URLSearchParams {
+export type IssuesView = 'list' | 'board'
+
+/** `board` only for `view=board`. */
+export function issuesViewFromParams(params: URLSearchParams): IssuesView {
+  return params.get('view') === 'board' ? 'board' : 'list'
+}
+
+/** The inverse of both readers; omits empty values, `state=open` and the list view. */
+export function issueFilterToParams(filter: IssueFilter, view: IssuesView = 'list'): URLSearchParams {
   const params = new URLSearchParams()
+  if (view === 'board') params.set('view', view)
   if (filter.state && filter.state !== 'open') params.set('state', filter.state)
   if (filter.repository) params.set('repository', filter.repository)
   if (filter.label) params.set('label', filter.label)
   if (filter.assignee) params.set('assignee', filter.assignee)
   if (filter.q) params.set('q', filter.q)
+  if (filter.work) params.set('work', filter.work)
   return params
 }
 

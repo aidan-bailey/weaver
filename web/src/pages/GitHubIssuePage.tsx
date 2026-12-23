@@ -6,8 +6,11 @@ import { Avatar } from '@/components/ui/Avatar'
 import { Spinner } from '@/components/ui/Spinner'
 import { IssueLabelChips, IssueStateBadge, IssueTime, IssueUsers } from '@/components/issues/IssueBits'
 import { IssueMarkdown } from '@/components/issues/IssueMarkdown'
+import { IssueWorkItems } from '@/components/issues/IssueWorkItems'
+import { useAuth } from '@/contexts/AuthContext'
 import { useIssue, useIssueSummary } from '@/hooks/useGitHubIssues'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
+import { useMembers } from '@/hooks/useProjects'
 import { getLocalizedError } from '@/utils/apiError'
 import { formatRelativeTime } from '@/utils/duration'
 import { issueRef, issuesBackSearch, parseIssueRoute, safeImageSrc, safeLinkHref } from '@/utils/githubIssues'
@@ -21,6 +24,10 @@ export function GitHubIssuePage() {
   const { data: issue, error, isLoading } = useIssue(projectKey, route)
   // Only for the reference: two repositories of one name show as owner/name.
   const { data: summary } = useIssueSummary(projectKey, {}, { poll: false })
+  const { user } = useAuth()
+  const { data: members } = useMembers(projectKey)
+  const role = members?.find((m) => m.user_id === user?.id)?.role
+  const canLink = user?.global_role === 'admin' || role === 'owner' || role === 'admin' || role === 'member'
 
   const notFound = route === null || (isAxiosError(error) && error.response?.status === 404)
 
@@ -102,6 +109,8 @@ export function GitHubIssuePage() {
             <p className="text-sm italic text-gray-500 dark:text-gray-400">{t('issues.noBody')}</p>
           )}
         </div>
+
+        <IssueWorkItems key={issue.id} projectKey={projectKey} issue={issue} canLink={canLink} />
 
         <section className="space-y-4">
           <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">

@@ -30,7 +30,7 @@ const COLUMN_WIDTH = 304 // 288px (w-72) + 16px gap (gap-4 = 1rem)
  */
 export const BOARD_PAGE_CLASS = 'space-y-4 lg:flex lg:h-(--app-fill-h) lg:flex-col'
 
-const BOARD_ROOT_CLASS = 'relative lg:flex lg:min-h-0 lg:flex-1 lg:flex-col'
+export const BOARD_ROOT_CLASS = 'relative lg:flex lg:min-h-0 lg:flex-1 lg:flex-col'
 
 const categoryDot: Record<string, string> = {
   todo: 'bg-gray-400',

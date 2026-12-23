@@ -41,22 +41,23 @@ func NewWorkItemHandler(items *service.WorkItemService, sla *service.SLAService,
 // --- Request DTOs ---
 
 type createWorkItemRequest struct {
-	Type          string                 `json:"type"`
-	Title         string                 `json:"title"`
-	Description   *string                `json:"description,omitempty"`
-	Priority      string                 `json:"priority,omitempty"`
-	Status        string                 `json:"status,omitempty"`
-	AssigneeID    *string                `json:"assignee_id,omitempty"`
-	Labels        []string               `json:"labels,omitempty"`
-	Complexity    json.RawMessage        `json:"complexity,omitempty"` // a level, or null for unset
-	ParentID      *string                `json:"parent_id,omitempty"`
-	QueueID       *string                `json:"queue_id,omitempty"`
-	MilestoneID   *string                `json:"milestone_id,omitempty"`
-	Visibility    string                 `json:"visibility,omitempty"`
-	DueDate       *string                `json:"due_date,omitempty"`
-	CustomFields  map[string]interface{} `json:"custom_fields,omitempty"`
-	WatcherIDs    []string               `json:"watcher_ids,omitempty"`
-	RepositoryIDs []string               `json:"repository_ids,omitempty"`
+	Type          string                  `json:"type"`
+	Title         string                  `json:"title"`
+	Description   *string                 `json:"description,omitempty"`
+	Priority      string                  `json:"priority,omitempty"`
+	Status        string                  `json:"status,omitempty"`
+	AssigneeID    *string                 `json:"assignee_id,omitempty"`
+	Labels        []string                `json:"labels,omitempty"`
+	Complexity    json.RawMessage         `json:"complexity,omitempty"` // a level, or null for unset
+	ParentID      *string                 `json:"parent_id,omitempty"`
+	QueueID       *string                 `json:"queue_id,omitempty"`
+	MilestoneID   *string                 `json:"milestone_id,omitempty"`
+	Visibility    string                  `json:"visibility,omitempty"`
+	DueDate       *string                 `json:"due_date,omitempty"`
+	CustomFields  map[string]interface{}  `json:"custom_fields,omitempty"`
+	WatcherIDs    []string                `json:"watcher_ids,omitempty"`
+	RepositoryIDs []string                `json:"repository_ids,omitempty"`
+	GitHubIssues  []githubIssueRefRequest `json:"github_issues,omitempty"`
 }
 
 // --- Response DTOs ---
@@ -241,6 +242,15 @@ func (h *WorkItemHandler) Create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		input.RepositoryIDs = append(input.RepositoryIDs, id)
+	}
+
+	for _, raw := range req.GitHubIssues {
+		ref, msg := raw.ref()
+		if msg != "" {
+			writeError(w, http.StatusBadRequest, CodeValidationError, "invalid github_issues: "+msg)
+			return
+		}
+		input.GitHubIssues = append(input.GitHubIssues, ref)
 	}
 
 	if req.DueDate != nil {

@@ -524,8 +524,15 @@ async function servePullHooks(req, res, match) {
 // A repository named "issues-many-*" serves instead 60 open issues with no
 // comments and no labels (#n is "Bulk issue n", updated n minutes after the
 // first), for the Issues page's "Load more".
+// A repository named "issues-hostile-*" serves one open issue, #1, with no
+// comments, whose title and label carry an <img>, a javascript: link and HTML a
+// page must show as text, and fetch nothing for.
+// A repository named "issues-twin-*" also answers the repository route, so the
+// metadata sync gives it a full name; the other issues-* repositories have none.
 const ISSUE_REPO = /^issues-/
 const MANY_REPO = /^issues-many-/
+const HOSTILE_REPO = /^issues-hostile-/
+const TWIN_REPO = /^issues-twin-/
 const issueURL = (repo, n) => `https://api.github.com/repos/${OWNER}/${repo}/issues/${n}`
 const ghUser = { login: 'octo', avatar_url: 'https://avatars.example/octo.png' }
 const ISSUES = [
@@ -561,6 +568,9 @@ const BULK_ISSUES = Array.from({ length: 60 }, (_, k) => ({
   updated_at: new Date(Date.UTC(2026, 11, 1, 0, k + 1)).toISOString().replace('.000Z', 'Z'),
   labels: [],
 }))
+const HOSTILE_ISSUES = [
+  { number: 1, title: 'Hostile <img src="/api/v1/issue-title-probe" onerror="alert(1)"> [click](javascript:alert(1))', state: 'open', comments: 0, updated_at: '2026-12-01T10:00:00Z', labels: [{ name: '<b>label</b>', color: 'd73a4a' }] },
+]
 const COMMENTS = [
   { id: 9001, issue: 1, body: 'First', updated_at: '2026-12-01T10:05:00Z' },
   { id: 9002, issue: 1, body: 'Second', updated_at: '2026-12-01T10:06:00Z' },
@@ -609,16 +619,19 @@ function serveIssues(req, res, url, repo, kind, number) {
   const since = url.searchParams.get('since')
   const fresh = (row) => !since || row.updated_at >= since
   const many = MANY_REPO.test(repo)
+  const hostile = HOSTILE_REPO.test(repo)
+  const issues = hostile ? HOSTILE_ISSUES : many ? BULK_ISSUES : ISSUES
+  const noComments = many || hostile
   let rows
   let etag = ''
   if (kind === 'issues') {
-    rows = (many ? BULK_ISSUES : ISSUES).filter(fresh).map((i) => issueJSON(repo, i))
+    rows = issues.filter(fresh).map((i) => issueJSON(repo, i))
     etag = '"issues-v1"'
   } else if (kind === 'comments') {
-    rows = (many ? [] : COMMENTS).filter(fresh).map((c) => commentJSON(repo, c))
+    rows = (noComments ? [] : COMMENTS).filter(fresh).map((c) => commentJSON(repo, c))
     etag = '"comments-v1"'
   } else {
-    rows = (many ? [] : COMMENTS.concat(THREAD_ONLY)).filter((c) => c.issue === number).map((c) => commentJSON(repo, c))
+    rows = (noComments ? [] : COMMENTS.concat(THREAD_ONLY)).filter((c) => c.issue === number).map((c) => commentJSON(repo, c))
   }
   const headers = { 'Content-Type': 'application/json', 'X-RateLimit-Remaining': '4999', 'X-RateLimit-Reset': String(Math.floor(Date.now() / 1000) + 3600) }
   if (etag) headers.ETag = etag
@@ -971,7 +984,9 @@ const server = http.createServer((req, res) => {
       ? { name: repoPath[2], description: 'E2E CI fixtures', private: false }
       : SEND_REPO.test(repoPath[2])
         ? { name: repoPath[2], description: 'E2E send fixtures', private: false }
-        : undefined
+        : TWIN_REPO.test(repoPath[2])
+          ? { name: repoPath[2], description: 'E2E issue fixtures', private: false }
+          : undefined
     const repo = repoPath[1].toLowerCase() === OWNER ? REPOS.find((r) => r.name === repoPath[2]) ?? ciRepo : undefined
     if (!repo || (repo.private && !validInstallationToken(req))) return send(res, 404, notFound)
     return send(res, 200, {

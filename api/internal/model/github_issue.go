@@ -31,6 +31,27 @@ const (
 	GitHubIssueStateAll    = "all" // a filter value only
 )
 
+// How far a project's linked items are with an issue. Cancelled and deleted
+// items don't count: with none that does it is "none", with any in category
+// todo (or in a status its workflow lacks) "todo", else with any in_progress
+// "in_progress", else "done". repository.issueWorkJoin is the only copy of
+// that rule.
+const (
+	GitHubIssueWorkNone       = "none"
+	GitHubIssueWorkTodo       = "todo"
+	GitHubIssueWorkInProgress = "in_progress"
+	GitHubIssueWorkDone       = "done"
+)
+
+// ValidGitHubIssueWork reports whether v is one of the GitHubIssueWork values.
+func ValidGitHubIssueWork(v string) bool {
+	switch v {
+	case GitHubIssueWorkNone, GitHubIssueWorkTodo, GitHubIssueWorkInProgress, GitHubIssueWorkDone:
+		return true
+	}
+	return false
+}
+
 // Page sizes for the issue list.
 const (
 	DefaultGitHubIssuePageLimit = 50
@@ -51,8 +72,28 @@ type GitHubIssueUser struct {
 	AvatarURL string `json:"avatar_url"`
 }
 
+// GitHubIssueItem is a work item linked to an issue.
+type GitHubIssueItem struct {
+	ItemNumber int
+	DisplayID  string
+	Title      string
+	Status     string
+	Category   string // "" when the workflow lacks the status
+}
+
+// GitHubIssueScope is what an issue query looks in: a project's repositories,
+// and the project whose linked items say how far the work on each issue is.
+type GitHubIssueScope struct {
+	ProjectID uuid.UUID
+	RepoIDs   []uuid.UUID
+}
+
+// GitHubIssueWorkCounts is the issue totals for a filter by their Work value.
+type GitHubIssueWorkCounts struct{ None, Todo, InProgress, Done int }
+
 // GitHubIssue is one copied issue. The client fills everything but ID and
-// SourceRepositoryID.
+// SourceRepositoryID; Work and Items are one project's, filled by
+// GitHubIssueService.
 type GitHubIssue struct {
 	ID                 uuid.UUID
 	SourceRepositoryID uuid.UUID
@@ -70,6 +111,8 @@ type GitHubIssue struct {
 	GitHubCreatedAt    time.Time
 	GitHubUpdatedAt    time.Time
 	ClosedAt           *time.Time
+	Work               string            // one of GitHubIssueWork*
+	Items              []GitHubIssueItem // by item number
 }
 
 // GitHubIssueComment is one copied comment. IssueNumber comes from GitHub's
@@ -153,6 +196,7 @@ func DeriveIssueSyncStatus(r IssueSyncRow) string {
 // GitHubIssueFilter narrows the issue list.
 type GitHubIssueFilter struct {
 	State        string // "" means open
+	Work         string // one of GitHubIssueWork*; "" is any
 	RepositoryID *uuid.UUID
 	Label        string
 	Assignee     string
@@ -171,4 +215,31 @@ const MaxGitHubIssueFilterOptions = 200
 type GitHubIssueFilterOptions struct {
 	Labels    []GitHubLabel
 	Assignees []GitHubIssueUser
+}
+
+// Work item events for links to GitHub issues. Their metadata names the
+// repository and the issue number, never the issue's text.
+const (
+	WorkItemEventGitHubIssueLinked   = "github_issue_linked"
+	WorkItemEventGitHubIssueUnlinked = "github_issue_unlinked"
+)
+
+// MaxGitHubIssuesOnCreate caps the issues a new work item can be linked to,
+// counted after duplicates collapse.
+const MaxGitHubIssuesOnCreate = 20
+
+// GitHubIssueRef addresses a copied issue by its repository and number.
+type GitHubIssueRef struct {
+	RepositoryID uuid.UUID
+	Number       int
+}
+
+// WorkItemGitHubIssue is a work item's link to a copied issue.
+type WorkItemGitHubIssue struct {
+	Issue        GitHubIssue // no Body; only ID, SourceRepositoryID and Number when !Assigned
+	RepoName     string
+	RepoFullName *string
+	Assigned     bool       // the repository is assigned to the item's project, in its namespace
+	LinkedBy     *uuid.UUID // nil once that user is deleted
+	LinkedAt     time.Time
 }

@@ -71,6 +71,20 @@ export async function createProject(
   return body.data;
 }
 
+/** Sets some of a project's "agents need a person to" switches; one left out stays as it is. */
+export async function setAgentWalls(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  walls: Partial<Record<'merge' | 'push' | 'done' | 'delete', boolean>>,
+): Promise<void> {
+  const res = await request.patch(`${BASE_URL}/api/v1/default/projects/${projectKey}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { agent_walls: walls },
+  });
+  if (!res.ok()) throw new Error(`Set agent walls failed (${res.status()}): ${await res.text()}`);
+}
+
 export async function listUsers(
   request: APIRequestContext,
   adminToken: string,

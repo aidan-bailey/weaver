@@ -76,6 +76,11 @@ has to travel in its text and be recognised there again.
 - The agent's prompt (`api/internal/service/agent_prompt.tmpl`, pinned by a golden file) says
   nothing about attachments. The agent's tool set has `download_attachment`, which saves a file
   to a path and returns only a line of text.
+- Since ADEVT-1608 (on `main` from 2026-12-23) routes are registered in `newRouter`
+  (`api/cmd/server/router.go`), and every route must be listed for agent users: the two new
+  routes here go in `agentClosedRoutes` (`api/cmd/server/agent_routes.go`; every `agent-session`
+  route but land and push is closed to agent users by design) and raise the count in
+  `TestRouter_BuildsAndWalks`. Guide: `docs/claude/agent-users.md`.
 - Web rules: box features are built once in `web/src/components/chat/`, each chat's difference a
   prop; Vitest has no DOM, so rules live in pure modules; every request takes the pane's
   namespace.

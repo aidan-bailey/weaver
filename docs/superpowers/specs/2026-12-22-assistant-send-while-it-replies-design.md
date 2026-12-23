@@ -65,6 +65,11 @@ The cause is in three layers:
   `test/e2e/stubs/assistant/server.mjs` change together: nothing compiles across the three.
 - `api/CLAUDE.md` has 262 bytes of its budget left: no rule is added there; a guide in
   `docs/claude/` carries what a future session needs.
+- Since ADEVT-1608 (on `main` from 2026-12-23) routes are registered in `newRouter`
+  (`api/cmd/server/router.go`), and every route must be listed for agent users: each new route
+  here goes in `agentClosedRoutes` (`api/cmd/server/agent_routes.go`; the assistant is closed to
+  agent users by design) and raises the count in `TestRouter_BuildsAndWalks`. Guide:
+  `docs/claude/agent-users.md`.
 
 ## Approaches
 

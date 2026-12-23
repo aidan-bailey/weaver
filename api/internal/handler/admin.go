@@ -32,6 +32,7 @@ type adminUserResponse struct {
 	AvatarURL           *string    `json:"avatar_url,omitempty"`
 	Kind                string     `json:"kind"`
 	AgentIcon           string     `json:"agent_icon,omitempty"`
+	AgentDeleted        bool       `json:"agent_deleted,omitempty"`
 	IsActive            bool       `json:"is_active"`
 	ForcePasswordChange bool       `json:"force_password_change"`
 	MaxProjects         *int       `json:"max_projects,omitempty"`
@@ -49,6 +50,7 @@ func toAdminUserResponse(u *model.User) adminUserResponse {
 		AvatarURL:           u.AvatarURL,
 		Kind:                userKind(u.Kind),
 		AgentIcon:           u.AgentIcon,
+		AgentDeleted:        u.AgentDeleted,
 		IsActive:            u.IsActive,
 		ForcePasswordChange: u.ForcePasswordChange,
 		MaxProjects:         u.MaxProjects,

@@ -22,21 +22,18 @@ import (
 type mockAdminUserRepo struct {
 	byID    map[uuid.UUID]*model.User
 	byEmail map[string]*model.User
-	// agentDeleted marks the agent users whose agent was deleted.
-	agentDeleted map[uuid.UUID]bool
 }
 
 func newMockAdminUserRepo() *mockAdminUserRepo {
 	return &mockAdminUserRepo{
-		byID:         make(map[uuid.UUID]*model.User),
-		byEmail:      make(map[string]*model.User),
-		agentDeleted: make(map[uuid.UUID]bool),
+		byID:    make(map[uuid.UUID]*model.User),
+		byEmail: make(map[string]*model.User),
 	}
 }
 
 func (m *mockAdminUserRepo) AgentIsLive(_ context.Context, userID uuid.UUID) (bool, error) {
 	u, ok := m.byID[userID]
-	return ok && u.IsAgent() && !m.agentDeleted[userID], nil
+	return ok && u.IsAgent() && !u.AgentDeleted, nil
 }
 
 func (m *mockAdminUserRepo) GetByID(_ context.Context, id uuid.UUID) (*model.User, error) {
@@ -117,7 +114,13 @@ func (m *mockAdminUserRepo) UpdateMaxProjects(_ context.Context, id uuid.UUID, m
 	return nil
 }
 
-func (m *mockAdminUserRepo) UpdateMaxNamespaces(_ context.Context, _ uuid.UUID, _ *int) error {
+func (m *mockAdminUserRepo) UpdateMaxNamespaces(_ context.Context, id uuid.UUID, maxNamespaces *int) error {
+	u, ok := m.byID[id]
+	if !ok {
+		return model.ErrNotFound
+	}
+	u.MaxNamespaces = maxNamespaces
+	u.UpdatedAt = time.Now()
 	return nil
 }
 
@@ -1003,8 +1006,9 @@ func TestAdminUpdateUser_AgentLimits_Refused(t *testing.T) {
 			w := patchUser(h, userRepo, agent.ID, body)
 
 			assertRefused(t, w, http.StatusBadRequest, "agent_user_fixed")
-			if agent.MaxProjects != nil || !agent.IsActive {
-				t.Errorf("the agent user was written: max_projects %v, active %v", agent.MaxProjects, agent.IsActive)
+			if agent.MaxProjects != nil || agent.MaxNamespaces != nil || !agent.IsActive {
+				t.Errorf("the agent user was written: max_projects %v, max_namespaces %v, active %v",
+					agent.MaxProjects, agent.MaxNamespaces, agent.IsActive)
 			}
 		})
 	}
@@ -1016,7 +1020,7 @@ func TestAdminUpdateUser_AgentDisable_Allowed(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h, userRepo, _, _ := adminTestSetup(t)
 			agent := addTestAgentUser(userRepo, true)
-			userRepo.agentDeleted[agent.ID] = deleted
+			agent.AgentDeleted = deleted
 
 			w := patchUser(h, userRepo, agent.ID, `{"is_active":false}`)
 
@@ -1047,7 +1051,7 @@ func TestAdminUpdateUser_AgentEnable_LiveAgentAllowed(t *testing.T) {
 func TestAdminUpdateUser_AgentEnable_DeletedAgentRefused(t *testing.T) {
 	h, userRepo, _, _ := adminTestSetup(t)
 	agent := addTestAgentUser(userRepo, false)
-	userRepo.agentDeleted[agent.ID] = true
+	agent.AgentDeleted = true
 
 	w := patchUser(h, userRepo, agent.ID, `{"is_active":true}`)
 
@@ -1124,6 +1128,40 @@ func TestAdminListUsersHandler_MarksAgents(t *testing.T) {
 			requireUserMark(t, u, "", "agent", "wrench")
 		} else {
 			requireUserMark(t, u, "", "person", "")
+		}
+	}
+}
+
+// The list says which user's agent was deleted, so the web offers no Enable for
+// it, and says nothing for the others.
+func TestAdminListUsersHandler_MarksADeletedAgentsUser(t *testing.T) {
+	h, userRepo, _, _ := adminTestSetup(t)
+	admin := addTestUser(userRepo, model.RoleAdmin, true)
+	addTestUser(userRepo, model.RoleUser, false)
+	addTestAgentUser(userRepo, false)
+	gone := addTestAgentUser(userRepo, false)
+	gone.AgentDeleted = true
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/users", nil)
+	req = req.WithContext(adminCtx(admin.ID))
+	w := httptest.NewRecorder()
+	h.ListUsers(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	users := decodeDataAs[[]map[string]any](t, w)
+	if len(users) != 4 {
+		t.Fatalf("expected 4 users, got %v", users)
+	}
+	for _, u := range users {
+		deleted, present := u["agent_deleted"]
+		if u["id"] == gone.ID.String() {
+			if deleted != true {
+				t.Errorf("agent_deleted = %v for the deleted agent's user, want true", deleted)
+			}
+		} else if present {
+			t.Errorf("agent_deleted = %v, want it omitted in %v", deleted, u)
 		}
 	}
 }

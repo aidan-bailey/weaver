@@ -20,7 +20,7 @@ const agentJoin = `LEFT JOIN assistant_agents a ON a.id = u.agent_id`
 // aliases u (users) and a (agentJoin).
 const userColumns = `u.id, u.email, u.display_name, u.password_hash, u.global_role, u.avatar_url,
 	u.is_active, u.force_password_change, u.max_projects, u.max_namespaces, u.last_login_at, u.created_at, u.updated_at,
-	u.kind, u.agent_id, COALESCE(a.icon, '')`
+	u.kind, u.agent_id, COALESCE(a.icon, ''), a.deleted_at IS NOT NULL`
 
 const getUserByEmailQuery = `SELECT ` + userColumns + ` FROM users u ` + agentJoin + ` WHERE u.email = $1`
 
@@ -30,8 +30,9 @@ const listUsersQuery = `SELECT ` + userColumns + ` FROM users u ` + agentJoin + 
 
 // searchUsersQuery finds the people who share a project with the caller ($1),
 // 20 at most, and then 20 active agents at most, wherever they are members. $2
-// is the ILIKE pattern, '%%' for everyone: a person matches by email or name,
-// an agent by name, its address being made up.
+// is the ILIKE pattern, '%%' for everyone: a person matches by part of the email
+// or name, an agent by part of the name or by its whole address. Part of an
+// address would match every agent, since they all share a domain and a prefix.
 const searchUsersQuery = `WITH found AS (
 		(SELECT u.id
 		 FROM users u
@@ -51,7 +52,7 @@ const searchUsersQuery = `WITH found AS (
 		 WHERE u.id != $1
 		   AND u.kind = 'agent'
 		   AND u.is_active = true
-		   AND ($2 = '%%' OR u.display_name ILIKE $2)
+		   AND ($2 = '%%' OR u.display_name ILIKE $2 OR lower($2::text) = lower('%' || u.email || '%'))
 		 ORDER BY u.display_name ASC
 		 LIMIT 20)
 	)
@@ -62,7 +63,7 @@ const searchUsersQuery = `WITH found AS (
 	` + agentJoin + `
 	LEFT JOIN namespace_members nm ON nm.user_id = u.id
 	LEFT JOIN namespaces ns ON ns.id = nm.namespace_id
-	GROUP BY u.id, a.icon
+	GROUP BY u.id, a.icon, a.deleted_at
 	ORDER BY (u.kind = 'agent'), u.display_name ASC`
 
 // UserRepository handles user persistence.
@@ -144,8 +145,8 @@ func (r *UserRepository) UpdateAvatarURL(ctx context.Context, id uuid.UUID, avat
 // Search returns the active people visible to the caller (co-project members),
 // 20 at most, followed by the active agents, 20 at most, each augmented with
 // the slugs of namespaces they're members of. Each group is ordered by name.
-// When query is non-empty, people are filtered by email or display_name and
-// agents by display_name (ILIKE).
+// When query is non-empty, people are filtered by email or display_name (ILIKE)
+// and agents by display_name (ILIKE) or their whole email, in any case.
 func (r *UserRepository) Search(ctx context.Context, callerID uuid.UUID, query string) ([]model.UserWithNamespaces, error) {
 	rows, err := r.db.QueryContext(ctx, searchUsersQuery, callerID, "%"+query+"%")
 	if err != nil {
@@ -338,7 +339,7 @@ func scanUserRow(row interface{ Scan(dest ...any) error }, extra ...any) (*model
 	dest := append([]any{
 		&u.ID, &u.Email, &u.DisplayName, &passwordHash, &u.GlobalRole,
 		&avatarURL, &u.IsActive, &u.ForcePasswordChange, &maxProjects, &maxNamespaces, &lastLoginAt, &u.CreatedAt, &u.UpdatedAt,
-		&u.Kind, &u.AgentID, &u.AgentIcon,
+		&u.Kind, &u.AgentID, &u.AgentIcon, &u.AgentDeleted,
 	}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, err

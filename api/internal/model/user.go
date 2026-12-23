@@ -67,6 +67,9 @@ type User struct {
 	// AgentIcon is the icon of the agent user's agent, read-only; empty for a
 	// person.
 	AgentIcon string `json:"-"`
+	// AgentDeleted says that the agent user's agent was deleted, read-only;
+	// false for a person.
+	AgentDeleted bool `json:"-"`
 }
 
 // IsAgent reports whether the user is an agent.

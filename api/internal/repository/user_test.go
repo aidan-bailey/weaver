@@ -17,16 +17,21 @@ func TestUserQueries_JoinTheAgent(t *testing.T) {
 	for name, q := range map[string]string{
 		"by email": getUserByEmailQuery, "by id": getUserByIDQuery, "list": listUsersQuery, "search": searchUsersQuery,
 	} {
-		requireAll(t, name, q, agentJoin, "u.kind", "COALESCE(a.icon, '')")
+		requireAll(t, name, q, agentJoin, "u.kind", "COALESCE(a.icon, '')", "a.deleted_at IS NOT NULL")
 	}
 }
 
-// People and agents are two capped lists: an agent takes no person's place, and
-// an agent is found by its name alone.
+// People and agents are two capped lists: an agent takes no person's place. An
+// agent is found by part of its name or by its whole address. The GROUP BY names
+// every column of the agent that userColumns selects, or Postgres refuses it.
 func TestSearchUsersQuery_Shape(t *testing.T) {
 	requireAll(t, "searchUsersQuery", searchUsersQuery,
 		"pm2.user_id = $1", "u.kind = 'person'", "u.kind = 'agent'", "UNION ALL",
+		"lower($2::text) = lower('%' || u.email || '%')", "GROUP BY u.id, a.icon, a.deleted_at",
 		"ORDER BY (u.kind = 'agent'), u.display_name ASC")
+	if n := strings.Count(searchUsersQuery, "u.email ILIKE $2"); n != 1 {
+		t.Errorf("the search matches part of an address %d times, want for people alone", n)
+	}
 	if n := strings.Count(searchUsersQuery, "LIMIT 20"); n != 2 {
 		t.Errorf("the search has %d LIMIT 20, want one for people and one for agents", n)
 	}

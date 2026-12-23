@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -242,6 +243,80 @@ func TestDB_AgentIsLive(t *testing.T) {
 	check("after the agent was deleted", agentUser.ID, false)
 }
 
+// Every read of a whole user says whether its agent was deleted. A person and a
+// live agent's user read false.
+func TestDB_User_AgentDeleted(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.Migrated(t)
+	agents := NewAssistantAgentRepository(db)
+	users := NewUserRepository(db)
+
+	person := &model.User{ID: uuid.New(), Email: "person@example.com", DisplayName: "Person",
+		GlobalRole: model.RoleUser, IsActive: true}
+	if err := users.Create(ctx, person); err != nil {
+		t.Fatalf("creating a person: %v", err)
+	}
+	live, gone := newAgent("live", "Live", "session"), newAgent("gone", "Gone", "session")
+	for _, a := range []*model.AssistantAgent{live, gone} {
+		if err := agents.Create(ctx, a); err != nil {
+			t.Fatalf("Create(%s): %v", a.Key, err)
+		}
+	}
+	goneUser := oneAgentUser(t, db, gone.ID)
+	if goneUser.AgentDeleted {
+		t.Error("the agent reads as deleted before it is")
+	}
+	if err := agents.SoftDelete(ctx, gone.ID); err != nil {
+		t.Fatalf("SoftDelete: %v", err)
+	}
+
+	check := func(read string, u model.User) {
+		t.Helper()
+		if want := u.ID == goneUser.ID; u.AgentDeleted != want {
+			t.Errorf("%s of %s: AgentDeleted = %v, want %v", read, u.DisplayName, u.AgentDeleted, want)
+		}
+	}
+	all, err := users.ListAll(ctx)
+	if err != nil {
+		t.Fatalf("ListAll: %v", err)
+	}
+	seen := 0
+	for _, u := range all {
+		check("ListAll", u)
+		byID, err := users.GetByID(ctx, u.ID)
+		if err != nil {
+			t.Fatalf("GetByID: %v", err)
+		}
+		check("GetByID", *byID)
+		byEmail, err := users.GetByEmail(ctx, u.Email)
+		if err != nil {
+			t.Fatalf("GetByEmail: %v", err)
+		}
+		check("GetByEmail", *byEmail)
+		if u.ID == person.ID || u.ID == goneUser.ID || (u.AgentID != nil && *u.AgentID == live.ID) {
+			seen++
+		}
+	}
+	if seen != 3 {
+		t.Errorf("ListAll holds %d of the test's 3 users", seen)
+	}
+
+	// The search leaves an inactive user out, so make the deleted agent's active.
+	if err := users.UpdateIsActive(ctx, goneUser.ID, true); err != nil {
+		t.Fatalf("UpdateIsActive: %v", err)
+	}
+	found, err := users.Search(ctx, person.ID, "")
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(found) != 2 {
+		t.Fatalf("Search returned %d users, want both agents", len(found))
+	}
+	for _, u := range found {
+		check("Search", u.User)
+	}
+}
+
 // An agent whose user can't be written isn't written either.
 func TestDB_AgentUser_CreateIsOneTransaction(t *testing.T) {
 	ctx := context.Background()
@@ -441,9 +516,21 @@ func TestDB_UserSearch_ListsAgentsBesidePeople(t *testing.T) {
 	if got := searchNames(t, repo, caller, "delta"); len(got) != 0 {
 		t.Errorf("Search(delta) = %v, want no inactive agent", got)
 	}
-	// An agent is found by its name, not by its made-up address.
-	if got := searchNames(t, repo, caller, model.AgentEmailDomain); len(got) != 0 {
-		t.Errorf("Search by the agents' domain = %v, want nothing", got)
+	// An agent is found by its whole address in any case, not by a part of it,
+	// which every agent's has.
+	beta := model.AgentUserEmail(made["Beta Bot"].ID)
+	for _, address := range []string{beta, strings.ToUpper(beta)} {
+		if got := searchNames(t, repo, caller, address); !slices.Equal(got, []string{"Beta Bot"}) {
+			t.Errorf("Search(%q) = %v, want Beta Bot alone", address, got)
+		}
+	}
+	for _, part := range []string{"agents.weaver", model.AgentEmailDomain, "agent-", beta[:len(beta)-1], beta[1:]} {
+		if got := searchNames(t, repo, caller, part); len(got) != 0 {
+			t.Errorf("Search(%q) = %v, want nothing for a part of an address", part, got)
+		}
+	}
+	if got := searchNames(t, repo, caller, model.AgentUserEmail(made["Delta Bot"].ID)); len(got) != 0 {
+		t.Errorf("Search by a deleted agent's address = %v, want nothing", got)
 	}
 
 	// An agent in the caller's project is listed once, with the agents.

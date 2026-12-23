@@ -58,7 +58,10 @@ export function AssistantInput({
       sendLabel={t('assistant.send')}
       busy={busy}
       disabled={disabled}
-      onSend={onSend}
+      // Two arguments on purpose: the box also passes the send mode, and a host's function may have an optional
+      // third parameter of its own (`AssistantChatPane`'s `doSend` has `withPicks`). Nothing type-checks the two
+      // against each other.
+      onSend={(text, tags) => onSend(text, tags)}
       error={error}
       onEdit={onEdit}
       skillPicker={{ skills }}

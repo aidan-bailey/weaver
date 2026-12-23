@@ -21,6 +21,11 @@
 //     queued, held (all but `next_step`)} until the deliver hook takes it. A session reports `undelivered` (null when
 //     empty). With the hook's `legacy` set it is a loom without send modes: no `undelivered` key, and the send takes
 //     any mode and answers no `id`;
+//   - stop and cancel (ADEVT-617): POST /sessions/{id}/interrupt answers {interrupted: false, notices} unless the session
+//     is Running; else it cuts the turn (`interrupted_at`, which the session then reports), every undelivered message
+//     becomes a turn, in order, and the session is Ready. The state hook's `interrupt_refuse` makes it 409 with that
+//     text. POST /sessions/{id}/messages/{msg}/cancel drops a held message, else 409 `that message was already handed to
+//     Claude`. A `legacy` session answers 404 to both, as a loom without the routes;
 //   - closing: POST /pause sets the session Paused at once, GET /chats lists
 //     one conversation and one subagent, GET /turns?of=<conversation> pages
 //     the transcript (two pages; ?agent=agent-1 is the subagent's one turn),
@@ -58,7 +63,7 @@
 // [{route: "workspace"|"origin", repository_id, body}].
 // GET /__stub/sessions (no auth) returns what Weaver sent, for assertions; it
 // still lists a killed session, flagged killed, and reports paused, the git branch the session reports, every send it
-// received as `sends` and the list it holds as `undelivered`.
+// received as `sends`, the list it holds as `undelivered`, how many turns it cut as `interrupts` and `interrupted_at`.
 // PUT /__stub/create-faults (no auth) with {drop_before, drop_after, title_prefix?} makes creates fail as a dropped
 // connection does: the next `drop_before` creates destroy the socket without creating, and the `drop_after` after
 // those create the session, then destroy the socket without answering. Only a create whose title starts with
@@ -137,9 +142,10 @@
 // session that was killed, and `ping {}` every 20 s. `session` carries the session as GET /sessions/{id} answers it.
 // POST /__stub/sessions/{id}/turns (no auth) with {text} adds a turn "Pushed: <text>" and changes nothing else (not the
 // status, last message or since), so a session waiting on its question gets a turn only the stream announces.
-// PUT /__stub/sessions/{id}/state (no auth) with {status?, group?, verdict?, ask?, hold?, legacy?} sets whichever of
-// them it names; `ask: true` reopens `ask-1` with the stub's question, `ask: false` clears the asks; `hold` and `legacy`
-// change how a send is taken (see sends above). 404 for an unknown session.
+// PUT /__stub/sessions/{id}/state (no auth) with {status?, group?, verdict?, ask?, hold?, legacy?, interrupt_refuse?} sets
+// whichever of them it names; `ask: true` reopens `ask-1` with the stub's question, `ask: false` clears the asks; `hold`
+// and `legacy` change how a send is taken (see sends above), and `interrupt_refuse` is what an interrupt is refused with
+// ('' for none). 404 for an unknown session.
 // POST /__stub/sessions/{id}/deliver (no auth) with {id, as} takes that message off the session's undelivered list:
 // `as: 'turn'` adds it as a turn "<text>" answered "Noted: <text>", `as: 'step'` adds nothing (read mid-turn). 404 for
 // an unknown session or message.
@@ -321,9 +327,9 @@ function textItem(v) {
   return { kind: 'text', at: now(), blocks: [{ t: 'p', c: [{ t: 'text', v }] }], text: v }
 }
 
-function addTurn(s, text, claudeSays) {
+function addTurn(s, text, claudeSays, at = now()) {
   s.turns.push({
-    id: s.nextTurn, at: now(), from: 'you', name: '', text, cut: false, command: false, partial: false,
+    id: s.nextTurn, at, from: 'you', name: '', text, cut: false, command: false, partial: false,
     items: [textItem(claudeSays)],
   })
   s.nextTurn += 100
@@ -377,6 +383,7 @@ function view(s) {
     verdict: s.verdict, flows: flowSummaries(s), diff, usage: usage(s),
     ...(s.pushState ? { push: { ...s.pushState } } : {}),
     ...(s.legacy ? {} : { undelivered: s.undelivered.length > 0 ? s.undelivered : null }),
+    ...(s.interruptedAt ? { interrupted_at: s.interruptedAt } : {}),
   }
 }
 
@@ -388,7 +395,7 @@ function inspect(s) {
   return {
     id: s.id, title: s.title, branch: s.branch, status: s.status, group: s.group, label: labelOf(s), created: s.created, answers: s.answers, replies: s.replies,
     paused: s.paused, killed: killed.has(s.id), resumes: s.resumes, created_at: s.createdAt,
-    sends: s.sends, undelivered: s.undelivered,
+    sends: s.sends, undelivered: s.undelivered, interrupts: s.interrupts, interrupted_at: s.interruptedAt,
   }
 }
 
@@ -812,7 +819,7 @@ function create(req, res, body) {
     asks: [{ id: 'ask-1', kind: 'question', agent: '', opened: now(), answering: false, questions: [QUESTION] }],
     turns: [], nextTurn: 100, created: body, answers: [], replies: [],
     convId: crypto.randomUUID(), paused: false, resumes: 0, createdAt: now(), usageAt: now(),
-    undelivered: [], sends: [], hold: false, legacy: false,
+    undelivered: [], sends: [], hold: false, legacy: false, interrupts: 0, interruptedAt: '', interruptRefuse: '',
   }
   addTurn(s, body.prompt.split('\n')[0], 'I read the item and have a question before I start.')
   sessions.set(id, s)
@@ -918,6 +925,33 @@ function sendMessage(res, s, body) {
     return send(res, 200, { id, notices: null })
   }
   reply(res, s, body.text, { id })
+}
+
+// interrupt answers POST /interrupt: it cuts a running turn, and the messages that waited through it go in as turns. A
+// legacy session is a loom without the route.
+function interrupt(res, s) {
+  if (s.legacy) return send(res, 404, { error: 'not found' })
+  if (s.interruptRefuse) return send(res, 409, { error: s.interruptRefuse })
+  if (s.status !== 'Running') return send(res, 200, { interrupted: false, notices: null })
+  s.interrupts += 1
+  s.interruptedAt = now()
+  // They go in once the turn is cut, so their turns begin after it: a millisecond on, or the two could be equal.
+  const after = new Date(Date.parse(s.interruptedAt) + 1).toISOString()
+  for (const message of s.undelivered) addTurn(s, message.text, `Noted: ${message.text}`, after)
+  s.undelivered = []
+  s.status = 'Ready'
+  s.group = 'your_turn'
+  s.since = now()
+  send(res, 200, { interrupted: true, notices: null })
+}
+
+// cancelMessage answers POST /messages/{msg}/cancel, which drops a message loom still holds.
+function cancelMessage(res, s, msg) {
+  if (s.legacy) return send(res, 404, { error: 'not found' })
+  const message = s.undelivered.find((m) => m.id === msg)
+  if (!message?.held) return send(res, 409, { error: 'that message was already handed to Claude' })
+  s.undelivered = s.undelivered.filter((m) => m !== message)
+  send(res, 200, { notices: null })
 }
 
 // reply runs the turn a message starts, then answers with `answered` and no notices.
@@ -1029,6 +1063,7 @@ async function stubState(req, res, id) {
   for (const k of ['hold', 'legacy']) {
     if (typeof body?.[k] === 'boolean') s[k] = body[k]
   }
+  if (typeof body?.interrupt_refuse === 'string') s.interruptRefuse = body.interrupt_refuse
   send(res, 200, {})
 }
 
@@ -1143,6 +1178,9 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'POST' && rest === '/push') return push(res, s)
   if (req.method === 'GET' && rest === '/turns') return turns(res, s, url.searchParams)
   if (req.method === 'POST' && rest === '/send') return sendMessage(res, s, body)
+  if (req.method === 'POST' && rest === '/interrupt') return interrupt(res, s)
+  const cancel = rest.match(/^\/messages\/([^/]+)\/cancel$/)
+  if (req.method === 'POST' && cancel) return cancelMessage(res, s, decodeURIComponent(cancel[1]))
   const a = rest.match(/^\/asks\/([^/]+)\/answer$/)
   if (req.method === 'POST' && a) return answer(res, s, decodeURIComponent(a[1]), body)
   if (req.method === 'POST' && rest === '/resume') return resume(res, s)

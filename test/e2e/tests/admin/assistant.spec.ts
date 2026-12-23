@@ -1665,6 +1665,39 @@ test.describe('AI assistant (admin)', () => {
     }
   });
 
+  test("the pin's reply box offers the send modes, clear of the pin's scroll box", async ({ page, request }) => {
+    test.setTimeout(120000);
+    await freshChat(request);
+    const { key, repo, displayId, url } = await adminAgentItem(request);
+    const agentNumber = Number(displayId.split('-').pop());
+    const stubSession = async () => (await stubSessions(request)).find((s) => s.title.startsWith(`[${displayId}]`));
+    try {
+      // A finished agent waits for review, so the pin holds its reply box.
+      await answerAgentQuestion(request, specAdmin().token, key, agentNumber);
+      await sendAgentReply(request, specAdmin().token, key, agentNumber, '[e2e] finish');
+      await page.goto(url);
+      const panel = await openPanel(page);
+      const pin = pinOf(panel);
+      await expect(replyBox(pin)).toBeVisible({ timeout: 30000 });
+      await replyBox(pin).fill('from the pin');
+
+      // The pin scrolls its own content, which must not clip the menu.
+      await pin.getByRole('button', { name: 'Send options', exact: true }).click();
+      const menu = page.getByRole('menu', { name: 'Send options', exact: true });
+      for (const role of ['menuitem', 'menuitemradio'] as const) {
+        for (const name of ['Next step', 'Now', 'When finished']) {
+          const choice = menu.getByRole(role, { name, exact: true });
+          await expect(choice).toBeInViewport({ ratio: 1 });
+          await choice.click({ trial: true });
+        }
+      }
+      await menu.getByRole('menuitem', { name: 'When finished', exact: true }).click();
+      await expect.poll(async () => (await stubSession())?.sends.at(-1)).toEqual({ text: 'from the pin', mode: 'when_finished' });
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
   test('✦ and the agent button open their own view; a shortcut whose view shows closes the dock, the other switches', async ({ page, request }) => {
     await freshChat(request);
     const { repo, displayId: agentId, url } = await adminAgentItem(request);

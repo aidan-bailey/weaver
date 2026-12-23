@@ -74,6 +74,10 @@ export interface StubSession {
   sends: { text: string; mode?: string }[];
   /** The messages the stub holds (`setStubState`'s `hold`) until `deliverStubMessage`. */
   undelivered: { id: string; text: string; mode: string; queued: string; held: boolean }[];
+  /** How many running turns an interrupt cut. */
+  interrupts: number;
+  /** When the last one was cut (loom's `interrupted_at`), '' before the first. */
+  interrupted_at: string;
 }
 
 /** What Weaver sent the stub, session by session. */
@@ -435,12 +439,13 @@ export async function deliverStubMessage(request: APIRequestContext, id: number,
  * sends the `label` loom would for the status, group and verdict; `label` overrides it: a string is sent as is, and
  * `null` makes the session send no label at all (a loom that has none). `hold: true` makes the stub hold each later
  * send in its undelivered list instead of turning it into a turn, and `legacy: true` makes the session a loom without
- * that list, whose send answers no id.
+ * that list, whose send answers no id and which has neither interrupt nor cancel. `interrupt_refuse` is the text the
+ * stub refuses an interrupt with, as loom does while an ask is open.
  */
 export async function setStubState(
   request: APIRequestContext,
   id: number,
-  state: { status?: string; group?: string; verdict?: string; ask?: boolean; label?: string | null; hold?: boolean; legacy?: boolean },
+  state: { status?: string; group?: string; verdict?: string; ask?: boolean; label?: string | null; hold?: boolean; legacy?: boolean; interrupt_refuse?: string },
 ): Promise<void> {
   const res = await request.put(`${LOOM_STUB_URL}/__stub/sessions/${id}/state`, { data: state });
   if (!res.ok()) throw new Error(`Stub state set failed (${res.status()}): ${await res.text()}`);

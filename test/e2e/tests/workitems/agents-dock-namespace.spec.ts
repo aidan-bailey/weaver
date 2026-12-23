@@ -1,6 +1,6 @@
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { loomSessionId, pushStubTurn, setUpAgentItem, startAgentAndWait } from '../../lib/loom';
+import { loomSessionId, pushStubTurn, setStubState, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -111,6 +111,72 @@ test.describe('Agents dock across namespaces', () => {
 
       await pushStubTurn(request, id, 'other namespace');
       await expect(dock.getByText('Pushed: other namespace')).toBeVisible({ timeout: 3000 });
+    } finally {
+      await api.deleteProject(request, adminToken, key, slug).catch(() => {});
+      await api.deleteNamespaceRepository(request, adminToken, slug, repo.id).catch(() => {});
+      await api.deleteNamespace(request, adminToken, slug).catch(() => {});
+    }
+  });
+
+  test('a pane of another namespace\'s item sends in every mode and stops in its namespace', async ({ page, request, testUser }) => {
+    test.setTimeout(90_000);
+    const adminToken = getAdminToken();
+    const slug = `ns-mode-${Date.now().toString(36)}`;
+    const key = `XM${Date.now().toString(36).slice(-3).toUpperCase()}`;
+
+    await api.enableNamespaces(request, adminToken);
+    await api.createNamespace(request, adminToken, slug, 'Agents Dock Modes NS');
+    await api.addNamespaceMember(request, adminToken, slug, testUser.id, 'member');
+    await api.createProject(request, testUser.token, key, 'Agents Dock Modes Project', slug);
+    const { repo, item, displayId } = await setUpAgentItem(request, testUser, { key }, slug);
+    try {
+      await startAgentAndWait(request, testUser, key, item.item_number, slug);
+      const id = await loomSessionId(request, testUser, key, item.item_number, slug);
+      const working = { status: 'Running', group: 'working', ask: false, hold: true };
+      await setStubState(request, id, working);
+      const stubSession = async () => (await stubSessions(request)).find((s) => s.id === id);
+
+      // Every request about the project, from the first: none may go to the page's own namespace.
+      const paths: string[] = [];
+      const posts: string[] = [];
+      page.on('request', (r) => {
+        const { pathname } = new URL(r.url());
+        if (!pathname.includes(`/projects/${key}/`)) return;
+        paths.push(pathname);
+        if (r.method() === 'POST') posts.push(pathname);
+      });
+
+      await page.goto('/d/projects');
+      await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
+      const dock = page.getByRole('complementary', { name: 'Agents', exact: true });
+      await expect(dock.getByTestId('dock-top-line')).toHaveText(new RegExp(`^${displayId}( |$)`), { timeout: 15000 });
+      await expect(dock.getByText('I read the item and have a question before I start.')).toBeVisible({ timeout: 15000 });
+      const reply = dock.getByRole('textbox', { name: 'Reply', exact: true });
+
+      await reply.fill('next step across');
+      await reply.press('Enter');
+      await expect.poll(async () => (await stubSession())?.sends.length).toBe(1);
+      await reply.fill('finished across');
+      await dock.getByRole('button', { name: 'Send options', exact: true }).click();
+      await page.getByRole('menu', { name: 'Send options', exact: true })
+        .getByRole('menuitem', { name: 'When finished', exact: true }).click();
+      await expect.poll(async () => (await stubSession())?.sends.length).toBe(2);
+      // Now cuts the turn by itself, so the agent is set working again for Stop.
+      await reply.fill('now across');
+      await reply.press('Control+Enter');
+      await expect.poll(async () => (await stubSession())?.interrupts).toBe(1);
+      await setStubState(request, id, working);
+      await dock.getByRole('button', { name: 'Stop', exact: true }).click();
+      await expect.poll(async () => (await stubSession())?.interrupts).toBe(2);
+
+      expect((await stubSession())?.sends).toEqual([
+        { text: 'next step across', mode: 'next_step' },
+        { text: 'finished across', mode: 'when_finished' },
+        { text: 'now across', mode: 'when_finished' },
+      ]);
+      const agentSession = `/api/v1/${slug}/projects/${key}/items/${item.item_number}/agent-session`;
+      expect(posts).toEqual([`${agentSession}/send`, `${agentSession}/send`, `${agentSession}/send`, `${agentSession}/interrupt`]);
+      expect(paths.filter((path) => !path.startsWith(`/api/v1/${slug}/`))).toEqual([]);
     } finally {
       await api.deleteProject(request, adminToken, key, slug).catch(() => {});
       await api.deleteNamespaceRepository(request, adminToken, slug, repo.id).catch(() => {});

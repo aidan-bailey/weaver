@@ -286,10 +286,14 @@ func (s *EscalationService) validateInput(ctx context.Context, input CreateEscal
 			return fmt.Errorf("each level must have at least one user or team: %w", model.ErrValidation)
 		}
 
-		// Verify each user exists
+		// Verify each user exists and is not an agent
 		for _, uid := range lv.UserIDs {
-			if _, err := s.users.GetByID(ctx, uid); err != nil {
+			u, err := s.users.GetByID(ctx, uid)
+			if err != nil {
 				return fmt.Errorf("user %s not found: %w", uid, model.ErrValidation)
+			}
+			if err := agentNotAllowed(u); err != nil {
+				return err
 			}
 		}
 	}

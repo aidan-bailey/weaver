@@ -18,6 +18,7 @@ import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { Tabs } from '@/components/ui/Tabs'
 import { Avatar } from '@/components/ui/Avatar'
+import { pickablePeople } from '@/utils/userKind'
 import { ArrowLeft, UserPlus, Trash2, Check } from 'lucide-react'
 import { getLocalizedError } from '@/utils/apiError'
 import type { UpdateTeamInput } from '@/api/teams'
@@ -140,7 +141,7 @@ function MembersTab({
   }
 
   const teamMemberIds = new Set(teamMembers?.map((m) => m.user_id) ?? [])
-  const availableMembers = (projectMembers ?? []).filter(
+  const availableMembers = pickablePeople(projectMembers ?? []).filter(
     (pm) => !teamMemberIds.has(pm.user_id) && pm.role !== 'viewer' && pm.role !== 'customer',
   )
   const filteredAvailable = availableMembers.filter((pm) => {

@@ -6,6 +6,7 @@ import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { useAuth } from '@/contexts/AuthContext'
 import {
   Search,
+  CircleDot,
   FileText,
   FolderKanban,
   MessageSquare,
@@ -21,6 +22,7 @@ import {
 import { Modal } from '@/components/ui/Modal'
 import { NamespaceIcon } from '@/components/NamespaceIcon'
 import { TypeBadge } from '@/components/workitems/TypeBadge'
+import { IssueStateBadge } from '@/components/issues/IssueBits'
 import { useSearch } from '@/hooks/useSearch'
 import { useDebounce } from '@/hooks/useDebounce'
 import { usePreference } from '@/hooks/usePreferences'
@@ -28,6 +30,9 @@ import { useLastProjectKey } from '@/hooks/useLastProjectKey'
 import { useNavigationCatalog } from '@/hooks/useNavigationCatalog'
 import { useScope } from '@/hooks/useScope'
 import { middleClickProps, openInNewWindow } from '@/utils/middleClick'
+import { issueRef } from '@/utils/githubIssues'
+import { issueHit, issueResultPath, resultIssueRepos } from '@/utils/issueSearch'
+import { SEARCH_ENTITY_TYPES } from '@/utils/searchRequest'
 import {
   composePalette,
   entityRowId,
@@ -57,6 +62,8 @@ function entityIcon(type: string) {
       return MessageSquare
     case 'attachment':
       return Paperclip
+    case 'github_issue':
+      return CircleDot
     default:
       return FileText
   }
@@ -150,7 +157,11 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
     semanticStatus,
     semanticError,
     isLoading,
-  } = useSearch({ query: debouncedQuery, limit, project: activeProjectKey })
+  } = useSearch({ query: debouncedQuery, limit, project: activeProjectKey, entityTypes: SEARCH_ENTITY_TYPES })
+  const issueRepos = useMemo(
+    () => resultIssueRepos([...ftsResults, ...semanticResults]),
+    [ftsResults, semanticResults],
+  )
   // The query useSearch has started on. Set in an effect like its own isLoading, so the two change in one render.
   const [searchedQuery, setSearchedQuery] = useState('')
   useEffect(() => setSearchedQuery(debouncedQuery), [debouncedQuery])
@@ -266,6 +277,9 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
         case 'team':
           // Customers have no access to teams; fall back to support list.
           return key ? prefix(isCustomerProject ? `/projects/${key}/support` : `/projects/${key}/teams/${result.entity_id}`) : null
+        case 'github_issue':
+          // Customers are sent no issues.
+          return issueResultPath(result)
         default:
           return null
       }
@@ -367,6 +381,7 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
             const isCompleted = strikethroughEnabled && isWorkItem &&
               (result.status_category === 'done' || result.status_category === 'cancelled')
             const resultPath = getResultPath(result)
+            const issue = issueHit(result)
             return (
               <button
                 key={id}
@@ -388,6 +403,11 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
                 {(result.entity_type === 'comment' || result.entity_type === 'attachment') && (
                   <ItemIcon className="h-3.5 w-3.5 text-gray-400 shrink-0" />
                 )}
+                {issue && (
+                  <span className="max-w-[50%] truncate shrink-0 text-xs text-gray-500 dark:text-gray-400">
+                    {issueRef(issue, issueRepos)}
+                  </span>
+                )}
                 <span className={`truncate flex-1 ${isWorkItem ? 'order-last basis-full sm:order-none sm:basis-0' : ''} ${
                   isCompleted
                     ? 'line-through text-gray-400 dark:text-gray-500'
@@ -395,6 +415,7 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
                 }`}>
                   {parsed.text}
                 </span>
+                {issue && <IssueStateBadge issue={{ state: issue.state, state_reason: null }} />}
                 {showScores && result.score > 0 && (
                   <span className="shrink-0 ml-auto flex items-center gap-1.5">
                     <div className="w-12 h-1.5 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">

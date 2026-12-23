@@ -33,7 +33,7 @@ export const BOARD_PAGE_CLASS = 'space-y-4 lg:flex lg:h-(--app-fill-h) lg:flex-c
 
 // `basis-0`, not `flex-1`, whose 0% counts as the content's height where the page asks how tall the board must be: the
 // answer is then the banner and the columns' least height, and not every card.
-const BOARD_ROOT_CLASS = 'relative lg:flex lg:grow lg:basis-0 lg:flex-col'
+export const BOARD_ROOT_CLASS = 'relative lg:flex lg:grow lg:basis-0 lg:flex-col'
 
 const categoryDot: Record<string, string> = {
   todo: 'bg-gray-400',

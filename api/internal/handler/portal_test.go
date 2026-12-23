@@ -53,13 +53,13 @@ func newPortalTestSetup(t *testing.T) *portalTestSetup {
 	watcherRepo := newMockWatcherRepo()
 	workItemSvc := service.NewWorkItemService(
 		service.WithWorkItemRepos(itemRepo, eventRepo, commentRepo, relationRepo, attachRepo, timeEntryRepo, watcherRepo),
-		service.WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, queueRepo, milestoneRepo),
+		service.WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, queueRepo, milestoneRepo, newMockAdminUserRepo()),
 		service.WithSLA(slaRepo, slaSvc),
 		service.WithStorage(store, 50*1024*1024),
 	)
 	categoryRepo := newMockQueueCategoryRepo()
 	queueTeamRepo := newMockQueueTeamRepo()
-	queueSvc := service.NewQueueService(queueRepo, categoryRepo, queueTeamRepo, projectRepo, memberRepo)
+	queueSvc := service.NewQueueService(queueRepo, categoryRepo, queueTeamRepo, projectRepo, memberRepo, newMockAdminUserRepo())
 
 	portalHandler := NewPortalHandler(workItemSvc, queueSvc, nil, 50*1024*1024)
 
@@ -666,6 +666,24 @@ func TestPortalHandler_DeleteAttachment_OwnUpload(t *testing.T) {
 	}
 	if _, ok := s.attachRepo.attachments[customerAttID]; ok {
 		t.Fatal("expected the customer's attachment to be deleted")
+	}
+}
+
+// The elevated identity keeps the caller's kind, so the project's delete switch
+// still stops an agent user here.
+func TestPortalHandler_DeleteAttachment_AgentRefusedByTheSwitch(t *testing.T) {
+	s := newPortalTestSetup(t)
+	itemNumber, ownAttID, _ := createPortalTicketWithAttachments(t, s)
+	s.info.Kind = model.UserKindAgent
+
+	w := httptest.NewRecorder()
+	s.portal.DeleteAttachment(w, portalAttachmentRequest(s, http.MethodDelete, itemNumber, ownAttID, ""))
+
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d: %s", w.Code, w.Body.String())
+	}
+	if _, ok := s.attachRepo.attachments[ownAttID]; !ok {
+		t.Fatal("the agent's delete went through the portal")
 	}
 }
 

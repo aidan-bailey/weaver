@@ -1,7 +1,9 @@
+import type { ReactNode } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { ArrowLeft, ExternalLink } from 'lucide-react'
-import type { PullRequestDetail } from '@/api/pullRequests'
+import type { PullRequestAuthor, PullRequestDetail } from '@/api/pullRequests'
 import { Avatar } from '@/components/ui/Avatar'
+import { UserName } from '@/components/ui/UserName'
 import { Button } from '@/components/ui/Button'
 import { ConfirmCheck } from '@/components/ui/ConfirmCheck'
 import { GuardedLink, PullRequestStateBadge } from '@/components/pullRequests/PullRequestBits'
@@ -43,6 +45,11 @@ export function PullRequestBackLink({ to, guard }: { to: string; guard: PullRequ
       {t('pullRequests.back')}
     </GuardedLink>
   )
+}
+
+/** The author's name inside the header's sentence, which `Trans` hands in as children. */
+function HeaderAuthor({ user, children }: { user: PullRequestAuthor | null; children?: ReactNode }) {
+  return <UserName name={children} user={user} />
 }
 
 /** The title row, pinned from lg up: the back link, the reference and title with Edit and Close or Reopen, the state and the branches. */
@@ -114,12 +121,15 @@ export function PullRequestHeader({ pr, backTo, guard, readOnly, onEdit, onClose
             <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
           </a>
         )}
-        {pr.author && <Avatar name={pr.author.display_name} avatarUrl={pr.author.avatar_url ?? undefined} size="xs" />}
+        {pr.author && <Avatar name={pr.author.display_name} avatarUrl={pr.author.avatar_url ?? undefined} agentIcon={pr.author.agent_icon} size="xs" />}
         <span className="min-w-0 break-words">
           <Trans
             i18nKey="pullRequests.header.wantsToLand"
             values={{ author, head: pr.head_branch, base: pr.base_branch }}
-            components={{ branch: <code className="rounded bg-gray-100 px-1 py-0.5 font-mono text-xs dark:bg-gray-800" /> }}
+            components={{
+              author: <HeaderAuthor user={pr.author} />,
+              branch: <code className="rounded bg-gray-100 px-1 py-0.5 font-mono text-xs dark:bg-gray-800" />,
+            }}
           />
         </span>
       </div>

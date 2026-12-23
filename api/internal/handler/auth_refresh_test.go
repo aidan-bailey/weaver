@@ -53,7 +53,7 @@ func TestRefresh_AnAPIKeyCannotBecomeASession(t *testing.T) {
 	}
 
 	r := chi.NewRouter()
-	r.Use(middleware.Auth(authSvc))
+	r.Use(middleware.Auth(authSvc, nil))
 	r.Post("/api/v1/auth/refresh", h.Refresh)
 
 	cases := []struct {

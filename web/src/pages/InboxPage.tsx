@@ -14,6 +14,7 @@ import { Spinner } from '@/components/ui/Spinner'
 import { PriorityBadge } from '@/components/workitems/PriorityBadge'
 import { TypeBadge } from '@/components/workitems/TypeBadge'
 import { StatusBadge } from '@/components/workitems/StatusBadge'
+import { AgentAvatar, UserName } from '@/components/ui/UserName'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { MultiSelect, type MultiSelectOption } from '@/components/ui/MultiSelect'
 import { ProjectKeyBadge } from '@/components/ui/ProjectKeyBadge'
@@ -176,6 +177,7 @@ function InboxCard({ item, isCompleted, isFirst, isLast, isActive, editing, onRe
   const isRemoving = removedId === item.id
   const dimmed = isCompleted && !isRemoving
   const assigneeName = item.assignee_display_name || t('userPicker.unassigned')
+  const assignee = { kind: item.assignee_kind, agent_icon: item.assignee_agent_icon }
   const cardRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -206,8 +208,8 @@ function InboxCard({ item, isCompleted, isFirst, isLast, isActive, editing, onRe
         {/* Line 2: Assignee, Updated, SLA */}
         <div className="flex items-center gap-3 mt-1.5 text-xs overflow-x-auto scrollbar-none text-gray-500 dark:text-gray-400">
           <span className="shrink-0 inline-flex items-center gap-1">
-            <User className="h-3 w-3" />
-            <span className="truncate max-w-[8rem]">{assigneeName}</span>
+            <AgentAvatar name={assigneeName} user={assignee} fallback={<User className="h-3 w-3" />} />
+            <span className="truncate max-w-[8rem]"><UserName name={assigneeName} user={assignee} /></span>
           </span>
           <span className="shrink-0 inline-flex items-center gap-1">
             <History className="h-3 w-3" />

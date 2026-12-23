@@ -30,6 +30,9 @@ type adminUserResponse struct {
 	DisplayName         string     `json:"display_name"`
 	GlobalRole          string     `json:"global_role"`
 	AvatarURL           *string    `json:"avatar_url,omitempty"`
+	Kind                string     `json:"kind"`
+	AgentIcon           string     `json:"agent_icon,omitempty"`
+	AgentDeleted        bool       `json:"agent_deleted,omitempty"`
 	IsActive            bool       `json:"is_active"`
 	ForcePasswordChange bool       `json:"force_password_change"`
 	MaxProjects         *int       `json:"max_projects,omitempty"`
@@ -45,6 +48,9 @@ func toAdminUserResponse(u *model.User) adminUserResponse {
 		DisplayName:         u.DisplayName,
 		GlobalRole:          u.GlobalRole,
 		AvatarURL:           u.AvatarURL,
+		Kind:                userKind(u.Kind),
+		AgentIcon:           u.AgentIcon,
+		AgentDeleted:        u.AgentDeleted,
 		IsActive:            u.IsActive,
 		ForcePasswordChange: u.ForcePasswordChange,
 		MaxProjects:         u.MaxProjects,
@@ -141,6 +147,9 @@ func (h *AdminHandler) ResetUserPassword(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusNotFound, CodeNotFound, "user not found")
 			return
 		}
+		if writeKeyedForbidden(w, err) {
+			return
+		}
 		log.Ctx(r.Context()).Error().Err(err).Msg("failed to reset user password")
 		writeError(w, http.StatusInternalServerError, CodeInternalError, "internal server error")
 		return
@@ -186,6 +195,10 @@ func (h *AdminHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, model.ErrValidation) {
 			writeErrorFromService(w, http.StatusBadRequest, CodeValidationError, err)
+			return
+		}
+		if key, _ := model.ErrorKey(err); key != "" && errors.Is(err, model.ErrConflict) {
+			writeErrorFromService(w, http.StatusConflict, CodeConflict, err)
 			return
 		}
 		log.Ctx(r.Context()).Error().Err(err).Msg("failed to update user")

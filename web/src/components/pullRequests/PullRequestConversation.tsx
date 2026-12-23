@@ -4,6 +4,7 @@ import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { PullRequestAuthor, PullRequestComment, PullRequestDetail, PullRequestEvent } from '@/api/pullRequests'
 import { Avatar } from '@/components/ui/Avatar'
+import { AgentAvatar, UserName } from '@/components/ui/UserName'
 import { Button } from '@/components/ui/Button'
 import { ConfirmCheck } from '@/components/ui/ConfirmCheck'
 import { getMarkdownComponents } from '@/components/ui/markdownComponents'
@@ -58,8 +59,8 @@ function Who({ author, size = 'xs' }: { author: PullRequestAuthor | null; size?:
   const name = author?.display_name ?? t('pullRequests.deletedUser')
   return (
     <>
-      <Avatar name={name} avatarUrl={author?.avatar_url ?? undefined} size={size} />
-      <span className="font-medium text-gray-900 dark:text-gray-100">{name}</span>
+      <Avatar name={name} avatarUrl={author?.avatar_url ?? undefined} agentIcon={author?.agent_icon} size={size} />
+      <span className="font-medium text-gray-900 dark:text-gray-100"><UserName name={name} user={author} /></span>
     </>
   )
 }
@@ -200,10 +201,16 @@ export function PullRequestConversation(props: PullRequestConversationProps) {
 
   function renderEvent(event: PullRequestEvent) {
     const line = eventLine(event, projectKey, pr.base_branch)
+    const actorName = event.actor?.display_name ?? t('common.system')
     return (
       <li key={event.id} data-testid="pull-request-event" className={`flex flex-wrap items-center gap-x-1.5 px-1 text-sm ${MUTED}`}>
         {!line.sentence && (
-          <span className="font-medium text-gray-700 dark:text-gray-300">{event.actor?.display_name ?? t('common.system')}</span>
+          <>
+            <AgentAvatar name={actorName} user={event.actor} />
+            <span className="font-medium text-gray-700 dark:text-gray-300">
+              <UserName name={actorName} user={event.actor} />
+            </span>
+          </>
         )}
         <span>{t(line.key, line.params)}</span>
         <span aria-hidden="true">·</span>

@@ -110,9 +110,11 @@ func (r *WorkItemEventRepository) ListByWorkItemFiltered(ctx context.Context, wo
 		        e.old_value, e.new_value, e.metadata, e.visibility, e.created_at,
 		        CASE WHEN e.actor_type = 'system_key' THEN e.metadata->>'key_name'
 		             ELSE u.display_name
-		        END AS display_name
+		        END AS display_name,
+		        COALESCE(u.kind, 'person'), COALESCE(a.icon, '')
 		 FROM work_item_events e
 		 LEFT JOIN users u ON e.actor_id = u.id AND e.actor_type = 'user'
+		 ` + agentJoin + `
 		 WHERE e.work_item_id = $1`
 	args := []interface{}{workItemID}
 
@@ -144,7 +146,7 @@ func (r *WorkItemEventRepository) ListByWorkItemFiltered(ctx context.Context, wo
 		if err := rows.Scan(
 			&event.ID, &event.WorkItemID, &actorID, &event.ActorType, &event.EventType, &fieldName,
 			&oldValue, &newValue, &metadataRaw, &event.Visibility, &event.CreatedAt,
-			&displayName,
+			&displayName, &event.ActorKind, &event.ActorAgentIcon,
 		); err != nil {
 			return nil, fmt.Errorf("scanning work item event: %w", err)
 		}

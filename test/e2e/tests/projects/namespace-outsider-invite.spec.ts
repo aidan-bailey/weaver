@@ -21,7 +21,7 @@ async function createPerson(request: APIRequestContext, ownerToken: string, seed
 
 /** Types a name in the search field and returns the person's row in the results. */
 async function find(page: Page, name: string) {
-  await page.getByPlaceholder('Search by name or email...').fill(name);
+  await page.getByPlaceholder('Search people and agents…').fill(name);
   const row = page.getByRole('button').filter({ hasText: name });
   await expect(row).toBeVisible({ timeout: 15000 });
   return row;
@@ -111,7 +111,7 @@ test.describe('Add user in a namespace of its own', () => {
       await page.getByRole('button', { name: /^Owner\s*Full control/ }).click();
 
       const email = `new-owner-${id}@e2e.local`;
-      await page.getByPlaceholder('Search by name or email...').fill(email);
+      await page.getByPlaceholder('Search people and agents…').fill(email);
       await page.getByRole('button', { name: `Invite "${email}" by email`, exact: true }).click();
       const refusal = page.getByText(/^An invite can't make someone an owner\./);
       await expect(refusal).toBeVisible();

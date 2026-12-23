@@ -106,6 +106,7 @@ func (r *InboxRepository) List(ctx context.Context, userID uuid.UUID, excludeCom
 		 JOIN projects p ON wi.project_id = p.id
 		 JOIN namespaces ns ON p.namespace_id = ns.id
 		 LEFT JOIN users u ON wi.assignee_id = u.id
+		 ` + agentJoin + `
 		 LEFT JOIN project_type_workflows ptw ON ptw.project_id = p.id AND ptw.work_item_type = wi.type
 		 LEFT JOIN workflow_statuses ws ON ws.workflow_id = COALESCE(ptw.workflow_id, p.default_workflow_id) AND ws.name = wi.status`
 
@@ -138,7 +139,8 @@ func (r *InboxRepository) List(ctx context.Context, userID uuid.UUID, excludeCom
 		`SELECT i.id, i.user_id, i.work_item_id, i.position, i.created_at,
 		        wi.display_id, wi.title, wi.type, wi.status, COALESCE(ws.category, ''), wi.priority,
 		        p.id, p.key, p.name, ns.slug, ns.display_name,
-		        wi.assignee_id, COALESCE(u.display_name, ''), COALESCE(wi.description, ''),
+		        wi.assignee_id, COALESCE(u.display_name, ''), COALESCE(u.kind, 'person'), COALESCE(a.icon, ''),
+		        COALESCE(wi.description, ''),
 		        wi.due_date, wi.sla_target_at, wi.updated_at
 		 %s %s
 		 ORDER BY i.position ASC, i.id ASC
@@ -161,7 +163,7 @@ func (r *InboxRepository) List(ctx context.Context, userID uuid.UUID, excludeCom
 			&item.ID, &item.UserID, &item.WorkItemID, &item.Position, &item.CreatedAt,
 			&item.DisplayID, &item.Title, &item.Type, &item.Status, &item.StatusCategory, &item.Priority,
 			&item.ProjectID, &item.ProjectKey, &item.ProjectName, &item.NamespaceSlug, &item.NamespaceName,
-			&assigneeID, &item.AssigneeDisplayName, &item.Description,
+			&assigneeID, &item.AssigneeDisplayName, &item.AssigneeKind, &item.AssigneeAgentIcon, &item.Description,
 			&dueDate, &slaTargetAt, &item.UpdatedAt,
 		)
 		if err != nil {

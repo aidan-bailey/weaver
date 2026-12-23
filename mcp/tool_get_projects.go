@@ -306,7 +306,11 @@ func projectSection(nc *Client, key, section string) string {
 			}
 			var sb strings.Builder
 			for _, m := range members {
-				fmt.Fprintf(&sb, "- %s <%s> · %s\n", m.DisplayName, m.Email, m.Role)
+				fmt.Fprintf(&sb, "- %s <%s> · %s", m.DisplayName, m.Email, m.Role)
+				if m.Kind == kindAgent {
+					sb.WriteString(" · agent")
+				}
+				sb.WriteString("\n")
 			}
 			return sb.String(), nil
 		})

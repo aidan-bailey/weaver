@@ -1,5 +1,7 @@
 # GitHub Issues 3: Links Between Items and Issues, and the Board Implementation Plan
 
+**Never built from. Replaced by** `docs/superpowers/plans/2026-12-22-github-issues-links-and-references.md`.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A work item links to any number of copied GitHub issues and an issue to any number of items, from either side; the Issues page shows each issue's linked items, filters by the state of that work, and has a board with the columns `No item`, `To do`, `In progress` and `Done`.

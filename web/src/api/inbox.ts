@@ -1,5 +1,6 @@
 import { api } from './client'
 import type { SLAInfo } from './workitems'
+import type { UserKind } from '@/utils/userKind'
 
 // --- Types ---
 
@@ -20,6 +21,8 @@ export interface InboxItem {
   namespace_name: string
   assignee_id: string | null
   assignee_display_name: string
+  assignee_kind?: UserKind
+  assignee_agent_icon?: string
   description: string
   due_date: string | null
   sla: SLAInfo | null

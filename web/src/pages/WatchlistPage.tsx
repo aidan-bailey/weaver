@@ -552,6 +552,7 @@ export default function WatchlistPage() {
                   statuses={allStatuses ?? statuses}
                   showDates={showDates}
                   assigneeName={assigneeName(item.assignee_id, members, user, t)}
+                  assignee={members?.find((m) => m.user_id === item.assignee_id)}
                   inboxItemId={inboxByWorkItemId.get(item.id)}
                   isWatching={watchedItemIdSet.has(item.id)}
                   isCompleted={strikethroughEnabled && isItemCompleted(item.status, allStatuses ?? statuses)}

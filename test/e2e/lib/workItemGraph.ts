@@ -323,8 +323,10 @@ export async function selectNode(page: Page, displayId: string) {
 }
 
 /**
- * Selects a node through Find (which also moves the camera to it) and waits for its card: for a
- * graph whose layout may draw two nodes over each other, where a click could pick the other one.
+ * Selects a node through Find (which also moves the camera to it) and waits for its card to stand still: for
+ * a graph whose layout may draw two nodes over each other, where a click could pick the other one. The camera,
+ * and the dock a first selection opens, slide the card, and a button that moves away between a press and its
+ * release gets the focus but no click.
  */
 export async function findNode(page: Page, displayId: string) {
   const find = page.getByRole('combobox', { name: 'Find an item', exact: true });
@@ -332,4 +334,17 @@ export async function findNode(page: Page, displayId: string) {
   await find.press('Enter');
   await expect.poll(() => selectedNode(page)).toBe(displayId);
   await expect(selectionCard(page)).toContainText(displayId);
+  await waitReady(page);
+  let last = '';
+  await expect
+    .poll(
+      async () => {
+        const box = JSON.stringify(await selectionCard(page).boundingBox());
+        const still = box === last;
+        last = box;
+        return still;
+      },
+      { intervals: [150] },
+    )
+    .toBe(true);
 }

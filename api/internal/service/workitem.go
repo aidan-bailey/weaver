@@ -152,6 +152,9 @@ type CreateWorkItemInput struct {
 	CustomFields  map[string]interface{}
 	WatcherIDs    []uuid.UUID
 	RepositoryIDs []uuid.UUID // source repositories to link; each must be assigned to the project
+	// GitHubIssues are copied issues to link, each of a repository assigned to
+	// the project. A system API key may not send any.
+	GitHubIssues []model.GitHubIssueRef
 }
 
 // UpdateWorkItemInput holds the input for updating a work item.
@@ -258,6 +261,7 @@ type WorkItemService struct {
 	watchers         WatcherRepository
 	projects         ProjectRepository
 	members          ProjectMemberRepository
+	users            UserReader
 	workflows        WorkflowRepository
 	typeWorkflows    ProjectTypeWorkflowRepository
 	queues           QueueRepository
@@ -274,6 +278,8 @@ type WorkItemService struct {
 	repoLinks        WorkItemSourceRepoRepository
 	repoCatalog      WorkItemSourceRepoCatalog
 	repoAssignments  WorkItemSourceRepoAssignments
+	issueLinks       WorkItemGitHubIssueLinks
+	issueLookup      WorkItemGitHubIssueLookup
 	labels           WorkItemLabelStore
 
 	// itemCheckCache gates the item_check.mark events of relation and parent changes.
@@ -316,6 +322,7 @@ func WithProjectContext(
 	typeWorkflows ProjectTypeWorkflowRepository,
 	queues QueueRepository,
 	milestones MilestoneRepository,
+	users UserReader,
 ) WorkItemServiceOption {
 	return func(s *WorkItemService) {
 		s.projects = projects
@@ -324,6 +331,7 @@ func WithProjectContext(
 		s.typeWorkflows = typeWorkflows
 		s.queues = queues
 		s.milestones = milestones
+		s.users = users
 	}
 }
 
@@ -444,6 +452,11 @@ func (s *WorkItemService) createWorkItem(
 		return nil, err
 	}
 
+	// Issue links are for people: a system key is refused by its kind, since
+	// requireRole lets it through.
+	if len(input.GitHubIssues) > 0 && info.IsSystemKey() {
+		return nil, model.ErrForbidden
+	}
 	if err := s.requireRole(ctx, info, project.ID,
 		model.ProjectRoleOwner, model.ProjectRoleAdmin, model.ProjectRoleMember); err != nil {
 		return nil, err
@@ -493,6 +506,9 @@ func (s *WorkItemService) createWorkItem(
 		if member.Role == model.ProjectRoleViewer || member.Role == model.ProjectRoleCustomer {
 			return nil, fmt.Errorf("viewers and customers cannot be assigned to work items: %w", model.ErrValidation)
 		}
+		if err := refuseByID(ctx, s.users, *input.AssigneeID, agentNotAssignable); err != nil {
+			return nil, err
+		}
 	}
 
 	// Validate queue belongs to this project
@@ -520,6 +536,10 @@ func (s *WorkItemService) createWorkItem(
 	createRepos, repoErr := s.reposForCreate(ctx, project, input.RepositoryIDs)
 	if repoErr != nil {
 		return nil, repoErr
+	}
+	createIssues, issueErr := s.issuesForCreate(ctx, project, input.GitHubIssues)
+	if issueErr != nil {
+		return nil, issueErr
 	}
 
 	// Resolve the labels against what reaches the new item: the repositories
@@ -552,6 +572,9 @@ func (s *WorkItemService) createWorkItem(
 		if _, err := s.members.GetByProjectAndUser(ctx, project.ID, watcherID); err != nil {
 			return nil, fmt.Errorf("watcher must be a project member: %w", model.ErrValidation)
 		}
+		if err := refuseByID(ctx, s.users, watcherID, agentNotAllowed); err != nil {
+			return nil, err
+		}
 	}
 
 	customFields := input.CustomFields
@@ -559,35 +582,20 @@ func (s *WorkItemService) createWorkItem(
 		customFields = map[string]interface{}{}
 	}
 
-	// Determine initial status from the type-specific workflow. A caller-supplied
-	// status overrides it, as long as the workflow declares it and it is still
-	// open — creating an item straight into a done/cancelled status would skip
-	// the resolution bookkeeping (resolved_at, SLA stop) that transitions do.
-	initialStatus := "open"
+	startingStatus := s.startingStatus
+	if info.IsAgent() {
+		startingStatus = s.agentStartingStatus
+	}
+	wfID, initialStatus, err := startingStatus(ctx, project, input.Type, input.Status)
+	if err != nil {
+		return nil, err
+	}
 	var slaTargetAt *time.Time
-	wfID, wfErr := s.resolveWorkflowID(ctx, project.ID, input.Type, project.DefaultWorkflowID)
-	if wfErr == nil {
-		if status, err := s.workflows.GetInitialStatus(ctx, wfID); err == nil {
-			initialStatus = status.Name
-		}
-		if input.Status != "" {
-			statuses, err := s.workflows.ListStatuses(ctx, wfID)
-			if err != nil {
-				return nil, fmt.Errorf("listing workflow statuses: %w", err)
-			}
-			if err := validateInitialStatus(input.Status, statuses); err != nil {
-				return nil, err
-			}
-			initialStatus = input.Status
-		}
+	if wfID != nil {
 		// Compute SLA deadline for the initial status (elapsed is 0 for new items)
-		if target, err := s.sla.GetTarget(ctx, project.ID, input.Type, wfID, initialStatus, input.Priority); err == nil {
+		if target, err := s.sla.GetTarget(ctx, project.ID, input.Type, *wfID, initialStatus, input.Priority); err == nil {
 			slaTargetAt = ComputeSLATargetAtSimple(target.TargetSeconds, target.CalendarMode, project.BusinessHours)
 		}
-	} else if input.Status != "" {
-		// Without a resolvable workflow there is nothing to validate the status
-		// against, so refuse rather than silently dropping the caller's choice.
-		return nil, fmt.Errorf("cannot set status: no workflow resolved for type %q: %w", input.Type, model.ErrValidation)
 	}
 
 	itemID := uuid.Must(uuid.NewV7())
@@ -666,6 +674,7 @@ func (s *WorkItemService) createWorkItem(
 		}
 	}
 	s.linkReposOnCreate(ctx, info, item.ID, createRepos)
+	s.linkIssuesOnCreate(ctx, info, item.ID, createIssues)
 
 	// Labels are attached after the repository links, which a repository
 	// label needs to reach the item. Creating an item with labels records no
@@ -853,6 +862,13 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 	if err != nil {
 		return nil, nil, err
 	}
+	// change is set only for an agent whose status or type change passed the
+	// walls. What follows then takes the workflow, the status and the categories
+	// from it, so what was checked is what is written.
+	change, err := s.checkAgentStatusChange(ctx, info, project, item, input)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	// Resolve the labels before anything is written, so a name that matches
 	// nothing refuses the whole request.
@@ -922,31 +938,41 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 
 		// Check if current status is valid in the new type's workflow.
 		// If incompatible, auto-reset to the target workflow's initial status.
-		if newWfID, err := s.resolveWorkflowID(ctx, project.ID, *input.Type, project.DefaultWorkflowID); err == nil {
-			statuses, _ := s.workflows.ListStatuses(ctx, newWfID)
-			statusExists := false
+		if newWfID, err := s.updateWorkflowID(ctx, project, *input.Type, change); err == nil {
 			effectiveStatus := item.Status
 			if input.Status != nil {
 				effectiveStatus = *input.Status
 			}
-			for _, st := range statuses {
-				if st.Name == effectiveStatus {
-					statusExists = true
-					break
+			statusExists := false
+			if change != nil {
+				statusExists = change.NewStatus == effectiveStatus
+			} else {
+				statuses, _ := s.workflows.ListStatuses(ctx, newWfID)
+				for _, st := range statuses {
+					if st.Name == effectiveStatus {
+						statusExists = true
+						break
+					}
 				}
 			}
 			if !statusExists {
-				initialStatus, err := s.workflows.GetInitialStatus(ctx, newWfID)
-				if err != nil {
-					return nil, nil, fmt.Errorf("getting initial status for workflow: %w", err)
+				var initialStatus, newCategory, oldCategory string
+				if change != nil {
+					initialStatus, newCategory, oldCategory = change.NewStatus, change.NewCategory, change.OldCategory
+				} else {
+					initial, err := s.workflows.GetInitialStatus(ctx, newWfID)
+					if err != nil {
+						return nil, nil, fmt.Errorf("getting initial status for workflow: %w", err)
+					}
+					initialStatus = initial.Name
+					newCategory, _ = s.workflows.GetStatusCategory(ctx, newWfID, initialStatus)
+					oldCategory, _ = s.workflows.GetStatusCategory(ctx, newWfID, item.Status)
 				}
 				log.Ctx(ctx).Info().
 					Str("old_status", effectiveStatus).
-					Str("new_status", initialStatus.Name).
+					Str("new_status", initialStatus).
 					Str("new_type", *input.Type).
 					Msg("auto-resetting status to initial for new workflow")
-				newCategory, _ := s.workflows.GetStatusCategory(ctx, newWfID, initialStatus.Name)
-				oldCategory, _ := s.workflows.GetStatusCategory(ctx, newWfID, item.Status)
 				if newCategory == model.CategoryDone {
 					incomplete, err := s.items.CountIncompleteDescendants(ctx, item.ID)
 					if err != nil {
@@ -961,7 +987,7 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 						)
 					}
 				}
-				s.recordFieldChange(ctx, item.ID, info, "status", item.Status, initialStatus.Name)
+				s.recordFieldChange(ctx, item.ID, info, "status", item.Status, initialStatus)
 				// Manage resolved_at based on status category change
 				if oldCategory != newCategory {
 					now := time.Now()
@@ -971,7 +997,7 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 						item.ResolvedAt = nil
 					}
 				}
-				item.Status = initialStatus.Name
+				item.Status = initialStatus
 				input.Status = nil // prevent duplicate status processing below
 			}
 		}
@@ -984,7 +1010,7 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 
 	if input.Status != nil && *input.Status != item.Status {
 		// Resolve workflow for the item's (potentially updated) type
-		if wfID, err := s.resolveWorkflowID(ctx, project.ID, item.Type, project.DefaultWorkflowID); err == nil {
+		if wfID, err := s.updateWorkflowID(ctx, project, item.Type, change); err == nil {
 			// Skip transition validation when type changed — the type-change block
 			// already verified the new status exists in the target workflow.
 			// Normal transition rules don't apply across workflow boundaries.
@@ -1001,8 +1027,13 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 			}
 
 			// Manage resolved_at based on status category
-			newCategory, _ := s.workflows.GetStatusCategory(ctx, wfID, *input.Status)
-			oldCategory, _ := s.workflows.GetStatusCategory(ctx, wfID, item.Status)
+			var newCategory, oldCategory string
+			if change != nil {
+				newCategory, oldCategory = change.NewCategory, change.OldCategory
+			} else {
+				newCategory, _ = s.workflows.GetStatusCategory(ctx, wfID, *input.Status)
+				oldCategory, _ = s.workflows.GetStatusCategory(ctx, wfID, item.Status)
+			}
 			statusOldCategory = oldCategory
 
 			if newCategory == model.CategoryDone {
@@ -1032,7 +1063,7 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 
 		// SLA elapsed tracking: leave old status, enter new status
 		now := time.Now()
-		if err := s.accumulateElapsedOnLeave(ctx, project, item, now); err != nil {
+		if err := s.accumulateElapsedOnLeave(ctx, project, item, change, now); err != nil {
 			log.Ctx(ctx).Warn().Err(err).Msg("failed to update SLA elapsed on leave")
 		}
 		if err := s.sla.UpsertElapsedOnEnter(ctx, item.ID, *input.Status, now); err != nil {
@@ -1051,14 +1082,16 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 		watcherChanges = append(watcherChanges, fieldChange{"status", item.Status, *input.Status})
 		statusOld = item.Status
 		statusNew = *input.Status
-		if wfID, err := s.resolveWorkflowID(ctx, project.ID, item.Type, project.DefaultWorkflowID); err == nil {
+		if change != nil {
+			statusCategory = change.NewCategory
+		} else if wfID, err := s.resolveWorkflowID(ctx, project.ID, item.Type, project.DefaultWorkflowID); err == nil {
 			statusCategory, _ = s.workflows.GetStatusCategory(ctx, wfID, statusNew)
 		}
 		item.Status = *input.Status
 
 		// Recompute SLA deadline for the new status
 		if s.slaService != nil {
-			if wfID, err := s.resolveWorkflowID(ctx, project.ID, item.Type, project.DefaultWorkflowID); err == nil {
+			if wfID, err := s.updateWorkflowID(ctx, project, item.Type, change); err == nil {
 				item.SLATargetAt = s.slaService.ComputeSLATargetAt(ctx, item, wfID, project.BusinessHours)
 			}
 		}
@@ -1067,7 +1100,7 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 	// If type changed but status didn't, recompute SLA (different type may have different SLA target)
 	if typeChanged && (input.Status == nil || *input.Status == item.Status) {
 		if s.slaService != nil {
-			if wfID, err := s.resolveWorkflowID(ctx, project.ID, item.Type, project.DefaultWorkflowID); err == nil {
+			if wfID, err := s.updateWorkflowID(ctx, project, item.Type, change); err == nil {
 				item.SLATargetAt = s.slaService.ComputeSLATargetAt(ctx, item, wfID, project.BusinessHours)
 			}
 		}
@@ -1087,7 +1120,7 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 	// If priority changed (but status didn't), recompute SLA (different priority may have different SLA target)
 	if priorityChanged && (input.Status == nil || *input.Status == item.Status) {
 		if s.slaService != nil {
-			if wfID, err := s.resolveWorkflowID(ctx, project.ID, item.Type, project.DefaultWorkflowID); err == nil {
+			if wfID, err := s.updateWorkflowID(ctx, project, item.Type, change); err == nil {
 				item.SLATargetAt = s.slaService.ComputeSLATargetAt(ctx, item, wfID, project.BusinessHours)
 			}
 		}
@@ -1113,6 +1146,9 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 			}
 			if member.Role == model.ProjectRoleViewer || member.Role == model.ProjectRoleCustomer {
 				return nil, nil, fmt.Errorf("viewers and customers cannot be assigned to work items: %w", model.ErrValidation)
+			}
+			if err := refuseByID(ctx, s.users, *input.AssigneeID, agentNotAssignable); err != nil {
+				return nil, nil, err
 			}
 			s.recordEvent(ctx, item.ID, info, "assigned", strPtr("assignee_id"), strPtr(oldAssignee), strPtr(newAssignee))
 			watcherChanges = append(watcherChanges, fieldChange{"assignee", oldAssignee, newAssignee})
@@ -1387,7 +1423,8 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 	return &enriched[0], warnings, nil
 }
 
-// Delete soft-deletes a work item.
+// Delete soft-deletes a work item. An agent user is refused while the project's
+// delete switch is on.
 func (s *WorkItemService) Delete(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) error {
 	project, err := s.projects.GetByKey(ctx, projectKey)
 	if err != nil {
@@ -1399,6 +1436,16 @@ func (s *WorkItemService) Delete(ctx context.Context, info *model.AuthInfo, proj
 		return err
 	}
 
+	if err := requirePerson(info, project, AgentActDelete); err != nil {
+		return err
+	}
+
+	return s.deleteItem(ctx, info, project, itemNumber)
+}
+
+// deleteItem is Delete without its checks on the caller: Delete makes them, and
+// a split that failed takes back the items it made itself, whoever asked.
+func (s *WorkItemService) deleteItem(ctx context.Context, info *model.AuthInfo, project *model.Project, itemNumber int) error {
 	item, err := s.items.GetByProjectAndNumber(ctx, project.ID, itemNumber)
 	if err != nil {
 		return err
@@ -1457,7 +1504,7 @@ func (s *WorkItemService) Delete(ctx context.Context, info *model.AuthInfo, proj
 	publishEmbedDelete(ctx, s.publisher, s.embedCache, model.EntityTypeWorkItem, item.ID)
 
 	log.Ctx(ctx).Info().
-		Str("project_key", projectKey).
+		Str("project_key", project.Key).
 		Int("item_number", itemNumber).
 		Str("user_id", info.UserID.String()).
 		Msg("work item deleted")
@@ -1618,6 +1665,7 @@ func (s *WorkItemService) UpdatePortalTicket(ctx context.Context, info *model.Au
 	return s.Update(ctx, &model.AuthInfo{
 		UserID:     info.UserID,
 		GlobalRole: model.RoleAdmin, // bypass role check in Update — we already validated
+		Kind:       info.Kind,       // an agent stays one: the walls still apply
 	}, projectKey, itemNumber, updateInput)
 }
 
@@ -1797,6 +1845,10 @@ func (s *WorkItemService) UpdateComment(ctx context.Context, info *model.AuthInf
 		return nil, err
 	}
 
+	if comment.WorkItemID != item.ID {
+		return nil, model.ErrNotFound
+	}
+
 	// Only the author can edit their own comments
 	if comment.AuthorID == nil || *comment.AuthorID != info.UserID {
 		return nil, model.ErrForbidden
@@ -1828,7 +1880,9 @@ func (s *WorkItemService) UpdateComment(ctx context.Context, info *model.AuthInf
 	return s.comments.GetByID(ctx, commentID)
 }
 
-// DeleteComment soft-deletes a comment. Only the author or project owner/admin can delete.
+// DeleteComment soft-deletes a comment, inline ones included. Only the author or
+// project owner/admin can delete, and an agent user not while the project's
+// delete switch is on.
 func (s *WorkItemService) DeleteComment(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, commentID uuid.UUID) error {
 	project, err := s.projects.GetByKey(ctx, projectKey)
 	if err != nil {
@@ -1836,6 +1890,10 @@ func (s *WorkItemService) DeleteComment(ctx context.Context, info *model.AuthInf
 	}
 
 	if err := s.requireMembership(ctx, info, project.ID); err != nil {
+		return err
+	}
+
+	if err := requirePerson(info, project, AgentActDelete); err != nil {
 		return err
 	}
 
@@ -1847,6 +1905,10 @@ func (s *WorkItemService) DeleteComment(ctx context.Context, info *model.AuthInf
 	comment, err := s.comments.GetByID(ctx, commentID)
 	if err != nil {
 		return err
+	}
+
+	if comment.WorkItemID != item.ID {
+		return model.ErrNotFound
 	}
 
 	isAuthor := comment.AuthorID != nil && *comment.AuthorID == info.UserID
@@ -2308,7 +2370,9 @@ func (s *WorkItemService) GetAttachmentFile(ctx context.Context, info *model.Aut
 	return attachment, reader, nil
 }
 
-// DeleteAttachment soft-deletes an attachment. Only the uploader or project owner/admin can delete.
+// DeleteAttachment soft-deletes an attachment. Only the uploader or project
+// owner/admin can delete, and an agent user not while the project's delete switch
+// is on.
 func (s *WorkItemService) DeleteAttachment(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, attachmentID uuid.UUID) error {
 	project, err := s.projects.GetByKey(ctx, projectKey)
 	if err != nil {
@@ -2316,6 +2380,10 @@ func (s *WorkItemService) DeleteAttachment(ctx context.Context, info *model.Auth
 	}
 
 	if err := s.requireMembership(ctx, info, project.ID); err != nil {
+		return err
+	}
+
+	if err := requirePerson(info, project, AgentActDelete); err != nil {
 		return err
 	}
 
@@ -2980,12 +3048,56 @@ func (s *WorkItemService) resolveWorkflowID(ctx context.Context, projectID uuid.
 	return uuid.Nil, model.ErrNotFound
 }
 
+// startingStatus is the workflow and status a new item of itemType starts on:
+// the type-specific workflow's initial status, or requested, as long as the
+// workflow declares it and it is still open. Creating an item straight into a
+// done/cancelled status would skip the resolution bookkeeping (resolved_at, SLA
+// stop) that transitions do. The workflow is nil when none resolves. An agent
+// user's create takes agentStartingStatus instead.
+func (s *WorkItemService) startingStatus(ctx context.Context, project *model.Project, itemType, requested string) (*uuid.UUID, string, error) {
+	status := "open"
+	wfID, err := s.resolveWorkflowID(ctx, project.ID, itemType, project.DefaultWorkflowID)
+	if err != nil {
+		if requested != "" {
+			// Without a resolvable workflow there is nothing to validate the status
+			// against, so refuse rather than silently dropping the caller's choice.
+			return nil, "", fmt.Errorf("cannot set status: no workflow resolved for type %q: %w", itemType, model.ErrValidation)
+		}
+		return nil, status, nil
+	}
+	if initial, err := s.workflows.GetInitialStatus(ctx, wfID); err == nil {
+		status = initial.Name
+	}
+	if requested != "" {
+		statuses, err := s.workflows.ListStatuses(ctx, wfID)
+		if err != nil {
+			return nil, "", fmt.Errorf("listing workflow statuses: %w", err)
+		}
+		if err := validateInitialStatus(requested, statuses); err != nil {
+			return nil, "", err
+		}
+		status = requested
+	}
+	return &wfID, status, nil
+}
+
+// updateWorkflowID is the workflow an update leaves an item of itemType on:
+// the one an agent's change was checked against, or, when there is no such
+// change, resolveWorkflowID's answer.
+func (s *WorkItemService) updateWorkflowID(ctx context.Context, project *model.Project, itemType string, change *statusChange) (uuid.UUID, error) {
+	if change != nil {
+		return change.NewWorkflow.ID, nil
+	}
+	return s.resolveWorkflowID(ctx, project.ID, itemType, project.DefaultWorkflowID)
+}
+
 // accumulateElapsedOnLeave computes the elapsed time for the current status
 // using business-hours-aware calculation when applicable, then persists it.
-func (s *WorkItemService) accumulateElapsedOnLeave(ctx context.Context, project *model.Project, item *model.WorkItem, now time.Time) error {
+// change is the update's checked change, as updateWorkflowID takes it.
+func (s *WorkItemService) accumulateElapsedOnLeave(ctx context.Context, project *model.Project, item *model.WorkItem, change *statusChange, now time.Time) error {
 	// Try to resolve the SLA target to check calendar mode
 	if s.slaService != nil {
-		wfID, err := s.resolveWorkflowID(ctx, project.ID, item.Type, project.DefaultWorkflowID)
+		wfID, err := s.updateWorkflowID(ctx, project, item.Type, change)
 		if err == nil {
 			target, err := s.sla.GetTarget(ctx, project.ID, item.Type, wfID, item.Status, item.Priority)
 			if err == nil && target.CalendarMode == model.CalendarModeBusinessHours && project.BusinessHours != nil {
@@ -3131,6 +3243,9 @@ func (s *WorkItemService) AddWatcher(ctx context.Context, info *model.AuthInfo, 
 		}
 		return nil, fmt.Errorf("checking target membership: %w", err)
 	}
+	if err := refuseByID(ctx, s.users, targetUserID, agentNotAllowed); err != nil {
+		return nil, err
+	}
 
 	item, err := s.items.GetByProjectAndNumber(ctx, project.ID, itemNumber)
 	if err != nil {
@@ -3265,6 +3380,11 @@ func (s *WorkItemService) ListWatchers(ctx context.Context, info *model.AuthInfo
 
 // ToggleWatch toggles the current user's watch status on a work item.
 func (s *WorkItemService) ToggleWatch(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (bool, error) {
+	// An agent is never a watcher, so it can't toggle either way.
+	if err := agentCallerNotAllowed(info); err != nil {
+		return false, err
+	}
+
 	project, err := s.projects.GetByKey(ctx, projectKey)
 	if err != nil {
 		return false, err

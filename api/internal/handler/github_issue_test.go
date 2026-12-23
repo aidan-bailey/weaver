@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +29,11 @@ type ghihStore struct {
 	listErr  error
 	opts     model.GitHubIssueFilterOptions
 	optsIDs  []uuid.UUID
+
+	countsF    model.GitHubIssueFilter
+	workCounts model.GitHubIssueWorkCounts
+	work       map[uuid.UUID]string
+	items      map[uuid.UUID][]model.GitHubIssueItem
 }
 
 func (s *ghihStore) FilterOptions(_ context.Context, ids []uuid.UUID) (model.GitHubIssueFilterOptions, error) {
@@ -34,13 +41,26 @@ func (s *ghihStore) FilterOptions(_ context.Context, ids []uuid.UUID) (model.Git
 	return s.opts, nil
 }
 
-func (s *ghihStore) List(_ context.Context, ids []uuid.UUID, f model.GitHubIssueFilter) ([]model.GitHubIssue, bool, error) {
-	s.listIDs, s.listF = ids, f
-	return s.issues, s.hasMore, s.listErr
+func (s *ghihStore) List(_ context.Context, scope model.GitHubIssueScope, f model.GitHubIssueFilter) ([]model.GitHubIssue, bool, error) {
+	s.listIDs, s.listF = scope.RepoIDs, f
+	return slices.Clone(s.issues), s.hasMore, s.listErr
 }
 
-func (s *ghihStore) Counts(context.Context, []uuid.UUID, model.GitHubIssueFilter) (model.GitHubIssueCounts, error) {
+func (s *ghihStore) Counts(_ context.Context, _ model.GitHubIssueScope, f model.GitHubIssueFilter) (model.GitHubIssueCounts, error) {
+	s.countsF = f
 	return s.counts, nil
+}
+
+func (s *ghihStore) WorkCounts(context.Context, model.GitHubIssueScope, model.GitHubIssueFilter) (model.GitHubIssueWorkCounts, error) {
+	return s.workCounts, nil
+}
+
+func (s *ghihStore) WorkByIssues(context.Context, uuid.UUID, []uuid.UUID) (map[uuid.UUID]string, error) {
+	return s.work, nil
+}
+
+func (s *ghihStore) ItemsByIssues(context.Context, uuid.UUID, []uuid.UUID) (map[uuid.UUID][]model.GitHubIssueItem, error) {
+	return s.items, nil
 }
 
 func (s *ghihStore) GetByRepoAndNumber(_ context.Context, repoID uuid.UUID, number int) (*model.GitHubIssue, error) {
@@ -670,5 +690,78 @@ func TestGitHubIssueHandler_Filters_BadAndForeignRepository(t *testing.T) {
 	}
 	if w := e.do(http.MethodGet, "/filters?repository="+uuid.New().String(), u); w.Code != http.StatusNotFound {
 		t.Errorf("foreign repository: status %d, want 404", w.Code)
+	}
+}
+
+func TestIssues_WorkAndItemsInResponse(t *testing.T) {
+	e := newGHIHEnv(t)
+	linked, bare := e.issue(2, nil), e.issue(1, nil)
+	e.store.issues = []model.GitHubIssue{linked, bare}
+	e.store.work = map[uuid.UUID]string{linked.ID: model.GitHubIssueWorkInProgress}
+	e.store.items = map[uuid.UUID][]model.GitHubIssueItem{linked.ID: {
+		{ItemNumber: 7, DisplayID: "TEST-7", Title: "Fix it", Status: "doing", Category: "in_progress"},
+		{ItemNumber: 9, DisplayID: "TEST-9", Title: "Dropped", Status: "dropped", Category: "cancelled"},
+	}}
+	const withItems = `"work":"in_progress","items":[` +
+		`{"display_id":"TEST-7","item_number":7,"title":"Fix it","status":"doing","status_category":"in_progress"},` +
+		`{"display_id":"TEST-9","item_number":9,"title":"Dropped","status":"dropped","status_category":"cancelled"}]`
+	const without = `"work":"none","items":[]`
+	viewer := e.user(model.ProjectRoleViewer)
+
+	w := e.do(http.MethodGet, "/", viewer)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	for _, want := range []string{withItems, without} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("list lacks %s:\n%s", want, w.Body.String())
+		}
+	}
+	for number, want := range map[string]string{"2": withItems, "1": without} {
+		w = e.do(http.MethodGet, "/"+e.repo.ID.String()+"/"+number, viewer)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), want) {
+			t.Errorf("issue %s: status %d, lacks %s:\n%s", number, w.Code, want, w.Body.String())
+		}
+	}
+}
+
+func TestIssues_WorkParam(t *testing.T) {
+	e := newGHIHEnv(t)
+	viewer := e.user(model.ProjectRoleViewer)
+	for _, path := range []string{"/", "/summary"} {
+		if w := e.do(http.MethodGet, path+"?work=in_progress", viewer); w.Code != http.StatusOK {
+			t.Fatalf("%s: status %d: %s", path, w.Code, w.Body.String())
+		}
+	}
+	if e.store.listF.Work != "in_progress" || e.store.countsF.Work != "in_progress" {
+		t.Errorf("work reached the store as %q and %q", e.store.listF.Work, e.store.countsF.Work)
+	}
+	for _, path := range []string{"/", "/summary"} {
+		w := e.do(http.MethodGet, path+"?work=started", viewer)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"error_key":"issue_work_invalid"`) {
+			t.Errorf("%s: status %d: %s", path, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestSummary_WorkCountsInResponse(t *testing.T) {
+	e := newGHIHEnv(t)
+	e.store.counts = model.GitHubIssueCounts{Open: 5, Closed: 2}
+	e.store.workCounts = model.GitHubIssueWorkCounts{None: 4, Todo: 3, InProgress: 2, Done: 1}
+	w := e.do(http.MethodGet, "/summary", e.user(model.ProjectRoleViewer))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	data := decodeMap(t, w)["data"].(map[string]any)
+	for key, want := range map[string]map[string]any{
+		"work_counts": {"none": 4.0, "todo": 3.0, "in_progress": 2.0, "done": 1.0},
+		"counts":      {"open": 5.0, "closed": 2.0},
+	} {
+		if got, _ := data[key].(map[string]any); !maps.Equal(got, want) {
+			t.Errorf("%s = %v, want %v", key, data[key], want)
+		}
+	}
+	if data["sync_enabled"] != true {
+		t.Errorf("sync_enabled = %v", data["sync_enabled"])
 	}
 }

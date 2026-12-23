@@ -18,11 +18,20 @@ import (
 
 func queueTestSetup(t *testing.T) (*QueueHandler, *model.AuthInfo, string) {
 	t.Helper()
+	h, info, projectKey, _, _ := queueTestSetupWithRepos(t)
+	return h, info, projectKey
+}
+
+// queueTestSetupWithRepos is queueTestSetup with the queue and user stores, for
+// tests that arrange or inspect them.
+func queueTestSetupWithRepos(t *testing.T) (*QueueHandler, *model.AuthInfo, string, *mockQueueRepo, *mockAdminUserRepo) {
+	t.Helper()
 
 	projectRepo := newMockProjectRepo()
 	memberRepo := newMockProjectMemberRepo()
 	queueRepo := newMockQueueRepo()
-	svc := service.NewQueueService(queueRepo, nil, nil, projectRepo, memberRepo)
+	users := newMockAdminUserRepo()
+	svc := service.NewQueueService(queueRepo, nil, nil, projectRepo, memberRepo, users)
 	h := NewQueueHandler(svc)
 
 	info := &model.AuthInfo{
@@ -40,7 +49,7 @@ func queueTestSetup(t *testing.T) (*QueueHandler, *model.AuthInfo, string) {
 		Role:      model.ProjectRoleOwner,
 	})
 
-	return h, info, "TEST"
+	return h, info, "TEST", queueRepo, users
 }
 
 func TestQueueHandler_Create(t *testing.T) {
@@ -325,7 +334,7 @@ func categoryTestSetup(t *testing.T) (*QueueHandler, *model.AuthInfo, string, st
 	queueRepo := newMockQueueRepo()
 	categoryRepo := newMockQueueCategoryRepo()
 	queueTeamRepo := newMockQueueTeamRepo()
-	svc := service.NewQueueService(queueRepo, categoryRepo, queueTeamRepo, projectRepo, memberRepo)
+	svc := service.NewQueueService(queueRepo, categoryRepo, queueTeamRepo, projectRepo, memberRepo, newMockAdminUserRepo())
 	h := NewQueueHandler(svc)
 
 	info := &model.AuthInfo{
@@ -493,5 +502,40 @@ func TestQueueHandler_ListQueueTeams(t *testing.T) {
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestQueueHandler_Create_AgentDefaultAssigneeRefused(t *testing.T) {
+	h, info, _, queues, users := queueTestSetupWithRepos(t)
+	agent := addTestAgentUser(users, true)
+
+	w := serveAs(info, h.Create, http.MethodPost, "/projects/{projectKey}/queues", "/projects/TEST/queues",
+		`{"name":"Support","queue_type":"support","default_assignee_id":"`+agent.ID.String()+`"}`)
+
+	assertAgentRefusal(t, w, "agent_user_not_allowed")
+	if len(queues.queues) != 0 {
+		t.Errorf("stored %d queues, want none", len(queues.queues))
+	}
+}
+
+func TestQueueHandler_Update_AgentDefaultAssigneeRefused(t *testing.T) {
+	h, info, _, queues, users := queueTestSetupWithRepos(t)
+	agent := addTestAgentUser(users, true)
+	w := serveAs(info, h.Create, http.MethodPost, "/projects/{projectKey}/queues", "/projects/TEST/queues",
+		`{"name":"Support","queue_type":"support"}`)
+	if w.Code != http.StatusCreated || len(queues.queues) != 1 {
+		t.Fatalf("setup: %d %s", w.Code, w.Body.String())
+	}
+	var queue *model.Queue
+	for _, q := range queues.queues {
+		queue = q
+	}
+
+	w = serveAs(info, h.Update, http.MethodPatch, "/projects/{projectKey}/queues/{queueId}",
+		"/projects/TEST/queues/"+queue.ID.String(), `{"default_assignee_id":"`+agent.ID.String()+`"}`)
+
+	assertAgentRefusal(t, w, "agent_user_not_allowed")
+	if got := queues.queues[queue.ID].DefaultAssigneeID; got != nil {
+		t.Errorf("default assignee %s, want none", got)
 	}
 }

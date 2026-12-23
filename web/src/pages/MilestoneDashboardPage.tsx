@@ -782,7 +782,7 @@ function WorkItemRow({
       </div>
       <div className="px-3 py-2 shrink-0">
         {member ? (
-          <Avatar name={member.display_name} avatarUrl={member.avatar_url} size="xs" />
+          <Avatar name={member.display_name} avatarUrl={member.avatar_url} agentIcon={member.agent_icon} size="xs" />
         ) : (
           <span className="text-xs text-gray-400 whitespace-nowrap">{t('milestone.dashboard.unassigned')}</span>
         )}

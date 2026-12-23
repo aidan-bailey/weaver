@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/mail"
 	"net/smtp"
 	"strings"
 	"time"
@@ -57,8 +58,23 @@ func (s *Sender) loadConfig(ctx context.Context) (*model.SMTPConfig, error) {
 	return &cfg, nil
 }
 
-// Send sends an email using the stored SMTP configuration.
+// reservedRecipient reports whether to, a bare address or one with a display
+// name, is on a reserved domain.
+func reservedRecipient(to string) bool {
+	if addr, err := mail.ParseAddress(to); err == nil {
+		to = addr.Address
+	}
+	return model.ReservedEmail(to)
+}
+
+// Send sends an email using the stored SMTP configuration. Mail to a reserved
+// domain, which receives none, is dropped without error.
 func (s *Sender) Send(ctx context.Context, to, subject, htmlBody string) error {
+	if reservedRecipient(to) {
+		log.Ctx(ctx).Debug().Msg("dropping mail to a reserved address")
+		return nil
+	}
+
 	cfg, err := s.loadConfig(ctx)
 	if err != nil {
 		return err

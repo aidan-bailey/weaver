@@ -102,6 +102,66 @@ func TestResolveUser(t *testing.T) {
 	if _, err := resolveUser(c, "ann"); err == nil || !strings.Contains(err.Error(), "Ann Lee") {
 		t.Errorf("a fragment must fail with the candidates, got %v", err)
 	}
+
+	const agentEmail = "agent-22222222-3333-4444-5555-666666666666@agents.weaver.local"
+	me := map[string]any{"id": "me-id", "email": "me@x.io", "display_name": "Mel Ho", "kind": "person"}
+	agent := func(name string) map[string]any {
+		return map[string]any{"id": "a1", "email": agentEmail, "display_name": name, "kind": "agent"}
+	}
+	// ambiguous resolves ref and fails unless it is refused with every address.
+	ambiguous := func(t *testing.T, ref string, emails ...string) {
+		t.Helper()
+		c, _ := apiClient()
+		id, err := resolveUser(c, ref)
+		if err == nil {
+			t.Fatalf("resolveUser(%q) = %q, want an error with the candidates", ref, id)
+		}
+		for _, email := range emails {
+			if strings.Count(err.Error(), "<"+email+">") != 1 {
+				t.Errorf("the error must list %s once, got %v", email, err)
+			}
+		}
+	}
+	t.Run("an agent by the address find_users prints", func(t *testing.T) {
+		api := newFakeAPI(t)
+		api.data("GET /api/v1/auth/me", me)
+		api.data("GET /api/v1/users", []map[string]any{agent("Implementer")})
+		c, _ := apiClient()
+		if text, _ := runTool(t, handleFindUsers, map[string]any{"query": "impl"}); !strings.Contains(text, "<"+agentEmail+">") {
+			t.Fatalf("find_users does not print the address: %s", text)
+		}
+		for _, ref := range []string{agentEmail, strings.ToUpper(agentEmail), "implementer"} {
+			if id, err := resolveUser(c, ref); err != nil || id != "a1" {
+				t.Errorf("resolveUser(%q) = %q, %v; want a1", ref, id, err)
+			}
+		}
+	})
+	t.Run("a person and an agent with one name", func(t *testing.T) {
+		api := newFakeAPI(t)
+		api.data("GET /api/v1/auth/me", me)
+		api.data("GET /api/v1/users", []map[string]any{
+			{"id": "u1", "email": "ann@x.io", "display_name": "Ann Lee", "kind": "person"}, agent("Ann Lee"),
+		})
+		ambiguous(t, "ann lee", "ann@x.io", agentEmail)
+	})
+	t.Run("the caller and an agent with one name", func(t *testing.T) {
+		api := newFakeAPI(t)
+		api.data("GET /api/v1/auth/me", me)
+		api.data("GET /api/v1/users", []map[string]any{agent("Mel Ho")})
+		ambiguous(t, "mel ho", "me@x.io", agentEmail)
+	})
+	t.Run("a name that can't be compared with the caller's", func(t *testing.T) {
+		api := newFakeAPI(t)
+		api.fails("GET /api/v1/auth/me", http.StatusInternalServerError, "boom")
+		api.data("GET /api/v1/users", []map[string]any{agent("Mel Ho")})
+		c, _ := apiClient()
+		if id, err := resolveUser(c, "mel ho"); err == nil || !strings.Contains(err.Error(), "boom") {
+			t.Errorf("resolveUser = %q, %v; want the failed lookup", id, err)
+		}
+		if id, err := resolveUser(c, agentEmail); err != nil || id != "a1" {
+			t.Errorf("by address = %q, %v; want a1", id, err)
+		}
+	})
 }
 
 func TestResolveMilestone_RefetchesOnMiss(t *testing.T) {

@@ -1,4 +1,5 @@
 import { api } from './client'
+import type { MarkedUser } from '@/utils/userKind'
 
 export interface PortalProject {
   project_key: string
@@ -6,7 +7,7 @@ export interface PortalProject {
   namespace?: string
 }
 
-export interface User {
+export interface User extends MarkedUser {
   id: string
   email: string
   display_name: string

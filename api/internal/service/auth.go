@@ -138,6 +138,16 @@ var (
 		"this change would leave you no way to sign in: link an enabled oauth provider to your account, or keep password login on and set a password", nil)
 )
 
+// The refusals of an agent user that a signed-in caller or a key receives.
+// Paths anyone can call without signing in answer as they do for an account
+// that can't use them instead, so they never say which addresses are agents.
+var (
+	errAgentUserNoSignIn = model.NewKeyedError(model.ErrForbidden, "agent_user_no_sign_in",
+		"An agent can't sign in or have a password.", nil)
+	errAgentUserNoAPIKeys = model.NewKeyedError(model.ErrForbidden, "agent_user_no_api_keys",
+		"An agent can't create API keys.", nil)
+)
+
 const emailVerificationTokenExpiry = 24 * time.Hour
 const passwordResetTokenExpiry = 1 * time.Hour
 
@@ -307,6 +317,11 @@ func (s *AuthService) login(ctx context.Context, email, password string) (string
 		return "", nil, fmt.Errorf("looking up user: %w", err)
 	}
 
+	// Before the other checks, so a deactivated agent does not answer "disabled".
+	if user.IsAgent() {
+		return "", nil, model.ErrInvalidCredentials
+	}
+
 	if !user.IsActive {
 		return "", nil, model.ErrAccountDisabled
 	}
@@ -336,6 +351,11 @@ func (s *AuthService) Refresh(ctx context.Context, info *model.AuthInfo) (string
 	user, err := s.users.GetByID(ctx, info.UserID)
 	if err != nil {
 		return "", fmt.Errorf("looking up user: %w", err)
+	}
+
+	// Before the active check, so a deactivated agent gets the same answer.
+	if user.IsAgent() {
+		return "", errAgentUserNoSignIn
 	}
 
 	if !user.IsActive {
@@ -456,6 +476,7 @@ func (s *AuthService) ValidateAPIKey(ctx context.Context, key string) (*model.Au
 		KeyType:     model.KeyTypeUser,
 		KeyID:       apiKey.ID,
 		KeyName:     apiKey.Name,
+		Kind:        user.Kind,
 		ViaAgent:    via,
 	}, nil
 }
@@ -499,6 +520,15 @@ func (s *AuthService) ValidateSystemAPIKey(ctx context.Context, key string) (*mo
 
 // CreateAPIKey generates a new user API key.
 func (s *AuthService) CreateAPIKey(ctx context.Context, userID uuid.UUID, name string, permissions []string, expiresAt *time.Time) (*model.APIKey, string, error) {
+	user, err := s.users.GetByID(ctx, userID)
+	if err != nil {
+		return nil, "", fmt.Errorf("looking up user: %w", err)
+	}
+	// An agent's key must not mint more keys.
+	if user.IsAgent() {
+		return nil, "", errAgentUserNoAPIKeys
+	}
+
 	for _, p := range permissions {
 		if !model.ValidPermissions[p] {
 			return nil, "", fmt.Errorf("%w: invalid permission: %s", model.ErrValidation, p)
@@ -973,6 +1003,12 @@ func (s *AuthService) RequestPasswordReset(ctx context.Context, email string) er
 		return fmt.Errorf("looking up user: %w", err)
 	}
 
+	// An agent is answered as a user without a password is.
+	if user.IsAgent() {
+		log.Ctx(ctx).Info().Str("email", email).Msg("password reset requested for an agent user")
+		return nil
+	}
+
 	// Only allow reset for users with a password (not OAuth-only users)
 	if user.PasswordHash == "" {
 		log.Ctx(ctx).Info().Str("email", email).Msg("password reset requested for user without password")
@@ -1025,13 +1061,25 @@ func (s *AuthService) ResetPasswordWithToken(ctx context.Context, rawToken, pass
 		return "", nil, errPasswordLoginDisabled
 	}
 
+	invalidToken := fmt.Errorf("%w: invalid or expired reset token", model.ErrNotFound)
 	tokenHash := hashToken(rawToken)
 	resetToken, err := s.passwordResets.GetByTokenHash(ctx, tokenHash)
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {
-			return "", nil, fmt.Errorf("%w: invalid or expired reset token", model.ErrNotFound)
+			return "", nil, invalidToken
 		}
 		return "", nil, fmt.Errorf("looking up reset token: %w", err)
+	}
+
+	// Look up user
+	user, err := s.users.GetByEmail(ctx, resetToken.Email)
+	if err != nil {
+		return "", nil, fmt.Errorf("looking up user: %w", err)
+	}
+	// Before the password is validated, so an agent's token answers as a bad
+	// one whatever the password is.
+	if user.IsAgent() {
+		return "", nil, invalidToken
 	}
 
 	// Validate password
@@ -1040,12 +1088,6 @@ func (s *AuthService) ResetPasswordWithToken(ctx context.Context, rawToken, pass
 	}
 	if len(password) > 72 {
 		return "", nil, fmt.Errorf("%w: password must be 72 characters or fewer", model.ErrValidation)
-	}
-
-	// Look up user
-	user, err := s.users.GetByEmail(ctx, resetToken.Email)
-	if err != nil {
-		return "", nil, fmt.Errorf("looking up user: %w", err)
 	}
 
 	// Hash new password and update
@@ -1186,6 +1228,11 @@ func (s *AuthService) findOrCreateOAuthUser(ctx context.Context, provider string
 		if err != nil {
 			return nil, fmt.Errorf("getting linked user: %w", err)
 		}
+		// Refused as an unverified-email match is, so it does not say which
+		// accounts are agents.
+		if user.IsAgent() {
+			return nil, fmt.Errorf("%s login for agent user %s: %w", provider, user.ID, ErrOAuthEmailUnverified)
+		}
 		if !user.IsActive {
 			return nil, model.ErrAccountDisabled
 		}
@@ -1205,7 +1252,8 @@ func (s *AuthService) findOrCreateOAuthUser(ctx context.Context, provider string
 	// Case 2: A user with the same email exists. Link and log in only when the
 	// provider verified the email; otherwise anyone who can set that address at
 	// the provider would take over the account. An unverified match is refused
-	// outright rather than given a second account under the same email.
+	// outright rather than given a second account under the same email, and so
+	// is a match with an agent user.
 	var user *model.User
 	if info.Email != "" {
 		existingUser, err := s.users.GetByEmail(ctx, info.Email)
@@ -1213,7 +1261,7 @@ func (s *AuthService) findOrCreateOAuthUser(ctx context.Context, provider string
 			return nil, fmt.Errorf("looking up user by email: %w", err)
 		}
 		if err == nil {
-			if !info.EmailVerified {
+			if !info.EmailVerified || existingUser.IsAgent() {
 				return nil, fmt.Errorf("%s login for existing user %s: %w", provider, existingUser.ID, ErrOAuthEmailUnverified)
 			}
 			user = existingUser
@@ -1230,7 +1278,7 @@ func (s *AuthService) findOrCreateOAuthUser(ctx context.Context, provider string
 		}
 		email := info.Email
 		if email == "" || !info.EmailVerified {
-			email = provider + "_" + info.ProviderUserID + "@oauth.weaver.local"
+			email = provider + "_" + info.ProviderUserID + "@" + model.OAuthEmailDomain
 		}
 
 		user = &model.User{
@@ -1345,7 +1393,13 @@ func (s *AuthService) validateOAuthState(state string) error {
 	return nil
 }
 
+// generateJWT signs a session token for user. It refuses an agent user, so
+// nothing that reaches it can sign one in.
 func (s *AuthService) generateJWT(user *model.User) (string, error) {
+	if user.IsAgent() {
+		return "", errAgentUserNoSignIn
+	}
+
 	now := time.Now()
 	claims := &Claims{
 		RegisteredClaims: jwt.RegisteredClaims{
@@ -1371,6 +1425,9 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID uuid.UUID, oldP
 	user, err := s.users.GetByID(ctx, userID)
 	if err != nil {
 		return fmt.Errorf("looking up user: %w", err)
+	}
+	if user.IsAgent() {
+		return errAgentUserNoSignIn
 	}
 
 	// Verify old password only if the user already has one.

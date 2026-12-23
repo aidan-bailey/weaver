@@ -34,7 +34,7 @@ export default defineConfig({
       // first so other tests that depend on that state don't race.
       name: 'admin',
       testMatch: /tests\/admin\//,
-      testIgnore: /tests\/admin\/(assistant-agentic-workflow|assistant-runs|assistant-waiting|item-checks|item-findings|assistant-agents|assistant-agents-dock|assistant-agent-runs|assistant-screens|session-agents)\.spec\.ts$/,
+      testIgnore: /tests\/admin\/(assistant-agentic-workflow|assistant-runs|assistant-waiting|item-checks|item-findings|assistant-agents|assistant-agents-dock|assistant-agent-runs|assistant-screens|session-agents|agent-users)\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'] },
       dependencies: ['setup'],
     },
@@ -132,6 +132,16 @@ export default defineConfig({
       dependencies: ['admin-assistant-screens'],
     },
     {
+      // Agent users (ADEVT-1608): a session agent's user in a project, the Users list and the project's switches. The
+      // spec makes session agents, which are global, so it runs alone, after session-agents.spec.ts; its tests run one
+      // after another and each deletes the agent it made.
+      name: 'admin-agent-users',
+      testMatch: /tests\/admin\/agent-users\.spec\.ts$/,
+      fullyParallel: false,
+      use: { ...devices['Desktop Chrome'] },
+      dependencies: ['admin-session-agents'],
+    },
+    {
       // After admin tests: configure SMTP (Mailpit) and enable auth providers
       // so chromium tests can use email registration without touching settings.
       name: 'chromium-setup',
@@ -148,6 +158,7 @@ export default defineConfig({
         'admin-assistant-agents',
         'admin-assistant-screens',
         'admin-session-agents',
+        'admin-agent-users',
       ],
     },
     {

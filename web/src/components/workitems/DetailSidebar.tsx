@@ -4,6 +4,7 @@ import { Select } from '@/components/ui/Select'
 import { Input } from '@/components/ui/Input'
 import { Button } from '@/components/ui/Button'
 import { UserPicker } from '@/components/ui/UserPicker'
+import { AgentAvatar, UserName } from '@/components/ui/UserName'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { Modal } from '@/components/ui/Modal'
 import { RepositorySelect } from '@/components/workitems/RepositorySelect'
@@ -209,7 +210,10 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
           <Tooltip content={t('workitems.detail.reporter')}>
             <Megaphone className="h-4 w-4 shrink-0" />
           </Tooltip>
-          <span className="truncate">{item.reporter_name}</span>
+          <AgentAvatar name={item.reporter_name} user={{ kind: item.reporter_kind, agent_icon: item.reporter_agent_icon }} />
+          <span className="truncate">
+            <UserName name={item.reporter_name} user={{ kind: item.reporter_kind }} />
+          </span>
           {!members.some((m) => m.user_id === item.reporter_id) && (
             <Tooltip content={t('workitems.detail.reporterNotMember')}>
               <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-500" />

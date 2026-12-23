@@ -94,6 +94,25 @@ func TestGetProjects_MembersAndQueues(t *testing.T) {
 	}
 }
 
+func TestGetProjects_MembersMarkAgents(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("default/TF")
+	api.data("GET /api/v1/default/projects/TF", map[string]any{"key": "TF", "name": "Tasks"})
+	api.data("GET /api/v1/default/projects/TF/members", []map[string]any{
+		{"user_id": "u1", "display_name": "Ann Lee", "email": "ann@x.io", "role": "owner", "kind": "person"},
+		{"user_id": "u2", "display_name": "Implementer", "email": "agent-a1@agents.weaver.local", "role": "member", "kind": "agent", "agent_icon": "wrench"},
+	})
+	text, isErr := runTool(t, handleGetProjects, map[string]any{"projects": []string{"TF"}, "include": []string{"members"}})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	for _, want := range []string{"- Ann Lee <ann@x.io> · owner\n", "- Implementer <agent-a1@agents.weaver.local> · member · agent\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result lacks %q:\n%s", want, text)
+		}
+	}
+}
+
 func TestGetProjects_FailuresAndBadArguments(t *testing.T) {
 	api := newFakeAPI(t)
 	api.projects("default/TF")

@@ -505,7 +505,7 @@ func (s *AssistantRunService) startQueued(ctx context.Context, r *model.Assistan
 		log.Ctx(ctx).Error().Err(err).Str("run", r.ID.String()).Msg("assistant runs: loading the run's item ref")
 		return runNotStarted
 	}
-	info := &model.AuthInfo{UserID: user.ID, Email: user.Email, GlobalRole: user.GlobalRole}
+	info := &model.AuthInfo{UserID: user.ID, Email: user.Email, GlobalRole: user.GlobalRole, Kind: user.Kind}
 	if r.SkillName != nil {
 		if _, err := s.skills.Find(ctx, info, ref.Namespace, ref.ProjectKey, false, *r.SkillName); err != nil {
 			if errors.Is(err, model.ErrNotFound) {
@@ -707,7 +707,7 @@ func (s *AssistantRunService) noteFailure(ctx context.Context, r *model.Assistan
 	if err != nil {
 		logger.Error().Err(err).Msg("assistant runs: loading the mover to note a failure")
 	} else {
-		info = &model.AuthInfo{UserID: user.ID, Email: user.Email, GlobalRole: user.GlobalRole}
+		info = &model.AuthInfo{UserID: user.ID, Email: user.Email, GlobalRole: user.GlobalRole, Kind: user.Kind}
 		s.postFailureComment(ctx, info, r, key, params, started)
 	}
 	s.recordFailureEvent(ctx, info, r, key, params)

@@ -80,6 +80,12 @@ const insertWorkItemQuery = `INSERT INTO work_items (
 		complexity, custom_fields, due_date, sla_target_at, estimated_seconds
 	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`
 
+// reporterAgentIcon is the icon of the agent behind the users row aliased u,
+// empty for a person. It is agentJoin as a subquery, since the list queries name
+// work_items columns without the alias, which the join would make ambiguous; a
+// deleted agent keeps its icon here too.
+const reporterAgentIcon = `COALESCE((SELECT a.icon FROM assistant_agents a WHERE a.id = u.agent_id), '')`
+
 // workItemSelectColumns is the standard column list returned by scanWorkItem /
 // scanWorkItems. The qualifier `wi` must match the alias applied to the
 // work_items table in the surrounding query.
@@ -88,6 +94,8 @@ const workItemSelectColumns = `wi.id, wi.project_id, wi.queue_id, wi.milestone_i
 	wi.assignee_id, wi.reporter_id, wi.portal_contact_id, wi.visibility,
 	wi.complexity, wi.custom_fields, wi.due_date, wi.resolved_at, wi.sla_target_at, wi.estimated_seconds,
 	wi.created_at, wi.updated_at, u.display_name AS reporter_name,
+	COALESCE(u.kind, 'person') AS reporter_kind,
+	` + reporterAgentIcon + ` AS reporter_agent_icon,
 	` + itemLabelsJSON + ` AS label_details`
 
 // GetByID returns a work item by its UUID.
@@ -538,7 +546,7 @@ func (c *workItemScanCols) scanArgs(item *model.WorkItem) []interface{} {
 		&c.assigneeID, &item.ReporterID, &c.portalContactID, &item.Visibility,
 		&c.complexity, &c.customFieldsRaw, &c.dueDate, &c.resolvedAt, &c.slaTargetAt, &c.estimatedSeconds,
 		&item.CreatedAt, &item.UpdatedAt,
-		&c.reporterName, &c.labelDetailsRaw,
+		&c.reporterName, &item.ReporterKind, &item.ReporterAgentIcon, &c.labelDetailsRaw,
 	}
 }
 

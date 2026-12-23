@@ -14,6 +14,14 @@ import (
 	"github.com/aidan-bailey/weaver/internal/model"
 )
 
+// The refusals of an admin's change to an agent user.
+var (
+	errAgentUserFixed = model.NewKeyedError(model.ErrValidation, "agent_user_fixed",
+		"An agent's role and limits can't be changed.", nil)
+	errAgentUserAgentDeleted = model.NewKeyedError(model.ErrConflict, "agent_user_agent_deleted",
+		"This agent was deleted, so its user can't be enabled.", nil)
+)
+
 // AdminUserRepository defines user persistence operations needed by the admin service.
 type AdminUserRepository interface {
 	GetByID(ctx context.Context, id uuid.UUID) (*model.User, error)
@@ -26,6 +34,7 @@ type AdminUserRepository interface {
 	UpdateMaxProjects(ctx context.Context, id uuid.UUID, maxProjects *int) error
 	UpdateMaxNamespaces(ctx context.Context, id uuid.UUID, maxNamespaces *int) error
 	CountByRole(ctx context.Context, role string) (int, error)
+	AgentIsLive(ctx context.Context, userID uuid.UUID) (bool, error)
 }
 
 // AdminProjectRepository defines project persistence operations needed by the admin service.
@@ -80,16 +89,32 @@ func (s *AdminService) UpdateUser(ctx context.Context, callerID, targetID uuid.U
 		}
 	}
 
+	target, err := s.users.GetByID(ctx, targetID)
+	if err != nil {
+		return nil, fmt.Errorf("getting user: %w", err)
+	}
+	// Checked before the first write, so a refused request changes nothing.
+	if target.IsAgent() {
+		if role != nil || maxProjects != nil || maxNamespaces != nil {
+			return nil, errAgentUserFixed
+		}
+		if isActive != nil && *isActive {
+			live, err := s.users.AgentIsLive(ctx, targetID)
+			if err != nil {
+				return nil, fmt.Errorf("checking the user's agent: %w", err)
+			}
+			if !live {
+				return nil, errAgentUserAgentDeleted
+			}
+		}
+	}
+
 	if role != nil {
 		if *role != model.RoleAdmin && *role != model.RoleUser {
 			return nil, fmt.Errorf("%w: invalid role %q", model.ErrValidation, *role)
 		}
 
 		// If demoting from admin, ensure at least one admin remains
-		target, err := s.users.GetByID(ctx, targetID)
-		if err != nil {
-			return nil, err
-		}
 		if target.GlobalRole == model.RoleAdmin && *role != model.RoleAdmin {
 			count, err := s.users.CountByRole(ctx, model.RoleAdmin)
 			if err != nil {
@@ -155,7 +180,11 @@ func (s *AdminService) AddUserToProject(ctx context.Context, userID, projectID u
 	}
 
 	// Check user exists
-	if _, err := s.users.GetByID(ctx, userID); err != nil {
+	user, err := s.users.GetByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if err := agentProjectRole(user, role); err != nil {
 		return err
 	}
 
@@ -190,6 +219,14 @@ func (s *AdminService) UpdateUserProjectRole(ctx context.Context, userID, projec
 	// Check membership exists
 	target, err := s.members.GetByProjectAndUser(ctx, projectID, userID)
 	if err != nil {
+		return err
+	}
+
+	user, err := s.users.GetByID(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("looking up user: %w", err)
+	}
+	if err := agentProjectRole(user, role); err != nil {
 		return err
 	}
 
@@ -280,8 +317,12 @@ func (s *AdminService) CreateUser(ctx context.Context, email, displayName string
 // ResetUserPassword generates a new temporary password for a user.
 // Returns the plaintext temporary password (shown once).
 func (s *AdminService) ResetUserPassword(ctx context.Context, userID uuid.UUID) (string, error) {
-	if _, err := s.users.GetByID(ctx, userID); err != nil {
+	user, err := s.users.GetByID(ctx, userID)
+	if err != nil {
 		return "", err
+	}
+	if user.IsAgent() {
+		return "", errAgentUserNoSignIn
 	}
 
 	password, err := generateTemporaryPassword()

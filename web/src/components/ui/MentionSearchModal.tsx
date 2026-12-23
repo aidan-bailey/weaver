@@ -1,8 +1,10 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
+import { useQueryClient } from '@tanstack/react-query'
 import {
   Search,
+  CircleDot,
   FileText,
   FolderKanban,
   MessageSquare,
@@ -13,16 +15,22 @@ import {
   FlaskConical,
 } from 'lucide-react'
 import { TypeBadge } from '@/components/workitems/TypeBadge'
+import { IssueStateBadge } from '@/components/issues/IssueBits'
+import { projectReposQuery, useProjectRepos } from '@/hooks/useRepositories'
 import { useSearch } from '@/hooks/useSearch'
 import { useDebounce } from '@/hooks/useDebounce'
 import { nsPrefix } from '@/api/client'
-import { useNamespacePath } from '@/hooks/useNamespacePath'
+import { toUrlSegment, useNamespacePath } from '@/hooks/useNamespacePath'
+import { issueRef, mergeIssueRepos } from '@/utils/githubIssues'
+import { issueHit, issueMentionLink, resultIssueRepos } from '@/utils/issueSearch'
+import { SEARCH_ENTITY_TYPES } from '@/utils/searchRequest'
 import type { SearchResult } from '@/api/search'
 import type { DropdownPosition } from '@/hooks/useMentionAutocomplete'
 
 const ENTITY_TYPE_ORDER = [
   'project',
   'work_item',
+  'github_issue',
   'milestone',
   'queue',
   'comment',
@@ -43,6 +51,8 @@ function entityIcon(type: string) {
       return MessageSquare
     case 'attachment':
       return Paperclip
+    case 'github_issue':
+      return CircleDot
     default:
       return FileText
   }
@@ -127,11 +137,14 @@ interface MentionSearchModalProps {
   position: DropdownPosition
   onClose: () => void
   onSelect: (markdownLink: string) => void
+  /** The project being written in: a reference to an issue it uses points there. */
+  project?: { key: string; namespaceSlug?: string }
 }
 
-export function MentionSearchModal({ open, position, onClose, onSelect }: MentionSearchModalProps) {
+export function MentionSearchModal({ open, position, onClose, onSelect, project }: MentionSearchModalProps) {
   const { t } = useTranslation()
-  const { p } = useNamespacePath()
+  const { p, segment } = useNamespacePath()
+  const queryClient = useQueryClient()
   const [query, setQuery] = useState('')
   const [selectedIndex, setSelectedIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -145,13 +158,58 @@ export function MentionSearchModal({ open, position, onClose, onSelect }: Mentio
     semanticAvailable,
     semanticStatus,
     isLoading,
-  } = useSearch({ query: debouncedQuery, limit: 15 })
+  } = useSearch({ query: debouncedQuery, limit: 15, entityTypes: SEARCH_ENTITY_TYPES })
 
   const ftsGroups = useMemo(() => groupResults(ftsResults), [ftsResults])
   const semanticGroups = useMemo(() => groupResults(semanticResults), [semanticResults])
   const flatFts = useMemo(() => flattenGroups(ftsGroups), [ftsGroups])
   const flatSemantic = useMemo(() => flattenGroups(semanticGroups), [semanticGroups])
   const allFlat = useMemo(() => [...flatFts, ...flatSemantic], [flatFts, flatSemantic])
+
+  const issueRepos = useMemo(() => resultIssueRepos(allFlat), [allFlat])
+  // Asked for only once there is an issue to refer to.
+  const { data: projectRepos } = useProjectRepos(
+    open && issueRepos.length > 0 ? (project?.key ?? '') : '',
+    project?.namespaceSlug,
+  )
+  const referenceRepos = useMemo(() => mergeIssueRepos(projectRepos ?? [], issueRepos), [projectRepos, issueRepos])
+
+  // Goes up when the dialog opens, closes or inserts: a pick still waiting then inserts nothing.
+  const pickRound = useRef(0)
+  useEffect(
+    () => () => {
+      pickRound.current++
+    },
+    [open],
+  )
+
+  const projectKey = project?.key
+  const projectNamespace = project?.namespaceSlug
+  const pick = useCallback(
+    async (result: SearchResult) => {
+      const round = pickRound.current
+      let link: string
+      if (result.entity_type === 'github_issue') {
+        let current = null
+        if (projectKey) {
+          try {
+            const repos = await queryClient.ensureQueryData(projectReposQuery(projectKey, projectNamespace))
+            const nsSegment = projectNamespace ? toUrlSegment(projectNamespace) : segment
+            current = { base: `/${nsSegment}/projects/${projectKey}`, repos }
+          } catch {
+            // Without the list, the reference goes to the result's own project.
+          }
+        }
+        link = issueMentionLink(result, current, issueRepos)
+      } else {
+        link = buildMarkdownLink(result, p)
+      }
+      if (round !== pickRound.current) return
+      pickRound.current++
+      onSelect(link)
+    },
+    [projectKey, projectNamespace, queryClient, segment, issueRepos, p, onSelect],
+  )
 
   const hasFtsResults = flatFts.length > 0
   const hasSemanticResults = flatSemantic.length > 0
@@ -217,12 +275,13 @@ export function MentionSearchModal({ open, position, onClose, onSelect }: Mentio
             const globalIndex = allFlat.indexOf(result)
             const parsed = parseSnippet(result)
             const isSelected = globalIndex === selectedIndex
+            const issue = issueHit(result)
             return (
               <button
                 key={`${result.entity_type}-${result.entity_id}`}
                 type="button"
                 data-selected={isSelected}
-                onClick={() => onSelect(buildMarkdownLink(result, p))}
+                onClick={() => void pick(result)}
                 onMouseEnter={() => setSelectedIndex(globalIndex)}
                 className={`w-full text-start flex items-center gap-2 px-3 py-1.5 text-sm ${
                   isSelected
@@ -236,10 +295,16 @@ export function MentionSearchModal({ open, position, onClose, onSelect }: Mentio
                     {result.project_key}-{result.item_number}
                   </span>
                 )}
+                {issue && (
+                  <span className="max-w-[50%] truncate shrink-0 font-mono text-xs text-indigo-600 dark:text-indigo-400">
+                    {issueRef(issue, referenceRepos)}
+                  </span>
+                )}
                 <span className="text-gray-900 dark:text-gray-100 truncate flex-1">
                   {parsed.text}
                 </span>
-                {result.project_key && result.entity_type !== 'project' && result.entity_type !== 'work_item' && (
+                {issue && <IssueStateBadge issue={{ state: issue.state, state_reason: null }} />}
+                {result.project_key && !['project', 'work_item', 'github_issue'].includes(result.entity_type) && (
                   <span className="text-[10px] text-gray-400 shrink-0">
                     {result.project_key}
                   </span>
@@ -261,10 +326,10 @@ export function MentionSearchModal({ open, position, onClose, onSelect }: Mentio
     } else if (e.key === 'Enter') {
       e.preventDefault()
       if (allFlat[selectedIndex]) {
-        onSelect(buildMarkdownLink(allFlat[selectedIndex], p))
+        void pick(allFlat[selectedIndex])
       }
     }
-  }, [allFlat, selectedIndex, onSelect, p])
+  }, [allFlat, selectedIndex, pick])
 
   if (!open) return null
 

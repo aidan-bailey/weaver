@@ -128,7 +128,9 @@ func (s *WorkItemService) Split(ctx context.Context, info *model.AuthInfo, proje
 			return nil, fail(err)
 		}
 		num := ni.ItemNumber
-		undo = append(undo, func(c context.Context) error { return s.Delete(c, info, projectKey, num) })
+		// deleteItem, not Delete: an agent's split is undone though the project
+		// may keep deleting for people. num is only ever an item made here.
+		undo = append(undo, func(c context.Context) error { return s.deleteItem(c, info, project, num) })
 		// linkReposOnCreate only logs a failed link, so check it here.
 		got, err := s.repoLinks.ListByWorkItem(ctx, ni.ID, project.ID)
 		if err != nil {

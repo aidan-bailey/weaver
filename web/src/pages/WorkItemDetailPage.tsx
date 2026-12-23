@@ -15,6 +15,7 @@ import {
   useWatchers,
 } from '@/hooks/useWorkItems'
 import { useMembers, useTypeWorkflows } from '@/hooks/useProjects'
+import { AgentAvatar, UserName } from '@/components/ui/UserName'
 import { useProjectWorkflow, useProjectWorkflows } from '@/hooks/useWorkflows'
 import { useMilestones } from '@/hooks/useMilestones'
 import { Spinner } from '@/components/ui/Spinner'
@@ -33,6 +34,7 @@ import { ActivityTimeline } from '@/components/workitems/ActivityTimeline'
 import { RelationList } from '@/components/workitems/RelationList'
 import { BlockedBadge } from '@/components/workitems/BlockedBadge'
 import { RepositoryList } from '@/components/workitems/RepositoryList'
+import { ItemIssueList } from '@/components/issues/ItemIssueList'
 import { ItemPullRequests } from '@/components/pullRequests/ItemPullRequests'
 import { AttachmentList } from '@/components/workitems/AttachmentList'
 import { TimeEntryList } from '@/components/workitems/TimeEntryList'
@@ -81,7 +83,7 @@ const NO_EDITS: ItemEdits = {}
 const isTyped = (edits: ItemEdits, field: 'title' | 'description') =>
   edits[field] !== undefined && edits[field] !== edits.opened?.[field]
 
-const TABS = ['comments', 'activity', 'relations', 'repositories', 'pull-requests', 'documents', 'attachments', 'time', 'watchers'] as const
+const TABS = ['comments', 'activity', 'relations', 'repositories', 'issues', 'pull-requests', 'documents', 'attachments', 'time', 'watchers'] as const
 type Tab = (typeof TABS)[number]
 const isTab = (tab: string | null): tab is Tab => (TABS as readonly (string | null)[]).includes(tab)
 
@@ -509,6 +511,8 @@ export function WorkItemDetailPage() {
   }
 
   const allowed = transitionsMap?.[item.status]?.map((tr) => tr.to_status) ?? []
+  const assignee = members?.find((m) => m.user_id === item.assignee_id)
+  const assigneeName = assignee?.display_name ?? t('userPicker.unassigned')
 
   const tabs: { key: Tab; label: string }[] = [
     { key: 'comments', label: t('tabs.comments') },
@@ -516,6 +520,7 @@ export function WorkItemDetailPage() {
     { key: 'time', label: t('tabs.time') },
     { key: 'relations', label: t('tabs.relations') },
     { key: 'repositories', label: t('tabs.repositories') },
+    { key: 'issues', label: t('tabs.issues') },
     { key: 'pull-requests', label: t('tabs.pullRequests') },
     ...(sessions.length > 0 ? [{ key: 'documents' as const, label: t('tabs.documents') }] : []),
     { key: 'attachments', label: t('tabs.attachments') },
@@ -614,10 +619,8 @@ export function WorkItemDetailPage() {
               <span className="hidden lg:inline-flex">
                 <Tooltip content={t('workitems.form.assignee')}>
                   <span className="inline-flex items-center gap-1 text-xs text-gray-400 dark:text-gray-500">
-                    <User className="h-3.5 w-3.5" />
-                    {item.assignee_id
-                      ? members?.find(m => m.user_id === item.assignee_id)?.display_name ?? t('userPicker.unassigned')
-                      : t('userPicker.unassigned')}
+                    <AgentAvatar name={assigneeName} user={assignee} fallback={<User className="h-3.5 w-3.5" />} />
+                    <UserName name={assigneeName} user={assignee} />
                   </span>
                 </Tooltip>
               </span>
@@ -687,10 +690,8 @@ export function WorkItemDetailPage() {
             {/* Mobile metadata line */}
             <ScrollableRow className="lg:hidden mb-2" contentClassName="gap-3 text-xs text-gray-400 dark:text-gray-500">
               <span className="inline-flex items-center gap-1 shrink-0">
-                <User className="h-3.5 w-3.5" />
-                {item.assignee_id
-                  ? members?.find(m => m.user_id === item.assignee_id)?.display_name ?? t('userPicker.unassigned')
-                  : t('userPicker.unassigned')}
+                <AgentAvatar name={assigneeName} user={assignee} fallback={<User className="h-3.5 w-3.5" />} />
+                <UserName name={assigneeName} user={assignee} />
               </span>
               {item.milestone_id && (
                 <span className="inline-flex items-center gap-1 shrink-0">
@@ -874,7 +875,7 @@ export function WorkItemDetailPage() {
                 {/* -mt-2 takes back the tabs' top padding, which puts the row's arrows level with the labels. */}
                 <nav className="min-w-0 flex-1 -mt-2">
                   {/* The Documents tab joins once its list has loaded, so the count is part of what brings the current tab into view. */}
-                  <ScrollableRow contentClassName="!gap-6" gradientFrom="from-gray-50 dark:from-gray-900" revealCurrentOn={`${activeTab}:${tabs.length}`}>
+                  <ScrollableRow contentClassName="!gap-4" gradientFrom="from-gray-50 dark:from-gray-900" revealCurrentOn={`${activeTab}:${tabs.length}`}>
                     {tabs.map((tab) => (
                       <button
                         key={tab.key}
@@ -911,6 +912,7 @@ export function WorkItemDetailPage() {
               {activeTab === 'activity' && <ActivityTimeline projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} onAttachmentClick={(id) => { setActiveTab('attachments'); setHighlightedAttachmentId(id) }} onCommentClick={(id) => { setActiveTab('comments'); setHighlightedCommentId(id) }} />}
               {activeTab === 'relations' && <RelationList projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />}
               {activeTab === 'repositories' && <RepositoryList projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />}
+              {activeTab === 'issues' && <ItemIssueList key={currentDisplayId} projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />}
               {activeTab === 'pull-requests' && <ItemPullRequests projectKey={projectKey ?? ''} itemNumber={itemNumber} itemTitle={item?.title ?? ''} readOnly={readOnly} />}
               {activeTab === 'documents' && <ItemDocuments projectKey={projectKey ?? ''} itemNumber={itemNumber} sessions={sessions} />}
               <UnsavedFormsTab active={activeTab === 'attachments'}>
@@ -960,6 +962,7 @@ export function WorkItemDetailPage() {
         position={descMention.dropdownPosition}
         onClose={descMention.onMentionClose}
         onSelect={descMention.onMentionSelect}
+        project={{ key: projectKey ?? '' }}
       />
 
       {/* Mobile properties modal */}

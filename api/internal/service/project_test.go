@@ -39,6 +39,10 @@ func (m *mockProjectRepo) Create(_ context.Context, project *model.Project) erro
 	now := time.Now()
 	project.CreatedAt = now
 	project.UpdatedAt = now
+	if !project.AgentWallsLoaded { // the columns default to true
+		project.AgentWalls = model.AgentWalls{Merge: true, Push: true, Done: true, Delete: true}
+		project.AgentWallsLoaded = true
+	}
 	m.projects[project.ID] = project
 	m.byKey[project.Key] = project
 	return nil
@@ -96,7 +100,7 @@ func (m *mockProjectRepo) ListAll(_ context.Context) ([]model.Project, error) {
 	return result, nil
 }
 
-func (m *mockProjectRepo) Update(_ context.Context, project *model.Project) error {
+func (m *mockProjectRepo) Update(_ context.Context, project *model.Project, walls *model.AgentWallsPatch) error {
 	existing, ok := m.projects[project.ID]
 	if !ok || existing.DeletedAt != nil {
 		return model.ErrNotFound
@@ -107,9 +111,30 @@ func (m *mockProjectRepo) Update(_ context.Context, project *model.Project) erro
 	}
 	now := time.Now()
 	project.UpdatedAt = now
+	project.AgentWalls = existing.AgentWalls
+	patchWalls(&project.AgentWalls, walls)
 	m.projects[project.ID] = project
 	m.byKey[project.Key] = project
 	return nil
+}
+
+// patchWalls changes the walls p names, as the UPDATE's COALESCE does.
+func patchWalls(walls *model.AgentWalls, p *model.AgentWallsPatch) {
+	if p == nil {
+		return
+	}
+	if p.Merge != nil {
+		walls.Merge = *p.Merge
+	}
+	if p.Push != nil {
+		walls.Push = *p.Push
+	}
+	if p.Done != nil {
+		walls.Done = *p.Done
+	}
+	if p.Delete != nil {
+		walls.Delete = *p.Delete
+	}
 }
 
 func (m *mockProjectRepo) Delete(_ context.Context, id uuid.UUID) error {
@@ -602,7 +627,7 @@ func TestUpdateProject_OwnerCanUpdate(t *testing.T) {
 	}
 
 	newName := "Updated Name"
-	project, err := svc.Update(context.Background(), info, "TT", &newName, nil, nil, false, nil, nil, false)
+	project, err := svc.Update(context.Background(), info, "TT", &newName, nil, nil, false, nil, nil, false, nil)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -630,7 +655,7 @@ func TestUpdateProject_MemberCannotUpdate(t *testing.T) {
 	})
 
 	newName := "Hacked"
-	_, err = svc.Update(context.Background(), memberInfo, "TT", &newName, nil, nil, false, nil, nil, false)
+	_, err = svc.Update(context.Background(), memberInfo, "TT", &newName, nil, nil, false, nil, nil, false, nil)
 	if err != model.ErrForbidden {
 		t.Fatalf("expected ErrForbidden, got %v", err)
 	}
@@ -1012,7 +1037,7 @@ func TestUpdateProject_ChangeKey(t *testing.T) {
 	}
 
 	newKey := "NKEY"
-	project, err := svc.Update(context.Background(), info, "TT", nil, &newKey, nil, false, nil, nil, false)
+	project, err := svc.Update(context.Background(), info, "TT", nil, &newKey, nil, false, nil, nil, false, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1031,7 +1056,7 @@ func TestUpdateProject_InvalidKey(t *testing.T) {
 	}
 
 	badKey := "bad-key"
-	_, err = svc.Update(context.Background(), info, "TT", nil, &badKey, nil, false, nil, nil, false)
+	_, err = svc.Update(context.Background(), info, "TT", nil, &badKey, nil, false, nil, nil, false, nil)
 	if err == nil {
 		t.Fatal("expected error for invalid key")
 	}
@@ -1051,7 +1076,7 @@ func TestUpdateProject_DuplicateKey(t *testing.T) {
 	}
 
 	dupKey := "AA"
-	_, err = svc.Update(context.Background(), info, "BB", nil, &dupKey, nil, false, nil, nil, false)
+	_, err = svc.Update(context.Background(), info, "BB", nil, &dupKey, nil, false, nil, nil, false, nil)
 	if err == nil {
 		t.Fatal("expected error for duplicate key")
 	}
@@ -1067,7 +1092,7 @@ func TestUpdateProject_Description(t *testing.T) {
 	}
 
 	desc := "New description"
-	project, err := svc.Update(context.Background(), info, "TT", nil, nil, &desc, false, nil, nil, false)
+	project, err := svc.Update(context.Background(), info, "TT", nil, nil, &desc, false, nil, nil, false, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1076,7 +1101,7 @@ func TestUpdateProject_Description(t *testing.T) {
 	}
 
 	// Clear description
-	project, err = svc.Update(context.Background(), info, "TT", nil, nil, nil, true, nil, nil, false)
+	project, err = svc.Update(context.Background(), info, "TT", nil, nil, nil, true, nil, nil, false, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1095,7 +1120,7 @@ func TestUpdateProject_DefaultWorkflow(t *testing.T) {
 	}
 
 	wfID := uuid.New()
-	project, err := svc.Update(context.Background(), info, "TT", nil, nil, nil, false, &wfID, nil, false)
+	project, err := svc.Update(context.Background(), info, "TT", nil, nil, nil, false, &wfID, nil, false, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

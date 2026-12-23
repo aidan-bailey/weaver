@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { MentionSearchModal } from '@/components/ui/MentionSearchModal'
 import { Avatar } from '@/components/ui/Avatar'
+import { UserName } from '@/components/ui/UserName'
 import { Spinner } from '@/components/ui/Spinner'
 import { ScrollableDate } from '@/components/ui/ScrollableDate'
 import { ViaAgentMark } from '@/components/workitems/ViaAgentMark'
@@ -169,9 +170,8 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
     return member?.display_name ?? t('common.unknown')
   }
 
-  function authorAvatarUrl(authorId: string | null): string | undefined {
-    if (!authorId) return undefined
-    return members?.find((m) => m.user_id === authorId)?.avatar_url
+  function author(authorId: string | null) {
+    return members?.find((m) => m.user_id === authorId)
   }
 
   /** Posts the new comment. Its text goes only once it is saved, also when the reader has moved to another item by then. */
@@ -361,9 +361,9 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
               )}
               <div className="flex items-center justify-between gap-2 mb-1">
                 <div className="flex items-start gap-2 min-w-0">
-                  <span className="mt-px inline-flex shrink-0"><Avatar name={authorName(c.author_id)} avatarUrl={authorAvatarUrl(c.author_id)} size="xs" /></span>
+                  <span className="mt-px inline-flex shrink-0"><Avatar name={authorName(c.author_id)} avatarUrl={author(c.author_id)?.avatar_url} agentIcon={author(c.author_id)?.agent_icon} size="xs" /></span>
                   <div className="flex flex-wrap items-center gap-x-2 min-w-0">
-                    <span className="text-sm font-medium text-gray-700 dark:text-gray-300 truncate">{authorName(c.author_id)}</span>
+                    <span className="text-sm font-medium text-gray-700 dark:text-gray-300 truncate"><UserName name={authorName(c.author_id)} user={author(c.author_id)} /></span>
                     {(() => {
                       const viaName = commentViaAgentName(c.via_agent)
                       return viaName ? <span className="flex items-center gap-2 min-w-0"><ViaAgentMark name={viaName} /></span> : null
@@ -434,12 +434,14 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
         position={newMention.dropdownPosition}
         onClose={newMention.onMentionClose}
         onSelect={newMention.onMentionSelect}
+        project={{ key: projectKey }}
       />
       <MentionSearchModal
         open={editMention.mentionModalOpen}
         position={editMention.dropdownPosition}
         onClose={editMention.onMentionClose}
         onSelect={editMention.onMentionSelect}
+        project={{ key: projectKey }}
       />
 
       <Modal open={!!confirmAction} onClose={() => setConfirmAction(null)} title={t('comments.visibilityConfirmTitle')}>

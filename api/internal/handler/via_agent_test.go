@@ -105,7 +105,7 @@ func newViaAgentEnv(t *testing.T) *viaAgentEnv {
 
 	h := env.handler
 	r := chi.NewRouter()
-	r.Use(middleware.Auth(authSvc))
+	r.Use(middleware.Auth(authSvc, nil))
 	r.Route("/api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}", func(r chi.Router) {
 		r.Patch("/", h.Update)
 		r.Get("/events", h.ListEvents)

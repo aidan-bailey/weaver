@@ -145,16 +145,18 @@ function cardHitPoint(page: Page, displayId: string) {
   });
 }
 
+const SLOW_FRAME_MS = 300;
+
 /**
- * Gives the page one animation frame every `ms` milliseconds, as a busy computer does. Over 250 ms, a wheel's
- * zoom goes from its first frame straight to its last, and no later frame puts right what that one got wrong.
+ * Gives the page one animation frame every 300 ms, as a busy computer does. Over 250 ms, a wheel's zoom
+ * goes from its first frame straight to its last, and no later frame puts right what that one got wrong.
  */
-async function slowFrames(page: Page, ms: number) {
+async function slowFrames(page: Page) {
   await page.evaluate((wait) => {
     const next = window.requestAnimationFrame.bind(window);
     window.requestAnimationFrame = (draw) => window.setTimeout(() => next(draw), wait);
     window.cancelAnimationFrame = (id) => window.clearTimeout(id);
-  }, ms);
+  }, SLOW_FRAME_MS);
 }
 
 /**
@@ -168,8 +170,12 @@ async function wheelOnce(page: Page, at: { x: number; y: number }, to: 'cards' |
   await waitReady(page);
 }
 
-/** How far, in pixels, the middle of `mark` is from the node it belongs to. */
+/**
+ * How far, in pixels, the middle of `mark` is from the node it belongs to, on a page with slow frames. Read once,
+ * after the next draws: until then a node read at a wrong position is reported there too, so the two agree.
+ */
 async function offNode(page: Page, mark: Locator, displayId: string) {
+  await page.waitForTimeout(3 * SLOW_FRAME_MS);
   const box = (await mark.boundingBox())!;
   const node = await nodePagePoint(page, displayId);
   return Math.hypot(box.x + box.width / 2 - node.x, box.y + box.height / 2 - node.y);
@@ -234,10 +240,10 @@ test.describe('Graph cards by zoom', () => {
     await page.goto(`/d/projects/${testProject.key}/graph`);
     await waitReady(page);
 
-    await slowFrames(page, 300);
+    await slowFrames(page);
     await wheelOnce(page, await nodePagePoint(page, a.display_id), 'cards');
     await expect(zoomCard(page, a.display_id)).toBeVisible();
-    await expect.poll(() => offNode(page, zoomCard(page, a.display_id), a.display_id)).toBeLessThan(3);
+    expect(await offNode(page, zoomCard(page, a.display_id), a.display_id)).toBeLessThan(3);
   });
 
   test('a zoom whose last frame turns the cards into dots puts the ring on its node', async ({
@@ -260,10 +266,10 @@ test.describe('Graph cards by zoom', () => {
     await wheelOnce(page, await nodePagePoint(page, a.display_id), 'cards');
     await expect(ring).toBeHidden();
 
-    await slowFrames(page, 300);
+    await slowFrames(page);
     await wheelOnce(page, await emptyCanvasPoint(page, [a.display_id, b.display_id]), 'dots');
     await expect(ring).toBeVisible();
-    await expect.poll(() => offNode(page, ring, a.display_id)).toBeLessThan(3);
+    expect(await offNode(page, ring, a.display_id)).toBeLessThan(3);
   });
 
   test("cards take the place of Sigma's labels and of its hover, and the dots get both back", async ({

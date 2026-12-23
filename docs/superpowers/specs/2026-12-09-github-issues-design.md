@@ -5,6 +5,10 @@ item: ADEVT-12
 
 # GitHub Issues
 
+**Revised for stories 3 and 4** (links and the board, search and `@`) by
+`docs/superpowers/specs/2026-12-22-github-issues-links-and-references-design.md`. Where the two
+differ on those stories, the later one holds.
+
 ## Intent
 
 The owner works in repositories whose other contributors live in GitHub's issue tracker. Today

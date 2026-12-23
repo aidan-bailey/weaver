@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Modal } from '@/components/ui/Modal'
 import { Avatar } from '@/components/ui/Avatar'
+import { UserName } from '@/components/ui/UserName'
 import { Spinner } from '@/components/ui/Spinner'
 import { getLocalizedError } from '@/utils/apiError'
 
@@ -85,8 +86,8 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
     return member?.display_name ?? t('common.unknown')
   }
 
-  function authorAvatarUrl(authorId: string): string | undefined {
-    return members?.find((m) => m.user_id === authorId)?.avatar_url
+  function author(authorId: string) {
+    return members?.find((m) => m.user_id === authorId)
   }
 
   function handleCreate() {
@@ -232,9 +233,9 @@ export function TimeEntryList({ projectKey, itemNumber, sortOrder = 'desc', read
         >
           <div className="flex items-center justify-between gap-2 mb-1">
             <div className="flex items-start gap-2 min-w-0">
-              <span className="mt-px inline-flex shrink-0"><Avatar name={authorName(entry.user_id)} avatarUrl={authorAvatarUrl(entry.user_id)} size="xs" /></span>
+              <span className="mt-px inline-flex shrink-0"><Avatar name={authorName(entry.user_id)} avatarUrl={author(entry.user_id)?.avatar_url} agentIcon={author(entry.user_id)?.agent_icon} size="xs" /></span>
               <div className="flex flex-wrap items-center gap-x-2 min-w-0">
-                <span className="text-sm font-medium text-gray-700 dark:text-gray-300 truncate">{authorName(entry.user_id)}</span>
+                <span className="text-sm font-medium text-gray-700 dark:text-gray-300 truncate"><UserName name={authorName(entry.user_id)} user={author(entry.user_id)} /></span>
                 <span className="text-sm font-semibold text-indigo-600 dark:text-indigo-400 shrink-0">
                   {formatDuration(entry.duration_seconds)}
                 </span>

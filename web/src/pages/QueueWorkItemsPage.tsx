@@ -5,6 +5,7 @@ import { useWatchedItemIDs, useBulkUpdateWorkItems, type BulkUpdateResult } from
 import { useWorkItemPages } from '@/hooks/useItemPages'
 import { useQueue } from '@/hooks/useQueues'
 import { useMembers } from '@/hooks/useProjects'
+import { pickablePeople } from '@/utils/userKind'
 import { useProjectLabels } from '@/hooks/useLabels'
 import { useProjectWorkflow, useAvailableStatuses } from '@/hooks/useWorkflows'
 import { useColumnWidths } from '@/hooks/useColumnWidths'
@@ -468,7 +469,7 @@ export function QueueWorkItemsPage() {
             <Select onChange={(e) => handleBulkAssign(e.target.value)} value="" disabled={bulkMutation.isPending}>
               <option value="">{t('workitems.bulk.assign')}</option>
               <option value="unassign">{t('workitems.bulk.unassign')}</option>
-              {(members ?? []).map((m) => (
+              {pickablePeople(members ?? []).map((m) => (
                 <option key={m.user_id} value={m.user_id}>{m.display_name}</option>
               ))}
             </Select>
@@ -537,6 +538,7 @@ export function QueueWorkItemsPage() {
                   statuses={allStatuses ?? statuses}
                   showDates
                   assigneeName={assigneeName(item.assignee_id, members, user, t)}
+                  assignee={members?.find((m) => m.user_id === item.assignee_id)}
                   inboxItemId={inboxByWorkItemId.get(item.id)}
                   isWatching={watchedItemIdSet.has(item.id)}
                   isCompleted={strikethroughEnabled && isItemCompleted(item.status, allStatuses ?? statuses)}

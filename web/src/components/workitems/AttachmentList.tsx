@@ -5,6 +5,7 @@ import { useAuth } from '@/contexts/AuthContext'
 import { useUnsavedForm } from '@/contexts/UnsavedFormsContext'
 import { useFileDownload } from '@/hooks/useFileDownload'
 import { useMembers } from '@/hooks/useProjects'
+import { AgentAvatar, UserName } from '@/components/ui/UserName'
 import { getAttachmentDownloadURL } from '@/api/workitems'
 import type { Attachment } from '@/api/workitems'
 import { Spinner } from '@/components/ui/Spinner'
@@ -60,9 +61,15 @@ export function AttachmentList({ projectKey, itemNumber, sortOrder = 'desc', hig
     return (user != null && uploaderId === user.id) || canManageAll
   }
 
-  function uploaderName(uploaderId: string): string {
+  function uploader(uploaderId: string) {
     const member = members?.find((m) => m.user_id === uploaderId)
-    return member?.display_name ?? t('common.unknown')
+    const name = member?.display_name ?? t('common.unknown')
+    return (
+      <>
+        <AgentAvatar name={name} user={member} className="mr-1" />
+        <UserName name={name} user={member} />
+      </>
+    )
   }
 
   const handleDownload = (attachmentId: string, filename: string) =>
@@ -189,7 +196,7 @@ export function AttachmentList({ projectKey, itemNumber, sortOrder = 'desc', hig
               <p role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400">{getLocalizedError(updateCommentMutation.error, t, 'workitems.detail.updateError')}</p>
             )}
             <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-              {formatFileSize(a.size_bytes)} &middot; {uploaderName(a.uploader_id)} &middot; {new Date(a.created_at).toLocaleString()}
+              {formatFileSize(a.size_bytes)} &middot; {uploader(a.uploader_id)} &middot; {new Date(a.created_at).toLocaleString()}
             </p>
             {failedDownload?.url === getAttachmentDownloadURL(projectKey, itemNumber, a.id) && (
               <p role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400 break-words">{t('attachments.downloadFailed', { filename: a.filename })}</p>

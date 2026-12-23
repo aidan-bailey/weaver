@@ -86,6 +86,7 @@ type QueueService struct {
 	queueTeams QueueTeamRepository
 	projects   ProjectRepository
 	members    ProjectMemberRepository
+	users      UserReader
 	publisher  EventPublisher
 	embedCache *FeatureFlagCache
 }
@@ -101,13 +102,14 @@ func (s *QueueService) SetEmbedCache(cache *FeatureFlagCache) {
 }
 
 // NewQueueService creates a new QueueService.
-func NewQueueService(queues QueueRepository, categories QueueCategoryRepository, queueTeams QueueTeamRepository, projects ProjectRepository, members ProjectMemberRepository) *QueueService {
+func NewQueueService(queues QueueRepository, categories QueueCategoryRepository, queueTeams QueueTeamRepository, projects ProjectRepository, members ProjectMemberRepository, users UserReader) *QueueService {
 	return &QueueService{
 		queues:     queues,
 		categories: categories,
 		queueTeams: queueTeams,
 		projects:   projects,
 		members:    members,
+		users:      users,
 	}
 }
 
@@ -133,6 +135,12 @@ func (s *QueueService) Create(ctx context.Context, info *model.AuthInfo, project
 	}
 	if !isValidPriority(input.DefaultPriority) {
 		return nil, fmt.Errorf("invalid default priority %q: %w", input.DefaultPriority, model.ErrValidation)
+	}
+
+	if input.DefaultAssigneeID != nil {
+		if err := refuseByID(ctx, s.users, *input.DefaultAssigneeID, agentNotAllowed); err != nil {
+			return nil, err
+		}
 	}
 
 	// Enforce only one public queue per project
@@ -285,6 +293,9 @@ func (s *QueueService) Update(ctx context.Context, info *model.AuthInfo, project
 	if input.ClearDefaultAssignee {
 		q.DefaultAssigneeID = nil
 	} else if input.DefaultAssigneeID != nil {
+		if err := refuseByID(ctx, s.users, *input.DefaultAssigneeID, agentNotAllowed); err != nil {
+			return nil, err
+		}
 		q.DefaultAssigneeID = input.DefaultAssigneeID
 	}
 

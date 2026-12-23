@@ -5,6 +5,7 @@ import { useWatchers, useAddWatcher, useRemoveWatcher, useToggleWatch } from '@/
 import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
 import { Avatar } from '@/components/ui/Avatar'
+import { pickablePeople } from '@/utils/userKind'
 import { useAuth } from '@/contexts/AuthContext'
 import type { Watcher, ViewerWatcherResponse } from '@/api/workitems'
 import type { ProjectMember } from '@/api/projects'
@@ -150,7 +151,7 @@ function AddWatcherForm({ members, existingWatcherIds, onAdd, isPending }: AddWa
   const inputRef = useRef<HTMLInputElement>(null)
 
   // Include viewers (they can be added as watchers)
-  const available = members.filter((m) => !existingWatcherIds.includes(m.user_id))
+  const available = pickablePeople(members).filter((m) => !existingWatcherIds.includes(m.user_id))
   const filtered = available.filter((m) => {
     if (!search) return true
     const q = search.toLowerCase()

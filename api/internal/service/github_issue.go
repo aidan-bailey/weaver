@@ -17,8 +17,11 @@ const issueSyncRequestMinAge = time.Minute
 
 // GitHubIssueStore reads the copy of GitHub issues (repository.GitHubIssueRepository).
 type GitHubIssueStore interface {
-	List(ctx context.Context, repoIDs []uuid.UUID, f model.GitHubIssueFilter) ([]model.GitHubIssue, bool, error)
-	Counts(ctx context.Context, repoIDs []uuid.UUID, f model.GitHubIssueFilter) (model.GitHubIssueCounts, error)
+	List(ctx context.Context, scope model.GitHubIssueScope, f model.GitHubIssueFilter) ([]model.GitHubIssue, bool, error)
+	Counts(ctx context.Context, scope model.GitHubIssueScope, f model.GitHubIssueFilter) (model.GitHubIssueCounts, error)
+	WorkCounts(ctx context.Context, scope model.GitHubIssueScope, f model.GitHubIssueFilter) (model.GitHubIssueWorkCounts, error)
+	WorkByIssues(ctx context.Context, projectID uuid.UUID, issueIDs []uuid.UUID) (map[uuid.UUID]string, error)
+	ItemsByIssues(ctx context.Context, projectID uuid.UUID, issueIDs []uuid.UUID) (map[uuid.UUID][]model.GitHubIssueItem, error)
 	GetByRepoAndNumber(ctx context.Context, repoID uuid.UUID, number int) (*model.GitHubIssue, error)
 	ListComments(ctx context.Context, issueID uuid.UUID) ([]model.GitHubIssueComment, error)
 	FilterOptions(ctx context.Context, repoIDs []uuid.UUID) (model.GitHubIssueFilterOptions, error)
@@ -96,8 +99,9 @@ type GitHubIssueRepoSync struct {
 // copy is then a frozen snapshot, and the states are as the last sync left them.
 type GitHubIssueSummary struct {
 	SyncEnabled  bool
-	Counts       model.GitHubIssueCounts
-	Repositories []GitHubIssueRepoSync // in ListByProject's order
+	Counts       model.GitHubIssueCounts     // by state, for the other filters
+	WorkCounts   model.GitHubIssueWorkCounts // by work, for the other filters
+	Repositories []GitHubIssueRepoSync       // in ListByProject's order
 }
 
 // GitHubIssueDetail is an issue with its repository and thread.
@@ -162,25 +166,54 @@ func repoIDsOf(repos []model.SourceRepo) []uuid.UUID {
 }
 
 // filtered checks the access, the filter and the repository it names, and
-// returns the project's GitHub repositories.
-func (s *GitHubIssueService) filtered(ctx context.Context, info *model.AuthInfo, projectKey string, f model.GitHubIssueFilter) ([]model.SourceRepo, error) {
+// returns the project's GitHub repositories and the scope to query.
+func (s *GitHubIssueService) filtered(ctx context.Context, info *model.AuthInfo, projectKey string, f model.GitHubIssueFilter) ([]model.SourceRepo, model.GitHubIssueScope, error) {
+	var scope model.GitHubIssueScope
 	project, err := s.project(ctx, info, projectKey)
 	if err != nil {
-		return nil, err
+		return nil, scope, err
 	}
 	switch f.State {
 	case "", model.GitHubIssueStateOpen, model.GitHubIssueStateClosed, model.GitHubIssueStateAll:
 	default:
-		return nil, model.NewKeyedError(model.ErrValidation, "issue_state_invalid", "state must be open, closed or all", nil)
+		return nil, scope, model.NewKeyedError(model.ErrValidation, "issue_state_invalid", "state must be open, closed or all", nil)
+	}
+	if f.Work != "" && !model.ValidGitHubIssueWork(f.Work) {
+		return nil, scope, model.NewKeyedError(model.ErrValidation, "issue_work_invalid", "work must be none, todo, in_progress or done", nil)
 	}
 	repos, err := s.scope(ctx, project.ID)
 	if err != nil {
-		return nil, err
+		return nil, scope, err
 	}
 	if f.RepositoryID != nil && !containsRepo(repos, *f.RepositoryID) {
-		return nil, model.ErrNotFound
+		return nil, scope, model.ErrNotFound
 	}
-	return repos, nil
+	return repos, model.GitHubIssueScope{ProjectID: project.ID, RepoIDs: repoIDsOf(repos)}, nil
+}
+
+// fillWork sets on each issue how far the project's linked items are with it,
+// and those items.
+func (s *GitHubIssueService) fillWork(ctx context.Context, projectID uuid.UUID, issues []model.GitHubIssue) error {
+	ids := make([]uuid.UUID, len(issues))
+	for i := range issues {
+		ids[i] = issues[i].ID
+	}
+	work, err := s.issues.WorkByIssues(ctx, projectID, ids)
+	if err != nil {
+		return fmt.Errorf("reading github issue work: %w", err)
+	}
+	items, err := s.issues.ItemsByIssues(ctx, projectID, ids)
+	if err != nil {
+		return fmt.Errorf("listing github issue items: %w", err)
+	}
+	for i := range issues {
+		issues[i].Work = work[issues[i].ID]
+		if issues[i].Work == "" {
+			issues[i].Work = model.GitHubIssueWorkNone
+		}
+		issues[i].Items = items[issues[i].ID]
+	}
+	return nil
 }
 
 func containsRepo(repos []model.SourceRepo, id uuid.UUID) bool {
@@ -195,13 +228,16 @@ func containsRepo(repos []model.SourceRepo, id uuid.UUID) bool {
 // List returns one page of the project's issues. It reads only the stored
 // copy, so it answers while a sync fails.
 func (s *GitHubIssueService) List(ctx context.Context, info *model.AuthInfo, projectKey string, f model.GitHubIssueFilter) (*GitHubIssueList, error) {
-	repos, err := s.filtered(ctx, info, projectKey, f)
+	repos, scope, err := s.filtered(ctx, info, projectKey, f)
 	if err != nil {
 		return nil, err
 	}
-	issues, hasMore, err := s.issues.List(ctx, repoIDsOf(repos), f)
+	issues, hasMore, err := s.issues.List(ctx, scope, f)
 	if err != nil {
 		return nil, fmt.Errorf("listing github issues: %w", err)
+	}
+	if err := s.fillWork(ctx, scope.ProjectID, issues); err != nil {
+		return nil, err
 	}
 	byID := make(map[uuid.UUID]model.SourceRepo, len(repos))
 	for _, r := range repos {
@@ -210,10 +246,10 @@ func (s *GitHubIssueService) List(ctx context.Context, info *model.AuthInfo, pro
 	return &GitHubIssueList{Issues: issues, Repos: byID, HasMore: hasMore}, nil
 }
 
-// Summary returns the open and closed totals for the filters and each GitHub
-// repository's sync state. A repository without a state is pending.
+// Summary returns the totals by state and by work for the filters and each
+// GitHub repository's sync state. A repository without a state is pending.
 func (s *GitHubIssueService) Summary(ctx context.Context, info *model.AuthInfo, projectKey string, f model.GitHubIssueFilter) (*GitHubIssueSummary, error) {
-	repos, err := s.filtered(ctx, info, projectKey, f)
+	repos, scope, err := s.filtered(ctx, info, projectKey, f)
 	if err != nil {
 		return nil, err
 	}
@@ -225,16 +261,20 @@ func (s *GitHubIssueService) Summary(ctx context.Context, info *model.AuthInfo, 
 		}
 		syncEnabled = cfg.Enabled
 	}
-	ids := repoIDsOf(repos)
-	counts, err := s.issues.Counts(ctx, ids, f)
+	counts, err := s.issues.Counts(ctx, scope, f)
 	if err != nil {
 		return nil, fmt.Errorf("counting github issues: %w", err)
 	}
-	summary := &GitHubIssueSummary{SyncEnabled: syncEnabled, Counts: counts, Repositories: make([]GitHubIssueRepoSync, 0, len(repos))}
+	workCounts, err := s.issues.WorkCounts(ctx, scope, f)
+	if err != nil {
+		return nil, fmt.Errorf("counting github issues by work: %w", err)
+	}
+	summary := &GitHubIssueSummary{SyncEnabled: syncEnabled, Counts: counts, WorkCounts: workCounts,
+		Repositories: make([]GitHubIssueRepoSync, 0, len(repos))}
 	if len(repos) == 0 {
 		return summary, nil
 	}
-	states, err := s.syncs.States(ctx, ids)
+	states, err := s.syncs.States(ctx, scope.RepoIDs)
 	if err != nil {
 		return nil, fmt.Errorf("reading issue sync states: %w", err)
 	}
@@ -303,7 +343,11 @@ func (s *GitHubIssueService) Get(ctx context.Context, info *model.AuthInfo, proj
 	if err != nil {
 		return nil, fmt.Errorf("listing github issue comments: %w", err)
 	}
-	return &GitHubIssueDetail{Issue: *issue, Repo: *repo, Comments: comments}, nil
+	filled := []model.GitHubIssue{*issue}
+	if err := s.fillWork(ctx, project.ID, filled); err != nil {
+		return nil, err
+	}
+	return &GitHubIssueDetail{Issue: filled[0], Repo: *repo, Comments: comments}, nil
 }
 
 // RequestSync asks for a fresh sync of the project's GitHub repositories and

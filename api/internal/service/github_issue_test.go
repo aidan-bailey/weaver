@@ -27,17 +27,44 @@ type ghiStore struct {
 	optsCalls int
 	optsIDs   []uuid.UUID
 	opts      model.GitHubIssueFilterOptions
+
+	listScope, countsScope, workScope model.GitHubIssueScope
+	countsF, workF                    model.GitHubIssueFilter
+	workCounts                        model.GitHubIssueWorkCounts
+	workCountsCalls                   int
+	work                              map[uuid.UUID]string
+	items                             map[uuid.UUID][]model.GitHubIssueItem
+	workByCalls, itemsByCalls         [][]uuid.UUID
+	byProjects                        []uuid.UUID // the project of each of those calls
 }
 
-func (s *ghiStore) List(_ context.Context, ids []uuid.UUID, f model.GitHubIssueFilter) ([]model.GitHubIssue, bool, error) {
+func (s *ghiStore) List(_ context.Context, scope model.GitHubIssueScope, f model.GitHubIssueFilter) ([]model.GitHubIssue, bool, error) {
 	s.listCalls++
-	s.listIDs, s.listF = ids, f
-	return s.issues, s.hasMore, nil
+	s.listScope, s.listIDs, s.listF = scope, scope.RepoIDs, f
+	return slices.Clone(s.issues), s.hasMore, nil
 }
 
-func (s *ghiStore) Counts(_ context.Context, ids []uuid.UUID, _ model.GitHubIssueFilter) (model.GitHubIssueCounts, error) {
-	s.countsIDs = ids
+func (s *ghiStore) Counts(_ context.Context, scope model.GitHubIssueScope, f model.GitHubIssueFilter) (model.GitHubIssueCounts, error) {
+	s.countsScope, s.countsIDs, s.countsF = scope, scope.RepoIDs, f
 	return s.counts, nil
+}
+
+func (s *ghiStore) WorkCounts(_ context.Context, scope model.GitHubIssueScope, f model.GitHubIssueFilter) (model.GitHubIssueWorkCounts, error) {
+	s.workCountsCalls++
+	s.workScope, s.workF = scope, f
+	return s.workCounts, nil
+}
+
+func (s *ghiStore) WorkByIssues(_ context.Context, projectID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]string, error) {
+	s.workByCalls = append(s.workByCalls, ids)
+	s.byProjects = append(s.byProjects, projectID)
+	return s.work, nil
+}
+
+func (s *ghiStore) ItemsByIssues(_ context.Context, projectID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID][]model.GitHubIssueItem, error) {
+	s.itemsByCalls = append(s.itemsByCalls, ids)
+	s.byProjects = append(s.byProjects, projectID)
+	return s.items, nil
 }
 
 func (s *ghiStore) GetByRepoAndNumber(context.Context, uuid.UUID, int) (*model.GitHubIssue, error) {
@@ -56,7 +83,7 @@ func (s *ghiStore) FilterOptions(_ context.Context, ids []uuid.UUID) (model.GitH
 }
 
 func (s *ghiStore) called() bool {
-	return s.listCalls+s.getCalls+s.optsCalls > 0 || s.listIDs != nil || s.countsIDs != nil
+	return s.listCalls+s.getCalls+s.optsCalls+s.workCountsCalls+len(s.byProjects) > 0 || s.listIDs != nil || s.countsIDs != nil
 }
 
 type ghiSyncs struct {
@@ -518,5 +545,109 @@ func TestGitHubIssueService_FilterOptions_Access(t *testing.T) {
 		if fx.store.called() {
 			t.Errorf("%s reached the store", who)
 		}
+	}
+}
+
+func TestList_FillsWorkAndItems(t *testing.T) {
+	fx := newGHIFixture(t)
+	linked, bare := uuid.New(), uuid.New()
+	fx.store.issues = []model.GitHubIssue{
+		{ID: linked, SourceRepositoryID: fx.gh.ID, Number: 2},
+		{ID: bare, SourceRepositoryID: fx.gh.ID, Number: 1},
+	}
+	item := model.GitHubIssueItem{ItemNumber: 7, DisplayID: "PROJ-7", Title: "t", Status: "doing", Category: "in_progress"}
+	fx.store.work = map[uuid.UUID]string{linked: model.GitHubIssueWorkInProgress}
+	fx.store.items = map[uuid.UUID][]model.GitHubIssueItem{linked: {item}}
+
+	list, err := fx.svc.List(context.Background(), fx.adm, "PROJ", model.GitHubIssueFilter{Work: "in_progress"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := list.Issues[0]; got.Work != model.GitHubIssueWorkInProgress || !slices.Equal(got.Items, []model.GitHubIssueItem{item}) {
+		t.Errorf("linked issue: work %q, items %+v", got.Work, got.Items)
+	}
+	if got := list.Issues[1]; got.Work != model.GitHubIssueWorkNone || len(got.Items) != 0 {
+		t.Errorf("an issue missing from the maps: work %q, items %+v", got.Work, got.Items)
+	}
+	page := []uuid.UUID{linked, bare}
+	if len(fx.store.workByCalls) != 1 || len(fx.store.itemsByCalls) != 1 ||
+		!slices.Equal(fx.store.workByCalls[0], page) || !slices.Equal(fx.store.itemsByCalls[0], page) {
+		t.Errorf("WorkByIssues %v, ItemsByIssues %v; want one call each for the page", fx.store.workByCalls, fx.store.itemsByCalls)
+	}
+	if !slices.Equal(fx.store.byProjects, []uuid.UUID{fx.project.ID, fx.project.ID}) || fx.store.listScope.ProjectID != fx.project.ID {
+		t.Errorf("projects = %v, list scope %v; want the project's ID", fx.store.byProjects, fx.store.listScope.ProjectID)
+	}
+	if fx.store.listF.Work != "in_progress" {
+		t.Errorf("work filter = %q", fx.store.listF.Work)
+	}
+}
+
+func TestList_WorkInvalid(t *testing.T) {
+	fx := newGHIFixture(t)
+	f := model.GitHubIssueFilter{Work: "started"}
+	for name, call := range map[string]func() error{
+		"List":    func() error { _, err := fx.svc.List(context.Background(), fx.adm, "PROJ", f); return err },
+		"Summary": func() error { _, err := fx.svc.Summary(context.Background(), fx.adm, "PROJ", f); return err },
+	} {
+		err := call()
+		if !errors.Is(err, model.ErrValidation) {
+			t.Errorf("%s: err = %v, want ErrValidation", name, err)
+		}
+		if key, _ := model.ErrorKey(err); key != "issue_work_invalid" {
+			t.Errorf("%s: error key = %q", name, key)
+		}
+	}
+	if fx.store.called() || fx.syncs.statesCall > 0 {
+		t.Error("a store was reached")
+	}
+	for _, work := range []string{"", "none", "todo", "in_progress", "done"} {
+		if _, err := fx.svc.List(context.Background(), fx.adm, "PROJ", model.GitHubIssueFilter{Work: work}); err != nil {
+			t.Errorf("work %q: %v", work, err)
+		}
+	}
+	if _, err := fx.svc.List(context.Background(), fx.nonMember, "PROJ", f); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("a non-member must learn nothing from validation: err = %v", err)
+	}
+}
+
+func TestSummary_WorkCounts(t *testing.T) {
+	fx := newGHIFixture(t)
+	fx.store.workCounts = model.GitHubIssueWorkCounts{None: 4, Todo: 3, InProgress: 2, Done: 1}
+	f := model.GitHubIssueFilter{State: "closed", Work: "done"}
+	s, err := fx.svc.Summary(context.Background(), fx.adm, "PROJ", f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.WorkCounts != fx.store.workCounts {
+		t.Errorf("work counts = %+v", s.WorkCounts)
+	}
+	// Each total drops its own filter in the repository, so both get the whole of it.
+	if fx.store.workF != f || fx.store.countsF != f {
+		t.Errorf("filters: work counts %+v, counts %+v", fx.store.workF, fx.store.countsF)
+	}
+	for name, scope := range map[string]model.GitHubIssueScope{"counts": fx.store.countsScope, "work counts": fx.store.workScope} {
+		if scope.ProjectID != fx.project.ID || !slices.Equal(scope.RepoIDs, []uuid.UUID{fx.gh.ID}) {
+			t.Errorf("%s scope = %+v", name, scope)
+		}
+	}
+}
+
+func TestGet_FillsWorkAndItems(t *testing.T) {
+	fx := newGHIFixture(t)
+	id := uuid.New()
+	fx.store.issue = &model.GitHubIssue{ID: id, SourceRepositoryID: fx.gh.ID, Number: 1}
+	item := model.GitHubIssueItem{ItemNumber: 3, DisplayID: "PROJ-3"}
+	fx.store.work = map[uuid.UUID]string{id: model.GitHubIssueWorkDone}
+	fx.store.items = map[uuid.UUID][]model.GitHubIssueItem{id: {item}}
+
+	d, err := fx.svc.Get(context.Background(), fx.as(model.ProjectRoleViewer), "PROJ", fx.gh.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Issue.Work != model.GitHubIssueWorkDone || !slices.Equal(d.Issue.Items, []model.GitHubIssueItem{item}) {
+		t.Errorf("work %q, items %+v", d.Issue.Work, d.Issue.Items)
+	}
+	if !slices.Equal(fx.store.byProjects, []uuid.UUID{fx.project.ID, fx.project.ID}) {
+		t.Errorf("projects = %v", fx.store.byProjects)
 	}
 }

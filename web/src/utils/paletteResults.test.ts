@@ -103,6 +103,15 @@ describe('groupEntityResults', () => {
     expect(sections.map((s) => s.entityType)).toEqual(['project', 'work_item', 'comment'])
   })
 
+  it('puts GitHub issues right after work items', () => {
+    const sections = groupEntityResults([
+      result('team', 'Team'),
+      result('github_issue', 'Login returns 500'),
+      result('work_item', '[task] Something'),
+    ])
+    expect(sections.map((s) => s.entityType)).toEqual(['work_item', 'github_issue', 'team'])
+  })
+
   it('keeps every hit of a type together, in arrival order', () => {
     const sections = groupEntityResults([
       result('work_item', 'first'),

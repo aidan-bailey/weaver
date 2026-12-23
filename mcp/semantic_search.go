@@ -6,8 +6,10 @@ import (
 	"strings"
 )
 
-// searchEntityTypes are the entity types /api/v1/search indexes, in the order
-// the tool lists them.
+// searchEntityTypes are the entity types the tool searches, in the order it
+// lists them. /api/v1/search also knows github_issue, left out on purpose: the
+// tool must not hand agents issue text, which strangers write, and adding the
+// type would do that.
 var searchEntityTypes = []string{"work_item", "project", "milestone", "queue", "team", "comment", "attachment"}
 
 // keywordBlindTypes are the entity types full-text search does not cover, in

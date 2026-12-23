@@ -108,6 +108,7 @@ type OncallService struct {
 	teams     TeamRepository
 	projects  ProjectRepository
 	members   ProjectMemberRepository
+	users     UserReader
 	publisher EventPublisher
 }
 
@@ -117,12 +118,14 @@ func NewOncallService(
 	teams TeamRepository,
 	projects ProjectRepository,
 	members ProjectMemberRepository,
+	users UserReader,
 ) *OncallService {
 	return &OncallService{
 		oncall:   oncall,
 		teams:    teams,
 		projects: projects,
 		members:  members,
+		users:    users,
 	}
 }
 
@@ -620,6 +623,9 @@ func (s *OncallService) CreateOverride(ctx context.Context, info *model.AuthInfo
 	if overrideMember.Role == model.ProjectRoleCustomer {
 		return nil, fmt.Errorf("customers cannot be assigned as on-call override: %w", model.ErrValidation)
 	}
+	if err := refuseByID(ctx, s.users, input.OverrideUserID, agentNotAllowed); err != nil {
+		return nil, err
+	}
 
 	override := &model.OncallOverride{
 		ID:             uuid.Must(uuid.NewV7()),
@@ -764,6 +770,9 @@ func (s *OncallService) UpdateOverride(ctx context.Context, info *model.AuthInfo
 		}
 		if overrideMember.Role == model.ProjectRoleCustomer {
 			return nil, fmt.Errorf("customers cannot be assigned as on-call override: %w", model.ErrValidation)
+		}
+		if err := refuseByID(ctx, s.users, *input.OverrideUserID, agentNotAllowed); err != nil {
+			return nil, err
 		}
 		override.OverrideUserID = *input.OverrideUserID
 	}
@@ -1026,6 +1035,9 @@ func (s *OncallService) validateMembers(ctx context.Context, teamID uuid.UUID, m
 	for _, id := range memberIDs {
 		if !memberSet[id] {
 			return fmt.Errorf("user %s is not a team member: %w", id, model.ErrValidation)
+		}
+		if err := refuseByID(ctx, s.users, id, agentNotAllowed); err != nil {
+			return err
 		}
 	}
 

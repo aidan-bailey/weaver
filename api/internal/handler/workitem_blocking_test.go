@@ -291,7 +291,7 @@ func (env *workItemTestEnv) withWorkflow(t *testing.T) {
 		t.Fatalf("getting project: %v", err)
 	}
 	project.DefaultWorkflowID = &wf.ID
-	env.projectRepo.Update(context.Background(), project)
+	env.projectRepo.Update(context.Background(), project, nil)
 }
 
 // patchItem sends PATCH .../items/{itemNumber} and decodes the response.

@@ -181,7 +181,7 @@ test.describe('In German, with entries months old', () => {
     await answerWith(page, /\/api\/v1\/[^/]+\/projects\/[^/]+\/issues(\?|$)/, {
       id: randomUUID(), repository, number: 1, title: 'Login returns 500 on expired token', state: 'open', state_reason: null,
       author: { login: 'octo', avatar_url: null }, labels: [], assignees: [], milestone: null, comment_count: 2,
-      html_url: 'https://github.com/', created_at: old, updated_at: old, closed_at: null,
+      html_url: 'https://github.com/', created_at: old, updated_at: old, closed_at: null, work: 'none', items: [],
     });
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto(`/d/projects/${testProject.key}/issues`);

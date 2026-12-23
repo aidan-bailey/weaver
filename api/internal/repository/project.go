@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/aidan-bailey/weaver/internal/model"
@@ -43,6 +44,11 @@ func (r *ProjectRepository) Create(ctx context.Context, project *model.Project) 
 	return nil
 }
 
+// projectColumns are the columns scanProjectRow reads, of projects aliased p.
+// Every query that loads a model.Project selects them.
+const projectColumns = `p.id, p.name, p.key, p.description, p.namespace_id, p.default_workflow_id, p.home_source_repository_id, p.business_hours,
+		p.agent_wall_merge, p.agent_wall_push, p.agent_wall_done, p.agent_wall_delete, p.item_counter, p.created_at, p.updated_at`
+
 // GetByKey returns a project by its unique key (e.g., "INFRA").
 // When namespace context is present, scopes the lookup to that namespace.
 // Otherwise falls back to a global search for backward compatibility.
@@ -52,24 +58,24 @@ func (r *ProjectRepository) GetByKey(ctx context.Context, key string) (*model.Pr
 		return r.GetByKeyAndNamespace(ctx, namespaceID, key)
 	}
 	row := r.db.QueryRowContext(ctx,
-		`SELECT id, name, key, description, namespace_id, default_workflow_id, home_source_repository_id, business_hours, item_counter, created_at, updated_at
-		 FROM projects WHERE key = $1 AND deleted_at IS NULL`, key)
+		`SELECT `+projectColumns+`
+		 FROM projects p WHERE p.key = $1 AND p.deleted_at IS NULL`, key)
 	return scanProject(row)
 }
 
 // GetByKeyAndNamespace returns a project by its key scoped to a specific namespace.
 func (r *ProjectRepository) GetByKeyAndNamespace(ctx context.Context, namespaceID uuid.UUID, key string) (*model.Project, error) {
 	row := r.db.QueryRowContext(ctx,
-		`SELECT id, name, key, description, namespace_id, default_workflow_id, home_source_repository_id, business_hours, item_counter, created_at, updated_at
-		 FROM projects WHERE namespace_id = $1 AND key = $2 AND deleted_at IS NULL`, namespaceID, key)
+		`SELECT `+projectColumns+`
+		 FROM projects p WHERE p.namespace_id = $1 AND p.key = $2 AND p.deleted_at IS NULL`, namespaceID, key)
 	return scanProject(row)
 }
 
 // GetByID returns a project by ID.
 func (r *ProjectRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.Project, error) {
 	row := r.db.QueryRowContext(ctx,
-		`SELECT id, name, key, description, namespace_id, default_workflow_id, home_source_repository_id, business_hours, item_counter, created_at, updated_at
-		 FROM projects WHERE id = $1 AND deleted_at IS NULL`, id)
+		`SELECT `+projectColumns+`
+		 FROM projects p WHERE p.id = $1 AND p.deleted_at IS NULL`, id)
 	return scanProject(row)
 }
 
@@ -95,7 +101,7 @@ func (r *ProjectRepository) SetNamespaceID(ctx context.Context, projectID, names
 // ListByUser returns all non-deleted projects the given user is a member of.
 func (r *ProjectRepository) ListByUser(ctx context.Context, userID uuid.UUID) ([]model.Project, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT p.id, p.name, p.key, p.description, p.namespace_id, p.default_workflow_id, p.home_source_repository_id, p.business_hours, p.item_counter, p.created_at, p.updated_at
+		`SELECT `+projectColumns+`
 		 FROM projects p
 		 INNER JOIN project_members pm ON pm.project_id = p.id
 		 WHERE pm.user_id = $1 AND p.deleted_at IS NULL
@@ -111,9 +117,9 @@ func (r *ProjectRepository) ListByUser(ctx context.Context, userID uuid.UUID) ([
 // ListAll returns all non-deleted projects (for global admins).
 func (r *ProjectRepository) ListAll(ctx context.Context) ([]model.Project, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, name, key, description, namespace_id, default_workflow_id, home_source_repository_id, business_hours, item_counter, created_at, updated_at
-		 FROM projects WHERE deleted_at IS NULL
-		 ORDER BY name`)
+		`SELECT `+projectColumns+`
+		 FROM projects p WHERE p.deleted_at IS NULL
+		 ORDER BY p.name`)
 	if err != nil {
 		return nil, fmt.Errorf("querying all projects: %w", err)
 	}
@@ -170,17 +176,32 @@ func (r *ProjectRepository) ListScope(ctx context.Context, userID uuid.UUID, all
 	return result, nil
 }
 
-// Update modifies a project's mutable fields.
-func (r *ProjectRepository) Update(ctx context.Context, project *model.Project) error {
+// updateProjectQuery keeps the row's own value of each agent wall whose
+// parameter is null, so a wall turned on since the project was read stays on.
+const updateProjectQuery = `UPDATE projects SET name = $1, key = $2, description = $3, default_workflow_id = $4, business_hours = $5,
+		agent_wall_merge = COALESCE($6, agent_wall_merge), agent_wall_push = COALESCE($7, agent_wall_push),
+		agent_wall_done = COALESCE($8, agent_wall_done), agent_wall_delete = COALESCE($9, agent_wall_delete), updated_at = now()
+	WHERE id = $10 AND deleted_at IS NULL`
+
+// Update modifies a project's mutable fields. Its agent walls are changed only
+// by walls, and only those it names (nil names none): project.AgentWalls is
+// never written, nor brought up to date. It refuses a project that wasn't read
+// from the database, whose empty fields would overwrite the stored ones.
+func (r *ProjectRepository) Update(ctx context.Context, project *model.Project, walls *model.AgentWallsPatch) error {
+	if !project.AgentWallsLoaded {
+		return fmt.Errorf("updating project %s: its agent walls were not loaded", project.ID)
+	}
 	businessHoursJSON, err := json.Marshal(project.BusinessHours)
 	if err != nil {
 		return fmt.Errorf("marshaling business hours: %w", err)
 	}
 
-	result, err := r.db.ExecContext(ctx,
-		`UPDATE projects SET name = $1, key = $2, description = $3, default_workflow_id = $4, business_hours = $5, updated_at = now()
-		 WHERE id = $6 AND deleted_at IS NULL`,
-		project.Name, project.Key, project.Description, project.DefaultWorkflowID, businessHoursJSON, project.ID)
+	if walls == nil {
+		walls = &model.AgentWallsPatch{}
+	}
+	result, err := r.db.ExecContext(ctx, updateProjectQuery,
+		project.Name, project.Key, project.Description, project.DefaultWorkflowID, businessHoursJSON,
+		walls.Merge, walls.Push, walls.Done, walls.Delete, project.ID)
 	if err != nil {
 		return fmt.Errorf("updating project: %w", err)
 	}
@@ -326,27 +347,47 @@ func uuidArray(ids []uuid.UUID) string {
 }
 
 func scanProject(row *sql.Row) (*model.Project, error) {
-	var p model.Project
-	var description sql.NullString
-	var namespaceID *uuid.UUID
-	var workflowID *uuid.UUID
-	var homeRepoID uuid.NullUUID
-	var businessHoursRaw []byte
-
-	err := row.Scan(&p.ID, &p.Name, &p.Key, &description,
-		&namespaceID, &workflowID, &homeRepoID, &businessHoursRaw, &p.ItemCounter, &p.CreatedAt, &p.UpdatedAt)
-	if err == sql.ErrNoRows {
+	p, err := scanProjectRow(row)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, model.ErrNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("scanning project: %w", err)
 	}
+	return p, nil
+}
+
+func scanProjects(rows *sql.Rows) ([]model.Project, error) {
+	var projects []model.Project
+	for rows.Next() {
+		p, err := scanProjectRow(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scanning project row: %w", err)
+		}
+		projects = append(projects, *p)
+	}
+
+	return projects, rows.Err()
+}
+
+// scanProjectRow reads one row of projectColumns.
+func scanProjectRow(row interface{ Scan(dest ...any) error }) (*model.Project, error) {
+	var p model.Project
+	var description sql.NullString
+	var homeRepoID uuid.NullUUID
+	var businessHoursRaw []byte
+
+	if err := row.Scan(&p.ID, &p.Name, &p.Key, &description,
+		&p.NamespaceID, &p.DefaultWorkflowID, &homeRepoID, &businessHoursRaw,
+		&p.AgentWalls.Merge, &p.AgentWalls.Push, &p.AgentWalls.Done, &p.AgentWalls.Delete,
+		&p.ItemCounter, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		return nil, err
+	}
+	p.AgentWallsLoaded = true
 
 	if description.Valid {
 		p.Description = &description.String
 	}
-	p.NamespaceID = namespaceID
-	p.DefaultWorkflowID = workflowID
 	if homeRepoID.Valid {
 		p.HomeSourceRepositoryID = &homeRepoID.UUID
 	}
@@ -358,42 +399,6 @@ func scanProject(row *sql.Row) (*model.Project, error) {
 	}
 
 	return &p, nil
-}
-
-func scanProjects(rows *sql.Rows) ([]model.Project, error) {
-	var projects []model.Project
-	for rows.Next() {
-		var p model.Project
-		var description sql.NullString
-		var namespaceID *uuid.UUID
-		var workflowID *uuid.UUID
-		var homeRepoID uuid.NullUUID
-		var businessHoursRaw []byte
-
-		if err := rows.Scan(&p.ID, &p.Name, &p.Key, &description,
-			&namespaceID, &workflowID, &homeRepoID, &businessHoursRaw, &p.ItemCounter, &p.CreatedAt, &p.UpdatedAt); err != nil {
-			return nil, fmt.Errorf("scanning project row: %w", err)
-		}
-
-		if description.Valid {
-			p.Description = &description.String
-		}
-		p.NamespaceID = namespaceID
-		p.DefaultWorkflowID = workflowID
-		if homeRepoID.Valid {
-			p.HomeSourceRepositoryID = &homeRepoID.UUID
-		}
-		if len(businessHoursRaw) > 0 && string(businessHoursRaw) != "null" {
-			var bh model.BusinessHoursConfig
-			if err := json.Unmarshal(businessHoursRaw, &bh); err == nil {
-				p.BusinessHours = &bh
-			}
-		}
-
-		projects = append(projects, p)
-	}
-
-	return projects, rows.Err()
 }
 
 // ResolveNamespaces returns namespace slug, display_name, icon, and color for the given project keys.

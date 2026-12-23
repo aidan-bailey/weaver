@@ -47,7 +47,7 @@ test.describe('Project pages on a phone', () => {
     await addPerson(request, testUser.token, otherKey, name);
 
     await page.goto(`/d/projects/${testProject.key}/settings?tab=users`);
-    const search = page.getByPlaceholder('Search by name or email...');
+    const search = page.getByPlaceholder('Search people and agents…');
     await expect(search).toBeVisible({ timeout: 15000 });
     await search.fill(name);
     const match = page.getByRole('button', { name: new RegExp(name) });

@@ -113,7 +113,7 @@ The test handle reads attributes, never pixels, so pin a layer with a pointer te
 
 **Cause:** `setSetting` reloads every node at its raw coordinates at once and frames them only at the next draw. Until then `getNodeDisplayData`, and so everything computed from it (`viewportOf`, and `fitTo` through `@sigma/utils`), answers in the wrong units, with no error. The camera's next frame hides it, unless the setting changed on an animation's last frame.
 
-**Rule:** call `renderer.refresh()` right after `setSetting`, before anything reads a position (`judgeCards` in `web/src/components/workitems/graph/WorkItemGraphCanvas.tsx`). To see such a fault every time, slow the page's frames past the animation's length (`slowFrames` in `test/e2e/tests/workitems/graph-zoom-cards.spec.ts`).
+**Rule:** call `renderer.refresh()` right after `setSetting`, before anything reads a position (`judgeCards` in `web/src/components/workitems/graph/WorkItemGraphCanvas.tsx`). To see such a fault every time, slow the page's frames past the animation's length (`slowFrames` in `test/e2e/tests/workitems/graph-zoom-cards.spec.ts`), and measure once, after the next draw: until then the node is reported at the wrong place too, so a poll finds the two together and passes with the fault there.
 
 ## Clicks, double-clicks and hovers in an E2E spec
 

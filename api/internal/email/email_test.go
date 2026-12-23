@@ -103,6 +103,53 @@ func TestSendReturnsErrorWhenDisabled(t *testing.T) {
 	}
 }
 
+// reservedRecipients are addresses on the reserved domains, in another case and
+// with a display name.
+var reservedRecipients = []string{
+	"X@Agents.Weaver.Local",
+	"oauth_1@OAUTH.weaver.local",
+	"Name <x@agents.weaver.local>",
+}
+
+// unreadableSettings fails the test when the SMTP config is read.
+type unreadableSettings struct{ t *testing.T }
+
+func (u unreadableSettings) Get(_ context.Context, key string) (*model.SystemSetting, error) {
+	u.t.Errorf("read setting %q for a reserved address", key)
+	return nil, model.ErrNotFound
+}
+
+func TestSend_DropsReservedAddress_SMTPOff(t *testing.T) {
+	raw, _ := json.Marshal(model.SMTPConfig{Enabled: false})
+	reader := &mockSettingsReader{
+		settings: map[string]*model.SystemSetting{
+			model.SettingSMTPConfig: {Key: model.SettingSMTPConfig, Value: raw},
+		},
+	}
+	sender := NewSender(newTestEncryptor(t), reader)
+
+	for _, to := range reservedRecipients {
+		if err := sender.Send(context.Background(), to, "subj", "body"); err != nil {
+			t.Errorf("Send(%q) = %v, want nil", to, err)
+		}
+	}
+
+	err := sender.Send(context.Background(), "to@test.com", "subj", "body")
+	if err == nil || err.Error() != "smtp is not enabled" {
+		t.Errorf("Send to an ordinary address = %v, want smtp is not enabled", err)
+	}
+}
+
+func TestSend_DropsReservedAddress_SMTPOn(t *testing.T) {
+	sender := NewSender(newTestEncryptor(t), unreadableSettings{t})
+
+	for _, to := range reservedRecipients {
+		if err := sender.Send(context.Background(), to, "subj", "body"); err != nil {
+			t.Errorf("Send(%q) = %v, want nil", to, err)
+		}
+	}
+}
+
 func TestBuildMessage(t *testing.T) {
 	msg := buildMessage("Weaver", "noreply@example.com", "user@test.com", "Test Subject", "<p>Hello</p>", "<test-id@example.com>")
 	s := string(msg)

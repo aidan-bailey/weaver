@@ -127,7 +127,7 @@ test.describe('Email-based Project Invites', () => {
     await page.waitForLoadState('networkidle');
 
     // Find the unified search input
-    const searchInput = page.getByPlaceholder('Search by name or email...');
+    const searchInput = page.getByPlaceholder('Search people and agents…');
     await expect(searchInput).toBeVisible();
 
     // Type an email address that doesn't match any namespace member

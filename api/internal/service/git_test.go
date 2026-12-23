@@ -165,6 +165,12 @@ func TestGitService_Authenticate_LookupFailureLogLevel(t *testing.T) {
 	}
 }
 
+func agentUser() *model.AuthInfo {
+	info := plainUser()
+	info.Kind = model.UserKindAgent
+	return info
+}
+
 // gitFixture is a service over fakes where a plain user is a namespace member
 // of the repository "My Repo", whose mirror is ready.
 type gitFixture struct {
@@ -297,6 +303,56 @@ func TestGitService_Open(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An agent user's key pushes nowhere, and the answer is the same whatever its
+// memberships and permissions would have allowed.
+func TestGitOpen_AgentKey_PushRefused(t *testing.T) {
+	viewerOnly := func(f *gitFixture) {
+		f.members.member, f.members.err = nil, model.ErrNotFound
+		f.access.ok, f.access.write = true, false
+	}
+	tests := []struct {
+		name        string
+		mutate      func(f *gitFixture)
+		permissions []string
+	}{
+		{name: "with write access"},
+		{name: "without write access", mutate: viewerOnly},
+		{name: "a read-only key", permissions: []string{model.PermissionRead}},
+		{name: "while hosting is off", mutate: func(f *gitFixture) { f.deps.Mirror = nil }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newGitFixture()
+			if tt.mutate != nil {
+				tt.mutate(f)
+			}
+			info := agentUser()
+			info.Permissions = tt.permissions
+			err := f.service().Open(context.Background(), info, f.repo.ID, true)
+			wantGitError(t, err, http.StatusForbidden, "an agent's key can't push to Weaver yet")
+		})
+	}
+}
+
+// An agent user's key fetches what its memberships let it read, as a person's
+// does.
+func TestGitOpen_AgentKey_FetchAllowed(t *testing.T) {
+	f := newGitFixture()
+	if err := f.service().Open(context.Background(), agentUser(), f.repo.ID, false); err != nil {
+		t.Fatalf("an agent member's fetch: err = %v, want nil", err)
+	}
+
+	f.members.member, f.members.err = nil, model.ErrNotFound
+	f.access.ok = true
+	if err := f.service().Open(context.Background(), agentUser(), f.repo.ID, false); err != nil {
+		t.Fatalf("an agent project viewer's fetch: err = %v, want nil", err)
+	}
+
+	f.access.ok = false
+	err := f.service().Open(context.Background(), agentUser(), f.repo.ID, false)
+	wantGitError(t, err, http.StatusNotFound, "repository not found")
 }
 
 func TestGitService_Open_DependencyErrorsAreNotGitErrors(t *testing.T) {

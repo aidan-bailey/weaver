@@ -71,6 +71,20 @@ export async function createProject(
   return body.data;
 }
 
+/** Sets some of a project's "agents need a person to" switches; one left out stays as it is. */
+export async function setAgentWalls(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  walls: Partial<Record<'merge' | 'push' | 'done' | 'delete', boolean>>,
+): Promise<void> {
+  const res = await request.patch(`${BASE_URL}/api/v1/default/projects/${projectKey}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { agent_walls: walls },
+  });
+  if (!res.ok()) throw new Error(`Set agent walls failed (${res.status()}): ${await res.text()}`);
+}
+
 export async function listUsers(
   request: APIRequestContext,
   adminToken: string,
@@ -1464,6 +1478,7 @@ export interface UserSearchResultE2E {
   display_name: string;
   global_role: string;
   namespace_slugs?: string[];
+  kind?: 'person' | 'agent';
 }
 
 export async function searchUsers(
@@ -2604,6 +2619,51 @@ export async function assignProjectRepository(
     data: { repository_id: repoId },
   });
   if (!res.ok()) throw new Error(`Assign repository failed (${res.status()}): ${await res.text()}`);
+}
+
+export async function unassignProjectRepository(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  repoId: string,
+  namespace = 'default',
+): Promise<void> {
+  const res = await request.delete(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/repositories/${repoId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok()) throw new Error(`Unassign repository failed (${res.status()}): ${await res.text()}`);
+}
+
+/** Links a copied GitHub issue to a work item. */
+export async function linkItemIssue(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  itemNumber: number,
+  repoId: string,
+  number: number,
+  namespace = 'default',
+): Promise<void> {
+  const res = await request.post(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items/${itemNumber}/issues`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { repository_id: repoId, number },
+  });
+  if (!res.ok()) throw new Error(`Link issue failed (${res.status()}): ${await res.text()}`);
+}
+
+export async function listItemIssues(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  itemNumber: number,
+  namespace = 'default',
+): Promise<{ number: number; title: string | null; assigned: boolean; repository: { id: string } }[]> {
+  const res = await request.get(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items/${itemNumber}/issues`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok()) throw new Error(`List item issues failed (${res.status()}): ${await res.text()}`);
+  const body = await res.json();
+  return body.data;
 }
 
 /** The mirror status of a repository in the default namespace, read as a namespace admin with `token`. */

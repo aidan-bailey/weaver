@@ -41,6 +41,8 @@ func walkRoutes(t *testing.T) []string {
 func TestRouter_BuildsAndWalks(t *testing.T) {
 	routes := walkRoutes(t)
 
+	// A new route raises this count, and goes in one of agent_routes.go's lists:
+	// closed to agents, unless an agent needs it.
 	if len(routes) != 423 {
 		t.Errorf("router has %d routes, want 423", len(routes))
 	}

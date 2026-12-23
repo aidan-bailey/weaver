@@ -955,6 +955,25 @@ func TestRefresh_DisabledAccount(t *testing.T) {
 	}
 }
 
+// The refusal is generateJWT's own, not one wrapped as a failure to sign.
+func TestRefresh_AgentUserRefused(t *testing.T) {
+	for name, active := range map[string]bool{"active": true, "deactivated": false} {
+		t.Run(name, func(t *testing.T) {
+			svc, userRepo, _ := newTestAuthService()
+			user := createTestUser(t, userRepo, "agent@example.com", "pass", model.RoleUser)
+			user.Kind, user.IsActive = model.UserKindAgent, active
+
+			token, err := svc.Refresh(context.Background(), &model.AuthInfo{UserID: user.ID, GlobalRole: model.RoleUser})
+			if err != errAgentUserNoSignIn {
+				t.Errorf("err = %v, want %v", err, errAgentUserNoSignIn)
+			}
+			if token != "" {
+				t.Error("a token was signed for an agent user")
+			}
+		})
+	}
+}
+
 func TestRefresh_UserNotFound(t *testing.T) {
 	svc, _, _ := newTestAuthService()
 

@@ -353,6 +353,11 @@ func (s *AuthService) Refresh(ctx context.Context, info *model.AuthInfo) (string
 		return "", fmt.Errorf("looking up user: %w", err)
 	}
 
+	// Before the active check, so a deactivated agent gets the same answer.
+	if user.IsAgent() {
+		return "", errAgentUserNoSignIn
+	}
+
 	if !user.IsActive {
 		return "", model.ErrAccountDisabled
 	}

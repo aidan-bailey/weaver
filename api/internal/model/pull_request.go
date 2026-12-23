@@ -48,9 +48,10 @@ const (
 // PullRequest is a request to land a session's branch on a base branch of a
 // source repository. RepositoryName, RepositoryFullName, AuthorName,
 // AuthorAvatarURL, AuthorKind, AuthorAgentIcon, CommentCount and
-// RepositoryProvider are read-only joins that a write ignores. The GitHub fields mirror the GitHub pull request the row
-// stands for: GitHubNumber is nil until it is created or adopted, and
-// GitHubErrorKey is nil while the last step toward GitHub went well.
+// RepositoryProvider are read-only joins that a write ignores. The GitHub
+// fields mirror the GitHub pull request the row stands for: GitHubNumber is nil
+// until it is created or adopted, and GitHubErrorKey is nil while the last step
+// toward GitHub went well.
 type PullRequest struct {
 	ID                 uuid.UUID
 	RepositoryID       uuid.UUID

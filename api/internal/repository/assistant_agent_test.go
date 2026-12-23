@@ -62,10 +62,11 @@ func TestAssistantAgentQueries_PlaceColumns(t *testing.T) {
 	}
 }
 
-// TestAgentUserQueries_Shape pins what the DB tests can't show: the insert
-// repeats the predicate of the agent's partial unique index, without which
-// Postgres finds no index to arbitrate on; no query but the insert sets a user
-// active; and EnsureAgentUsers's lock takes the agents in one order.
+// TestAgentUserQueries_Shape pins the queries' text because a plain go test
+// skips the DB tests, which run them. The insert repeats the predicate of the
+// agent's partial unique index, without which Postgres finds no index to
+// arbitrate on; no query but the insert sets a user active; and
+// EnsureAgentUsers's lock takes the agents in one order.
 func TestAgentUserQueries_Shape(t *testing.T) {
 	if !strings.Contains(insertAgentUserQuery, "ON CONFLICT (agent_id) WHERE agent_id IS NOT NULL DO NOTHING") {
 		t.Errorf("insertAgentUserQuery does not arbitrate on the agent's unique index: %s", insertAgentUserQuery)

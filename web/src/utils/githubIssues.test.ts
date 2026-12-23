@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import type { IssueFilter, IssueRepo, IssueSummaryRepo } from '@/api/githubIssues'
+import type { GitHubIssue, IssueFilter, IssueRepo, IssueSummaryRepo } from '@/api/githubIssues'
 import {
   repoLabel,
   issuesBackSearch,
@@ -15,6 +15,12 @@ import {
   safeLinkHref,
   safeImageSrc,
   issueStateKey,
+  mergeIssueRepos,
+  issueEventRef,
+  ISSUE_WORK_VALUES,
+  issueWorkKey,
+  issuesViewFromParams,
+  uniqueIssues,
 } from './githubIssues'
 
 const A: IssueRepo = { id: 'a', name: 'api', full_name: 'acme/api' }
@@ -76,6 +82,60 @@ describe('issue filter params', () => {
     const f: IssueFilter = { state: 'all', label: 'good first issue', q: '#12' }
     expect(issueFilterFromParams(issueFilterToParams(f))).toEqual(f)
   })
+  it.each(['none', 'todo', 'in_progress', 'done'] as const)('round-trips work=%s beside the other filters', (work) => {
+    const f: IssueFilter = { state: 'all', repository: UUID, label: 'bug', assignee: 'octo', q: 'login', work }
+    expect(issueFilterToParams(f).get('work')).toBe(work)
+    expect(issueFilterFromParams(issueFilterToParams(f))).toEqual(f)
+  })
+  it('drops an unknown work value', () => {
+    expect(issueFilterFromParams(new URLSearchParams('work=started&label=bug'))).toEqual({ label: 'bug' })
+    expect(issueFilterFromParams(new URLSearchParams('work='))).toEqual({})
+  })
+})
+
+describe('uniqueIssues', () => {
+  const issue = (id: string, title = id) => ({ id, title }) as GitHubIssue
+  const page = (...ids: string[]) => ({ data: ids.map((id) => issue(id)) })
+  const ids = (issues: GitHubIssue[]) => issues.map((i) => i.id)
+  it('is empty for no pages', () => {
+    expect(uniqueIssues(undefined)).toEqual([])
+    expect(uniqueIssues([])).toEqual([])
+  })
+  it("keeps the pages' order when nothing repeats", () =>
+    expect(ids(uniqueIssues([page('c', 'a'), page('b')]))).toEqual(['c', 'a', 'b']))
+  it('keeps an issue a later page repeats where it first appears', () => {
+    const issues = uniqueIssues([{ data: [issue('a', 'first'), issue('b')] }, { data: [issue('a', 'again'), issue('c')] }])
+    expect(ids(issues)).toEqual(['a', 'b', 'c'])
+    expect(issues[0].title).toBe('first')
+  })
+  it('drops a whole page repeated', () => expect(ids(uniqueIssues([page('a', 'b'), page('a', 'b')]))).toEqual(['a', 'b']))
+})
+
+describe('issues view', () => {
+  it.each([['view=board', 'board'], ['view=board&state=all', 'board'], ['', 'list'], ['view=list', 'list'], ['view=graph', 'list'], ['view=Board', 'list']])(
+    'reads %j as %s',
+    (query, view) => expect(issuesViewFromParams(new URLSearchParams(query))).toBe(view),
+  )
+  it('round-trips the board beside the filters', () => {
+    const f: IssueFilter = { state: 'all', repository: UUID, label: 'bug', q: 'login', work: 'done' }
+    const params = issueFilterToParams(f, 'board')
+    expect(issuesViewFromParams(params)).toBe('board')
+    expect(issueFilterFromParams(params)).toEqual(f)
+  })
+  it('writes no view for the list', () => expect(issueFilterToParams({}, 'list').toString()).toBe(''))
+  it("is kept by the issue page's back link", () =>
+    expect(issuesBackSearch({ issuesSearch: '?view=board&state=all' })).toBe('?view=board&state=all'))
+})
+
+describe('issueWorkKey', () => {
+  it("lists the values in the board's order", () => expect(ISSUE_WORK_VALUES).toEqual(['none', 'todo', 'in_progress', 'done']))
+  it('names each value', () =>
+    expect(ISSUE_WORK_VALUES.map(issueWorkKey)).toEqual([
+      'issues.work.none',
+      'issues.work.todo',
+      'issues.work.inProgress',
+      'issues.work.done',
+    ]))
 })
 
 describe('issueSyncLine', () => {
@@ -150,4 +210,34 @@ describe('issuePagePath and issueStateKey', () => {
     expect(issueStateKey({ state: 'closed', state_reason: 'completed' })).toBe('issues.state.closed')
     expect(issueStateKey({ state: 'closed', state_reason: 'not_planned' })).toBe('issues.state.notPlanned')
   })
+})
+
+describe('mergeIssueRepos', () => {
+  it('keeps the first list and adds the repositories of the second that it lacks', () => {
+    const C: IssueRepo = { id: 'c', name: 'cli', full_name: null }
+    const staleB: IssueRepo = { id: 'b', name: 'old-name', full_name: null }
+    expect(mergeIssueRepos([A, B], [staleB, C])).toEqual([A, B, C])
+  })
+  it('adds a repository of the second list once, though several issues come from it', () =>
+    expect(mergeIssueRepos([], [W, { ...W }])).toEqual([W]))
+})
+
+describe('issueEventRef', () => {
+  const metadata = { repository_id: UUID, repository_name: 'api', issue_number: 214 }
+  it('names the repository and the number', () =>
+    expect(issueEventRef(metadata)).toEqual({ repositoryId: UUID, label: 'api#214', number: 214 }))
+  it('accepts the largest number', () =>
+    expect(issueEventRef({ ...metadata, issue_number: 2147483647 })?.number).toBe(2147483647))
+  it.each([
+    ['no metadata', undefined],
+    ['no repository_id', { repository_name: 'api', issue_number: 214 }],
+    ['no repository_name', { repository_id: UUID, issue_number: 214 }],
+    ['no issue_number', { repository_id: UUID, repository_name: 'api' }],
+    ['a number in a string', { ...metadata, issue_number: '214' }],
+    ['zero', { ...metadata, issue_number: 0 }],
+    ['a fraction', { ...metadata, issue_number: 1.5 }],
+    ['a number too large', { ...metadata, issue_number: 2147483648 }],
+    ['a repository_id that is not a UUID', { ...metadata, repository_id: 'x' }],
+    ['an empty name', { ...metadata, repository_name: '' }],
+  ])('is null for %s', (_, value) => expect(issueEventRef(value)).toBeNull())
 })

@@ -6,14 +6,19 @@
  * sends can be unit-tested without a DOM.
  */
 
+/** The types the palette and the `@` dialog ask for. The API answers with a GitHub issue only when `entity_type` names `github_issue`. */
+export const SEARCH_ENTITY_TYPES: readonly string[] = [
+  'project', 'work_item', 'team', 'milestone', 'queue', 'comment', 'attachment', 'github_issue',
+]
+
 export interface UnifiedSearchRequest {
   query: string
-  entityTypes?: string[]
+  entityTypes?: readonly string[]
   limit?: number
   /**
    * Project **key** (e.g. `TF`), not a UUID. Scopes work_item, milestone,
-   * queue, team, comment and attachment hits to that project; `project` hits
-   * stay global so the palette is still how you jump to another project.
+   * queue, team, comment, attachment and github_issue hits to that project;
+   * `project` hits stay global so the palette is still how you jump to another project.
    * Omitted when absent or blank, which is the unscoped, global search.
    */
   project?: string | null

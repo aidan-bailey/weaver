@@ -14,6 +14,11 @@ export interface SearchResult {
   namespace_slug?: string
   status?: string
   status_category?: string
+  /** `github_issue` only, with `issue_number`; `repository_full_name` is left out for a repository never synced. */
+  repository_id?: string
+  repository_name?: string
+  repository_full_name?: string
+  issue_number?: number
 }
 
 export interface FTSSection {
@@ -47,7 +52,7 @@ interface DataResponse<T> {
 export async function unifiedSearch(
   query: string,
   options?: {
-    entityTypes?: string[]
+    entityTypes?: readonly string[]
     limit?: number
     /**
      * Project key (e.g. `TF`) to scope the search to. Everything but `project`

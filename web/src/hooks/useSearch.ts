@@ -11,6 +11,8 @@ interface UseSearchOptions {
    * `project` hits stay global. Omit for the unscoped, cross-project search.
    */
   project?: string | null
+  /** The types to ask for; omitted, the API answers with every type but GitHub issues. Pass a constant. */
+  entityTypes?: readonly string[]
 }
 
 interface UseSearchReturn {
@@ -22,7 +24,7 @@ interface UseSearchReturn {
   isLoading: boolean
 }
 
-export function useSearch({ query, limit = 20, project }: UseSearchOptions): UseSearchReturn {
+export function useSearch({ query, limit = 20, project, entityTypes }: UseSearchOptions): UseSearchReturn {
   const [ftsResults, setFtsResults] = useState<SearchResult[]>([])
   const [semanticResults, setSemanticResults] = useState<SearchResult[]>([])
   const [semanticAvailable, setSemanticAvailable] = useState(false)
@@ -56,7 +58,7 @@ export function useSearch({ query, limit = 20, project }: UseSearchOptions): Use
     setSemanticError(null)
     setIsLoading(true)
 
-    unifiedSearch(query, { limit, project, signal: controller.signal })
+    unifiedSearch(query, { entityTypes, limit, project, signal: controller.signal })
       .then((data) => {
         setFtsResults(data.fts.results ?? [])
         setSemanticAvailable(data.semantic.available)
@@ -79,7 +81,7 @@ export function useSearch({ query, limit = 20, project }: UseSearchOptions): Use
     return () => {
       controller.abort()
     }
-  }, [query, limit, project, resetState])
+  }, [query, limit, project, entityTypes, resetState])
 
   return {
     ftsResults,

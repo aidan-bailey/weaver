@@ -230,6 +230,7 @@ func TestFindItems_RefusesBadCombinationsBeforeAnyRequest(t *testing.T) {
 		{map[string]any{"query": "login", "status": []string{"open"}}, "use text"},
 		{map[string]any{"query": strings.Repeat("a", 201)}, "too long"},
 		{map[string]any{"query": "x", "kinds": []string{"ticket"}}, "unknown kind"},
+		{map[string]any{"query": "x", "kinds": []string{"github_issue"}}, "unknown kind"},
 		{map[string]any{"inbox": true, "project": "TF"}, "inbox combines only with text"},
 		{map[string]any{"inbox": true, "cursor": "c"}, "inbox combines only with text"},
 		{map[string]any{"query": "login", "has_problems": true}, "use text"},

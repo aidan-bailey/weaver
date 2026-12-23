@@ -41,6 +41,8 @@ interface WorkItemFormProps {
   /** Create mode: the picker's selection, by project id (keys repeat across namespaces). */
   projectId?: string
   onProjectChange?: (projectId: string) => void
+  /** The project the description is written in, for its `@` references. */
+  mentionProject?: { key: string; namespaceSlug?: string }
   /**
    * Create mode: the selected work item type. Owned by the parent because the
    * type decides which workflow — and so which statuses — apply.
@@ -99,6 +101,7 @@ export function WorkItemForm({
   projectLocked,
   projectId,
   onProjectChange,
+  mentionProject,
   type = '',
   onTypeChange,
   initialValues = {},
@@ -367,6 +370,7 @@ export function WorkItemForm({
         position={descMention.dropdownPosition}
         onClose={descMention.onMentionClose}
         onSelect={descMention.onMentionSelect}
+        project={mentionProject}
       />
     </div>
   )

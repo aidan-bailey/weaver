@@ -152,6 +152,9 @@ type CreateWorkItemInput struct {
 	CustomFields  map[string]interface{}
 	WatcherIDs    []uuid.UUID
 	RepositoryIDs []uuid.UUID // source repositories to link; each must be assigned to the project
+	// GitHubIssues are copied issues to link, each of a repository assigned to
+	// the project. A system API key may not send any.
+	GitHubIssues []model.GitHubIssueRef
 }
 
 // UpdateWorkItemInput holds the input for updating a work item.
@@ -275,6 +278,8 @@ type WorkItemService struct {
 	repoLinks        WorkItemSourceRepoRepository
 	repoCatalog      WorkItemSourceRepoCatalog
 	repoAssignments  WorkItemSourceRepoAssignments
+	issueLinks       WorkItemGitHubIssueLinks
+	issueLookup      WorkItemGitHubIssueLookup
 	labels           WorkItemLabelStore
 
 	// itemCheckCache gates the item_check.mark events of relation and parent changes.
@@ -447,6 +452,11 @@ func (s *WorkItemService) createWorkItem(
 		return nil, err
 	}
 
+	// Issue links are for people: a system key is refused by its kind, since
+	// requireRole lets it through.
+	if len(input.GitHubIssues) > 0 && info.IsSystemKey() {
+		return nil, model.ErrForbidden
+	}
 	if err := s.requireRole(ctx, info, project.ID,
 		model.ProjectRoleOwner, model.ProjectRoleAdmin, model.ProjectRoleMember); err != nil {
 		return nil, err
@@ -526,6 +536,10 @@ func (s *WorkItemService) createWorkItem(
 	createRepos, repoErr := s.reposForCreate(ctx, project, input.RepositoryIDs)
 	if repoErr != nil {
 		return nil, repoErr
+	}
+	createIssues, issueErr := s.issuesForCreate(ctx, project, input.GitHubIssues)
+	if issueErr != nil {
+		return nil, issueErr
 	}
 
 	// Resolve the labels against what reaches the new item: the repositories
@@ -660,6 +674,7 @@ func (s *WorkItemService) createWorkItem(
 		}
 	}
 	s.linkReposOnCreate(ctx, info, item.ID, createRepos)
+	s.linkIssuesOnCreate(ctx, info, item.ID, createIssues)
 
 	// Labels are attached after the repository links, which a repository
 	// label needs to reach the item. Creating an item with labels records no

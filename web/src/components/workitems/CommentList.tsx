@@ -388,12 +388,14 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
         position={newMention.dropdownPosition}
         onClose={newMention.onMentionClose}
         onSelect={newMention.onMentionSelect}
+        project={{ key: projectKey }}
       />
       <MentionSearchModal
         open={editMention.mentionModalOpen}
         position={editMention.dropdownPosition}
         onClose={editMention.onMentionClose}
         onSelect={editMention.onMentionSelect}
+        project={{ key: projectKey }}
       />
 
       <Modal open={!!confirmAction} onClose={() => setConfirmAction(null)} title={t('comments.visibilityConfirmTitle')}>

@@ -1,4 +1,4 @@
--- Undo 000128. Without the kind an agent user would be read as a person, so agent users go, and
+-- Undo 000129. Without the kind an agent user would be read as a person, so agent users go, and
 -- their project memberships with them.
 DELETE FROM project_members WHERE user_id IN (SELECT id FROM users WHERE kind = 'agent');
 DELETE FROM users WHERE kind = 'agent';

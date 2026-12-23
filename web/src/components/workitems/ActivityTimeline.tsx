@@ -12,6 +12,7 @@ import { LabelChip } from '@/components/labels/LabelChip'
 import { ViaAgentMark } from '@/components/workitems/ViaAgentMark'
 import { eventViaAgentName } from '@/utils/viaAgent'
 import { pullRef, pullRequestPath } from '@/utils/pullRequests'
+import { issueEventRef, issuePagePath } from '@/utils/githubIssues'
 import { DiffPreviewModal } from '@/components/workitems/DiffPreviewModal'
 import type { DiffPreviewTarget } from '@/components/workitems/DiffPreviewModal'
 import type { WorkItemEvent } from '@/api/workitems'
@@ -47,6 +48,8 @@ function formatEventLabel(event: WorkItemEvent, t: TFunction, language: string):
   if (event.event_type === 'comment_deleted') return t('activity.deletedComment')
   if (event.event_type === 'repository_linked') return t('activity.linkedRepository')
   if (event.event_type === 'repository_unlinked') return t('activity.unlinkedRepository')
+  if (event.event_type === 'github_issue_linked') return t('activity.linkedIssue')
+  if (event.event_type === 'github_issue_unlinked') return t('activity.unlinkedIssue')
   if (event.event_type === 'pull_request_linked') return t('activity.linkedPullRequest')
   if (event.event_type === 'pull_request_unlinked') return t('activity.unlinkedPullRequest')
   if (event.event_type === 'labeled') return t('activity.labeled')
@@ -106,6 +109,7 @@ export function ActivityTimeline({ projectKey, itemNumber, sortOrder = 'desc', o
                 <AttachmentLink event={event} onClick={onAttachmentClick} />
                 <RepositoryLink event={event} />
                 <PullRequestLink event={event} projectKey={projectKey} />
+                <GitHubIssueLink event={event} projectKey={projectKey} />
                 <LabelEventChip event={event} live={projectLabels} />
                 <SubItemLink event={event} />
               </div>
@@ -559,6 +563,25 @@ function PullRequestLink({ event, projectKey }: { event: WorkItemEvent; projectK
         className="text-indigo-600 dark:text-indigo-400 hover:underline"
       >
         {label}
+      </Link>
+    </>
+  )
+}
+
+/** The `weaver#214` link of a `github_issue_linked` / `github_issue_unlinked` event. The event holds no title. */
+function GitHubIssueLink({ event, projectKey }: { event: WorkItemEvent; projectKey: string }) {
+  const { p } = useNamespacePath()
+  if (event.event_type !== 'github_issue_linked' && event.event_type !== 'github_issue_unlinked') return null
+  const issue = issueEventRef(event.metadata)
+  if (!issue) return null
+  return (
+    <>
+      {' '}
+      <Link
+        to={issuePagePath(p(`/projects/${projectKey}`), issue.repositoryId, issue.number)}
+        className="text-indigo-600 dark:text-indigo-400 hover:underline"
+      >
+        {issue.label}
       </Link>
     </>
   )

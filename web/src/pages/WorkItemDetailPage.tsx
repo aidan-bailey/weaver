@@ -34,6 +34,7 @@ import { ActivityTimeline } from '@/components/workitems/ActivityTimeline'
 import { RelationList } from '@/components/workitems/RelationList'
 import { BlockedBadge } from '@/components/workitems/BlockedBadge'
 import { RepositoryList } from '@/components/workitems/RepositoryList'
+import { ItemIssueList } from '@/components/issues/ItemIssueList'
 import { ItemPullRequests } from '@/components/pullRequests/ItemPullRequests'
 import { AttachmentList } from '@/components/workitems/AttachmentList'
 import { TimeEntryList } from '@/components/workitems/TimeEntryList'
@@ -67,7 +68,7 @@ import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { trackStickyHeaderHeight } from '@/utils/stickyHeader'
 
-type Tab = 'comments' | 'activity' | 'relations' | 'repositories' | 'pull-requests' | 'documents' | 'attachments' | 'time' | 'watchers'
+type Tab = 'comments' | 'activity' | 'relations' | 'repositories' | 'issues' | 'pull-requests' | 'documents' | 'attachments' | 'time' | 'watchers'
 
 export function WorkItemDetailPage() {
   const { t, i18n } = useTranslation()
@@ -202,7 +203,7 @@ export function WorkItemDetailPage() {
   // &agent=<key> names whose chat on the item it opens (the Feed's link for a Designer's or Planner's chat).
   const chatAgentFromLink = useRef(searchParams.get('agent'))
   const [activeTab, setActiveTab] = useState<Tab>(
-    initialTab && ['comments', 'activity', 'relations', 'repositories', 'pull-requests', 'documents', 'attachments', 'time', 'watchers'].includes(initialTab)
+    initialTab && ['comments', 'activity', 'relations', 'repositories', 'issues', 'pull-requests', 'documents', 'attachments', 'time', 'watchers'].includes(initialTab)
       ? initialTab
       : 'comments'
   )
@@ -418,6 +419,7 @@ export function WorkItemDetailPage() {
     { key: 'time', label: t('tabs.time') },
     { key: 'relations', label: t('tabs.relations') },
     { key: 'repositories', label: t('tabs.repositories') },
+    { key: 'issues', label: t('tabs.issues') },
     { key: 'pull-requests', label: t('tabs.pullRequests') },
     ...(sessions.length > 0 ? [{ key: 'documents' as const, label: t('tabs.documents') }] : []),
     { key: 'attachments', label: t('tabs.attachments') },
@@ -762,7 +764,7 @@ export function WorkItemDetailPage() {
             {/* Tabs */}
             <div>
               <div className="border-b border-gray-200 dark:border-gray-700 mb-4 flex items-center justify-between">
-                <nav className="flex gap-6 pr-8 overflow-x-auto scrollbar-none">
+                <nav className="flex gap-4 pr-8 overflow-x-auto scrollbar-none">
                   {tabs.map((tab) => (
                     <button
                       key={tab.key}
@@ -794,6 +796,7 @@ export function WorkItemDetailPage() {
               {activeTab === 'activity' && <ActivityTimeline projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} onAttachmentClick={(id) => { setActiveTab('attachments'); setHighlightedAttachmentId(id) }} onCommentClick={(id) => { setActiveTab('comments'); setHighlightedCommentId(id) }} />}
               {activeTab === 'relations' && <RelationList projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />}
               {activeTab === 'repositories' && <RepositoryList projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />}
+              {activeTab === 'issues' && <ItemIssueList key={currentDisplayId} projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />}
               {activeTab === 'pull-requests' && <ItemPullRequests projectKey={projectKey ?? ''} itemNumber={itemNumber} itemTitle={item?.title ?? ''} readOnly={readOnly} />}
               {activeTab === 'documents' && <ItemDocuments projectKey={projectKey ?? ''} itemNumber={itemNumber} sessions={sessions} />}
               {activeTab === 'attachments' && <AttachmentList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} highlightedAttachmentId={highlightedAttachmentId} onHighlightClear={() => setHighlightedAttachmentId(null)} onPreview={(a) => setPreviewTarget({ kind: 'attachment', attachment: a, projectKey: projectKey ?? '', itemNumber })} readOnly={readOnly} />}
@@ -839,6 +842,7 @@ export function WorkItemDetailPage() {
         position={descMention.dropdownPosition}
         onClose={descMention.onMentionClose}
         onSelect={descMention.onMentionSelect}
+        project={{ key: projectKey ?? '' }}
       />
 
       {/* Mobile properties modal */}

@@ -7,6 +7,8 @@ interface DataResponse<T> {
 export type IssueState = 'open' | 'closed'
 export type IssueStateFilter = IssueState | 'all'
 export type IssueSyncStatus = 'pending' | 'syncing' | 'ok' | 'error'
+/** How far the project's linked items are; `none` when no item counts. The API works it out. */
+export type IssueWork = 'none' | 'todo' | 'in_progress' | 'done'
 
 /** The catalog repository an issue was copied from. */
 export interface IssueRepo {
@@ -26,6 +28,16 @@ export interface IssueLabel {
   color: string
 }
 
+/** A work item of this project linked to an issue. */
+export interface IssueItem {
+  display_id: string
+  item_number: number
+  title: string
+  status: string
+  /** `''` when the item's workflow lacks its status. */
+  status_category: string
+}
+
 export interface GitHubIssue {
   id: string
   repository: IssueRepo
@@ -42,6 +54,8 @@ export interface GitHubIssue {
   created_at: string
   updated_at: string
   closed_at: string | null
+  work: IssueWork
+  items: IssueItem[]
 }
 
 export interface GitHubIssueComment {
@@ -56,6 +70,25 @@ export interface GitHubIssueComment {
 export interface GitHubIssueDetail extends GitHubIssue {
   body: string
   comments: GitHubIssueComment[]
+}
+
+/**
+ * A work item's link to an issue. When the issue's repository is not assigned to the item's project
+ * (`assigned` false), its title, state, html_url and updated_at are null and it has no labels.
+ */
+export interface ItemIssue {
+  id: string
+  repository: IssueRepo
+  number: number
+  title: string | null
+  state: IssueState | null
+  state_reason: string | null
+  labels: IssueLabel[]
+  html_url: string | null
+  updated_at: string | null
+  assigned: boolean
+  linked_by: string | null
+  linked_at: string
 }
 
 /** One repository's issue sync. `error` is an error key (translate as `errors.<key>`). */
@@ -74,6 +107,7 @@ export interface IssueSummary {
   /** False while an administrator has turned issue sync off. */
   sync_enabled: boolean
   counts: { open: number; closed: number }
+  work_counts: Record<IssueWork, number>
   repositories: IssueSummaryRepo[]
 }
 
@@ -89,6 +123,7 @@ export interface IssueFilter {
   label?: string
   assignee?: string
   q?: string
+  work?: IssueWork
 }
 
 export interface IssuePage {
@@ -98,6 +133,9 @@ export interface IssuePage {
 
 const issuesPath = (projectKey: string) => `${nsPrefix()}/projects/${projectKey}/issues`
 
+const itemIssuesPath = (projectKey: string, itemNumber: number) =>
+  `${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/issues`
+
 function filterParams(filter: IssueFilter, cursor?: string) {
   const params: Record<string, string> = {}
   if (filter.state) params.state = filter.state
@@ -105,6 +143,7 @@ function filterParams(filter: IssueFilter, cursor?: string) {
   if (filter.label) params.label = filter.label
   if (filter.assignee) params.assignee = filter.assignee
   if (filter.q) params.q = filter.q
+  if (filter.work) params.work = filter.work
   if (cursor) params.cursor = cursor
   return params
 }
@@ -134,4 +173,18 @@ export async function getIssue(projectKey: string, repoId: string, number: numbe
 export async function requestIssueSync(projectKey: string) {
   const res = await api.post<DataResponse<{ requested: number }>>(`${issuesPath(projectKey)}/sync`)
   return res.data.data
+}
+
+export async function listItemIssues(projectKey: string, itemNumber: number) {
+  const res = await api.get<DataResponse<ItemIssue[]>>(itemIssuesPath(projectKey, itemNumber))
+  return res.data.data
+}
+
+export async function linkItemIssue(projectKey: string, itemNumber: number, ref: { repository_id: string; number: number }) {
+  const res = await api.post<DataResponse<ItemIssue>>(itemIssuesPath(projectKey, itemNumber), ref)
+  return res.data.data
+}
+
+export async function unlinkItemIssue(projectKey: string, itemNumber: number, repoId: string, number: number) {
+  await api.delete(`${itemIssuesPath(projectKey, itemNumber)}/${repoId}/${number}`)
 }

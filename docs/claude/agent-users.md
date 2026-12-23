@@ -90,7 +90,7 @@ Opening widens the wall, so it is a decision, not a fix for a failing call. Clos
 
 ## The walls
 
-A project has four switches, `merge`, `push`, `done` and `delete`, each on by default: the columns `agent_wall_merge`, `agent_wall_push`, `agent_wall_done` and `agent_wall_delete` on `projects` (migration `000129_project_agent_walls`), `model.AgentWalls` on `model.Project`, `agent_walls` in JSON. The project's `PATCH` sets the ones it names (owner or admin) and leaves the rest, and its read returns all four. The screen is `web/src/components/projects/AgentWallsSection.tsx`. While a switch is on, the act is refused to an agent user with a 403 that says it needs a person.
+A project has four switches, `merge`, `push`, `done` and `delete`, each on by default: the columns `agent_wall_merge`, `agent_wall_push`, `agent_wall_done` and `agent_wall_delete` on `projects` (migration `000130_project_agent_walls`), `model.AgentWalls` on `model.Project`, `agent_walls` in JSON. The project's `PATCH` sets the ones it names (owner or admin) and leaves the rest, and its read returns all four. The screen is `web/src/components/projects/AgentWallsSection.tsx`. While a switch is on, the act is refused to an agent user with a 403 that says it needs a person.
 
 | Switch | Refused while on |
 |---|---|
@@ -122,7 +122,7 @@ A new switch also needs a column (a migration, default on), a field of `model.Ag
 
 ## What later items change
 
-- **ADEVT-1611 (keys, assignment, instances).** A session start mints its key through `AuthService.CreateAPIKey`, which refuses an agent user, so an instance needs its own mint path. The assignee refusal becomes the hand-off and agents enter the assignee picker. Land, push and the session reads are held to the key's own instance, and the session reads open. Migration `000128`'s down deletes agent users and their memberships and will stop on a foreign key once an agent user has written anything; nothing lets one write before this item, so fix the down with it.
+- **ADEVT-1611 (keys, assignment, instances).** A session start mints its key through `AuthService.CreateAPIKey`, which refuses an agent user, so an instance needs its own mint path. The assignee refusal becomes the hand-off and agents enter the assignee picker. Land, push and the session reads are held to the key's own instance, and the session reads open. Migration `000129`'s down deletes agent users and their memberships and will stop on a foreign key once an agent user has written anything; nothing lets one write before this item, so fix the down with it.
 
   A hand-off will also meet these:
 
@@ -130,7 +130,7 @@ A new switch also needs a column (a migration, default on), a field of `model.Ag
   - The project member list returns disabled users and doesn't say so (`listProjectMembersQuery`), so a deleted agent that is still a member would be offered as an assignee.
   - No agent has ever been an assignee, so the places that show one are untried with an agent: the narrow name boxes in `SubItemList`, `WorkItemMobileCard` and `InboxPage`, the assignee filter's options and the graph's take-over question.
   - An agent's key can link any item of its project to a pull request, and Weaver's move of the linked items after a merge has no wall (`api/internal/service/pull_request_item_moves.go`). The design exempts that move; which items an instance may link is open for this item's design.
-  - Migration `000128`'s down followed by its up loses agents' memberships, and `EnsureAgentUsers` then makes each live agent a new, active user, so one an admin had disabled is on again.
+  - Migration `000129`'s down followed by its up loses agents' memberships, and `EnsureAgentUsers` then makes each live agent a new, active user, so one an admin had disabled is on again.
   - The disable confirmation (`admin.users.disableConfirmBody`) tells an admin the user "will not be able to log in", which an agent never could.
   - The MCP tool definitions are 25 bytes under their size target (`maxDefinitionBytes`, `mcp/server_test.go`), so tools added to an instance's tool set need room made for them.
 - **ADEVT-1616 (the git server).** "An agent may not push" becomes "may push its own instance's branch".

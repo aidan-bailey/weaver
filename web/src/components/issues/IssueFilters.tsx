@@ -1,14 +1,16 @@
 import { useTranslation } from 'react-i18next'
 import { Select } from '@/components/ui/Select'
-import type { IssueFilter, IssueStateFilter, IssueSummary } from '@/api/githubIssues'
+import type { IssueFilter, IssueStateFilter, IssueSummary, IssueWork } from '@/api/githubIssues'
 import { useIssueFilterOptions } from '@/hooks/useGitHubIssues'
-import { repoLabel } from '@/utils/githubIssues'
+import { ISSUE_WORK_VALUES, issueWorkKey, repoLabel } from '@/utils/githubIssues'
 
 interface IssueFiltersProps {
   projectKey: string
   filter: IssueFilter
   summary: IssueSummary | undefined
   onChange: (patch: Partial<IssueFilter>) => void
+  /** False leaves out the Work filter, for a view that already splits the issues by it. */
+  showWork?: boolean
 }
 
 /** The sorted names, with `selected` added when the options lack it, so a value from the URL stays selectable. */
@@ -17,7 +19,7 @@ function withSelected(names: string[], selected: string | undefined): string[] {
   return [...all].sort((a, b) => a.localeCompare(b))
 }
 
-export function IssueFilters({ projectKey, filter, summary, onChange }: IssueFiltersProps) {
+export function IssueFilters({ projectKey, filter, summary, onChange, showWork = true }: IssueFiltersProps) {
   const { t } = useTranslation()
   const repositories = summary?.repositories ?? []
   // Nothing to filter until the project has a repository.
@@ -95,6 +97,22 @@ export function IssueFilters({ projectKey, filter, summary, onChange }: IssueFil
           ))}
         </Select>
       </div>
+      {showWork && (
+        <div className="w-40">
+          <Select
+            aria-label={t('issues.filter.work')}
+            value={filter.work ?? ''}
+            onChange={(e) => onChange({ work: (e.target.value || undefined) as IssueWork | undefined })}
+          >
+            <option value="">{t('issues.filter.anyWork')}</option>
+            {ISSUE_WORK_VALUES.map((work) => (
+              <option key={work} value={work}>
+                {t(issueWorkKey(work))}
+              </option>
+            ))}
+          </Select>
+        </div>
+      )}
     </div>
   )
 }

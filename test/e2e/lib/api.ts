@@ -2620,6 +2620,51 @@ export async function assignProjectRepository(
   if (!res.ok()) throw new Error(`Assign repository failed (${res.status()}): ${await res.text()}`);
 }
 
+export async function unassignProjectRepository(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  repoId: string,
+  namespace = 'default',
+): Promise<void> {
+  const res = await request.delete(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/repositories/${repoId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok()) throw new Error(`Unassign repository failed (${res.status()}): ${await res.text()}`);
+}
+
+/** Links a copied GitHub issue to a work item. */
+export async function linkItemIssue(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  itemNumber: number,
+  repoId: string,
+  number: number,
+  namespace = 'default',
+): Promise<void> {
+  const res = await request.post(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items/${itemNumber}/issues`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { repository_id: repoId, number },
+  });
+  if (!res.ok()) throw new Error(`Link issue failed (${res.status()}): ${await res.text()}`);
+}
+
+export async function listItemIssues(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  itemNumber: number,
+  namespace = 'default',
+): Promise<{ number: number; title: string | null; assigned: boolean; repository: { id: string } }[]> {
+  const res = await request.get(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items/${itemNumber}/issues`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok()) throw new Error(`List item issues failed (${res.status()}): ${await res.text()}`);
+  const body = await res.json();
+  return body.data;
+}
+
 /** The mirror status of a repository in the default namespace, read as a namespace admin with `token`. */
 export async function mirrorStatus(request: APIRequestContext, token: string, id: string): Promise<string> {
   const res = await request.get(`${BASE_URL}/api/v1/namespaces/default/repositories`, {

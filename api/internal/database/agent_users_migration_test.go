@@ -13,13 +13,13 @@ import (
 	"github.com/aidan-bailey/weaver/internal/database/dbtest"
 )
 
-// TestDB_AgentUsersMigration pins 000128. The up migration makes every user a
+// TestDB_AgentUsersMigration pins 000129. The up migration makes every user a
 // person and lets the database hold both halves of the rule that an agent user,
 // and only an agent user, names an agent. The down migration removes the agent
 // users and their memberships, since the schema before it can't tell them from
 // people.
 func TestDB_AgentUsersMigration(t *testing.T) {
-	const version, previous = 128, 127
+	const version, previous = 129, 128
 	ctx := context.Background()
 	db := dbtest.Open(t)
 

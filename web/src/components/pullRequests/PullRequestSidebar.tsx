@@ -14,6 +14,7 @@ import { useLinkPullRequestItem, useUnlinkPullRequestItem } from '@/hooks/usePul
 import { useConfirmFeedback } from '@/hooks/useConfirmFeedback'
 import { workspacePath } from '@/utils/agentWorkspace'
 import { getLocalizedError } from '@/utils/apiError'
+import { parseDisplayId } from '@/utils/displayId'
 import { shortHash } from '@/utils/pullRequests'
 
 const BOX = 'rounded-lg border border-gray-200 bg-white p-4 space-y-2 dark:border-gray-700 dark:bg-gray-800'
@@ -24,12 +25,6 @@ interface PullRequestSidebarProps {
   pr: PullRequestDetail
   guard: (action: () => void) => void
   readOnly: boolean
-}
-
-/** The `ADEVT-23` form: a prefix and a number, or null. */
-function parseDisplayId(displayId: string): { key: string; number: number } | null {
-  const m = /^([A-Za-z][A-Za-z0-9]*)-([1-9][0-9]*)$/.exec(displayId.trim())
-  return m ? { key: m[1].toUpperCase(), number: Number(m[2]) } : null
 }
 
 /** Linked items, the session, and the commits the page has stored. */

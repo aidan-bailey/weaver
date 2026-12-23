@@ -587,6 +587,11 @@ func newRouter(d routerDeps) chi.Router {
 									r.Post("/", items.LinkRepository)
 									r.Delete("/{repoId}", items.UnlinkRepository)
 								})
+								r.Route("/"+handler.PathIssues, func(r chi.Router) {
+									r.Get("/", items.ListGitHubIssues)
+									r.Post("/", items.LinkGitHubIssue)
+									r.Delete("/{repoId}/{number}", items.UnlinkGitHubIssue)
+								})
 								r.Route("/"+handler.PathAttachments, func(r chi.Router) {
 									r.Get("/", items.ListAttachments)
 									r.With(middleware.MaxBodySize(handler.UploadMaxBodySize(cfg.MaxUploadSize))).Post("/", items.UploadAttachment)

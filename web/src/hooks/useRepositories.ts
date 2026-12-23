@@ -139,10 +139,15 @@ export function useMoveRepoLoomOrigin(slug: string, repoId: string) {
 
 // --- Project assignment ---
 
+/** The query behind `useProjectRepos`, for a caller that must wait for the list (`ensureQueryData`). */
+export const projectReposQuery = (projectKey: string, namespaceSlug?: string) => ({
+  queryKey: projectReposKey(projectKey, namespaceSlug),
+  queryFn: () => listProjectRepos(projectKey, namespaceSlug),
+})
+
 export function useProjectRepos(projectKey: string, namespaceSlug?: string) {
   return useQuery({
-    queryKey: projectReposKey(projectKey, namespaceSlug),
-    queryFn: () => listProjectRepos(projectKey, namespaceSlug),
+    ...projectReposQuery(projectKey, namespaceSlug),
     enabled: !!projectKey,
     refetchInterval: (query) => (hasPendingSync(query.state.data ?? []) ? PENDING_POLL_MS : false),
   })

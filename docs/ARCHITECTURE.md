@@ -69,13 +69,24 @@ Ollama is unavailable.
 `GET /api/v1/search` (`api/internal/handler/search.go`) takes `q`, `entity_type`
 (comma-separated), `project`, `namespace` and `limit` (max 100), and answers with an `fts` and a
 `semantic` section; `semantic.available` is false when the setting is off, and `semantic.status`
-is `error` when the embedding call failed. Full-text search covers only work items, teams, queues
-and milestones; the semantic index also holds projects, comments and attachments. `project` (a
+is `error` when the embedding call failed. Full-text search covers only work items, teams, queues,
+milestones and, only when `entity_type` names `github_issue`, the copied GitHub issues of the
+caller's non-customer projects (title, body, and a number written `214`, `#214`, `repo#214` or
+`owner/repo#214`): a request without the type must return none, because an installed MCP server's
+`find_items` sends none and would put strangers' titles in front of an agent
+(`TestSearch_NoEntityTypeReturnsNoGitHubIssue`). The semantic index holds no issues, but also
+holds projects, comments and attachments. `project` (a
 key) scopes every type but `project`, whose rows stay global for the palette. `namespace` (a
 slug) narrows every type to the caller's memberships there, through `SearchFilter.ProjectIDs`,
 and `project` then resolves inside it. A scope that resolves to nothing is a 403, never an
 unscoped search. Every result carries a web `url` built from `BASE_URL`; work items, comments
 and attachments in a project where the caller is a customer link to `/support/N`.
+The web asks for every type, `github_issue` included (`SEARCH_ENTITY_TYPES`,
+`web/src/utils/searchRequest.ts`), in the command palette and the `@` dialog
+(`web/src/components/ui/MentionSearchModal.tsx`). `@` inserts an issue as `[weaver#214](<path>)`,
+with no title (`issueMentionLink`, `web/src/utils/issueSearch.ts`): under the project being written
+in when that uses the repository, else under the result's. It is only a link in the text, and links
+no issue to an item.
 
 ### Source repositories
 
@@ -991,9 +1002,9 @@ that writes to GitHub is `PullsClient`, see Pull requests.
   whose lease is free.
 - **API** (`api/internal/handler/github_issue.go`, under
   `/api/v1/{namespace}/projects/{projectKey}/issues`): `GET /` (filters `state`, `repository`,
-  `label`, `assignee`, `q`; newest update first, cursor-paged), `GET /summary` (open and closed
-  counts, each repository's sync state, and `sync_enabled`: false when an administrator has
-  switched issue sync off, so the copy is a snapshot), `GET /filters` (the labels and assignees of the
+  `label`, `assignee`, `q`, `work`; newest update first, cursor-paged), `GET /summary` (open and
+  closed counts, `work_counts`, each repository's sync state, and `sync_enabled`: false when an
+  administrator has switched issue sync off, so the copy is a snapshot), `GET /filters` (the labels and assignees of the
   project's copied issues, most used first, at most 200 of each, narrowed by `repository` when
   given), `GET /{repoId}/{number}` (one issue with its
   thread; a number above 2147483647 is a 400) and `POST /sync` (202 with the number of
@@ -1002,11 +1013,51 @@ that writes to GitHub is `PullsClient`, see Pull requests.
   project member with a role other than `customer` can read; anyone else gets 404. Responses
   carry the repository as `githubIssueRepoResponse`, never `model.SourceRepo`, whose encrypted
   token must not be encoded.
+- **Work**: every issue carries `work`, how far the project's linked items are (`none`, `todo`,
+  `in_progress` or `done`), and `items`, those items by number with their status and its category.
+  `issueWorkJoin` (`api/internal/repository/github_issue.go`) is the only copy of the rule: deleted
+  and cancelled items don't count, none that counts is `none`, any in category `todo` (or in a
+  status its workflow lacks) gives `todo`, else any `in_progress` gives `in_progress`, else `done`.
+  `items` keeps the cancelled ones. Another project that shares the repository has its own `work`
+  and items. The `work` filter narrows the list and `counts`; `work_counts` ignores it and follows
+  `state` (open when unset), as `counts` ignores `state`. Another value is 400
+  `issue_work_invalid`.
+- **Links to work items** (table `work_item_github_issues`, migration
+  `000128_work_item_github_issues`; design:
+  `docs/superpowers/specs/2026-12-22-github-issues-links-and-references-design.md`): an item links
+  to any number of copied issues and an issue to any number of items. A row goes with its item or
+  its issue, and outlives the repository's assignment to the item's project. While the repository
+  is not assigned there, in the project's namespace, `WorkItemGitHubIssueRepository.ListByWorkItem`
+  returns only the issue's ID, repository and number: no title, state, labels or URL.
+  - Under `/api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/issues`
+    (`api/internal/handler/workitem_github_issue.go`): `GET` lists the item's links by repository
+    name then number, `POST {"repository_id", "number"}` answers 201 for a new link and 200 for an
+    existing one, and `DELETE /{repoId}/{number}` answers 204, also when the repository is no
+    longer assigned. Linking a repository that is not assigned is 400 `issue_repo_not_in_project`;
+    an unknown issue is 404.
+  - `POST …/items` takes `github_issues: [{repository_id, number}]`, at most 20 after duplicates
+    collapse (`issue_links_too_many`). They are checked before the insert (an unknown issue is 400
+    `issue_not_found`) and linked after it; a failure to link is logged and the item stands.
+  - A system admin or a project owner, admin, member or viewer reads; all but a viewer (403)
+    change. A customer, a non-member and a system API key get 404, and a system key that sends
+    `github_issues` on create gets 403. A system key carries the user ID of the admin who made it,
+    so it is refused by its kind before any membership check, which would let it through.
+  - Each change records `github_issue_linked` or `github_issue_unlinked` on the item, internal
+    visibility, with the repository's ID and name and the issue number, never its text: agents
+    read an item's history.
 - E2E: `test/e2e/stubs/github/server.mjs` serves issue fixtures for repositories named
   `issues-*` of `weaver-e2e`. `test/e2e/tests/projects/github-issues.spec.ts` reads them back
   through the API, and `test/e2e/tests/projects/github-issues-page.spec.ts` drives the two pages
-  (and the issue-text rule's test) against the same sync; both run the sync's and the read API's
-  SQL, which no Go test does.
+  (and the issue-text rule's test) against the same sync.
+  `test/e2e/tests/projects/github-issue-links.spec.ts` covers links from an item and from an
+  issue, the Work filter and the board, and
+  `test/e2e/tests/projects/github-issue-references.spec.ts` Cmd/Ctrl+K search and `@`
+  references. Against a real Postgres (`make test-db`), Go tests run the SQL of links
+  (`api/internal/repository/workitem_github_issue_db_test.go`), of work states, linked items,
+  the Work filter, counts and issue search
+  (`api/internal/repository/github_issue_db_test.go`), and of the sync's claim. Only E2E runs
+  the sync's writes, the label, assignee and text filters, the filter options and the read of
+  one issue and its thread against a database.
 - **Pages**: `GitHubIssuesPage` (the list, at `/issues`) and `GitHubIssuePage` (one issue and its
   thread, at `/issues/{repoId}/{number}`) are routes of `ProjectDetailPage`. The sidebar's and
   the command palette's Issues entry (`web/src/utils/sidebarNav.ts`) is project-only, greyed
@@ -1019,6 +1070,16 @@ that writes to GitHub is `PullsClient`, see Pull requests.
   `repository` that is not the project's makes the summary answer 404, and the page then drops it
   from the URL. The list and the filter options are requested only once the summary lists a
   repository, and the previous filter's summary stays on screen while a changed filter loads.
+- **Linked work in the pages**: links are made from either side, the item's Issues tab or the
+  issue's Work items section. The list names each issue's items in a Work items column and filters
+  by `work` (No item, To do, In progress, Done). **Board** (`?view=board`, beside List in the
+  title row) draws the same issues as one column per `work` value (`IssueBoard`): No item (no
+  linked item that counts), To do (a linked item is not started), In progress (none is waiting to
+  start and one is under way) and Done (all are finished). A column is a list request of its own,
+  with its own "Load more", reread every minute; its count is the summary's `work_counts`, so
+  there the summary is asked with `state` and without `work`, and the Work filter is not shown.
+  Nothing is dragged: an issue changes column when its linked items do, and Weaver writes nothing
+  to GitHub.
 - **Sync state in the page**: `useGitHubIssues` polls the summary (`issueSummaryPollMs`): every
   5 s while a repository is pending or syncing, every 15 s during a first sync (a repository
   that has not caught up and did not fail), else every 60 s. When the newest finished sync
@@ -3328,7 +3389,7 @@ Every session agent has a user of its own, and a chat agent has none. Design:
   rides on `model.User` and, from a user API key, on `model.AuthInfo`; a response that names a user
   carries `kind` and, for an agent, `agent_icon`. Loom Agent's user is a `person`.
 - **The user and its agent.** `users.agent_id` names the session agent, one user for each, and the
-  database holds that an agent user has one and a person has none (migration `000128_agent_users`).
+  database holds that an agent user has one and a person has none (migration `000129_agent_users`).
   `AssistantAgentRepository` creates, renames and deactivates the user in the agent's own
   transaction, and `EnsureAgentUsers` fills in at each API start for agents a migration seeded.
 - **What an agent user is.** A project member and no more: it has no password, is never signed a

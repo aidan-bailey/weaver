@@ -1,4 +1,4 @@
--- Undo 000129.
+-- Undo 000130.
 ALTER TABLE projects
     DROP COLUMN agent_wall_delete,
     DROP COLUMN agent_wall_done,

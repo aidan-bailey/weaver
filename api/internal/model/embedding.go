@@ -17,6 +17,10 @@ const (
 	EntityTypeTeam       = "team"
 )
 
+// EntityTypeGitHubIssue is a search result type over the copy of GitHub
+// issues: full-text search only, never embedded.
+const EntityTypeGitHubIssue = "github_issue"
+
 // Embedding represents a vector embedding stored in the database.
 type Embedding struct {
 	ID         uuid.UUID  `json:"id"`
@@ -46,7 +50,7 @@ type EmbedBackfillEvent struct {
 	Backfill bool `json:"backfill"`
 }
 
-// SearchResult represents a single result from a semantic search.
+// SearchResult represents a single result of a full-text or semantic search.
 type SearchResult struct {
 	EntityType    string     `json:"entity_type"`
 	EntityID      uuid.UUID  `json:"entity_id"`
@@ -61,6 +65,11 @@ type SearchResult struct {
 	URL            string `json:"url,omitempty"`
 	Status         string `json:"status,omitempty"`
 	StatusCategory string `json:"status_category,omitempty"`
+	// The repository and number of a github_issue result; unset on the rest.
+	RepositoryID       *uuid.UUID `json:"repository_id,omitempty"`
+	RepositoryName     string     `json:"repository_name,omitempty"`
+	RepositoryFullName string     `json:"repository_full_name,omitempty"`
+	IssueNumber        *int       `json:"issue_number,omitempty"`
 	// CustomerProject marks a result in a project where the caller holds only
 	// the customer role, whose work items open on the portal (/support/N)
 	// rather than the staff item page. Set by SearchService; never serialized.

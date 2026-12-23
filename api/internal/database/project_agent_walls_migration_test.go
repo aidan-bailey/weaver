@@ -10,11 +10,11 @@ import (
 	"github.com/aidan-bailey/weaver/internal/database/dbtest"
 )
 
-// TestDB_ProjectAgentWallsMigration pins 000129: a project that was there
+// TestDB_ProjectAgentWallsMigration pins 000130: a project that was there
 // before it gets all four switches on, and the down migration takes the
 // columns away and keeps the project.
 func TestDB_ProjectAgentWallsMigration(t *testing.T) {
-	const version, previous = 129, 128
+	const version, previous = 130, 129
 	ctx := context.Background()
 	db := dbtest.Open(t)
 

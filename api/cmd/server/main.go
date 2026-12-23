@@ -136,6 +136,8 @@ func main() {
 	sourceRepoRepo := repository.NewSourceRepoRepository(db)
 	projectSourceRepoRepo := repository.NewProjectSourceRepoRepository(db)
 	workItemSourceRepoRepo := repository.NewWorkItemSourceRepoRepository(db)
+	githubIssueRepo := repository.NewGitHubIssueRepository(db)
+	workItemGitHubIssueRepo := repository.NewWorkItemGitHubIssueRepository(db)
 	labelRepo := repository.NewLabelRepository(db)
 
 	// Initialize storage
@@ -199,6 +201,7 @@ func main() {
 		service.WithStorage(store, cfg.MaxUploadSize),
 		service.WithDescriptionRevisions(descriptionRevisionRepo),
 		service.WithSourceRepos(workItemSourceRepoRepo, sourceRepoRepo, projectSourceRepoRepo),
+		service.WithGitHubIssues(workItemGitHubIssueRepo, githubIssueRepo),
 		service.WithLabels(labelRepo),
 	)
 	inboxService := service.NewInboxService(inboxRepo, projectMemberRepo)
@@ -226,7 +229,8 @@ func main() {
 
 	// Initialize embedding and search services
 	embeddingService := service.NewEmbeddingService(cfg.OllamaURL, cfg.OllamaModel)
-	searchService := service.NewSearchService(embeddingService, embeddingRepo, workItemRepo, teamRepo, queueRepo, milestoneRepo, projectMemberRepo, systemSettingRepo)
+	searchService := service.NewSearchService(embeddingService, embeddingRepo, workItemRepo, teamRepo, queueRepo, milestoneRepo, projectMemberRepo, systemSettingRepo).
+		WithGitHubIssues(githubIssueRepo)
 
 	// Seed admin user if configured
 	if cfg.AdminEmail != "" && cfg.AdminPassword != "" {
@@ -319,7 +323,7 @@ func main() {
 		Settings: ciSyncSettings,
 	})
 	githubIssueService := service.NewGitHubIssueService(service.GitHubIssueDeps{
-		Issues:   repository.NewGitHubIssueRepository(db),
+		Issues:   githubIssueRepo,
 		Syncs:    repository.NewGitHubIssueSyncRepository(db),
 		Repos:    projectSourceRepoRepo,
 		Projects: projectRepo,

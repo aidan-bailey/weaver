@@ -9,9 +9,11 @@ const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 // closed with one comment (Late) that only its own thread lists, so only the
 // thread reconcile copies it, and #3 a pull request, which the sync must not
 // copy. The worker syncs a new repository within a couple of seconds
-// (ISSUE_SYNC_POLL_INTERVAL in docker-compose.e2e.yml). Nothing but E2E runs the
-// sync's and the read API's SQL against Postgres: this spec proves them through
-// the API, and github-issues-page.spec.ts through the pages.
+// (ISSUE_SYNC_POLL_INTERVAL in docker-compose.e2e.yml). Go tests run some of the
+// issue SQL against Postgres (`make test-db`), but only E2E runs the sync's
+// writes, the label, assignee and text filters, the filter options and the read
+// of one issue and its thread: this spec proves them through the API, and
+// github-issues-page.spec.ts through the pages.
 test.describe('GitHub issues', () => {
   test('a project member reads the synced issues through the API', async ({ request, testUser, testProject }) => {
     const name = `issues-${randomUUID().slice(0, 8)}`;

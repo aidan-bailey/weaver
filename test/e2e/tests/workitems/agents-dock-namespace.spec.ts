@@ -166,7 +166,12 @@ test.describe('Agents dock across namespaces', () => {
       await reply.press('Control+Enter');
       await expect.poll(async () => (await stubSession())?.interrupts).toBe(1);
       await setStubState(request, id, working);
+      const agentSession = `/api/v1/${slug}/projects/${key}/items/${item.item_number}/agent-session`;
+      const answered = page.waitForResponse((r) => new URL(r.url()).pathname === `${agentSession}/interrupt`);
       await dock.getByRole('button', { name: 'Stop', exact: true }).click();
+      // The pane reads the session again once the stop is answered: that read's namespace is checked too.
+      await answered;
+      await page.waitForResponse((r) => r.request().method() === 'GET' && new URL(r.url()).pathname === agentSession);
       await expect.poll(async () => (await stubSession())?.interrupts).toBe(2);
 
       expect((await stubSession())?.sends).toEqual([
@@ -174,7 +179,6 @@ test.describe('Agents dock across namespaces', () => {
         { text: 'finished across', mode: 'when_finished' },
         { text: 'now across', mode: 'when_finished' },
       ]);
-      const agentSession = `/api/v1/${slug}/projects/${key}/items/${item.item_number}/agent-session`;
       expect(posts).toEqual([`${agentSession}/send`, `${agentSession}/send`, `${agentSession}/send`, `${agentSession}/interrupt`]);
       expect(paths.filter((path) => !path.startsWith(`/api/v1/${slug}/`))).toEqual([]);
     } finally {

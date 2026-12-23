@@ -303,7 +303,7 @@ test.describe('A message sent from the agent chat', () => {
       await page.keyboard.press('Escape');
       await expect(menuOf(page)).toHaveCount(0);
       // A bounded wait: a stop would have gone out with the key.
-      await page.waitForTimeout(1000);
+      await page.waitForTimeout(2000);
       expect(stops).toEqual([]);
 
       await replyOf(dock).press('Escape');

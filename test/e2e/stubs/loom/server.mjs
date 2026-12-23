@@ -23,9 +23,9 @@
 //     any mode and answers no `id`;
 //   - stop and cancel (ADEVT-617): POST /sessions/{id}/interrupt answers {interrupted: false, notices} unless the session
 //     is Running; else it cuts the turn (`interrupted_at`, which the session then reports), every undelivered message
-//     becomes a turn, in order, and the session is Ready. The state hook's `interrupt_refuse` makes it 409 with that
-//     text. POST /sessions/{id}/messages/{msg}/cancel drops a held message, else 409 `that message was already handed to
-//     Claude`. A `legacy` session answers 404 to both, as a loom without the routes;
+//     becomes a turn, in order, and the session is Ready. While an ask is open it is 409 `an ask is open`, and the state
+//     hook's `interrupt_refuse` makes it 409 with that text. POST /sessions/{id}/messages/{msg}/cancel drops a held
+//     message, else 409 `that message was already handed to Claude`. A `legacy` session answers 404 to both, as a loom without the routes;
 //   - closing: POST /pause sets the session Paused at once, GET /chats lists
 //     one conversation and one subagent, GET /turns?of=<conversation> pages
 //     the transcript (two pages; ?agent=agent-1 is the subagent's one turn),
@@ -932,6 +932,8 @@ function sendMessage(res, s, body) {
 function interrupt(res, s) {
   if (s.legacy) return send(res, 404, { error: 'not found' })
   if (s.interruptRefuse) return send(res, 409, { error: s.interruptRefuse })
+  // Loom cuts no turn while an ask waits for its answer, whatever the status.
+  if (s.asks.length > 0) return send(res, 409, { error: 'an ask is open' })
   if (s.status !== 'Running') return send(res, 200, { interrupted: false, notices: null })
   s.interrupts += 1
   s.interruptedAt = now()

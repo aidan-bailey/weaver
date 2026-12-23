@@ -9,6 +9,7 @@ import { getMarkdownComponents } from '@/components/ui/markdownComponents'
 import { useAgentSession, useLoomSettings } from '@/hooks/useAgentSession'
 import { useMilestones } from '@/hooks/useMilestones'
 import { useMembers } from '@/hooks/useProjects'
+import { AgentAvatar, UserName } from '@/components/ui/UserName'
 import { useComments } from '@/hooks/useWorkItems'
 import { isLive } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
@@ -94,7 +95,14 @@ function MemberName({ projectKey, userId, ns }: { projectKey: string; userId: st
   const { data: members, isError } = useMembers(projectKey, ns)
   if (userId === null) return <>{t('common.unknown')}</>
   if (!members && !isError) return <Loading />
-  return <>{members?.find((m) => m.user_id === userId)?.display_name ?? t('common.unknown')}</>
+  const member = members?.find((m) => m.user_id === userId)
+  const name = member?.display_name ?? t('common.unknown')
+  return (
+    <>
+      <AgentAvatar name={name} user={member} className="mr-1" />
+      <UserName name={name} user={member} />
+    </>
+  )
 }
 
 /**

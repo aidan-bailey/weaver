@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { useAttachments, useUploadAttachment, useUpdateAttachmentComment, useDeleteAttachment } from '@/hooks/useWorkItems'
 import { useAuth } from '@/contexts/AuthContext'
 import { useMembers } from '@/hooks/useProjects'
+import { AgentAvatar, UserName } from '@/components/ui/UserName'
 import { getAttachmentDownloadURL } from '@/api/workitems'
 import type { Attachment } from '@/api/workitems'
 import { getToken } from '@/api/client'
@@ -54,9 +55,15 @@ export function AttachmentList({ projectKey, itemNumber, sortOrder = 'desc', hig
     return (user != null && uploaderId === user.id) || canManageAll
   }
 
-  function uploaderName(uploaderId: string): string {
+  function uploader(uploaderId: string) {
     const member = members?.find((m) => m.user_id === uploaderId)
-    return member?.display_name ?? t('common.unknown')
+    const name = member?.display_name ?? t('common.unknown')
+    return (
+      <>
+        <AgentAvatar name={name} user={member} className="mr-1" />
+        <UserName name={name} user={member} />
+      </>
+    )
   }
 
   async function handleDownload(attachmentId: string, filename: string) {
@@ -185,7 +192,7 @@ export function AttachmentList({ projectKey, itemNumber, sortOrder = 'desc', hig
               >{a.comment}</p>
             ) : null}
             <p className="text-xs text-gray-400 dark:text-gray-500 mt-0.5">
-              {formatFileSize(a.size_bytes)} &middot; {uploaderName(a.uploader_id)} &middot; {new Date(a.created_at).toLocaleString()}
+              {formatFileSize(a.size_bytes)} &middot; {uploader(a.uploader_id)} &middot; {new Date(a.created_at).toLocaleString()}
             </p>
           </div>
           <div className="flex items-center gap-1 shrink-0">

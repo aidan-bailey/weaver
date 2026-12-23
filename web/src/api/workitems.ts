@@ -1,5 +1,6 @@
 import { api, nsPrefix } from './client'
 import type { ItemLabel } from './labelTypes'
+import type { MarkedUser, UserKind } from '@/utils/userKind'
 import { hierarchyToQueryParams, type SubItemSummary } from '@/utils/subItems'
 import type { BlockerSummary, Dependency, WorkItemWarning } from '@/utils/dependencies'
 
@@ -30,6 +31,8 @@ export interface SubItemDetail {
   priority: string
   assignee_id?: string | null
   assignee_display_name?: string | null
+  assignee_kind?: UserKind
+  assignee_agent_icon?: string
   position: number
   sub_item_summary?: SubItemSummary | null
   blocker_summary?: BlockerSummary
@@ -101,6 +104,8 @@ export interface WorkItem {
   assignee_id: string | null
   reporter_id: string
   reporter_name: string
+  reporter_kind?: UserKind
+  reporter_agent_icon?: string
   queue_id: string | null
   milestone_id: string | null
   parent_id?: string | null
@@ -318,7 +323,7 @@ export interface ToggleWatchResponse {
   is_watching: boolean
 }
 
-export interface EventActor {
+export interface EventActor extends MarkedUser {
   id: string
   display_name: string
 }

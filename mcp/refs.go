@@ -290,13 +290,20 @@ func resolveUser(c *Client, ref string) (string, error) {
 	if len(byEmail) == 1 {
 		return byEmail[0].ID, nil
 	}
+	// The API's search leaves out the caller, so their own email or name is
+	// matched here. A name they share with someone else is ambiguous, like any
+	// other shared name.
+	me, err := currentUser(c)
+	switch {
+	case err != nil && len(byName) == 1:
+		return "", fmt.Errorf("checking whether %q is also your own name: %w", ref, err)
+	case err == nil && strings.EqualFold(me.Email, ref):
+		return me.ID, nil
+	case err == nil && strings.EqualFold(me.DisplayName, ref):
+		users, byName = append(users, *me), append(byName, *me)
+	}
 	if len(byName) == 1 {
 		return byName[0].ID, nil
-	}
-	// The API's search leaves out the caller, so their own email or name
-	// matches nobody there.
-	if me, err := currentUser(c); err == nil && (strings.EqualFold(me.Email, ref) || strings.EqualFold(me.DisplayName, ref)) {
-		return me.ID, nil
 	}
 	if len(users) == 0 {
 		return "", fmt.Errorf("no user matches %q; find_users searches by name or email", ref)

@@ -135,7 +135,7 @@ func TestDB_HomeRepo_ClearedWithItsAssignment(t *testing.T) {
 	}
 	p.HomeSourceRepositoryID = nil
 	p.Name = "renamed"
-	if err := projects.Update(ctx, p); err != nil {
+	if err := projects.Update(ctx, p, nil); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
 	if got := homeOf(t, db, w.P1); got == nil || *got != w.R2 {

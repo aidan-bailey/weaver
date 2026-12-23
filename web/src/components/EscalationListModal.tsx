@@ -6,6 +6,7 @@ import { Modal } from '@/components/ui/Modal'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Avatar } from '@/components/ui/Avatar'
+import { pickablePeople } from '@/utils/userKind'
 import { useCreateEscalationList, useUpdateEscalationList, useEscalationListDetail } from '@/hooks/useEscalation'
 import type { ProjectMember } from '@/api/projects'
 import type { Team } from '@/api/teams'
@@ -401,7 +402,7 @@ function MemberTeamPicker({
     return t.name.toLowerCase().includes(q)
   })
 
-  const availableMembers = members.filter((m) => {
+  const availableMembers = pickablePeople(members).filter((m) => {
     if (excludeUserIds.includes(m.user_id)) return false
     if (!search) return true
     return m.display_name.toLowerCase().includes(q) || m.email.toLowerCase().includes(q)

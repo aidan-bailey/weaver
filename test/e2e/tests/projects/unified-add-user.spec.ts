@@ -53,7 +53,7 @@ test.describe('Unified Add-user — TF-347', () => {
     await page.goto(`/d/projects/${testProject.key}/settings?tab=users`);
     await page.waitForLoadState('networkidle');
 
-    const searchInput = page.getByPlaceholder('Search by name or email...');
+    const searchInput = page.getByPlaceholder('Search people and agents…');
     await expect(searchInput).toBeVisible();
 
     // Stage candidate one

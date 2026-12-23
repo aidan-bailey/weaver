@@ -475,6 +475,48 @@ func TestSeedDefaultNamespace_FallsBackToNonAdmin(t *testing.T) {
 	}
 }
 
+// An agent user is never the default namespace's owner, though its name sorts
+// before every person's.
+func TestFindAdminUser_SkipsAgents(t *testing.T) {
+	svc, nsRepo, memberRepo, _, userRepo := newTestNamespaceService()
+	agentID := userRepo.addUser(model.RoleUser)
+	userRepo.users[0].DisplayName, userRepo.users[0].Kind = "Aardvark", model.UserKindAgent
+	personID := userRepo.addUser(model.RoleUser)
+	userRepo.users[1].DisplayName, userRepo.users[1].Kind = "Zed", model.UserKindPerson
+
+	if err := svc.SeedDefaultNamespace(context.Background()); err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	ns, err := nsRepo.GetDefault(context.Background())
+	if err != nil {
+		t.Fatalf("expected default namespace, got %v", err)
+	}
+	if ns.CreatedBy != personID {
+		t.Errorf("created by %s, want the person %s", ns.CreatedBy, personID)
+	}
+	member, err := memberRepo.GetByNamespaceAndUser(context.Background(), ns.ID, personID)
+	if err != nil || member.Role != model.NamespaceRoleOwner {
+		t.Errorf("person's membership = %+v, %v; want owner", member, err)
+	}
+	if _, err := memberRepo.GetByNamespaceAndUser(context.Background(), ns.ID, agentID); err == nil {
+		t.Error("the agent became a namespace member")
+	}
+}
+
+// With agents alone the seed finds nobody, as with no user at all.
+func TestFindAdminUser_SkipsAgents_OnlyAgents(t *testing.T) {
+	svc, nsRepo, _, _, userRepo := newTestNamespaceService()
+	userRepo.addUser(model.RoleUser)
+	userRepo.users[0].Kind = model.UserKindAgent
+
+	if err := svc.SeedDefaultNamespace(context.Background()); err == nil {
+		t.Fatal("expected error when only agents exist")
+	}
+	if all, _ := nsRepo.List(context.Background()); len(all) != 0 {
+		t.Errorf("expected no namespace, got %d", len(all))
+	}
+}
+
 func TestSeedDefaultNamespace_BackfillOnReseed(t *testing.T) {
 	svc, _, _, projectRepo, userRepo := newTestNamespaceService()
 	userRepo.addUser(model.RoleAdmin)

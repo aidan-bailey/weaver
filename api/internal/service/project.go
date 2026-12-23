@@ -32,7 +32,9 @@ type ProjectRepository interface {
 	// a project without a configuration maps to nil.
 	GetBusinessHours(ctx context.Context, projectIDs []uuid.UUID) (map[uuid.UUID]*model.BusinessHoursConfig, error)
 	CountByOwner(ctx context.Context, userID uuid.UUID) (int, error)
-	Update(ctx context.Context, project *model.Project) error
+	// Update writes the project's fields, and of its agent walls only the ones
+	// walls names (nil names none).
+	Update(ctx context.Context, project *model.Project, walls *model.AgentWallsPatch) error
 	Delete(ctx context.Context, id uuid.UUID) error
 	ResolveNamespaces(ctx context.Context, projectKeys []string) (map[string]model.ProjectNamespaceInfo, error)
 	ResolveNamespacesByIDs(ctx context.Context, projectIDs []uuid.UUID) (map[uuid.UUID]model.ProjectNamespaceInfo, error)
@@ -119,6 +121,10 @@ func NewProjectService(projects ProjectRepository, members ProjectMemberReposito
 
 // Create creates a new project and adds the creator as owner.
 func (s *ProjectService) Create(ctx context.Context, info *model.AuthInfo, name, key string, description *string, defaultWorkflowID *uuid.UUID) (*model.Project, error) {
+	if err := agentCallerNotAllowed(info); err != nil {
+		return nil, err
+	}
+
 	// Enforce per-user project limit (admins are exempt)
 	if info.GlobalRole != model.RoleAdmin {
 		limit, err := s.resolveProjectLimit(ctx, info.UserID)
@@ -435,8 +441,9 @@ func (s *ProjectService) ResolveEffectiveLimit(ctx context.Context, info *model.
 	return s.resolveProjectLimit(ctx, info.UserID)
 }
 
-// Update modifies a project. Requires owner or admin role.
-func (s *ProjectService) Update(ctx context.Context, info *model.AuthInfo, projectKey string, name, key *string, description *string, clearDescription bool, defaultWorkflowID *uuid.UUID, businessHours *model.BusinessHoursConfig, clearBusinessHours bool) (*model.Project, error) {
+// Update modifies a project. walls changes only the switches it names, and nil
+// changes none. Requires owner or admin role.
+func (s *ProjectService) Update(ctx context.Context, info *model.AuthInfo, projectKey string, name, key *string, description *string, clearDescription bool, defaultWorkflowID *uuid.UUID, businessHours *model.BusinessHoursConfig, clearBusinessHours bool, walls *model.AgentWallsPatch) (*model.Project, error) {
 	project, err := s.projects.GetByKey(ctx, projectKey)
 	if err != nil {
 		return nil, err
@@ -483,7 +490,7 @@ func (s *ProjectService) Update(ctx context.Context, info *model.AuthInfo, proje
 		project.BusinessHours = businessHours
 	}
 
-	if err := s.projects.Update(ctx, project); err != nil {
+	if err := s.projects.Update(ctx, project, walls); err != nil {
 		return nil, fmt.Errorf("updating project: %w", err)
 	}
 
@@ -565,8 +572,12 @@ func (s *ProjectService) AddMember(ctx context.Context, info *model.AuthInfo, pr
 	}
 
 	// Verify user exists
-	if _, err := s.users.GetByID(ctx, userID); err != nil {
+	user, err := s.users.GetByID(ctx, userID)
+	if err != nil {
 		return nil, fmt.Errorf("looking up user: %w", err)
+	}
+	if err := agentProjectRole(user, role); err != nil {
+		return nil, err
 	}
 
 	// Check if already a member
@@ -662,6 +673,14 @@ func (s *ProjectService) UpdateMemberRole(ctx context.Context, info *model.AuthI
 	// Get target member to check current role
 	target, err := s.members.GetByProjectAndUser(ctx, project.ID, userID)
 	if err != nil {
+		return err
+	}
+
+	user, err := s.users.GetByID(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("looking up user: %w", err)
+	}
+	if err := agentProjectRole(user, role); err != nil {
 		return err
 	}
 
@@ -1271,6 +1290,10 @@ func roleRank(role string) int { return projectRoleRanks[role] }
 // AcceptInvite uses an invite code to join a project. Requires authentication.
 // Returns ErrNotFound if the code belongs to a namespace invite.
 func (s *ProjectService) AcceptInvite(ctx context.Context, info *model.AuthInfo, code string) (*AcceptInviteResult, error) {
+	if err := agentCallerNotAllowed(info); err != nil {
+		return nil, err
+	}
+
 	invite, err := s.invites.GetByCode(ctx, code)
 	if err != nil {
 		return nil, err

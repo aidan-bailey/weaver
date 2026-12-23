@@ -46,7 +46,7 @@ func newBlockingNotifySetup(t *testing.T) *blockingNotifySetup {
 	wf := &model.Workflow{ID: uuid.New(), Name: "Flow", IsDefault: true, Statuses: statuses, Transitions: transitions}
 	setup.workflowRepo.Create(context.Background(), wf)
 	project.DefaultWorkflowID = &wf.ID
-	setup.projectRepo.Update(context.Background(), project)
+	setup.projectRepo.Update(context.Background(), project, nil)
 
 	return &blockingNotifySetup{testWorkItemSetup: setup, pub: pub, actor: actor, project: project}
 }

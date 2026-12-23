@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { MentionSearchModal } from '@/components/ui/MentionSearchModal'
 import { Avatar } from '@/components/ui/Avatar'
+import { UserName } from '@/components/ui/UserName'
 import { Spinner } from '@/components/ui/Spinner'
 import { ScrollableDate } from '@/components/ui/ScrollableDate'
 import { ViaAgentMark } from '@/components/workitems/ViaAgentMark'
@@ -147,9 +148,8 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
     return member?.display_name ?? t('common.unknown')
   }
 
-  function authorAvatarUrl(authorId: string | null): string | undefined {
-    if (!authorId) return undefined
-    return members?.find((m) => m.user_id === authorId)?.avatar_url
+  function author(authorId: string | null) {
+    return members?.find((m) => m.user_id === authorId)
   }
 
   if (isLoading) return <Spinner size="sm" />
@@ -313,8 +313,8 @@ export function CommentList({ projectKey, itemNumber, sortOrder = 'desc', highli
               )}
               <div className="flex items-center justify-between gap-2 mb-1">
                 <div className="flex items-center gap-2 min-w-0">
-                  <Avatar name={authorName(c.author_id)} avatarUrl={authorAvatarUrl(c.author_id)} size="xs" />
-                  <span className="text-sm font-medium text-gray-700 dark:text-gray-300 shrink-0">{authorName(c.author_id)}</span>
+                  <Avatar name={authorName(c.author_id)} avatarUrl={author(c.author_id)?.avatar_url} agentIcon={author(c.author_id)?.agent_icon} size="xs" />
+                  <span className="text-sm font-medium text-gray-700 dark:text-gray-300 shrink-0"><UserName name={authorName(c.author_id)} user={author(c.author_id)} /></span>
                   {(() => {
                     const viaName = commentViaAgentName(c.via_agent)
                     return viaName ? <ViaAgentMark name={viaName} /> : null

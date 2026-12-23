@@ -159,13 +159,16 @@ func agentEnvNotFound(name string) error {
 
 // --- permissions ---
 
-// manage refuses the agent and system keys, resolves the owner of ref and
+// manage refuses agent users, Loom Agent and system keys, resolves the owner of ref and
 // requires its namespace owner or admin (namespace and repository scopes) or
 // project owner or admin (project scope). An instance admin passes. A
 // non-member gets model.ErrNotFound, a member of the wrong role
 // model.ErrForbidden. A repository's namespace role is checked before the
 // repository is loaded, so a stranger learns nothing of which repositories exist.
 func (s *AgentEnvService) manage(ctx context.Context, info *model.AuthInfo, ref AgentEnvScopeRef) (agentEnvOwner, error) {
+	if err := agentCallerNotAllowed(info); err != nil {
+		return agentEnvOwner{}, err
+	}
 	if s.agentUserEmail != "" && strings.EqualFold(info.Email, s.agentUserEmail) {
 		return agentEnvOwner{}, errAgentEnvAgentRefused()
 	}

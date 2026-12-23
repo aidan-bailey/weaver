@@ -1720,3 +1720,54 @@ func TestPullRequestHandler_OpenForAgentSession_BadBodyIs400(t *testing.T) {
 		t.Fatalf("status %d, want 400: %s", w.Code, w.Body.String())
 	}
 }
+
+// A pull request's author, its events' actors and its comments' authors say
+// their kind.
+func TestPullRequestHandler_MarksAgentAuthors(t *testing.T) {
+	e := newPRHEnv(t)
+	member := e.user(model.ProjectRoleMember)
+	if w := e.do(http.MethodPost, "/pull-requests", e.openBody(nil), member); w.Code != http.StatusCreated {
+		t.Fatalf("open: %d %s", w.Code, w.Body.String())
+	}
+	base := "/pull-requests/" + e.repo.ID.String() + "/1"
+	if w := e.do(http.MethodPost, base+"/comments", map[string]any{"body": "Looks right"}, member); w.Code != http.StatusCreated {
+		t.Fatalf("comment: %d %s", w.Code, w.Body.String())
+	}
+	e.store.events = append(e.store.events, &model.PullRequestEvent{
+		ID: uuid.New(), PullRequestID: e.store.prs[0].ID, ActorID: &member.UserID, EventType: model.PullRequestEventEdited,
+	})
+	get := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		w := e.do(http.MethodGet, path, nil, member)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, w.Code, w.Body.String())
+		}
+		return w
+	}
+	check := func(kind, icon string) {
+		t.Helper()
+		pr := decodeDataAs[map[string]any](t, get(base))
+		requireUserMark(t, pr["author"].(map[string]any), "", kind, icon)
+		for _, path := range []string{base + "/events", base + "/comments"} {
+			rows := decodeDataAs[[]map[string]any](t, get(path))
+			if len(rows) == 0 {
+				t.Fatalf("GET %s answered nothing", path)
+			}
+			field := "actor"
+			if strings.HasSuffix(path, "/comments") {
+				field = "author"
+			}
+			requireUserMark(t, rows[0][field].(map[string]any), "", kind, icon)
+		}
+	}
+
+	// A user the join says nothing about reads as a person.
+	check("person", "")
+
+	e.store.prs[0].AuthorKind, e.store.prs[0].AuthorAgentIcon = model.UserKindAgent, "wrench"
+	for _, ev := range e.store.events {
+		ev.ActorKind, ev.ActorAgentIcon = model.UserKindAgent, "wrench"
+	}
+	e.comments.rows[0].AuthorKind, e.comments.rows[0].AuthorAgentIcon = model.UserKindAgent, "wrench"
+	check("agent", "wrench")
+}

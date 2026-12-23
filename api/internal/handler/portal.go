@@ -555,10 +555,12 @@ func handlePortalError(w http.ResponseWriter, r *http.Request, err error, logMsg
 
 // portalElevatedInfo returns an AuthInfo with admin role to bypass requireRole checks
 // in the work item service. The caller must have already verified ticket ownership.
+// It keeps the caller's kind, so what a project refuses an agent stays refused.
 func portalElevatedInfo(info *model.AuthInfo) *model.AuthInfo {
 	return &model.AuthInfo{
 		UserID:     info.UserID,
 		GlobalRole: model.RoleAdmin,
+		Kind:       info.Kind,
 	}
 }
 

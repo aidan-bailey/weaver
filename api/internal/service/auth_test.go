@@ -288,6 +288,21 @@ func createTestUser(t *testing.T, repo *mockUserRepo, email, password, role stri
 	return user
 }
 
+func TestGenerateJWT_RefusesAnAgentUser(t *testing.T) {
+	svc, _, _ := newTestAuthService()
+	agentID := uuid.New()
+
+	token, err := svc.generateJWT(&model.User{ID: uuid.New(), Email: model.AgentUserEmail(agentID),
+		GlobalRole: model.RoleUser, IsActive: true, Kind: model.UserKindAgent, AgentID: &agentID})
+
+	if !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("err = %v, want ErrForbidden", err)
+	}
+	if token != "" {
+		t.Fatalf("a token was signed for an agent user: %s", token)
+	}
+}
+
 func TestLogin_Success(t *testing.T) {
 	svc, userRepo, _ := newTestAuthService()
 	createTestUser(t, userRepo, "test@example.com", "password123", model.RoleUser)
@@ -407,6 +422,32 @@ func TestCreateAndValidateAPIKey(t *testing.T) {
 	}
 	if info.UserID != user.ID {
 		t.Fatalf("expected user ID %s, got %s", user.ID, info.UserID)
+	}
+}
+
+func TestValidateAPIKey_CarriesTheUsersKind(t *testing.T) {
+	for _, kind := range []string{model.UserKindPerson, model.UserKindAgent} {
+		t.Run(kind, func(t *testing.T) {
+			svc, userRepo, apiKeyRepo := newTestAuthService()
+			user := createTestUser(t, userRepo, "test@example.com", "password123", model.RoleUser)
+			user.Kind = kind
+			// Put the key in the repository directly: what is under test is
+			// reading a key, not who may create one.
+			fullKey := "wvk_" + kind
+			if err := apiKeyRepo.Create(context.Background(), &model.APIKey{
+				ID: uuid.New(), UserID: &user.ID, Type: model.KeyTypeUser, KeyHash: HashAPIKey(fullKey),
+			}); err != nil {
+				t.Fatalf("creating key: %v", err)
+			}
+
+			info, err := svc.ValidateAPIKey(context.Background(), fullKey)
+			if err != nil {
+				t.Fatalf("expected no error, got %v", err)
+			}
+			if info.Kind != kind {
+				t.Errorf("AuthInfo.Kind = %q, want %q", info.Kind, kind)
+			}
+		})
 	}
 }
 
@@ -911,6 +952,25 @@ func TestRefresh_DisabledAccount(t *testing.T) {
 	_, err := svc.Refresh(context.Background(), info)
 	if err != model.ErrAccountDisabled {
 		t.Fatalf("expected ErrAccountDisabled, got %v", err)
+	}
+}
+
+// The refusal is generateJWT's own, not one wrapped as a failure to sign.
+func TestRefresh_AgentUserRefused(t *testing.T) {
+	for name, active := range map[string]bool{"active": true, "deactivated": false} {
+		t.Run(name, func(t *testing.T) {
+			svc, userRepo, _ := newTestAuthService()
+			user := createTestUser(t, userRepo, "agent@example.com", "pass", model.RoleUser)
+			user.Kind, user.IsActive = model.UserKindAgent, active
+
+			token, err := svc.Refresh(context.Background(), &model.AuthInfo{UserID: user.ID, GlobalRole: model.RoleUser})
+			if err != errAgentUserNoSignIn {
+				t.Errorf("err = %v, want %v", err, errAgentUserNoSignIn)
+			}
+			if token != "" {
+				t.Error("a token was signed for an agent user")
+			}
+		})
 	}
 }
 

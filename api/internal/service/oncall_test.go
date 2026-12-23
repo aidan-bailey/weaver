@@ -150,7 +150,7 @@ func newTestOncallService() (*OncallService, *mockOncallRotationRepo, *mockTeamR
 	teamRepo := newMockTeamRepo()
 	projectRepo := newMockProjectRepo()
 	memberRepo := newMockProjectMemberRepo()
-	svc := NewOncallService(oncallRepo, teamRepo, projectRepo, memberRepo)
+	svc := NewOncallService(oncallRepo, teamRepo, projectRepo, memberRepo, newMockAdminUserRepo())
 	return svc, oncallRepo, teamRepo, projectRepo, memberRepo
 }
 
@@ -759,7 +759,7 @@ func newTestOncallServiceWithOverrides() (*OncallService, *mockOncallRotationRep
 	teamRepo := newMockTeamRepo()
 	projectRepo := newMockProjectRepo()
 	memberRepo := newMockProjectMemberRepo()
-	svc := NewOncallService(oncallRepo, teamRepo, projectRepo, memberRepo)
+	svc := NewOncallService(oncallRepo, teamRepo, projectRepo, memberRepo, newMockAdminUserRepo())
 	svc.SetOverrideRepository(overrideRepo)
 	return svc, oncallRepo, overrideRepo, teamRepo, projectRepo, memberRepo
 }

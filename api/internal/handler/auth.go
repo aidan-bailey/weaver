@@ -79,6 +79,15 @@ type portalProjectInfo struct {
 	Namespace   string `json:"namespace"`
 }
 
+// userKind is the kind a response states for a user. It is a person where the
+// read found no user (a null join).
+func userKind(kind string) string {
+	if kind == "" {
+		return model.UserKindPerson
+	}
+	return kind
+}
+
 // userResponse is the authenticated user's own record. HasPassword tells the
 // client whether to offer "change password" or "set password"; it is deliberately
 // absent from otherUserResponse so one user cannot probe another's sign-in method.
@@ -88,6 +97,8 @@ type userResponse struct {
 	DisplayName          string              `json:"display_name"`
 	GlobalRole           string              `json:"global_role"`
 	AvatarURL            *string             `json:"avatar_url,omitempty"`
+	Kind                 string              `json:"kind"`
+	AgentIcon            string              `json:"agent_icon,omitempty"`
 	HasPassword          bool                `json:"has_password"`
 	PortalProjects       []portalProjectInfo `json:"portal_projects,omitempty"`
 	TotalProjectCount    int                 `json:"total_project_count,omitempty"`
@@ -101,6 +112,8 @@ func toUserResponse(u *model.User) userResponse {
 		DisplayName: u.DisplayName,
 		GlobalRole:  u.GlobalRole,
 		HasPassword: u.PasswordHash != "",
+		Kind:        userKind(u.Kind),
+		AgentIcon:   u.AgentIcon,
 	}
 	resp.AvatarURL = avatarURL(u.AvatarURL, u.ID, u.UpdatedAt.Unix())
 	return resp
@@ -113,6 +126,8 @@ type otherUserResponse struct {
 	DisplayName string    `json:"display_name"`
 	GlobalRole  string    `json:"global_role"`
 	AvatarURL   *string   `json:"avatar_url,omitempty"`
+	Kind        string    `json:"kind"`
+	AgentIcon   string    `json:"agent_icon,omitempty"`
 }
 
 func toOtherUserResponse(u *model.User) otherUserResponse {
@@ -122,6 +137,8 @@ func toOtherUserResponse(u *model.User) otherUserResponse {
 		DisplayName: u.DisplayName,
 		GlobalRole:  u.GlobalRole,
 		AvatarURL:   avatarURL(u.AvatarURL, u.ID, u.UpdatedAt.Unix()),
+		Kind:        userKind(u.Kind),
+		AgentIcon:   u.AgentIcon,
 	}
 }
 
@@ -182,6 +199,16 @@ func writeForbidden(w http.ResponseWriter, err error, fallback string) {
 	writeError(w, http.StatusForbidden, CodeForbidden, fallback)
 }
 
+// writeKeyedForbidden answers 403 with err's error_key when err is a keyed
+// refusal, and reports whether it did.
+func writeKeyedForbidden(w http.ResponseWriter, err error) bool {
+	if key, _ := model.ErrorKey(err); key == "" || !errors.Is(err, model.ErrForbidden) {
+		return false
+	}
+	writeErrorFromService(w, http.StatusForbidden, CodeForbidden, err)
+	return true
+}
+
 // Refresh issues a new JWT token for an authenticated user. Only a session
 // token can be refreshed: a token minted for a caller who authenticated with an
 // API key would be a browser session, which may do what a key may not (Send to
@@ -201,6 +228,9 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, model.ErrAccountDisabled) {
 			writeError(w, http.StatusForbidden, CodeForbidden, "account is disabled")
+			return
+		}
+		if writeKeyedForbidden(w, err) {
 			return
 		}
 		log.Ctx(r.Context()).Error().Err(err).Msg("token refresh failed")
@@ -522,6 +552,9 @@ func (h *AuthHandler) CreateAPIKey(w http.ResponseWriter, r *http.Request) {
 			writeErrorFromService(w, http.StatusBadRequest, CodeValidationError, err)
 			return
 		}
+		if writeKeyedForbidden(w, err) {
+			return
+		}
 		log.Ctx(r.Context()).Error().Err(err).Msg("failed to create api key")
 		writeError(w, http.StatusInternalServerError, CodeInternalError, "internal server error")
 		return
@@ -622,6 +655,9 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 			writeErrorFromService(w, http.StatusBadRequest, CodeValidationError, err)
 			return
 		}
+		if writeKeyedForbidden(w, err) {
+			return
+		}
 		log.Ctx(r.Context()).Error().Err(err).Msg("failed to change password")
 		writeError(w, http.StatusInternalServerError, CodeInternalError, "internal server error")
 		return
@@ -639,6 +675,7 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		UserID:     user.ID,
 		Email:      user.Email,
 		GlobalRole: user.GlobalRole,
+		Kind:       user.Kind,
 	})
 	if err != nil {
 		log.Ctx(r.Context()).Error().Err(err).Msg("failed to generate token after password change")
@@ -1019,7 +1056,7 @@ func (h *AuthHandler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
 
 	// Auto-accept project invite if one was stored with the verification token
 	if result.InviteCode != "" && h.invites != nil {
-		authInfo := &model.AuthInfo{UserID: result.User.ID, GlobalRole: result.User.GlobalRole}
+		authInfo := &model.AuthInfo{UserID: result.User.ID, GlobalRole: result.User.GlobalRole, Kind: result.User.Kind}
 		inviteResult, err := h.invites.AcceptInvite(r.Context(), authInfo, result.InviteCode)
 		if err != nil {
 			log.Ctx(r.Context()).Warn().Err(err).Str("invite_code", result.InviteCode).Msg("failed to auto-accept invite after registration")

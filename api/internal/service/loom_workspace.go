@@ -350,7 +350,7 @@ func (s *LoomWorkspaceService) agentMayPush(ctx context.Context, repoID uuid.UUI
 	if !u.IsActive {
 		return "agent_user_missing", nil
 	}
-	agent := &model.AuthInfo{UserID: u.ID, Email: u.Email, GlobalRole: u.GlobalRole}
+	agent := &model.AuthInfo{UserID: u.ID, Email: u.Email, GlobalRole: u.GlobalRole, Kind: u.Kind}
 	_, canWrite, err := resolveRepoWriteAccess(ctx, s.d.Repos, s.d.NSMembers, s.d.Access, agent, repoID)
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {

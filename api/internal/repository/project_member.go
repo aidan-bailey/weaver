@@ -49,15 +49,19 @@ func (r *ProjectMemberRepository) GetByProjectAndUser(ctx context.Context, proje
 	return &m, nil
 }
 
+// listProjectMembersQuery reads a project's ($1) members with their user
+// details, oldest membership first.
+const listProjectMembersQuery = `SELECT pm.id, pm.project_id, pm.user_id, pm.role, pm.created_at,
+		u.email, u.display_name, u.avatar_url, u.kind, COALESCE(a.icon, '')
+	FROM project_members pm
+	INNER JOIN users u ON u.id = pm.user_id
+	` + agentJoin + `
+	WHERE pm.project_id = $1
+	ORDER BY pm.created_at`
+
 // ListByProject returns all members of a project with their user details.
 func (r *ProjectMemberRepository) ListByProject(ctx context.Context, projectID uuid.UUID) ([]model.ProjectMemberWithUser, error) {
-	rows, err := r.db.QueryContext(ctx,
-		`SELECT pm.id, pm.project_id, pm.user_id, pm.role, pm.created_at,
-		        u.email, u.display_name, u.avatar_url
-		 FROM project_members pm
-		 INNER JOIN users u ON u.id = pm.user_id
-		 WHERE pm.project_id = $1
-		 ORDER BY pm.created_at`, projectID)
+	rows, err := r.db.QueryContext(ctx, listProjectMembersQuery, projectID)
 	if err != nil {
 		return nil, fmt.Errorf("querying project members: %w", err)
 	}
@@ -69,7 +73,7 @@ func (r *ProjectMemberRepository) ListByProject(ctx context.Context, projectID u
 		var avatarURL sql.NullString
 
 		if err := rows.Scan(&m.ID, &m.ProjectID, &m.UserID, &m.Role, &m.CreatedAt,
-			&m.Email, &m.DisplayName, &avatarURL); err != nil {
+			&m.Email, &m.DisplayName, &avatarURL, &m.Kind, &m.AgentIcon); err != nil {
 			return nil, fmt.Errorf("scanning project member row: %w", err)
 		}
 

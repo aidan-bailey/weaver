@@ -38,10 +38,11 @@ func NewPullRequestRepository(db *sql.DB) *PullRequestRepository {
 }
 
 // pullRequestColumns is the column list scanPullRequest reads. It needs the
-// aliases pr (pull_requests), sr (source_repositories) and u (users, LEFT
-// JOINed on the author); comment_count excludes deleted comments.
+// aliases pr (pull_requests), sr (source_repositories), u (users, LEFT JOINed
+// on the author) and a (agentJoin); comment_count excludes deleted comments.
 const pullRequestColumns = `pr.id, pr.source_repository_id, sr.name, sr.full_name, pr.number, pr.project_id, pr.session_id,
 	pr.head_branch, pr.base_branch, pr.title, pr.description, pr.author_id, u.display_name, u.avatar_url,
+	COALESCE(u.kind, 'person'), COALESCE(a.icon, ''),
 	pr.state, pr.opened_commit, pr.head_commit, pr.merge_base, pr.landed_commit,
 	pr.branch_deleted_at, pr.closed_at, pr.closed_by, pr.merged_at,
 	(SELECT count(*) FROM pull_request_comments c WHERE c.pull_request_id = pr.id AND c.deleted_at IS NULL),
@@ -52,7 +53,8 @@ const pullRequestColumns = `pr.id, pr.source_repository_id, sr.name, sr.full_nam
 
 const pullRequestFrom = `FROM pull_requests pr
 	JOIN source_repositories sr ON sr.id = pr.source_repository_id
-	LEFT JOIN users u ON u.id = pr.author_id`
+	LEFT JOIN users u ON u.id = pr.author_id
+	` + agentJoin
 
 // getPullRequestByNumberQuery reads one pull request by repository ($1) and number ($2).
 const getPullRequestByNumberQuery = `SELECT ` + pullRequestColumns + ` ` + pullRequestFrom + `
@@ -90,9 +92,11 @@ const pullRequestItemsQuery = `SELECT l.work_item_id, wi.item_number, wi.display
 
 // pullRequestEventsQuery reads a pull request's ($1) timeline, oldest first
 // (event IDs are UUIDv7).
-const pullRequestEventsQuery = `SELECT e.id, e.pull_request_id, e.actor_id, u.display_name, u.avatar_url, e.event_type, e.metadata, e.created_at
+const pullRequestEventsQuery = `SELECT e.id, e.pull_request_id, e.actor_id, u.display_name, u.avatar_url,
+		COALESCE(u.kind, 'person'), COALESCE(a.icon, ''), e.event_type, e.metadata, e.created_at
 	FROM pull_request_events e
 	LEFT JOIN users u ON u.id = e.actor_id
+	` + agentJoin + `
 	WHERE e.pull_request_id = $1
 	ORDER BY e.id`
 
@@ -290,6 +294,7 @@ func scanPullRequest(row interface{ Scan(dest ...any) error }) (*model.PullReque
 	)
 	if err := row.Scan(&p.ID, &p.RepositoryID, &p.RepositoryName, &fullName, &p.Number, &p.ProjectID, &sessionID,
 		&p.HeadBranch, &p.BaseBranch, &p.Title, &p.Description, &authorID, &authorName, &avatar,
+		&p.AuthorKind, &p.AuthorAgentIcon,
 		&p.State, &openedCommit, &headCommit, &mergeBase, &landedCommit,
 		&branchDeletedAt, &closedAt, &closedBy, &mergedAt, &p.CommentCount,
 		&p.CreatedAt, &p.UpdatedAt,
@@ -706,7 +711,8 @@ func (r *PullRequestRepository) Events(ctx context.Context, prID uuid.UUID) ([]m
 			name, avatar sql.NullString
 			meta         []byte
 		)
-		if err := rows.Scan(&e.ID, &e.PullRequestID, &actorID, &name, &avatar, &e.EventType, &meta, &e.CreatedAt); err != nil {
+		if err := rows.Scan(&e.ID, &e.PullRequestID, &actorID, &name, &avatar, &e.ActorKind, &e.ActorAgentIcon,
+			&e.EventType, &meta, &e.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scanning pull request event: %w", err)
 		}
 		if err := json.Unmarshal(meta, &e.Metadata); err != nil {

@@ -1751,7 +1751,7 @@ func newTestWorkItemSetup() *testWorkItemSetup {
 	}
 	svc := NewWorkItemService(
 		WithWorkItemRepos(itemRepo, eventRepo, commentRepo, relationRepo, attachRepo, timeEntryRepo, watcherRepo),
-		WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, queueRepo, milestoneRepo),
+		WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, queueRepo, milestoneRepo, newMockAdminUserRepo()),
 		WithSLA(slaRepo, slaService),
 		WithStorage(store, 50*1024*1024),
 		WithDescriptionRevisions(revisionRepo),
@@ -3811,7 +3811,7 @@ func TestCreate_FallsBackToDefaultWorkflow(t *testing.T) {
 	}, nil)
 	s.workflowRepo.Create(context.Background(), wf)
 	project.DefaultWorkflowID = &wf.ID
-	s.projectRepo.Update(context.Background(), project)
+	s.projectRepo.Update(context.Background(), project, nil)
 
 	// Create an item — no type mapping exists, should fall back to project default
 	item, err := s.svc.Create(context.Background(), info, "TEST", CreateWorkItemInput{
@@ -3836,7 +3836,7 @@ func setupWorkflowForStatusOnCreate(t *testing.T, s *testWorkItemSetup, project 
 	}, nil)
 	s.workflowRepo.Create(context.Background(), wf)
 	project.DefaultWorkflowID = &wf.ID
-	s.projectRepo.Update(context.Background(), project)
+	s.projectRepo.Update(context.Background(), project, nil)
 }
 
 func TestCreate_WithOpenStatus(t *testing.T) {

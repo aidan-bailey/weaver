@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { ArrowRight, MessageSquare } from 'lucide-react'
 import { Avatar } from '@/components/ui/Avatar'
+import { UserName } from '@/components/ui/UserName'
 import { Button } from '@/components/ui/Button'
 import { DataTable, type Column } from '@/components/ui/DataTable'
 import { Select } from '@/components/ui/Select'
@@ -90,8 +91,8 @@ export function PullRequestList({ projectKey, repositoryId }: { projectKey: stri
       render: (pr) =>
         pr.author ? (
           <span className="flex items-center gap-1.5 min-w-0">
-            <Avatar name={pr.author.display_name} avatarUrl={pr.author.avatar_url ?? undefined} size="xs" />
-            <span className="truncate">{pr.author.display_name}</span>
+            <Avatar name={pr.author.display_name} avatarUrl={pr.author.avatar_url ?? undefined} agentIcon={pr.author.agent_icon} size="xs" />
+            <span className="truncate"><UserName name={pr.author.display_name} user={pr.author} /></span>
           </span>
         ) : (
           <span className="text-gray-400 dark:text-gray-500">&mdash;</span>

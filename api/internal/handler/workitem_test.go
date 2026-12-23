@@ -28,6 +28,8 @@ import (
 
 type mockTypeWorkflowRepo struct {
 	mappings map[string]*model.ProjectTypeWorkflow
+
+	getErr error // returned by GetByProjectAndType when set
 }
 
 func newMockTypeWorkflowRepo() *mockTypeWorkflowRepo {
@@ -45,6 +47,9 @@ func (m *mockTypeWorkflowRepo) ListByProject(_ context.Context, projectID uuid.U
 }
 
 func (m *mockTypeWorkflowRepo) GetByProjectAndType(_ context.Context, projectID uuid.UUID, workItemType string) (*model.ProjectTypeWorkflow, error) {
+	if m.getErr != nil {
+		return nil, m.getErr
+	}
 	key := projectID.String() + ":" + workItemType
 	if tw, ok := m.mappings[key]; ok {
 		return tw, nil
@@ -65,6 +70,8 @@ func (m *mockTypeWorkflowRepo) Upsert(_ context.Context, mapping *model.ProjectT
 
 type mockWorkflowRepo struct {
 	workflows map[uuid.UUID]*model.Workflow
+
+	getByIDs int // calls to GetByID
 }
 
 func newMockWorkflowRepo() *mockWorkflowRepo {
@@ -81,6 +88,7 @@ func (m *mockWorkflowRepo) CreateWithActions(ctx context.Context, wf *model.Work
 }
 
 func (m *mockWorkflowRepo) GetByID(_ context.Context, id uuid.UUID) (*model.Workflow, error) {
+	m.getByIDs++
 	wf, ok := m.workflows[id]
 	if !ok {
 		return nil, model.ErrNotFound
@@ -258,6 +266,8 @@ type mockWorkItemRepo struct {
 	// labels, when set, fills each item's label fields on every read from the
 	// store's attachments, as the real select list does.
 	labels *fakeLabelStore
+	// users stands in for ListSubItems' join on the assignee.
+	users map[uuid.UUID]model.User
 }
 
 // fillLabels sets the item's LabelDetails and Labels from the label store.
@@ -458,6 +468,12 @@ func (m *mockWorkItemRepo) ListSubItems(ctx context.Context, parentID uuid.UUID)
 	items := make([]model.SubItemDetail, 0, len(children))
 	childIDs := make([]uuid.UUID, 0, len(children))
 	for _, c := range children {
+		assignee := model.User{Kind: model.UserKindPerson}
+		if c.AssigneeID != nil {
+			if u, ok := m.users[*c.AssigneeID]; ok {
+				assignee = u
+			}
+		}
 		items = append(items, model.SubItemDetail{
 			ID:             c.ID,
 			ProjectID:      c.ProjectID,
@@ -471,6 +487,9 @@ func (m *mockWorkItemRepo) ListSubItems(ctx context.Context, parentID uuid.UUID)
 			Priority:       c.Priority,
 			AssigneeID:     c.AssigneeID,
 			Position:       c.ParentPosition,
+
+			AssigneeKind:      assignee.Kind,
+			AssigneeAgentIcon: assignee.AgentIcon,
 		})
 		childIDs = append(childIDs, c.ID)
 	}
@@ -823,6 +842,8 @@ func strContains(slice []string, s string) bool {
 
 type mockWorkItemEventRepo struct {
 	events map[uuid.UUID][]model.WorkItemEvent
+	// actors stands in for the list's join on users.
+	actors map[uuid.UUID]model.User
 }
 
 func newMockWorkItemEventRepo() *mockWorkItemEventRepo {
@@ -848,7 +869,13 @@ func (m *mockWorkItemEventRepo) ListByWorkItemFiltered(_ context.Context, workIt
 		if visibility != "" && e.Visibility != visibility {
 			continue
 		}
-		result = append(result, model.WorkItemEventWithActor{WorkItemEvent: e})
+		row := model.WorkItemEventWithActor{WorkItemEvent: e}
+		if e.ActorID != nil {
+			if u, ok := m.actors[*e.ActorID]; ok {
+				row.ActorDisplayName, row.ActorKind, row.ActorAgentIcon = &u.DisplayName, u.Kind, u.AgentIcon
+			}
+		}
+		result = append(result, row)
 	}
 	return result, nil
 }
@@ -1729,6 +1756,10 @@ type workItemTestEnv struct {
 	watcherRepo  *mockWatcherRepo
 	eventRepo    *mockWorkItemEventRepo
 	commentRepo  *mockCommentRepo
+	userRepo     *mockAdminUserRepo
+	slaRepo      *mockSLARepo
+
+	typeWorkflowRepo *mockTypeWorkflowRepo
 }
 
 // newWorkItemTestEnv builds a handler whose user owns project TEST.
@@ -1751,9 +1782,10 @@ func newWorkItemTestEnv(t *testing.T, itemRepo *mockWorkItemRepo) *workItemTestE
 	store := newMockStorage()
 	slaSvc := service.NewSLAService(slaRepo, projectRepo, memberRepo, workflowRepo)
 	watcherRepo := newMockWatcherRepo()
+	userRepo := newMockAdminUserRepo()
 	svc := service.NewWorkItemService(
 		service.WithWorkItemRepos(itemRepo, eventRepo, commentRepo, relationRepo, attachRepo, timeEntryRepo, watcherRepo),
-		service.WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, queueRepo, milestoneRepo),
+		service.WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, queueRepo, milestoneRepo, userRepo),
 		service.WithSLA(slaRepo, slaSvc),
 		service.WithStorage(store, 50*1024*1024),
 		service.WithDescriptionRevisions(newFakeDescriptionRevisions()),
@@ -1790,6 +1822,10 @@ func newWorkItemTestEnv(t *testing.T, itemRepo *mockWorkItemRepo) *workItemTestE
 		watcherRepo:  watcherRepo,
 		eventRepo:    eventRepo,
 		commentRepo:  commentRepo,
+		userRepo:     userRepo,
+		slaRepo:      slaRepo,
+
+		typeWorkflowRepo: typeWorkflowRepo,
 	}
 }
 
@@ -1817,7 +1853,7 @@ func workItemTestSetupWithWorkflow(t *testing.T) (*WorkItemHandler, *model.AuthI
 		t.Fatalf("setup: getting project: %v", err)
 	}
 	project.DefaultWorkflowID = &wf.ID
-	projectRepo.Update(context.Background(), project)
+	projectRepo.Update(context.Background(), project, nil)
 
 	return h, info, projectKey
 }
@@ -1852,7 +1888,7 @@ func workItemTestSetupWithSLA(t *testing.T) *workItemSLASetup {
 	watcherRepo := newMockWatcherRepo()
 	svc := service.NewWorkItemService(
 		service.WithWorkItemRepos(itemRepo, eventRepo, commentRepo, relationRepo, attachRepo, timeEntryRepo, watcherRepo),
-		service.WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, queueRepo, milestoneRepo),
+		service.WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, queueRepo, milestoneRepo, newMockAdminUserRepo()),
 		service.WithSLA(slaRepo, slaSvc),
 		service.WithStorage(store, 50*1024*1024),
 	)
@@ -3683,4 +3719,183 @@ func TestGlobalItems_LabelFilters(t *testing.T) {
 	if w = e.get(t, "?labels_none="+strings.Repeat("x,", maxLabelFilterEntries+1)+"y", true); w.Code != http.StatusBadRequest {
 		t.Errorf("too many: status %d, want 400", w.Code)
 	}
+}
+
+// --- Agent users ---
+
+// serveItem sends one request from the env's user to a route under project
+// TEST's items.
+func (e *workItemTestEnv) serveItem(h http.HandlerFunc, method, suffix, path, body string) *httptest.ResponseRecorder {
+	return serveAs(e.info, h, method, "/projects/{projectKey}/items"+suffix, "/projects/TEST/items"+path, body)
+}
+
+// createPlainItem creates an item with no assignee and no watchers.
+func (e *workItemTestEnv) createPlainItem(t *testing.T) *model.WorkItem {
+	t.Helper()
+	w := e.serveItem(e.handler.Create, http.MethodPost, "", "", `{"type":"task","title":"Item"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("setup: %d %s", w.Code, w.Body.String())
+	}
+	item, err := e.itemRepo.GetByProjectAndNumber(context.Background(), e.projectID, 1)
+	if err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	return item
+}
+
+func TestCreateItem_AgentAssignee_Refused(t *testing.T) {
+	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+	agent := addAgentMember(t, env.userRepo, env.memberRepo, env.projectID)
+
+	w := env.serveItem(env.handler.Create, http.MethodPost, "", "",
+		`{"type":"task","title":"Item","assignee_id":"`+agent.ID.String()+`"}`)
+
+	assertAgentRefusal(t, w, "agent_not_assignable")
+	if len(env.itemRepo.items) != 0 {
+		t.Errorf("stored %d items, want none", len(env.itemRepo.items))
+	}
+}
+
+// An agent that is not a member gets the answer any non-member gets.
+func TestCreateItem_NonMemberAgentAssignee_AnsweredAsNonMember(t *testing.T) {
+	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+	agent := addTestAgentUser(env.userRepo, true)
+
+	w := env.serveItem(env.handler.Create, http.MethodPost, "", "",
+		`{"type":"task","title":"Item","assignee_id":"`+agent.ID.String()+`"}`)
+
+	assertAgentRefusal(t, w, "")
+}
+
+func TestUpdateItem_AgentAssignee_Refused(t *testing.T) {
+	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+	agent := addAgentMember(t, env.userRepo, env.memberRepo, env.projectID)
+	item := env.createPlainItem(t)
+	events := len(env.eventRepo.events[item.ID])
+
+	w := env.serveItem(env.handler.Update, http.MethodPatch, "/{itemNumber}", "/1", `{"assignee_id":"`+agent.ID.String()+`"}`)
+
+	assertAgentRefusal(t, w, "agent_not_assignable")
+	if got := env.itemRepo.items[item.ID].AssigneeID; got != nil {
+		t.Errorf("assignee %s, want none", got)
+	}
+	if got := len(env.eventRepo.events[item.ID]); got != events {
+		t.Errorf("recorded %d events, want %d", got, events)
+	}
+}
+
+func TestUpdateItem_PersonAssignee_Unchanged(t *testing.T) {
+	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+	person := addTestUser(env.userRepo, model.RoleUser, true)
+	person.Kind = model.UserKindPerson
+	if err := env.memberRepo.Add(context.Background(), &model.ProjectMember{
+		ID: uuid.New(), ProjectID: env.projectID, UserID: person.ID, Role: model.ProjectRoleMember,
+	}); err != nil {
+		t.Fatalf("adding member: %v", err)
+	}
+	item := env.createPlainItem(t)
+
+	w := env.serveItem(env.handler.Update, http.MethodPatch, "/{itemNumber}", "/1", `{"assignee_id":"`+person.ID.String()+`"}`)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s, want 200", w.Code, w.Body.String())
+	}
+	if got := env.itemRepo.items[item.ID].AssigneeID; got == nil || *got != person.ID {
+		t.Errorf("assignee %v, want %s", got, person.ID)
+	}
+}
+
+func TestCreateItem_AgentWatcher_Refused(t *testing.T) {
+	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+	agent := addAgentMember(t, env.userRepo, env.memberRepo, env.projectID)
+
+	w := env.serveItem(env.handler.Create, http.MethodPost, "", "",
+		`{"type":"task","title":"Item","watcher_ids":["`+agent.ID.String()+`"]}`)
+
+	assertAgentRefusal(t, w, "agent_user_not_allowed")
+	if len(env.itemRepo.items) != 0 || len(env.watcherRepo.watchers) != 0 {
+		t.Errorf("stored %d items and %d watchers, want none", len(env.itemRepo.items), len(env.watcherRepo.watchers))
+	}
+}
+
+func TestAddWatcher_Agent_Refused(t *testing.T) {
+	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+	agent := addAgentMember(t, env.userRepo, env.memberRepo, env.projectID)
+	env.createPlainItem(t)
+
+	w := env.serveItem(env.handler.AddWatcher, http.MethodPost, "/{itemNumber}/watchers", "/1/watchers",
+		`{"user_id":"`+agent.ID.String()+`"}`)
+
+	assertAgentRefusal(t, w, "agent_user_not_allowed")
+	if len(env.watcherRepo.watchers) != 0 {
+		t.Errorf("stored %d watchers, want none", len(env.watcherRepo.watchers))
+	}
+}
+
+// An agent can't toggle its own watch, on or off.
+func TestToggleWatch_AgentCaller_Refused(t *testing.T) {
+	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+	agent := addAgentMember(t, env.userRepo, env.memberRepo, env.projectID)
+	item := env.createPlainItem(t)
+	events := len(env.eventRepo.events[item.ID])
+	toggle := func() *httptest.ResponseRecorder {
+		return serveAs(agentAuth(agent.ID), env.handler.ToggleWatch, http.MethodPost,
+			"/projects/{projectKey}/items/{itemNumber}/watch", "/projects/TEST/items/1/watch", "")
+	}
+
+	assertAgentRefusal(t, toggle(), "agent_user_not_allowed")
+	if len(env.watcherRepo.watchers) != 0 {
+		t.Errorf("stored %d watchers, want none", len(env.watcherRepo.watchers))
+	}
+
+	watch := &model.WorkItemWatcher{ID: uuid.New(), WorkItemID: item.ID, UserID: agent.ID, AddedBy: agent.ID}
+	if err := env.watcherRepo.Create(context.Background(), watch); err != nil {
+		t.Fatalf("seeding watcher: %v", err)
+	}
+	assertAgentRefusal(t, toggle(), "agent_user_not_allowed")
+	if len(env.watcherRepo.watchers) != 1 {
+		t.Errorf("stored %d watchers, want the seeded one kept", len(env.watcherRepo.watchers))
+	}
+	if got := len(env.eventRepo.events[item.ID]); got != events {
+		t.Errorf("recorded %d events, want %d", got, events)
+	}
+}
+
+// An item's events name an agent actor as an agent, and its reporter does too.
+func TestWorkItemHandlers_MarkAgentActorAndReporter(t *testing.T) {
+	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+	createTestWorkItem(t, env.handler, env.info, env.projectKey)
+
+	get := func(serve http.HandlerFunc) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/default/projects/TEST/items/1", nil)
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("projectKey", env.projectKey)
+		rctx.URLParams.Add("itemNumber", "1")
+		req = req.WithContext(model.ContextWithAuthInfo(context.WithValue(req.Context(), chi.RouteCtxKey, rctx), env.info))
+		w := httptest.NewRecorder()
+		serve(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+		return w
+	}
+	mark := func(kind, icon string) {
+		t.Helper()
+		events := decodeDataAs[[]map[string]any](t, get(env.handler.ListEvents))
+		if len(events) == 0 {
+			t.Fatal("expected the created event")
+		}
+		requireUserMark(t, events[0]["actor"].(map[string]any), "", kind, icon)
+		requireUserMark(t, decodeDataAs[map[string]any](t, get(env.handler.Get)), "reporter_", kind, icon)
+	}
+
+	// A user the join says nothing about reads as a person.
+	mark("person", "")
+
+	env.eventRepo.actors = map[uuid.UUID]model.User{env.info.UserID: {DisplayName: "Builder", Kind: model.UserKindAgent, AgentIcon: "wrench"}}
+	for _, item := range env.itemRepo.byProjectNum {
+		item.ReporterKind, item.ReporterAgentIcon = model.UserKindAgent, "wrench"
+	}
+	mark("agent", "wrench")
 }

@@ -210,7 +210,7 @@ func main() {
 	slaService := service.NewSLAService(slaRepo, projectRepo, projectMemberRepo, workflowRepo)
 	workItemService := service.NewWorkItemService(
 		service.WithWorkItemRepos(workItemRepo, workItemEventRepo, commentRepo, relationRepo, attachmentRepo, timeEntryRepo, watcherRepo),
-		service.WithProjectContext(projectRepo, projectMemberRepo, workflowRepo, typeWorkflowRepo, queueRepo, milestoneRepo),
+		service.WithProjectContext(projectRepo, projectMemberRepo, workflowRepo, typeWorkflowRepo, queueRepo, milestoneRepo, userRepo),
 		service.WithSLA(slaRepo, slaService),
 		service.WithStorage(store, cfg.MaxUploadSize),
 		service.WithDescriptionRevisions(descriptionRevisionRepo),

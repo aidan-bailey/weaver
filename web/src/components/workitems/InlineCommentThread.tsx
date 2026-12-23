@@ -4,6 +4,8 @@ import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { getMarkdownComponents } from '@/components/ui/markdownComponents'
 import { Avatar } from '@/components/ui/Avatar'
+import { UserName } from '@/components/ui/UserName'
+import type { MarkedUser } from '@/utils/userKind'
 import { Button } from '@/components/ui/Button'
 import { ScrollableDate } from '@/components/ui/ScrollableDate'
 import { ViaAgentMark } from '@/components/workitems/ViaAgentMark'
@@ -11,7 +13,7 @@ import { commentViaAgentName } from '@/utils/viaAgent'
 import { useCreateInlineComment } from '@/hooks/useWorkItems'
 import type { Comment } from '@/api/workitems'
 
-interface Member {
+interface Member extends MarkedUser {
   user_id: string
   display_name: string
   avatar_url?: string
@@ -64,9 +66,8 @@ export function InlineCommentThread({
     if (!authorId) return t('common.unknown')
     return members.find((m) => m.user_id === authorId)?.display_name ?? t('common.unknown')
   }
-  function authorAvatar(authorId: string | null): string | undefined {
-    if (!authorId) return undefined
-    return members.find((m) => m.user_id === authorId)?.avatar_url
+  function author(authorId: string | null): Member | undefined {
+    return members.find((m) => m.user_id === authorId)
   }
 
   function submitReply() {
@@ -142,9 +143,9 @@ export function InlineCommentThread({
         {thread.map((c) => (
           <div key={c.id} className="px-3 py-2" data-testid="inline-comment-thread-item">
             <div className="flex items-center gap-2 mb-1">
-              <Avatar name={authorName(c.author_id)} avatarUrl={authorAvatar(c.author_id)} size="xs" />
+              <Avatar name={authorName(c.author_id)} avatarUrl={author(c.author_id)?.avatar_url} agentIcon={author(c.author_id)?.agent_icon} size="xs" />
               <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                {authorName(c.author_id)}
+                <UserName name={authorName(c.author_id)} user={author(c.author_id)} />
               </span>
               {(() => {
                 const viaName = commentViaAgentName(c.via_agent)

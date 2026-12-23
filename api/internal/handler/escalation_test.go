@@ -141,6 +141,14 @@ func (m *mockEscalationUserRepo) addUser(id uuid.UUID) {
 
 func escalationTestSetup(t *testing.T) (*EscalationHandler, *model.AuthInfo, string, uuid.UUID) {
 	t.Helper()
+	h, info, projectKey, userID, _, _ := escalationTestSetupWithRepos(t)
+	return h, info, projectKey, userID
+}
+
+// escalationTestSetupWithRepos is escalationTestSetup with the list and user
+// stores, for tests that arrange or inspect them.
+func escalationTestSetupWithRepos(t *testing.T) (*EscalationHandler, *model.AuthInfo, string, uuid.UUID, *mockEscalationRepo, *mockEscalationUserRepo) {
+	t.Helper()
 
 	projectRepo := newMockProjectRepo()
 	memberRepo := newMockProjectMemberRepo()
@@ -168,7 +176,7 @@ func escalationTestSetup(t *testing.T) (*EscalationHandler, *model.AuthInfo, str
 	testUserID := uuid.New()
 	userRepo.addUser(testUserID)
 
-	return h, info, "TEST", testUserID
+	return h, info, "TEST", testUserID, escRepo, userRepo
 }
 
 func createTestEscalationList(t *testing.T, h *EscalationHandler, info *model.AuthInfo, projectKey string, userID uuid.UUID) string {
@@ -440,5 +448,45 @@ func TestEscalationHandler_DeleteMapping(t *testing.T) {
 
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("expected 204, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// addAgent puts an agent user in the store and returns its id.
+func (m *mockEscalationUserRepo) addAgent() uuid.UUID {
+	id := uuid.New()
+	m.addUser(id)
+	m.users[id].Kind = model.UserKindAgent
+	return id
+}
+
+func escalationBody(userID uuid.UUID) string {
+	return `{"name":"Agent Escalation","levels":[{"threshold_pct":75,"user_ids":["` + userID.String() + `"]}]}`
+}
+
+func TestEscalationHandler_Create_AgentRefused(t *testing.T) {
+	h, info, _, _, lists, users := escalationTestSetupWithRepos(t)
+	agentID := users.addAgent()
+
+	w := serveAs(info, h.Create, http.MethodPost, "/projects/{projectKey}/escalation-lists",
+		"/projects/TEST/escalation-lists", escalationBody(agentID))
+
+	assertAgentRefusal(t, w, "agent_user_not_allowed")
+	if len(lists.lists) != 0 {
+		t.Errorf("stored %d escalation lists, want none", len(lists.lists))
+	}
+}
+
+func TestEscalationHandler_Update_AgentRefused(t *testing.T) {
+	h, info, projectKey, userID, lists, users := escalationTestSetupWithRepos(t)
+	listID := createTestEscalationList(t, h, info, projectKey, userID)
+	agentID := users.addAgent()
+
+	w := serveAs(info, h.Update, http.MethodPut, "/projects/{projectKey}/escalation-lists/{listId}",
+		"/projects/TEST/escalation-lists/"+listID, escalationBody(agentID))
+
+	assertAgentRefusal(t, w, "agent_user_not_allowed")
+	stored := lists.lists[uuid.MustParse(listID)]
+	if stored.Name != "Test Escalation" || stored.Levels[0].Users[0].UserID != userID {
+		t.Errorf("escalation list changed: %+v", stored)
 	}
 }

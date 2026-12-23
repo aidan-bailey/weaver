@@ -59,6 +59,7 @@ const SAME_VALUE_ALLOWED = new Set([
   'agent.indicator.label', // "Agent: {{status}}": "Agent" is the German word too
   'agent.indicator.named', // "{{name}}: {{status}}": format only, the words are the agent's name and the status
   'agent.runAs.plain', // de, fr: "Agent" is the word there too, as in agent.indicator.label
+  'users.agentTag', // de, fr: as agent.runAs.plain
   'sidebar.agents', // "Agents" is the French word too
   'admin.sidebar.assistantAgents', // fr: "Agents" is the French word too, as in sidebar.agents
   'sidebar.ci', // the abbreviation, the same in every locale

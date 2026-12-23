@@ -178,16 +178,20 @@ WHERE ($1 = '' OR n.slug ILIKE '%' || $1 || '%' OR n.display_name ILIKE '%' || $
 	}, nil
 }
 
-// GetStats returns aggregated system-wide counts.
-func (r *AdminRepository) GetStats(ctx context.Context) (*model.AdminStats, error) {
-	var stats model.AdminStats
-	err := r.db.QueryRowContext(ctx, `
+// adminStatsQuery reads the counts on the admin's overview. Users are people:
+// agent users are left out.
+const adminStatsQuery = `
 SELECT
   (SELECT COUNT(*) FROM projects WHERE deleted_at IS NULL),
   (SELECT COUNT(*) FROM namespaces),
-  (SELECT COUNT(*) FROM users),
+  (SELECT COUNT(*) FROM users WHERE kind = 'person'),
   COALESCE((SELECT SUM(size_bytes) FROM attachments WHERE deleted_at IS NULL), 0)
-`).Scan(&stats.Projects, &stats.Namespaces, &stats.Users, &stats.StorageBytes)
+`
+
+// GetStats returns aggregated system-wide counts.
+func (r *AdminRepository) GetStats(ctx context.Context) (*model.AdminStats, error) {
+	var stats model.AdminStats
+	err := r.db.QueryRowContext(ctx, adminStatsQuery).Scan(&stats.Projects, &stats.Namespaces, &stats.Users, &stats.StorageBytes)
 	if err != nil {
 		return nil, fmt.Errorf("querying admin stats: %w", err)
 	}

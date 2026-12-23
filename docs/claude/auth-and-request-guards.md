@@ -31,7 +31,7 @@ nginx passes through whatever `X-Forwarded-For` the client sent, and a manual in
 
 ## The body cap
 
-Handlers decode JSON without checking the Content-Type header, so an exemption from `middleware.BodyLimit` keyed on a Content-Type, a path or a method lets any route take an unbounded body. A handler's own `http.MaxBytesReader` can only lower the global cap, never raise it, so a route that needs more gets `r.With(middleware.MaxBodySize(n))` in `api/cmd/server/main.go`. `TestBodyLimit_EnforcesLimitOnMultipart` and `TestLogin_MultipartContentTypeDoesNotLiftBodyLimit` cover multipart; a new upload route has no test of its own, and concurrent unauthenticated requests to it can exhaust the API's memory.
+Handlers decode JSON without checking the Content-Type header, so an exemption from `middleware.BodyLimit` keyed on a Content-Type, a path or a method lets any route take an unbounded body. A handler's own `http.MaxBytesReader` can only lower the global cap, never raise it, so a route that needs more gets `r.With(middleware.MaxBodySize(n))` in `api/cmd/server/router.go`. `TestBodyLimit_EnforcesLimitOnMultipart` and `TestLogin_MultipartContentTypeDoesNotLiftBodyLimit` cover multipart; a new upload route has no test of its own, and concurrent unauthenticated requests to it can exhaust the API's memory.
 
 ## The portal's elevated calls
 

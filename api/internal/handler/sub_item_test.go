@@ -27,6 +27,7 @@ type subItemHandlerEnv struct {
 	watcher    *mockWatcherRepo
 	info       *model.AuthInfo
 	project    *model.Project
+	users      *mockAdminUserRepo
 }
 
 func newSubItemHandlerEnv(t *testing.T) *subItemHandlerEnv {
@@ -49,9 +50,10 @@ func newSubItemHandlerEnv(t *testing.T) *subItemHandlerEnv {
 	watcherRepo := newMockWatcherRepo()
 
 	slaSvc := service.NewSLAService(slaRepo, projRepo, memberRepo, wfRepo)
+	users := newMockAdminUserRepo()
 	svc := service.NewWorkItemService(
 		service.WithWorkItemRepos(itemRepo, eventRepo, commentRepo, relationRepo, attachRepo, timeEntryRepo, watcherRepo),
-		service.WithProjectContext(projRepo, memberRepo, wfRepo, typeWfRepo, queueRepo, milestoneRepo),
+		service.WithProjectContext(projRepo, memberRepo, wfRepo, typeWfRepo, queueRepo, milestoneRepo, users),
 		service.WithSLA(slaRepo, slaSvc),
 		service.WithStorage(store, 50*1024*1024),
 	)
@@ -135,6 +137,7 @@ func newSubItemHandlerEnv(t *testing.T) *subItemHandlerEnv {
 		watcher:    watcherRepo,
 		info:       info,
 		project:    proj,
+		users:      users,
 	}
 }
 
@@ -691,5 +694,53 @@ func TestSubItemHandler_ValidationAndAuthErrors(t *testing.T) {
 		`{"child_display_id":"`+created["display_id"].(string)+`","replace_parent":true}`, env.info)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200 with replace_parent=true, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// A sub-item create reaches the assignee check through the item create.
+func TestCreateSubItem_AgentAssignee_Refused(t *testing.T) {
+	env := newSubItemHandlerEnv(t)
+	agent := addAgentMember(t, env.users, env.memberRepo, env.project.ID)
+	parent := env.createItem(t, "TEST", "Parent", nil)
+
+	w := env.do(t, http.MethodPost, "/api/v1/default/projects/TEST/items/"+strconv.Itoa(parent.ItemNumber)+"/sub-items",
+		`{"title":"Child","type":"task","assignee_id":"`+agent.ID.String()+`"}`, env.info)
+
+	assertAgentRefusal(t, w, "agent_not_assignable")
+	if len(env.itemRepo.items) != 1 {
+		t.Errorf("stored %d items, want only the parent", len(env.itemRepo.items))
+	}
+}
+
+func TestSubItemHandler_List_MarksAgentAssignee(t *testing.T) {
+	env := newSubItemHandlerEnv(t)
+	agentUserID := uuid.New()
+	env.itemRepo.users = map[uuid.UUID]model.User{agentUserID: {Kind: model.UserKindAgent, AgentIcon: "wrench"}}
+
+	parent := env.createItem(t, "TEST", "Parent", nil)
+	var child uuid.UUID
+	for _, title := range []string{"Unassigned", "Agent's"} {
+		made, err := env.svc.CreateSubItem(context.Background(), env.info, "TEST", parent.ItemNumber, service.CreateSubItemInput{Title: title})
+		if err != nil {
+			t.Fatalf("create sub-item %q: %v", title, err)
+		}
+		child = made.ID
+	}
+	env.itemRepo.items[child].AssigneeID = &agentUserID
+
+	w := env.do(t, http.MethodGet, "/api/v1/default/projects/TEST/items/"+strconv.Itoa(parent.ItemNumber)+"/sub-items", "", env.info)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	subs := decodeDataAs[[]map[string]any](t, w)
+	if len(subs) != 2 {
+		t.Fatalf("expected 2 sub-items, got %v", subs)
+	}
+	for _, s := range subs {
+		if s["id"] == child.String() {
+			requireUserMark(t, s, "assignee_", "agent", "wrench")
+		} else {
+			requireUserMark(t, s, "assignee_", "person", "")
+		}
 	}
 }

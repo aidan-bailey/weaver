@@ -8,6 +8,8 @@ import { useProjects } from '@/hooks/useProjects'
 import { usePublicSettings } from '@/hooks/useSystemSettings'
 import { useDebounce } from '@/hooks/useDebounce'
 import { Avatar } from '@/components/ui/Avatar'
+import { UserName } from '@/components/ui/UserName'
+import { canEnable, isAgent, memberRoleFor, type MarkedUser } from '@/utils/userKind'
 import { Badge } from '@/components/ui/Badge'
 import { ProjectKeyBadge } from '@/components/ui/ProjectKeyBadge'
 import { Button } from '@/components/ui/Button'
@@ -448,6 +450,9 @@ export function DirectoryUsersTab() {
           {filteredUsers.map((u) => {
             const isSelf = u.id === currentUser?.id
             const isExpanded = expandedUserId === u.id
+            // An agent has no password, and the API fixes its role and limits.
+            const agent = isAgent(u)
+            const hasLimits = u.global_role !== 'admin' && !agent
 
             return (
               <div key={u.id}>
@@ -461,17 +466,17 @@ export function DirectoryUsersTab() {
                     <button className="text-gray-400 shrink-0" type="button">
                       {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
                     </button>
-                    <Avatar name={u.display_name} avatarUrl={u.avatar_url} size="sm" />
+                    <Avatar name={u.display_name} avatarUrl={u.avatar_url} agentIcon={u.agent_icon} size="sm" />
                     <div className="min-w-0 flex-1">
                       <p className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">
-                        {u.display_name}
+                        <UserName name={u.display_name} user={u} />
                         {isSelf && <span className="ml-1 text-xs text-gray-400">({t('common.you')})</span>}
                       </p>
                       <p className="text-xs text-gray-500 dark:text-gray-400 truncate">{u.email}</p>
                     </div>
                   </div>
                   <div className="flex items-center justify-center gap-1 min-w-0" onClick={(e) => e.stopPropagation()}>
-                    {u.global_role !== 'admin' && (
+                    {hasLimits && (
                       <Tooltip content={t('admin.users.maxProjectsHelp')}>
                         <span className="inline-flex items-center gap-1">
                           <input
@@ -499,7 +504,7 @@ export function DirectoryUsersTab() {
                   </div>
                   {namespacesEnabled && (
                     <div className="flex items-center justify-center gap-1 min-w-0" onClick={(e) => e.stopPropagation()}>
-                      {u.global_role !== 'admin' && (
+                      {hasLimits && (
                         <Tooltip content={t('admin.users.maxNamespacesHelp')}>
                           <span className="inline-flex items-center gap-1">
                             <input
@@ -527,7 +532,7 @@ export function DirectoryUsersTab() {
                     </div>
                   )}
                   <div className="flex items-center justify-center gap-1 min-w-0" onClick={(e) => e.stopPropagation()}>
-                    {!isSelf ? (
+                    {agent ? null : !isSelf ? (
                       <select
                         className="rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                         value={u.global_role}
@@ -555,10 +560,12 @@ export function DirectoryUsersTab() {
                       ) : (
                         <Badge color="green">{t('admin.users.active')}</Badge>
                       )
-                    ) : (
+                    ) : canEnable(u) ? (
                       <Button variant="ghost" size="sm" onClick={() => handleEnable(u.id)}>
                         <span className="text-red-600 dark:text-red-400">{t('admin.users.disabled')}</span>
                       </Button>
+                    ) : (
+                      <Badge color="red">{t('admin.users.disabled')}</Badge>
                     )}
                     {saved[`status:${u.id}`] && (
                       <Check className="h-4 w-4 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
@@ -571,10 +578,11 @@ export function DirectoryUsersTab() {
                     {formatCreated(u.created_at)}
                   </div>
                   <div className="flex items-center justify-end" onClick={(e) => e.stopPropagation()}>
-                    {!isSelf && (
+                    {!isSelf && !agent && (
                       <Tooltip content={t('admin.users.resetPasswordButton')}>
                         <button
                           className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
+                          aria-label={t('admin.users.resetPasswordButton')}
                           onClick={() => setResetTarget(u)}
                         >
                           <KeyRound className="h-4 w-4" />
@@ -593,10 +601,10 @@ export function DirectoryUsersTab() {
                     <button className="text-gray-400 shrink-0" type="button">
                       {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
                     </button>
-                    <Avatar name={u.display_name} avatarUrl={u.avatar_url} size="sm" />
+                    <Avatar name={u.display_name} avatarUrl={u.avatar_url} agentIcon={u.agent_icon} size="sm" />
                     <div className="min-w-0 flex-1 overflow-x-auto scrollbar-none">
                       <p className="text-sm whitespace-nowrap">
-                        <span className="font-medium text-gray-900 dark:text-gray-100">{u.display_name}</span>
+                        <span className="font-medium text-gray-900 dark:text-gray-100"><UserName name={u.display_name} user={u} /></span>
                         {isSelf && <span className="ml-1 text-xs text-gray-400">({t('common.you')})</span>}
                         <span className="ml-2 text-xs text-gray-500 dark:text-gray-400">{u.email}</span>
                       </p>
@@ -606,7 +614,7 @@ export function DirectoryUsersTab() {
                     {(saved[`role:${u.id}`] || saved[`status:${u.id}`] || saved[`limit:${u.id}`]) && (
                       <Check className="h-5 w-5 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
                     )}
-                    {!isSelf ? (
+                    {agent ? null : !isSelf ? (
                       <select
                         className="rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                         value={u.global_role}
@@ -629,14 +637,17 @@ export function DirectoryUsersTab() {
                       ) : (
                         <Badge color="green">{t('admin.users.active')}</Badge>
                       )
-                    ) : (
+                    ) : canEnable(u) ? (
                       <Button variant="ghost" size="sm" onClick={() => handleEnable(u.id)}>
                         <span className="text-red-600 dark:text-red-400">{t('admin.users.disabled')}</span>
                       </Button>
+                    ) : (
+                      <Badge color="red">{t('admin.users.disabled')}</Badge>
                     )}
-                    {!isSelf && (
+                    {!isSelf && !agent && (
                       <button
                         className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
+                        aria-label={t('admin.users.resetPasswordButton')}
                         onClick={() => setResetTarget(u)}
                       >
                         <KeyRound className="h-4 w-4" />
@@ -649,14 +660,15 @@ export function DirectoryUsersTab() {
                   <UserProjectsPanel
                     userId={u.id}
                     userName={u.display_name}
-                    mobileProjectLimit={u.global_role !== 'admin' ? {
+                    user={u}
+                    mobileProjectLimit={hasLimits ? {
                       value: getUserLimitDisplay(u),
                       dirty: isUserLimitDirty(u),
                       saved: !!saved[`limit:${u.id}`],
                       onChange: (v: string) => handleUserLimitChange(u.id, v),
                       onSave: () => handleUserLimitSave(u.id, u.max_projects),
                     } : undefined}
-                    mobileNamespaceLimit={u.global_role !== 'admin' && namespacesEnabled ? {
+                    mobileNamespaceLimit={hasLimits && namespacesEnabled ? {
                       value: getUserNsLimitDisplay(u),
                       dirty: isUserNsLimitDirty(u),
                       saved: !!saved[`nslimit:${u.id}`],
@@ -800,11 +812,13 @@ interface MobileProjectLimit {
 function UserProjectsPanel({
   userId,
   userName,
+  user,
   mobileProjectLimit,
   mobileNamespaceLimit,
 }: {
   userId: string
   userName: string
+  user: MarkedUser
   mobileProjectLimit?: MobileProjectLimit
   mobileNamespaceLimit?: MobileProjectLimit
 }) {
@@ -835,7 +849,7 @@ function UserProjectsPanel({
     if (!selectedProjectId) return
     setError(null)
     addMutation.mutate(
-      { project_id: selectedProjectId, role: selectedRole },
+      { project_id: selectedProjectId, role: memberRoleFor(user, selectedRole) },
       {
         onSuccess: () => {
           showSaved('addProject')
@@ -950,29 +964,33 @@ function UserProjectsPanel({
                     {saved[`role:${p.project_id}`] && (
                       <Check className="h-5 w-5 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
                     )}
-                    <Tooltip content={isLastOwner ? t('projects.settings.lastOwnerTooltip') : undefined}>
-                      <select
-                        className="rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed"
-                        value={p.role}
-                        onChange={(e) => {
-                          setError(null)
-                          updateRoleMutation.mutate(
-                            { projectId: p.project_id, role: e.target.value },
-                            {
-                              onSuccess: () => showSaved(`role:${p.project_id}`),
-                              onError: (err) => {
-                                setError(getLocalizedError(err, t, 'admin.users.updateError'))
+                    {isAgent(user) ? (
+                      <Badge>{t(`projects.settings.roles.${p.role}`)}</Badge>
+                    ) : (
+                      <Tooltip content={isLastOwner ? t('projects.settings.lastOwnerTooltip') : undefined}>
+                        <select
+                          className="rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed"
+                          value={p.role}
+                          onChange={(e) => {
+                            setError(null)
+                            updateRoleMutation.mutate(
+                              { projectId: p.project_id, role: e.target.value },
+                              {
+                                onSuccess: () => showSaved(`role:${p.project_id}`),
+                                onError: (err) => {
+                                  setError(getLocalizedError(err, t, 'admin.users.updateError'))
+                                },
                               },
-                            },
-                          )
-                        }}
-                        disabled={updateRoleMutation.isPending || isLastOwner}
-                      >
-                        {p.available_roles.map((role) => (
-                          <option key={role} value={role}>{t(`projects.settings.roles.${role}`)}</option>
-                        ))}
-                      </select>
-                    </Tooltip>
+                            )
+                          }}
+                          disabled={updateRoleMutation.isPending || isLastOwner}
+                        >
+                          {p.available_roles.map((role) => (
+                            <option key={role} value={role}>{t(`projects.settings.roles.${role}`)}</option>
+                          ))}
+                        </select>
+                      </Tooltip>
+                    )}
                     <Tooltip content={isLastOwner ? t('projects.settings.lastOwnerTooltip') : undefined}>
                       <button
                         className={`p-1 ${isLastOwner ? 'text-gray-300 dark:text-gray-600 cursor-not-allowed' : 'text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300'}`}
@@ -1002,15 +1020,17 @@ function UserProjectsPanel({
                 <option key={p.id} value={p.id}>{p.key} — {p.name}</option>
               ))}
             </select>
-            <select
-              className="rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              value={selectedRole}
-              onChange={(e) => setSelectedRole(e.target.value)}
-            >
-              {addRoles.map((role) => (
-                <option key={role} value={role}>{t(`projects.settings.roles.${role}`)}</option>
-              ))}
-            </select>
+            {!isAgent(user) && (
+              <select
+                className="rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                value={selectedRole}
+                onChange={(e) => setSelectedRole(e.target.value)}
+              >
+                {addRoles.map((role) => (
+                  <option key={role} value={role}>{t(`projects.settings.roles.${role}`)}</option>
+                ))}
+              </select>
+            )}
             <Button size="sm" disabled={!selectedProjectId || addMutation.isPending} onClick={handleAdd}>
               {addMutation.isPending ? t('common.saving') : t('common.add')}
             </Button>

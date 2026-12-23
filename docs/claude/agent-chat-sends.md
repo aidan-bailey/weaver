@@ -6,7 +6,7 @@
 
 **Rule:** loom's `undelivered` is the truth for every message it lists, and the browser's record only covers the gaps around it. Put a change to what a row shows in the pure rules of `web/src/utils/agentSends.ts` with a Vitest case, not in a component. `interrupt` and the `messages` routes never use `relayError`.
 
-## The message's five states
+## The message's states
 
 | State | Where it is known | What draws it |
 |---|---|---|
@@ -14,15 +14,16 @@
 | Not sent: the POST failed | the browser's memory | `WaitingRows`, the error with **Retry** and **Dismiss** |
 | Waiting: loom lists it | the session object's `undelivered` | `WaitingRows`: its mode, **Send now** while a turn runs, **Cancel** while loom holds it, or loom's `failed` reason |
 | Handed over: it left the list and its turn is not read yet | the browser's memory | `WaitingRows`, the text alone |
-| Read mid-turn: no turn will show it | the browser's `localStorage` (`web/src/utils/agentSteered.ts`) | `TurnList`, inside the transcript |
+| Read mid-turn (`next_step` only): no turn will show it | the browser's `localStorage` (`web/src/utils/agentSteered.ts`) | `TurnList`, inside the transcript |
 
-`rows` builds the first four; `settle` ends a send or hands it to the fifth. A failed POST leaves the text in its row, not in the box. A reload forgets the sending and not-sent rows; a waiting row comes back from loom, and a `next_step` message in the stored record is followed again.
+`rows` builds the Sending, Not sent, Waiting and Handed over rows; `settle` ends a send or, for a `next_step` one, hands it to Read mid-turn. A failed POST leaves the text in its row, not in the box. A reload forgets the sending and not-sent rows; a waiting row comes back from loom, and a `next_step` message in the stored record is followed again.
 
 The browser records only what it sent. Loom's list also holds messages from other devices and the `loom` CLI; those are waiting rows while loom lists them and are not followed afterwards.
 
 ## The send path
 
 - `ReplyBox` hands each send to `useAgentSends` and tells the box it is sent at once. The hook draws the row, then POSTs. The record lives in `web/src/utils/agentSendStore.ts`, outside React, so the POST finishes and the row stays when the chat unmounts. Don't move the POST into a `useMutation` callback of the component ([`mutation-results-in-callers.md`](mutation-results-in-callers.md)).
+- The POST names the namespace that held at the send (`namespace`, else the active one then): it can go out later, after the first page, by when the person may have switched.
 - `AgentSessionService.Send` (`api/internal/service/agent_session_sends.go`) passes `when_finished` and `next_step` to loom and leaves the mode out when the request has none.
 - **`now` is composed by Weaver**, since loom refuses it: send the message held (`when_finished`), read the session, and interrupt only if loom lists the new id with `held: true`. A message loom does not hold is already going to Claude, and an interrupt cuts the turn that reads it. Once loom took the message the answer is 200, and a refused interrupt is its `refused` field, not an error: an error would offer a Retry that delivers the message twice.
 - **Send now** on a row is the same interrupt behind a guard (`interruptIfWaiting`): the message is listed, not failed, and `held` or `next_step`. Anything else is `agent_message_not_waiting` and cuts nothing.
@@ -44,8 +45,10 @@ Each of these is a rule of `web/src/utils/agentSends.ts` or `web/src/hooks/useAg
 
 - **A send still out claims a matching new entry** (`claims`, `mayBe`): loom can list a message before the POST answers, most often a `now` one. Loom lists `now` as `when_finished`.
 - **A POST that failed without an answer may have reached loom** (`adopt`). A matching new entry makes it the accepted send, which takes its Retry away. Adoption skips the ids listed when this send left and every id another send holds; skipping what other sends *knew* too leaves a Retry that delivers twice.
+- **A row whose POST is unanswered (`pending`) offers neither Send now nor Cancel.** Loom may list it already, but a `now` one is about to cut the turn itself, and a second interrupt cuts the turn that reads it.
+- **A cancel ends the send by the row's key as well as the id** (`cancelled`), and `accept` drops a send answered with a cancelled id: otherwise the cancelled text comes back, or offers a Retry.
 - **A listed entry is always drawn** (unless cancelled or dismissed here), even when a loaded turn holds its text. A text match must not hide a message loom says is waiting, with its Cancel. The hook reads the session again instead, once.
-- **Only a view read after the POST was accepted shows that a message left the list** (`acceptedAt` against the view's read time, in `observe`). The view from before the POST lacks every new message.
+- **Only a view read after the POST was accepted shows that a message left the list** (`acceptedAt` against the view's read time, in `observe`). The view from before the POST lacks every new message. A restored one counts from when it was stored (`savedAt`).
 - **`observe` runs on each read of the view and on each change of the sends' states and ids**, not only when `undelivered` changes: React Query keeps an unchanged list by reference, so a message delivered at once never changes it.
 - **Turn ids restart with each conversation** (`/clear`), so `inConversation` resets every `sinceTurn` when the conversation changes.
 - **A send made before the transcript's first page holds its POST** for that page, briefly (`firstPage`, `anchor`). With no `sinceTurn`, an old turn with the same text ("yes") carries the send, and its row goes. A send whose page never came, and one restored from the record, is matched by the browser's time for it (`sentAt`, less `CLOCK_MARGIN_MS`) until loom's `queued` is known.
@@ -54,7 +57,7 @@ Each of these is a rule of `web/src/utils/agentSends.ts` or `web/src/hooks/useAg
 - **An entry loom lists as `failed` is never taken as read mid-turn**, and its stored record goes as soon as it is seen, on every host (`forgetSteered`; Dismiss removes it too), or a reload after loom drops the entry brings it back as read.
 - **The stored record is written before the store changes** (`apply`, and the `settle` effect): the render that drops a row reads `localStorage` to draw the message in the transcript.
 - **A turns read is asked for, on a timer, until one lands** after a message leaves the list: an idle agent's turns are not polled, and the send is only given up by a read begun late enough (`HANDED_WAIT_MS`). A read of an earlier page doesn't count.
-- **A host with no transcript** (the Inbox's answer box and the dock's pin, `NeedsYouAnswer`) passes `useAgentSends` no `turns`. It ends a send on accept, draws no handed row, only adopts, and never writes `leftAt`: its view can be of another age than the chat's and would undo what the chat noted. It stores a `next_step` message for the chat to follow unless the session is `Ready`: not only while it is `Running`, since a turn paused on a permission dialog can read it mid-turn too.
+- **A host with no transcript** (the Inbox's answer box and the dock's pin, `NeedsYouAnswer`) passes `useAgentSends` no `turns`. It ends a send on accept, draws no handed row, only adopts, and never writes `leftAt`: its view can be of another age than the chat's and would undo what the chat noted. It stores a `next_step` message for the chat to follow (`recordAfterAnswer`) unless the session is `Ready`: not only while it is `Running`, since a turn paused on a permission dialog can read it mid-turn too.
 - **Compare times parsed**, never as strings: `10:00:00.5Z` sorts before `10:00:00Z`.
 
 ## The box and the transcript
@@ -63,12 +66,13 @@ Each of these is a rule of `web/src/utils/agentSends.ts` or `web/src/hooks/useAg
 - **The default mode is one store for every box** (`web/src/utils/sendModeStore.ts`, read by `useSendMode`). Several boxes are on screen at once, and state per box leaves one sending `now` after another chose Next step, which cuts a turn. Sign-out (`AuthContext`) resets it and clears both the stored records and the in-memory sends (`clearSends`), so the next person in the tab sees none of them.
 - **The Send menu is portalled to the body** (`web/src/components/chat/SendMenu.tsx`): a scroller around the box (the dock's pin) clips an absolute one. So the `disabled` fieldset of a closing session does not reach its items, and `pick` checks the caret.
 - **Escape belongs to one thing at a time:** the menu, else an open picker, else Stop. The menu and Stop also stop the event, or a `<Modal>` around the box closes with it.
+- **Stop stays busy until the session has been read again** (and so do Cancel and Send now), and a held Escape stops once: until that read the page says the turn runs, and a second interrupt cuts the next turn.
 - **Anything new drawn in the transcript's pane goes into `drawnRows`** (`web/src/components/agent/AgentConversation.tsx`). A row grows when its send fails, and a reader at the end is otherwise left with **Retry** below the fold.
 - The "turn stopped" line (`stopAfter`) is left out where the turn already ends in loom's own "interrupted" note, so a stop never shows twice.
 
 ## The two gaps in loom
 
-- **ADEVT-1806: loom has no `now` mode and no promote.** `deliverNow` in `api/internal/service/agent_session_sends.go` is the one place that turns "now" into an interrupt; both `send` with `now` and `messages/{msg}/now` go through it. When loom has them, change it, and with it what assumes the composition: `Send` asks loom for `when_finished`, `interruptIfHeld` and `interruptIfWaiting` guard the interrupt, and `mayBe` expects a `now` message listed as `when_finished`.
+- **ADEVT-1806: loom has no `now` mode and no promote.** `deliverNow` in `api/internal/service/agent_session_sends.go` is the one place that turns "now" into an interrupt; both `send` with `now` and `messages/{msg}/now` go through it. When loom has them, change it, and with it what assumes the composition: `Send` asks loom for `when_finished`, `interruptIfHeld` and `interruptIfWaiting` guard the interrupt, `mayBe` expects a `now` message listed as `when_finished`, and the loom stub refuses `now` on a send (`sendMessage` in `test/e2e/stubs/loom/server.mjs`), so an E2E of a real `now` gets a 409 until it takes it.
 - **ADEVT-1807: a `next_step` message Claude reads mid-turn is not in loom's turns.** `web/src/utils/agentSteered.ts` is the one module to drop, with its callers, and the text match in `carries` and the `HANDED_WAIT_MS` guess go once a turn says which message it holds. **Move `stopAfter` (and `lastBegunBy`, which it uses) out first:** the "turn stopped" line lives in that module and has nothing to do with the gap.
 
 ## Testing against the loom stub
@@ -81,12 +85,13 @@ Each of these is a rule of `web/src/utils/agentSends.ts` or `web/src/hooks/useAg
 | `deliverStubMessage` with `turn` or `step` | Takes a held message off the list, as a turn, or as one read mid-turn with no turn. |
 | `legacy: true` | A loom without send modes: no `undelivered` key, any mode taken, no `id` answered, and `hold` ignored. Its `interrupt` and cancel routes answer 404. |
 | `interrupt_refuse: '<words>'` | The interrupt answers 409 with those words; `''` clears it. |
+| `ask: false` | Takes the session's asks away. While one is open the interrupt answers 409 `an ask is open`, and a new stub session starts with one. |
 
-The stub's `POST /sessions/{id}/interrupt` answers `interrupted: false` and delivers nothing unless the session's status is `Running`, so a test of Stop or of a `now` send sets that status. Otherwise it turns every listed message into a turn, empties the list, stamps `interrupted_at`, counts `interrupts` and leaves the session `Ready`. Its `POST /sessions/{id}/messages/{msg}/cancel` removes a held message and answers 409 for any other. It refuses `now` as loom does; the API never sends it, so a `now` shows in `sends` as `when_finished` and in `interrupts` as a count.
+The stub's `POST /sessions/{id}/interrupt` answers `interrupted: false` and delivers nothing unless the session's status is `Running`, so a test of Stop or of a `now` send sets `status: 'Running'` with `ask: false`. Otherwise it turns every listed message into a turn, empties the list, stamps `interrupted_at`, counts `interrupts` and leaves the session `Ready`. Its `POST /sessions/{id}/messages/{msg}/cancel` removes a held message and answers 409 for any other. It refuses `now` as loom does; the API never sends it, so a `now` shows in `sends` as `when_finished` and in `interrupts` as a count.
 
 - Assert what loom was sent from the stub's `sends`, not from the page. A send with no mode has no `mode` key.
-- **A test of how a message behaves on an older loom sets `hold` beside `legacy`.** A session that holds nothing turns a plain send into a turn anyway, so with `legacy` alone the test passes even if the stub does nothing with it.
-- **A message the stub holds is not yet one the browser has an answer for.** Loom lists it, and the API writes its server log, before the POST answers. Before reloading or clicking on its row, wait for the send's response (`page.waitForResponse`, then `finished()`) or for the browser's `weaver_agent_steered:` record; a reload in that window loses a `next_step` message from the record, and the spec fails only when the machine is slow.
+- **A test of how a message behaves on an older loom sets `hold` beside `legacy`.** A session that holds nothing turns a plain send into a turn anyway, so with `legacy` alone what the page shows is the same whether or not the stub does anything with it.
+- **A message the stub holds is not yet one the browser has an answer for.** Loom lists it, and the API writes its server log, before the POST answers. Before reloading or clicking on its row, wait for the send's response (`page.waitForResponse`, then `finished()`) or, for a `next_step` message, for the browser's `weaver_agent_steered:` record; a reload in that window loses a `next_step` message from the record, and the spec fails only when the machine is slow.
 - A message delivered without a turn stays a handed row for `HANDED_WAIT_MS` and more, so give its mark a timeout well past that.
 - To assert a row is in view, fill the pane first (`openLongChat` in `test/e2e/tests/workitems/agents-dock-sends.spec.ts`) and ask for `toBeInViewport({ ratio: 1 })`: a pane with nothing to scroll passes whatever the code does.
 - The Send menu is on the page, not inside the dock's locator. Name the Send button with `exact: true`, since other buttons' names start with "Send".
@@ -94,14 +99,17 @@ The stub's `POST /sessions/{id}/interrupt` answers `interrupted: false` and deli
 ## What the gates won't tell you
 
 - **The hooks and components have no unit test**, since Vitest here has no DOM: `useAgentSends`, `useSendMode`, `MessageBox`, `SendMenu`, `WaitingRows`. The pure rules are **Enforced** by `web/src/utils/agentSends.test.ts`, `web/src/utils/agentSteered.test.ts`, `web/src/utils/agentSendStore.test.ts`, `web/src/utils/sendMode.test.ts` and `web/src/utils/sendModeStore.test.ts`; what the hook does, and the order of its effects, only E2E sees (`test/e2e/tests/workitems/agents-dock-sends.spec.ts`).
-- **The stub cannot refuse a mode on a send**, so no spec meets the "Send when finished" offer of a session whose mod predates send modes. It refuses an interrupt only when `interrupt_refuse` says so, not by itself while an ask is open.
+- **The stub cannot refuse a mode on a send**, so no spec meets the "Send when finished" offer of a session whose mod predates send modes.
 - **`isLoomCommand` and the composition of `now` copy loom's behaviour.** A change in loom leaves every test green.
 - A message read mid-turn shows only in the browser that sent it.
 
 Matching a turn by its text is a guess, and these edges are known and open:
 
 - A turn that reaches loom's transcript later than `HANDED_WAIT_MS` shows a `next_step` message twice, once marked and once as its turn.
-- A message loom never listed, matched by `sentAt`: with the browser's clock more than `CLOCK_MARGIN_MS` ahead of loom's, its own turn is missed and it shows as read mid-turn beside that turn; a turn with the same words begun within the margin before it carries it, and its record is deleted.
+- A message loom never listed, matched by `sentAt`: with the browser's clock more than `CLOCK_MARGIN_MS` ahead of loom's, its own turn is missed, and a `next_step` one shows as read mid-turn beside that turn; a turn with the same words begun within the margin before it carries it, and its record is deleted.
 - After `/clear`, a send that has no `queued` and no `sentAt` is carried by any turn with the same words in the new conversation.
 - The stored record is restored once per mount. A message sent from the Inbox or the pin while the same session's chat is mounted is not followed there, so one read mid-turn gets no mark until the chat mounts again.
-- **Cancel** on a row whose POST is still out: `cancelled` can't remove a send that has no id yet and `accept` doesn't look at `hidden`, so the cancelled text comes back as a handed row until `settle` gives it up.
+- A `next_step` message that fails while its chat stays closed past the ten minutes loom lists a failed entry shows as read mid-turn: loom has forgotten the failure (ADEVT-1807).
+- In the Inbox or the pin, a POST that got no answer stays "Not sent" even when loom delivered the message at once, and **Retry** then delivers it twice.
+- NOT VERIFIED on a real loom: the "turn stopped" line may be drawn one turn late when a `next_step` message is waiting. The stub stamps the next turn 1 ms after the stop, so E2E cannot see it.
+- A waiting `when_finished` message that loom loses in a restart is dropped `HANDED_WAIT_MS` later, after a turns read, with no word.

@@ -1634,16 +1634,16 @@ mutation, asking to confirm first as the pane does) in place of the reply, and o
 - Sends and Stop (`api/internal/service/agent_session_sends.go`) are not relayed as they come.
   `…/agent-session/send` takes `{text, mode?}`, where `mode` is `when_finished`, `next_step` or
   `now` (else `agent_send_mode_invalid`), and answers 200 `{id, command, interrupted?, refused?}`.
-  The handler passes loom the text and the mode alone, and no mode when the request has none or the
+  `AgentSessionService.Send` passes loom the text and the mode alone, and no mode when the request has none or the
   text is a slash command (`isLoomCommand`, loom's own rule). Loom refuses `now`, so Weaver composes
   it: send held, then interrupt if loom still holds the message (`deliverNow`); an interrupt that
-  fails after loom took the message is `refused` in a 200. Three routes go with it:
+  fails after loom took the message is `refused` in a 200. These routes go with it:
   `…/agent-session/interrupt` (200 `{interrupted}`; loom's 409 is `agent_interrupt_refused`),
   `…/agent-session/messages/{msg}/cancel` (204; `agent_message_not_held`) and
   `…/agent-session/messages/{msg}/now` (200 `{interrupted}`; a message that is not waiting is
   `agent_message_not_waiting` and nothing is cut). All take `agentWriteRoles`, are refused with
   `agent_session_closing` during a close, and log the action without the message's text. A loom 404
-  on the three, a loom without the route, is `agent_send_modes_unavailable` and never ends the row.
+  on any of these routes, a loom without the route, is `agent_send_modes_unavailable` and never ends the row.
   `loom.Client.Interrupt` has its own timeout, past the 30 s after which loom answers 503. Guide:
   [`docs/claude/agent-chat-sends.md`](claude/agent-chat-sends.md).
 - `…/agent-session/stream` (`AgentSessionHandler.Stream`) is an SSE relay of loom's integration stream.

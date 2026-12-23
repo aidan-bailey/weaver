@@ -75,7 +75,7 @@ export function saveSteered(
     if (list.length === 0) storage.removeItem(own)
     else storage.setItem(own, JSON.stringify([...list].sort((a, b) => a.savedAt - b.savedAt).slice(-STEERED_MAX)))
   } catch {
-    // Private mode or a full quota: the message is then followed only while the page stays.
+    // Private mode or a full quota: the message is not followed, and one read mid-turn is drawn nowhere.
   }
 }
 
@@ -146,8 +146,8 @@ export function pendingSends(list: SteeredMessage[]): LocalSend[] {
       knownIds: [],
       sinceTurn: -1,
       queued: m.queued,
-      // Any view of the session may show that it has left loom's list.
-      acceptedAt: 0,
+      // A view of the session read before the message was stored may predate loom having it.
+      acceptedAt: m.savedAt,
       leftAt: null,
       // For a message loom never listed, the time turns are matched by.
       sentAt: m.savedAt,
@@ -189,6 +189,23 @@ export function followSteered(list: SteeredMessage[], sends: LocalSend[], conver
     }
   }
   return next
+}
+
+/**
+ * The record once the POST of `send` is answered on a host with no transcript. Such a host ends the send at once, so
+ * only the record can lead the chat to the message. An agent that is `Ready` takes a message as a turn at once; any
+ * other may yet read it mid-turn, as one that has a permission dialog open does. `send` is undefined where it was
+ * dropped while the POST was out. It returns `list` itself when nothing changes.
+ */
+export function recordAfterAnswer(
+  list: SteeredMessage[],
+  send: LocalSend | undefined,
+  answer: { id: string; command: boolean },
+  status: string,
+  now: number,
+): SteeredMessage[] {
+  if (send === undefined || answer.command || status === 'Ready') return list
+  return followSteered(list, [{ ...send, state: 'accepted', id: answer.id }], '', now)
 }
 
 /**

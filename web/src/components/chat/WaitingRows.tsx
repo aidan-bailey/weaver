@@ -42,9 +42,11 @@ function Row({ row, actions, working, disabled, busy, errorFallback }: RowProps)
   const folded = lines.length > FOLD_LINES && !open
   const failed = row.kind === 'failed' || (row.kind === 'waiting' && row.why !== '')
   const waits = row.kind === 'waiting' && !failed
-  // With no turn running there is nothing to cut, and a message loom no longer holds can't be cancelled.
-  const sendNow = waits && working ? actions?.onSendNow : undefined
-  const cancel = waits && row.held ? actions?.onCancel : undefined
+  // With no turn running there is nothing to cut, and a message loom no longer holds can't be cancelled. Neither is
+  // offered while the message's own POST is out: a `now` one is about to cut the turn itself.
+  const acts = waits && !row.pending
+  const sendNow = acts && working ? actions?.onSendNow : undefined
+  const cancel = acts && row.held ? actions?.onCancel : undefined
 
   let status = ''
   if (row.kind === 'sending') status = t('chat.waiting.sending')
@@ -69,7 +71,14 @@ function Row({ row, actions, working, disabled, busy, errorFallback }: RowProps)
       </div>
       {status !== '' && (
         <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
-          <span className={`min-w-0 text-xs break-words ${failed ? ERROR_TEXT : MUTED}`}>{status}</span>
+          {/* A new element once it fails: a screen reader announces an alert that appears. */}
+          <span
+            key={failed ? 'failed' : 'status'}
+            role={failed ? 'alert' : undefined}
+            className={`min-w-0 text-xs break-words ${failed ? ERROR_TEXT : MUTED}`}
+          >
+            {status}
+          </span>
           {sendNow && (
             <Button variant="ghost" size="sm" disabled={disabled || busy} onClick={() => sendNow(row)}>
               {t('chat.waiting.sendNow')}

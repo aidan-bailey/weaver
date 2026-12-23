@@ -7,6 +7,7 @@ import {
   forgetSteered,
   loadSteered,
   pendingSends,
+  recordAfterAnswer,
   restoreSends,
   saveSteered,
   settleSteered,
@@ -203,7 +204,7 @@ describe('pendingSends', () => {
         knownIds: [],
         sinceTurn: -1,
         queued: '2026-12-22T10:05:00Z',
-        acceptedAt: 0,
+        acceptedAt: NOW,
         leftAt: null,
         sentAt: NOW,
       },
@@ -226,6 +227,20 @@ describe('restoreSends', () => {
   })
 })
 
+describe('a restored message and a view of the session older than it', () => {
+  const restored = () => restoreSends(NO_SENDS, [message('a', { read: false })])
+
+  it('is not said to have left by that view', () => {
+    const state = restored()
+    expect(observe(state, [], NOW + 10_000, NOW - 1)).toBe(state)
+    expect(observe(state, [], NOW + 10_000, NOW)).toBe(state)
+  })
+
+  it('has left by a view read after it was stored', () => {
+    expect(observe(restored(), [], NOW + 10_000, NOW + 1).sends[0].leftAt).toBe(NOW + 10_000)
+  })
+})
+
 describe('a restored message loom never listed, on a newest page that does not reach back to it', () => {
   const unseen = message('a', { read: false, queued: '', savedAt: Date.parse('2026-12-22T10:05:00Z') })
   const late = 1000 + HANDED_WAIT_MS
@@ -234,7 +249,7 @@ describe('a restored message loom never listed, on a newest page that does not r
 
   /** Restored, gone from loom's list at 1000, and not decided against the newest page, with earlier pages. */
   function waiting(): SendsState {
-    const state = observe(restoreSends(NO_SENDS, [unseen]), [], 1000, 1)
+    const state = observe(restoreSends(NO_SENDS, [unseen]), [], 1000, unseen.savedAt + 1)
     expect(settle(state, [newest], late, true, 5).state).toBe(state)
     return state
   }
@@ -338,6 +353,28 @@ describe('settleSteered', () => {
     expect(settleSteered(list, [sent()], [sent()], [], 'c1', NOW)).toBe(list)
     const unrecorded = sent({ id: 'x', mode: 'when_finished' })
     expect(settleSteered(list, [unrecorded], [], [], 'c1', NOW)).toBe(list)
+  })
+})
+
+describe('recordAfterAnswer', () => {
+  const out = sent({ state: 'sending', id: '' })
+  const answer = { id: 'a', command: false }
+
+  it.each(['Running', 'Prompting'])('records the message of an agent that is %s', (status) => {
+    expect(recordAfterAnswer([], out, answer, status, NOW)).toEqual([
+      { id: 'a', text: 'hello', queued: '', conversation: '', read: false, savedAt: NOW },
+    ])
+  })
+
+  it('is the list itself where the chat has nothing to follow', () => {
+    const list = [message('z')]
+    // A `Ready` agent takes it as a turn at once.
+    expect(recordAfterAnswer(list, out, answer, 'Ready', NOW)).toBe(list)
+    expect(recordAfterAnswer(list, out, { id: 'a', command: true }, 'Running', NOW)).toBe(list)
+    expect(recordAfterAnswer(list, out, { id: '', command: false }, 'Running', NOW)).toBe(list)
+    // The send was dropped while its POST was out.
+    expect(recordAfterAnswer(list, undefined, answer, 'Running', NOW)).toBe(list)
+    expect(recordAfterAnswer(list, sent({ mode: 'when_finished' }), answer, 'Running', NOW)).toBe(list)
   })
 })
 

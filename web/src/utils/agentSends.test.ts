@@ -14,7 +14,9 @@ import {
   hasSendModes,
   hide,
   inConversation,
+  nextRead,
   NO_SENDS,
+  noticeStands,
   observe,
   reachesBack,
   rows,
@@ -94,6 +96,7 @@ describe('a send before loom answers', () => {
         why: '',
         retry: null,
         mine: true,
+        pending: true,
       },
     ])
   })
@@ -155,6 +158,20 @@ describe('a send loom lists before the POST answers', () => {
       ['n', true],
       ['m', false],
     ])
+  })
+})
+
+describe('a row whose POST is unanswered', () => {
+  it('is pending, also once it is drawn as the entry loom lists', () => {
+    expect(rows(send(), [entry('n')], [])).toMatchObject([{ kind: 'waiting', id: 'n', pending: true }])
+  })
+
+  it('is no other row', () => {
+    for (const state of [accepted(), NO_SENDS]) {
+      expect(rows(state, [entry('a')], [])).toMatchObject([{ kind: 'waiting', pending: false }])
+    }
+    expect(rows(accepted(), [], [])).toMatchObject([{ kind: 'handed', pending: false }])
+    expect(rows(fail(send(), 'k', httpError(409)), [], [])).toMatchObject([{ kind: 'failed', pending: false }])
   })
 })
 
@@ -560,14 +577,84 @@ describe('hide', () => {
 })
 
 describe('cancelled', () => {
+  const answer = (id: string) => ({ id, command: false })
+  const opts = { follow: true, modes: true }
+
   it('ends the send and stops drawing the entry a view still lists', () => {
-    const state = cancelled(accepted(), 'a')
+    const state = cancelled(accepted(), 'a', 'k')
     expect(state.sends).toEqual([])
     expect(rows(state, [entry('a')], [])).toEqual([])
   })
 
   it('hides an entry another device sent', () => {
-    expect(rows(cancelled(NO_SENDS, 'b'), [entry('b')], [])).toEqual([])
+    expect(rows(cancelled(NO_SENDS, 'b', 'b'), [entry('b')], [])).toEqual([])
+  })
+
+  it('ends the send of the row, though its POST has given no id', () => {
+    const state = cancelled(send(), 'n', 'k')
+    expect(state.sends).toEqual([])
+    expect(rows(state, [entry('n')], [])).toEqual([])
+    // The POST answers, or fails, afterwards: neither brings the message back or offers a Retry.
+    expect(accept(state, 'k', answer('n'), opts, 500)).toBe(state)
+    expect(fail(state, 'k', httpError(503))).toBe(state)
+  })
+
+  it('leaves the other of two identical sends', () => {
+    const two = send({ key: 'b' }, send({ key: 'a' }))
+    const one = cancelled(two, 'n', 'a')
+    const after = accept(accept(one, 'a', answer('n'), opts, 500), 'b', answer('m'), opts, 500)
+    expect(after.sends.map((s) => [s.key, s.id])).toEqual([['b', 'm']])
+  })
+
+  it('drops a send that is answered with the id of a cancelled message', () => {
+    // Cancelled from a row that was not this send's.
+    const state = cancelled(send(), 'n', 'n')
+    expect(accept(state, 'k', answer('n'), opts, 500).sends).toEqual([])
+  })
+})
+
+describe('noticeStands', () => {
+  const notice = { id: 'a', since: 1000 }
+
+  it('stands while loom lists the message', () => {
+    expect(noticeStands(notice, [entry('a')], 2000)).toBe(true)
+  })
+
+  it('stands until a view read after it was said', () => {
+    expect(noticeStands(notice, [], 999)).toBe(true)
+    expect(noticeStands(notice, [], 1000)).toBe(true)
+  })
+
+  it('goes once such a view no longer lists the message', () => {
+    for (const list of [[], null, [entry('b')]]) expect(noticeStands(notice, list, 1001)).toBe(false)
+  })
+
+  it('stands where it is of no message', () => {
+    expect(noticeStands({ id: '', since: 1000 }, [], 2000)).toBe(true)
+  })
+})
+
+describe('nextRead', () => {
+  /** A send that left loom's list at `leftAt`. */
+  const left = (leftAt: number) => look(accepted(), [], leftAt).sends[0]
+
+  it('is null where no send waits for its turn', () => {
+    expect(nextRead([], 0)).toBeNull()
+    expect(nextRead([...send().sends, ...accepted().sends], 0)).toBeNull()
+  })
+
+  it('is the end of the wait of the one that left', () => {
+    expect(nextRead([left(1000)], 0)).toBe(1000 + HANDED_WAIT_MS)
+  })
+
+  it('is null once a landed read began at that end', () => {
+    expect(nextRead([left(1000)], 1000 + HANDED_WAIT_MS - 1)).toBe(1000 + HANDED_WAIT_MS)
+    expect(nextRead([left(1000)], 1000 + HANDED_WAIT_MS)).toBeNull()
+  })
+
+  it('is the earliest of the ends still owed', () => {
+    expect(nextRead([left(3000), left(1000)], 0)).toBe(1000 + HANDED_WAIT_MS)
+    expect(nextRead([left(3000), left(1000)], 1000 + HANDED_WAIT_MS)).toBe(3000 + HANDED_WAIT_MS)
   })
 })
 

@@ -72,6 +72,8 @@ export interface WaitingRow {
   retry: 'same' | 'when_finished' | null
   /** This browser sent it. */
   mine: boolean
+  /** Its POST is unanswered, so nothing may act on the message yet, though loom may already list it. */
+  pending: boolean
 }
 
 /** Whether the session's loom has send modes: an older loom leaves the key out. */
@@ -111,9 +113,9 @@ function change(state: SendsState, key: string, to: Partial<LocalSend>): SendsSt
 }
 
 /**
- * The POST succeeded. A command is never listed, so its send ends here; so does one nothing could follow: on a
- * host with no transcript (`follow` false), or with no id from a loom that has modes. The id is this send's: a
- * failed one that adopted its entry while the POST was out is dropped.
+ * The POST succeeded. A command is never listed, so its send ends here; so does one of a message cancelled while
+ * the POST was out, and one nothing could follow: on a host with no transcript (`follow` false), or with no id from
+ * a loom that has modes. The id is this send's: a failed one that adopted its entry while the POST was out is dropped.
  */
 export function accept(
   state: SendsState,
@@ -124,7 +126,8 @@ export function accept(
 ): SendsState {
   const others = answer.id === '' ? [] : state.sends.filter((s) => s.key !== key && s.id === answer.id)
   const own = others.reduce((held, other) => drop(held, other.key), state)
-  if (answer.command || !opts.follow || (answer.id === '' && opts.modes)) return drop(own, key)
+  const unfollowable = !opts.follow || (answer.id === '' && opts.modes)
+  if (answer.command || unfollowable || own.hidden.includes(answer.id)) return drop(own, key)
   return change(own, key, { state: 'accepted', id: answer.id, acceptedAt: now })
 }
 
@@ -158,9 +161,12 @@ export function hide(state: SendsState, id: string): SendsState {
   return { ...state, hidden: [...state.hidden, id] }
 }
 
-/** Loom cancelled the message: its send is gone, and its entry is not drawn while a view still lists it. */
-export function cancelled(state: SendsState, id: string): SendsState {
-  const kept = state.sends.filter((s) => s.id !== id)
+/**
+ * Loom cancelled the message: its send is gone, and its entry is not drawn while a view still lists it. `key` is the
+ * row's: a send whose POST is out has no id to know it by.
+ */
+export function cancelled(state: SendsState, id: string, key: string): SendsState {
+  const kept = state.sends.filter((s) => s.id !== id && s.key !== key)
   return hide(kept.length === state.sends.length ? state : { ...state, sends: kept }, id)
 }
 
@@ -319,6 +325,25 @@ export function settle(
   return { state: sends.length === state.sends.length ? state : { ...state, sends }, steered }
 }
 
+/** When the next turns read is owed: the earliest end of a wait that no landed read has reached, else null. */
+export function nextRead(sends: LocalSend[], readAt: number): number | null {
+  const ends = sends.flatMap((s) => (s.state === 'accepted' && s.leftAt !== null ? [s.leftAt + HANDED_WAIT_MS] : []))
+  const owed = ends.filter((end) => end > readAt)
+  return owed.length === 0 ? null : Math.min(...owed)
+}
+
+/**
+ * Whether a notice about waiting message `id` ('' for one about no message), said at `since`, still stands: until a
+ * view of the session read after that, landed at `viewAt`, no longer lists the message.
+ */
+export function noticeStands(
+  notice: { id: string; since: number },
+  undelivered: Undelivered[] | null | undefined,
+  viewAt: number,
+): boolean {
+  return notice.id === '' || viewAt <= notice.since || (undelivered ?? []).some((entry) => entry.id === notice.id)
+}
+
 /**
  * The sends still out that loom already lists, by entry id: each takes the oldest entry that may be its message,
  * in the order sent. An entry goes to one send.
@@ -369,6 +394,7 @@ export function rows(
         why,
         retry: why !== '' && send ? 'same' : null,
         mine: send !== undefined,
+        pending: send?.state === 'sending',
       }
     })
   const local = state.sends.flatMap((send): WaitingRow[] => {
@@ -383,6 +409,7 @@ export function rows(
       why: '',
       retry: null,
       mine: true,
+      pending: send.state === 'sending',
     }
     switch (send.state) {
       case 'sending':

@@ -55,7 +55,8 @@ export function ReplyBox({ sessionKey, session, sends, draft }: ReplyBoxProps): 
                 modes: CHAT_SEND_MODES,
                 defaultMode: defaultSendMode(sendMode.mode, CHAT_SEND_MODES),
                 onDefaultChange: sendMode.setMode,
-                idle: !working,
+                // Not `!working`: with a dialog open no turn runs, yet the message waits.
+                idle: session.status === 'Ready',
               }
             : undefined
         }

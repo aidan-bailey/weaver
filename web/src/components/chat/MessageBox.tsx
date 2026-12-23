@@ -11,6 +11,7 @@ import { TagPicker } from '@/components/assistant/TagPicker'
 import { Button } from '@/components/ui/Button'
 import type { AssistantPrefill } from '@/contexts/dockContext'
 import { useAssistantTagSearch } from '@/hooks/useAssistantTags'
+import { FINE_HOVER_MEDIA_QUERY } from '@/hooks/useMediaQuery'
 import { getLocalizedError } from '@/utils/apiError'
 import { applySkillPick, pickerEntries, pickerQuery, type PickerEntry } from '@/utils/assistantSkills'
 import { addTagPick, applyTagPick, countedTags, orderTagResults, storedFromResult, tagKeyAction, tagQuery, tagResultsCurrent } from '@/utils/assistantTags'
@@ -379,7 +380,8 @@ export function MessageBox({
       // Escape is the stop's alone, also while one is out: nothing around the box closes on it.
       e.preventDefault()
       e.stopPropagation()
-      if (!stop.busy) stop.onStop()
+      // A held key repeats, and a second stop would cut the next turn.
+      if (!stop.busy && !e.repeat) stop.onStop()
       return
     }
     if (sendMenu) {
@@ -395,10 +397,11 @@ export function MessageBox({
     }
   }
 
-  // The button goes disabled and then away with the turn: focus moves to the field rather than the page.
+  // The button goes disabled and then away with the turn: focus moves to the field rather than the page. Not on a
+  // touch device, where that raises the keyboard over the transcript.
   const stopFromButton = () => {
     stop?.onStop()
-    field.current?.focusEnd()
+    if (window.matchMedia(FINE_HOVER_MEDIA_QUERY).matches) field.current?.focusEnd()
   }
 
   const sendButton =

@@ -13,6 +13,7 @@ import {
   sendAgentMessageNow,
   sendAgentReply,
 } from '@/api/agentSessions'
+import { getNamespaceSlug } from '@/api/client'
 import type { Session } from '@/api/loomTypes'
 import { agentSessionQueryKey } from '@/utils/agentSession'
 import { getSends, subscribeSends, updateSends } from '@/utils/agentSendStore'
@@ -29,10 +30,11 @@ import {
   hasSendModes,
   hide,
   inConversation,
+  nextRead,
+  noticeStands,
   observe,
   rows as waitingRows,
   settle,
-  type LocalSend,
   type SendsState,
   type WaitingRow,
 } from '@/utils/agentSends'
@@ -40,6 +42,7 @@ import {
   followSteered,
   forgetSteered,
   loadSteered,
+  recordAfterAnswer,
   restoreSends,
   saveSteered,
   settleSteered,
@@ -78,13 +81,6 @@ function firstPage(sessionKey: string, key: string): Promise<void> {
 
 function newestTurn(held: HeldTurns | undefined): number {
   return held?.turns[held.turns.length - 1]?.id ?? -1
-}
-
-/** When the next turns read is owed: the earliest end of a wait that no landed read has reached, else null. */
-function nextRead(sends: LocalSend[], readAt: number): number | null {
-  const ends = sends.flatMap((s) => (s.state === 'accepted' && s.leftAt !== null ? [s.leftAt + HANDED_WAIT_MS] : []))
-  const owed = ends.filter((end) => end > readAt)
-  return owed.length === 0 ? null : Math.min(...owed)
 }
 
 /** Changes the browser's stored record of the session's `next_step` messages. */
@@ -149,7 +145,8 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
   const subscribe = useCallback((listener: () => void) => subscribeSends(sessionKey, listener), [sessionKey])
   const state = useSyncExternalStore(subscribe, () => getSends(sessionKey))
   const [sent, setSent] = useState(0)
-  const [notice, setNotice] = useState<string | null>(null)
+  // With the waiting message it is about ('' for none), which takes it away once delivered.
+  const [notice, setNotice] = useState<{ text: string; id: string; since: number } | null>(null)
   const [stopping, setStopping] = useState(false)
   const [acting, setActing] = useState<string | null>(null)
   const modes = hasSendModes(session)
@@ -170,9 +167,11 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
     enabled: false,
   })
 
-  const readSession = useCallback(() => {
-    void qc.invalidateQueries({ queryKey: agentSessionQueryKey(projectKey, itemNumber, namespace) })
-  }, [qc, projectKey, itemNumber, namespace])
+  /** Resolves once the session has been read again. */
+  const readSession = useCallback(
+    () => qc.invalidateQueries({ queryKey: agentSessionQueryKey(projectKey, itemNumber, namespace) }),
+    [qc, projectKey, itemNumber, namespace],
+  )
 
   // Before the paint, and so before `settle`: in a new conversation the older sends lose their `sinceTurn`, and a
   // send made before this page gets its own from it. Until then either could be drawn wrongly.
@@ -235,7 +234,7 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
     )
     if (stale.length === 0) return
     for (const send of stale) reread.current.add(send.id)
-    readSession()
+    void readSession()
   }, [held, undelivered, state.sends, readSession])
 
   // A message that left loom's list is given up only by a turns read begun late enough, so make one then, and
@@ -255,28 +254,22 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
   }, [due, readAt])
 
   // The POST is not tied to this component: what it does after works on the store and the query client.
-  async function post(key: string, text: string, mode: ChatSendMode | null): Promise<void> {
+  async function post(key: string, text: string, mode: ChatSendMode | null, slug: string): Promise<void> {
     if (turns !== undefined && turns.held === undefined) await firstPage(sessionKey, key)
     try {
-      const answer = await sendAgentReply(projectKey, itemNumber, text, mode, namespace)
+      const answer = await sendAgentReply(projectKey, itemNumber, text, mode, slug)
       const out = getSends(sessionKey).sends.find((s) => s.key === key)
       apply(sessionKey, (s) => accept(s, key, answer, { follow, modes }, Date.now()))
-      // A host with no transcript ends the send at once, so only the record can lead the chat to it. An agent that
-      // is `Ready` takes a message as a turn at once; any other may yet read it mid-turn, as one that has a
-      // permission dialog open does.
-      if (!follow && session.status !== 'Ready' && !answer.command && out) {
-        const message: LocalSend = { ...out, state: 'accepted', id: answer.id }
-        record(sessionKey, (list) => followSteered(list, [message], '', Date.now()))
-      }
+      if (!follow) record(sessionKey, (list) => recordAfterAnswer(list, out, answer, session.status, Date.now()))
       if (answer.refused) {
         const why = t(`errors.${answer.refused.key}`, { message: answer.refused.message })
-        setNotice(t('agent.reply.waits', { why }))
+        setNotice({ text: t('agent.reply.waits', { why }), id: answer.id, since: Date.now() })
       }
-      turns?.refresh()
+      refresh.current?.()
     } catch (error: unknown) {
       updateSends(sessionKey, (s) => fail(s, key, error))
     }
-    readSession()
+    void readSession()
   }
 
   function send(text: string, mode: ChatSendMode | null): void {
@@ -288,7 +281,8 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
     const sentAt = held === undefined ? Date.now() : undefined
     updateSends(sessionKey, (s) => begin(s, { key, text, mode: asked, knownIds, sinceTurn: newestTurn(held), sentAt }))
     setSent((n) => n + 1)
-    void post(key, text, asked)
+    // Resolved now: without one the request takes the namespace that is active when it goes out, which may be later.
+    void post(key, text, asked, namespace ?? getNamespaceSlug() ?? 'default')
   }
 
   /** Forgets the row's message, and stops drawing loom's entry of it, which loom drops by itself. */
@@ -304,17 +298,25 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
     send(row.text, mode)
   }
 
+  /** A notice about no particular message. */
+  function say(text: string): void {
+    setNotice({ text, id: '', since: Date.now() })
+  }
+
+  // The buttons come back only once the session has been read again: until then the page still says the turn runs,
+  // and a second interrupt would cut the next one.
   async function stop(): Promise<void> {
     setStopping(true)
     try {
       const { interrupted } = await interruptAgent(projectKey, itemNumber, namespace)
-      setNotice(interrupted ? null : t('agent.reply.notWorking'))
+      if (interrupted) setNotice(null)
+      else say(t('agent.reply.notWorking'))
     } catch (error: unknown) {
-      setNotice(getLocalizedError(error, t, 'agent.reply.actionFailed'))
+      say(getLocalizedError(error, t, 'agent.reply.actionFailed'))
     }
-    setStopping(false)
-    readSession()
     refresh.current?.()
+    await readSession()
+    setStopping(false)
   }
 
   /** A cancel or a send-now of a row's message. */
@@ -324,18 +326,18 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
     try {
       await call()
     } catch (error: unknown) {
-      setNotice(getLocalizedError(error, t, 'agent.reply.actionFailed'))
+      say(getLocalizedError(error, t, 'agent.reply.actionFailed'))
     }
-    setActing(null)
-    readSession()
     refresh.current?.()
+    await readSession()
+    setActing(null)
   }
 
   function cancel(row: WaitingRow): void {
     void act(row, async () => {
       await cancelAgentMessage(projectKey, itemNumber, row.id, namespace)
       record(sessionKey, (list) => forgetSteered(list, [row.id]))
-      apply(sessionKey, (s) => cancelled(s, row.id))
+      apply(sessionKey, (s) => cancelled(s, row.id, row.key))
     })
   }
 
@@ -362,7 +364,7 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
     stopAfter: held === undefined ? null : stopAfter(session.interrupted_at, held.turns),
     stop: () => void stop(),
     stopping,
-    notice,
+    notice: notice && noticeStands(notice, view?.loom?.undelivered, view?.loom ? viewAt : 0) ? notice.text : null,
     cancel,
     sendNow,
     acting,

@@ -41,16 +41,18 @@ type TeamService struct {
 	teams      TeamRepository
 	projects   ProjectRepository
 	members    ProjectMemberRepository
+	users      UserReader
 	publisher  EventPublisher
 	embedCache *FeatureFlagCache
 }
 
 // NewTeamService creates a new TeamService.
-func NewTeamService(teams TeamRepository, projects ProjectRepository, members ProjectMemberRepository) *TeamService {
+func NewTeamService(teams TeamRepository, projects ProjectRepository, members ProjectMemberRepository, users UserReader) *TeamService {
 	return &TeamService{
 		teams:    teams,
 		projects: projects,
 		members:  members,
+		users:    users,
 	}
 }
 
@@ -263,6 +265,9 @@ func (s *TeamService) AddMember(ctx context.Context, info *model.AuthInfo, proje
 	}
 	if projectMember.Role == model.ProjectRoleCustomer {
 		return nil, fmt.Errorf("customers cannot be added to teams: %w", model.ErrValidation)
+	}
+	if err := refuseByID(ctx, s.users, userID, agentNotAllowed); err != nil {
+		return nil, err
 	}
 
 	member, err := s.teams.AddMember(ctx, teamID, userID)

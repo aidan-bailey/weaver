@@ -56,6 +56,8 @@ type inboxItemResponse struct {
 	NamespaceName       string         `json:"namespace_name"`
 	AssigneeID          *uuid.UUID     `json:"assignee_id,omitempty"`
 	AssigneeDisplayName string         `json:"assignee_display_name,omitempty"`
+	AssigneeKind        string         `json:"assignee_kind"`
+	AssigneeAgentIcon   string         `json:"assignee_agent_icon,omitempty"`
 	Description         string         `json:"description,omitempty"`
 	DueDate             *time.Time     `json:"due_date,omitempty"`
 	SLA                 *model.SLAInfo `json:"sla,omitempty"`
@@ -96,6 +98,8 @@ func toInboxItemResponse(item model.InboxItemWithWorkItem) inboxItemResponse {
 		NamespaceName:       item.NamespaceName,
 		AssigneeID:          item.AssigneeID,
 		AssigneeDisplayName: item.AssigneeDisplayName,
+		AssigneeKind:        userKind(item.AssigneeKind),
+		AssigneeAgentIcon:   item.AssigneeAgentIcon,
 		Description:         item.Description,
 		DueDate:             item.DueDate,
 		SLATargetAt:         item.SLATargetAt,

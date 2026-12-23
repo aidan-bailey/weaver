@@ -2,6 +2,8 @@ import { useState, useRef, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { ProjectMember } from '@/api/projects'
 import { Avatar } from '@/components/ui/Avatar'
+import { UserName } from '@/components/ui/UserName'
+import { pickablePeople } from '@/utils/userKind'
 
 interface UserPickerProps {
   members: ProjectMember[]
@@ -18,8 +20,8 @@ export function UserPicker({ members, value, onChange, placeholder, disabled }: 
   const ref = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
-  // Exclude viewers — they cannot be assigned to work items
-  const assignableMembers = members.filter((m) => m.role !== 'viewer')
+  // Exclude viewers and agents — neither can be picked here
+  const assignableMembers = pickablePeople(members).filter((m) => m.role !== 'viewer')
   // Use full members list for display in case current assignee was demoted to viewer
   const selected = members.find((m) => m.user_id === value)
 
@@ -53,8 +55,8 @@ export function UserPicker({ members, value, onChange, placeholder, disabled }: 
       >
         {selected ? (
           <span className="flex items-center gap-2 text-gray-900 dark:text-gray-100">
-            <Avatar name={selected.display_name} avatarUrl={selected.avatar_url} size="xs" />
-            {selected.display_name}
+            <Avatar name={selected.display_name} avatarUrl={selected.avatar_url} agentIcon={selected.agent_icon} size="xs" />
+            <UserName name={selected.display_name} user={selected} />
           </span>
         ) : (
           <span className="text-gray-400 dark:text-gray-500">{value ? t('userPicker.unknownUser') : t('userPicker.unassigned')}</span>

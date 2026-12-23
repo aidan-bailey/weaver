@@ -405,6 +405,30 @@ func TestMemoryPut_AuthorClaudeForAgentUser(t *testing.T) {
 	}
 }
 
+// An agent user, told by its kind, writes as Claude whether or not Loom is
+// configured, with no lookup of the Loom Agent user.
+func TestMemoryAuthor_AgentUserIsClaude(t *testing.T) {
+	for _, loomEmail := range []string{"", "loom-agent@x"} {
+		e := newMemEnv(loomEmail)
+		e.info.Kind = model.UserKindAgent
+		if _, _, err := e.put("a.md", "x"); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.store.lastWrite.Author; got != model.MemoryAuthorClaude {
+			t.Errorf("loom %q: write author = %q, want claude", loomEmail, got)
+		}
+		if err := e.svc.Delete(context.Background(), e.info, e.repoID, "a.md", model.MemoryWriteMeta{}); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.store.lastDelete.Author; got != model.MemoryAuthorClaude {
+			t.Errorf("loom %q: delete author = %q, want claude", loomEmail, got)
+		}
+		if e.users.calls != 0 {
+			t.Errorf("loom %q: looked the agent user up %d times", loomEmail, e.users.calls)
+		}
+	}
+}
+
 func TestMemoryPut_AuthorHumanForOthers(t *testing.T) {
 	e := newMemEnv("loom-agent@x")
 	if _, _, err := e.put("a.md", "x"); err != nil {

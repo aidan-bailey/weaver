@@ -22,12 +22,14 @@ func NewPullRequestCommentRepository(db *sql.DB) *PullRequestCommentRepository {
 	return &PullRequestCommentRepository{db: db}
 }
 
-// pullRequestCommentSelect reads a comment (alias c) with its author (users,
-// LEFT JOINed so a deleted account leaves the comment).
+// pullRequestCommentSelect reads a comment (alias c) with its author (alias u,
+// LEFT JOINed so a deleted account leaves the comment) and the author's agent
+// (alias a, agentJoin).
 const pullRequestCommentSelect = `SELECT c.id, c.pull_request_id, c.author_id, u.display_name, u.avatar_url,
-		c.body, c.edit_count, c.created_at, c.updated_at
+		COALESCE(u.kind, 'person'), COALESCE(a.icon, ''), c.body, c.edit_count, c.created_at, c.updated_at
 	FROM pull_request_comments c
-	LEFT JOIN users u ON u.id = c.author_id`
+	LEFT JOIN users u ON u.id = c.author_id
+	` + agentJoin
 
 // listPullRequestCommentsQuery reads a pull request's ($1) comments, oldest
 // first (comment IDs are UUIDv7).
@@ -121,7 +123,8 @@ func scanPullRequestComment(row interface{ Scan(dest ...any) error }) (*model.Pu
 		authorID     uuid.NullUUID
 		name, avatar sql.NullString
 	)
-	if err := row.Scan(&c.ID, &c.PullRequestID, &authorID, &name, &avatar, &c.Body, &c.EditCount, &c.CreatedAt, &c.UpdatedAt); err != nil {
+	if err := row.Scan(&c.ID, &c.PullRequestID, &authorID, &name, &avatar,
+		&c.AuthorKind, &c.AuthorAgentIcon, &c.Body, &c.EditCount, &c.CreatedAt, &c.UpdatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}

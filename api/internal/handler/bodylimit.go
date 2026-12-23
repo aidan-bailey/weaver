@@ -1,7 +1,7 @@
 package handler
 
 // Request body caps, applied by middleware.BodyLimit (every route) and
-// middleware.MaxBodySize (upload routes) in api/cmd/server/main.go.
+// middleware.MaxBodySize (upload routes) in api/cmd/server/router.go.
 const (
 	// DefaultMaxBodySize caps every request body unless its route raises it.
 	DefaultMaxBodySize = 1 << 20

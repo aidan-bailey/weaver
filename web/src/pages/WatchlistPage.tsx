@@ -545,9 +545,8 @@ export default function WatchlistPage() {
           {/* Mobile: card view */}
           <div className="lg:hidden space-y-2">
             {allItems.map((item) => {
-              const assigneeName = item.assignee_id
-                ? members?.find(m => m.user_id === item.assignee_id)?.display_name ?? t('userPicker.unassigned')
-                : t('userPicker.unassigned')
+              const assignee = members?.find((m) => m.user_id === item.assignee_id)
+              const assigneeName = assignee?.display_name ?? t('userPicker.unassigned')
               return (
                 <WorkItemMobileCard
                   key={item.id}
@@ -555,6 +554,7 @@ export default function WatchlistPage() {
                   statuses={allStatuses ?? statuses}
                   showDates={showDates}
                   assigneeName={assigneeName}
+                  assignee={assignee}
                   inboxItemId={inboxByWorkItemId.get(item.id)}
                   isWatching={watchedItemIdSet.has(item.id)}
                   isCompleted={strikethroughEnabled && isItemCompleted(item.status, allStatuses ?? statuses)}

@@ -1060,12 +1060,16 @@ func TestAdvance_DeliversPostedPublicAndNotesInternal(t *testing.T) {
 	} {
 		t.Run(tc.state, func(t *testing.T) {
 			h := newToHarness(DispatchStarted)
+			h.bot.Kind = model.UserKindAgent
 			h.settle(tc.state)
 			got := h.advance(t)
 			if len(h.poster.calls) != 1 {
 				t.Fatalf("CreateComment called %d times, want 1", len(h.poster.calls))
 			}
 			c := h.poster.calls[0]
+			if c.info.Kind != model.UserKindAgent {
+				t.Errorf("info.Kind = %q, want the bot row's kind", c.info.Kind)
+			}
 			if c.input.Visibility != tc.visibility {
 				t.Errorf("Visibility = %q, want %q", c.input.Visibility, tc.visibility)
 			}

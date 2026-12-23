@@ -383,7 +383,7 @@ func main() {
 
 	// On-call rotation: periodic scan for due rotations
 	oncallRepo := repository.NewOncallRotationRepository(db)
-	oncallService := service.NewOncallService(oncallRepo, teamRepo, projectRepo, memberRepo)
+	oncallService := service.NewOncallService(oncallRepo, teamRepo, projectRepo, memberRepo, userRepo)
 	oncallTask := workers.NewOncallRotationTask(
 		oncallRepo, oncallService, teamRepo, projectRepo, eventPublisher, log.Logger,
 	)
@@ -425,7 +425,7 @@ func main() {
 	workItemService := service.NewWorkItemService(
 		service.WithWorkItemRepos(workItemRepo, repository.NewWorkItemEventRepository(db), commentRepo,
 			repository.NewWorkItemRelationRepository(db), attachmentRepo, repository.NewTimeEntryRepository(db), watcherRepo),
-		service.WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, queueRepo, milestoneRepo),
+		service.WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, queueRepo, milestoneRepo, userRepo),
 		service.WithSLA(slaRepo, slaService),
 	)
 	workItemService.SetPublisher(eventPublisher)

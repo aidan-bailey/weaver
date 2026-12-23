@@ -75,3 +75,12 @@ func TestResourceCollector_CollectHandlesDBErrors(t *testing.T) {
 		t.Errorf("expected 0 metrics from disconnected DB, got %d", len(mets))
 	}
 }
+
+// TestCountUsersQuery_CountsPeople pins that the users metric leaves agent
+// users out.
+func TestCountUsersQuery_CountsPeople(t *testing.T) {
+	const want = "SELECT COUNT(*) FROM users WHERE kind = 'person'"
+	if countUsersQuery != want {
+		t.Errorf("users count query = %q, want %q", countUsersQuery, want)
+	}
+}

@@ -45,6 +45,8 @@ type updateProjectRequest struct {
 	// A RawMessage receives even a literal null, so any presence is detectable.
 	AllowedComplexityValues json.RawMessage            `json:"allowed_complexity_values"`
 	BusinessHours           *model.BusinessHoursConfig `json:"business_hours,omitempty"`
+	// AgentWalls holds any of the four switches; one it leaves out stays as it is.
+	AgentWalls *model.AgentWallsPatch `json:"agent_walls,omitempty"`
 }
 
 type addMemberRequest struct {
@@ -67,6 +69,7 @@ type projectResponse struct {
 	DefaultWorkflowID      *uuid.UUID                 `json:"default_workflow_id,omitempty"`
 	HomeSourceRepositoryID *uuid.UUID                 `json:"home_source_repository_id,omitempty"`
 	BusinessHours          *model.BusinessHoursConfig `json:"business_hours,omitempty"`
+	AgentWalls             model.AgentWalls           `json:"agent_walls"`
 	AvailableRoles         []string                   `json:"available_roles"`
 	ItemCounter            int                        `json:"item_counter"`
 	CreatedAt              time.Time                  `json:"created_at"`
@@ -89,6 +92,8 @@ type memberResponse struct {
 	Email       string    `json:"email"`
 	DisplayName string    `json:"display_name"`
 	AvatarURL   *string   `json:"avatar_url,omitempty"`
+	Kind        string    `json:"kind"`
+	AgentIcon   string    `json:"agent_icon,omitempty"`
 	Role        string    `json:"role"`
 	CreatedAt   time.Time `json:"created_at"`
 }
@@ -102,6 +107,7 @@ func toProjectResponse(p *model.Project) projectResponse {
 		DefaultWorkflowID:      p.DefaultWorkflowID,
 		HomeSourceRepositoryID: p.HomeSourceRepositoryID,
 		BusinessHours:          p.BusinessHours,
+		AgentWalls:             p.AgentWalls,
 		AvailableRoles:         model.AvailableProjectRoles(),
 		ItemCounter:            p.ItemCounter,
 		CreatedAt:              p.CreatedAt,
@@ -115,6 +121,8 @@ func toMemberResponse(m *model.ProjectMemberWithUser) memberResponse {
 		Email:       m.Email,
 		DisplayName: m.DisplayName,
 		AvatarURL:   avatarURL(m.AvatarURL, m.UserID, 0),
+		Kind:        userKind(m.Kind),
+		AgentIcon:   m.AgentIcon,
 		Role:        m.Role,
 		CreatedAt:   m.CreatedAt,
 	}
@@ -288,7 +296,7 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 		workflowID = &id
 	}
 
-	project, err := h.projects.Update(r.Context(), info, projectKey, req.Name, req.Key, req.Description, clearDescription, workflowID, req.BusinessHours, false)
+	project, err := h.projects.Update(r.Context(), info, projectKey, req.Name, req.Key, req.Description, clearDescription, workflowID, req.BusinessHours, false, req.AgentWalls)
 	if err != nil {
 		handleProjectError(w, r, err, "failed to update project")
 		return

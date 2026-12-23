@@ -54,7 +54,7 @@ func TestChangePassword_AnAPIKeyCannotSetAPasswordAndSignIn(t *testing.T) {
 
 	h := NewAuthHandler(authSvc, nil, nil, nil, "http://localhost:5173")
 	r := chi.NewRouter()
-	r.Use(middleware.Auth(authSvc))
+	r.Use(middleware.Auth(authSvc, nil))
 	r.Post("/api/v1/auth/change-password", h.ChangePassword)
 	post := func(bearer, body string) (int, string, string) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/change-password", bytes.NewBufferString(body))

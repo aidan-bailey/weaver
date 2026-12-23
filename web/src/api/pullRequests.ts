@@ -1,6 +1,7 @@
 import { api, nsPrefix } from './client'
 import type { PatchFile } from './loomTypes'
 import type { WorkItemWarning } from '@/utils/dependencies'
+import type { MarkedUser } from '@/utils/userKind'
 
 interface DataResponse<T> {
   data: T
@@ -9,7 +10,7 @@ interface DataResponse<T> {
 export type PullRequestState = 'open' | 'closed' | 'merged'
 
 /** The account behind a pull request, comment or event. Where a field is typed `PullRequestAuthor | null`, null means the account is gone or the worker wrote it. */
-export interface PullRequestAuthor {
+export interface PullRequestAuthor extends MarkedUser {
   id: string
   display_name: string
   avatar_url: string | null

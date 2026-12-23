@@ -82,6 +82,8 @@ type workItemResponse struct {
 	AssigneeID        *uuid.UUID                  `json:"assignee_id,omitempty"`
 	ReporterID        uuid.UUID                   `json:"reporter_id"`
 	ReporterName      string                      `json:"reporter_name"`
+	ReporterKind      string                      `json:"reporter_kind"`
+	ReporterAgentIcon string                      `json:"reporter_agent_icon,omitempty"`
 	QueueID           *uuid.UUID                  `json:"queue_id,omitempty"`
 	MilestoneID       *uuid.UUID                  `json:"milestone_id,omitempty"`
 	ParentID          *uuid.UUID                  `json:"parent_id,omitempty"`
@@ -124,6 +126,8 @@ func toWorkItemResponse(item *model.WorkItem, projectKey, baseURL, namespaceSlug
 		AssigneeID:        item.AssigneeID,
 		ReporterID:        item.ReporterID,
 		ReporterName:      item.ReporterName,
+		ReporterKind:      userKind(item.ReporterKind),
+		ReporterAgentIcon: item.ReporterAgentIcon,
 		QueueID:           item.QueueID,
 		MilestoneID:       item.MilestoneID,
 		ParentID:          item.ParentID,
@@ -1077,6 +1081,8 @@ func toRelationResponse(r *service.RelationWithDisplay) relationResponse {
 type eventActorResponse struct {
 	ID          uuid.UUID `json:"id"`
 	DisplayName string    `json:"display_name"`
+	Kind        string    `json:"kind"`
+	AgentIcon   string    `json:"agent_icon,omitempty"`
 }
 
 type eventResponse struct {
@@ -1106,7 +1112,7 @@ func toEventResponse(e *model.WorkItemEventWithActor) eventResponse {
 		resp.Metadata = map[string]interface{}{}
 	}
 	if e.ActorID != nil {
-		actor := &eventActorResponse{ID: *e.ActorID}
+		actor := &eventActorResponse{ID: *e.ActorID, Kind: userKind(e.ActorKind), AgentIcon: e.ActorAgentIcon}
 		if e.ActorDisplayName != nil {
 			actor.DisplayName = *e.ActorDisplayName
 		}
@@ -1689,6 +1695,11 @@ func handleWorkItemError(w http.ResponseWriter, r *http.Request, err error, logM
 		return
 	}
 	if errors.Is(err, model.ErrForbidden) {
+		if key, _ := model.ErrorKey(err); key != "" {
+			// A key says why (the act needs a person); a bare forbidden stays generic.
+			writeErrorFromService(w, http.StatusForbidden, CodeForbidden, err)
+			return
+		}
 		writeError(w, http.StatusForbidden, CodeForbidden, "insufficient permissions")
 		return
 	}

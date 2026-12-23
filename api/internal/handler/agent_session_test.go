@@ -585,6 +585,7 @@ type ashEnv struct {
 	docs     *ashDocuments
 	store    *ashStorage
 	item     *model.WorkItem
+	project  *model.Project
 	// envStore holds the agent environment variables the service reads;
 	// nsID, projectID and cipher let a test put some in.
 	envStore  *fakeAgentEnvStore
@@ -634,7 +635,8 @@ func (f *ashQueuedStarts) GetForItem(_ context.Context, id uuid.UUID) (*model.Ag
 func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
 	t.Helper()
 	ns := &model.Namespace{ID: uuid.New(), Slug: "acme"}
-	project := &model.Project{ID: uuid.New(), Key: "PROJ", NamespaceID: &ns.ID}
+	project := &model.Project{ID: uuid.New(), Key: "PROJ", NamespaceID: &ns.ID,
+		AgentWalls: model.AgentWalls{Merge: true, Push: true, Done: true, Delete: true}, AgentWallsLoaded: true}
 	item := &model.WorkItem{ID: uuid.New(), ProjectID: project.ID, ItemNumber: 23, Type: "bug", Title: "Fix login redirect"}
 	ws := "weaver"
 	bot := &model.User{ID: uuid.New(), Email: "agent@example.com", IsActive: true}
@@ -657,6 +659,7 @@ func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
 	e.queued = &ashQueuedStarts{rows: map[uuid.UUID]*model.AgentQueuedStart{}}
 	e.pulls = &ashPulls{bySession: map[uuid.UUID]*model.PullRequest{}}
 	e.envStore, e.nsID, e.projectID = newFakeAgentEnvStore(), ns.ID, project.ID
+	e.project = project
 	cipher, err := crypto.NewEncryptor(bytes.Repeat([]byte("k"), 32))
 	if err != nil {
 		t.Fatal(err)
@@ -2459,6 +2462,28 @@ func TestAgentSessionStart_AgentBotCantPickEnv(t *testing.T) {
 	if got := strings.Join(e.onlyRow(t).EnvNames, ","); got != "CLASH,N_DEF,R_ONLY" {
 		t.Fatalf("a bot start gets the defaults: %q", got)
 	}
+}
+
+// An agent user starts no session, whatever it asks for and whether or not the
+// item is assigned to it: the refusal comes before the other checks.
+func TestPlanStartFor_AgentUserRefused(t *testing.T) {
+	e := newASHEnv(t, true)
+	e.seedEnv(t)
+	e.withAgents(ashSessionAgent("implementer", "Implementer"))
+	agent := e.user(model.ProjectRoleMember)
+	agent.Kind, agent.KeyType = model.UserKindAgent, model.KeyTypeUser
+
+	refused := func(body string) {
+		t.Helper()
+		w := e.serve(http.MethodPost, ashBase+"/", body, agent)
+		assertRefused(t, w, http.StatusBadRequest, "agent_user_not_allowed")
+		e.nothingCreated(t)
+	}
+	refused(`{}`) // not the assignee
+	e.item.AssigneeID = &agent.UserID
+	refused(`{}`)
+	refused(`{"env":["R_ONLY"]}`)
+	refused(`{"agent":"implementer"}`)
 }
 
 // --- mockup ---

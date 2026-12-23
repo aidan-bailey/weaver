@@ -57,7 +57,7 @@ func newGlobalTestEnv(t *testing.T) *globalTestEnv {
 	itemSvc := service.NewWorkItemService(
 		service.WithWorkItemRepos(itemRepo, newMockWorkItemEventRepo(), newMockCommentRepo(), relationRepo,
 			newMockAttachmentRepo(), newMockTimeEntryRepo(), newMockWatcherRepo()),
-		service.WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, newMockQueueRepo(), msRepo),
+		service.WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, newMockQueueRepo(), msRepo, newMockAdminUserRepo()),
 	)
 
 	slaRepo := newMockSLARepo()

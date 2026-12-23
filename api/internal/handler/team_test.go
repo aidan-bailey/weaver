@@ -119,11 +119,30 @@ func (m *mockTeamRepo) ListMembers(_ context.Context, teamID uuid.UUID) ([]model
 
 func teamTestSetup(t *testing.T) (*TeamHandler, *model.AuthInfo, string) {
 	t.Helper()
+	env := newTeamTestEnv(t)
+	return env.handler, env.info, "TEST"
+}
+
+// teamTestEnv is the team handler over in-memory repos, with those a test
+// arranges or inspects below the service.
+type teamTestEnv struct {
+	handler   *TeamHandler
+	info      *model.AuthInfo
+	teams     *mockTeamRepo
+	members   *mockProjectMemberRepo
+	users     *mockAdminUserRepo
+	projectID uuid.UUID
+}
+
+// newTeamTestEnv builds a handler whose user owns project TEST.
+func newTeamTestEnv(t *testing.T) *teamTestEnv {
+	t.Helper()
 
 	projectRepo := newMockProjectRepo()
 	memberRepo := newMockProjectMemberRepo()
 	teamRepo := newMockTeamRepo()
-	svc := service.NewTeamService(teamRepo, projectRepo, memberRepo)
+	users := newMockAdminUserRepo()
+	svc := service.NewTeamService(teamRepo, projectRepo, memberRepo, users)
 	h := NewTeamHandler(svc)
 
 	info := &model.AuthInfo{
@@ -141,7 +160,7 @@ func teamTestSetup(t *testing.T) (*TeamHandler, *model.AuthInfo, string) {
 		Role:      model.ProjectRoleOwner,
 	})
 
-	return h, info, "TEST"
+	return &teamTestEnv{handler: h, info: info, teams: teamRepo, members: memberRepo, users: users, projectID: project.ID}
 }
 
 // --- Tests ---
@@ -337,5 +356,22 @@ func TestTeamHandler_Delete(t *testing.T) {
 
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("expected 204, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestTeamHandler_AddMember_AgentRefused(t *testing.T) {
+	env := newTeamTestEnv(t)
+	agent := addAgentMember(t, env.users, env.members, env.projectID)
+	team := &model.Team{ID: uuid.New(), ProjectID: env.projectID, Name: "Engineering"}
+	if err := env.teams.Create(context.Background(), team); err != nil {
+		t.Fatalf("creating team: %v", err)
+	}
+
+	w := serveAs(env.info, env.handler.AddMember, http.MethodPost, "/projects/{projectKey}/teams/{teamId}/members",
+		"/projects/TEST/teams/"+team.ID.String()+"/members", `{"user_id":"`+agent.ID.String()+`"}`)
+
+	assertAgentRefusal(t, w, "agent_user_not_allowed")
+	if len(env.teams.members) != 0 {
+		t.Errorf("team has %d members, want none", len(env.teams.members))
 	}
 }

@@ -61,12 +61,13 @@ func (r *WorkItemRepository) ListSubItems(ctx context.Context, parentID uuid.UUI
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT wi.id, wi.project_id, p.key, wi.item_number, wi.display_id,
 		        wi.type, wi.title, wi.status, COALESCE(ws.category, ''), wi.priority,
-		        wi.assignee_id, u.display_name, wi.parent_position
+		        wi.assignee_id, u.display_name, COALESCE(u.kind, 'person'), COALESCE(a.icon, ''), wi.parent_position
 		 FROM work_items wi
 		 JOIN projects p ON p.id = wi.project_id AND p.deleted_at IS NULL
 		 LEFT JOIN project_type_workflows ptw ON ptw.project_id = p.id AND ptw.work_item_type = wi.type
 		 LEFT JOIN workflow_statuses ws ON ws.workflow_id = COALESCE(ptw.workflow_id, p.default_workflow_id) AND ws.name = wi.status
 		 LEFT JOIN users u ON u.id = wi.assignee_id
+		 `+agentJoin+`
 		 WHERE wi.parent_id = $1 AND wi.deleted_at IS NULL
 		 ORDER BY wi.parent_position ASC, wi.created_at ASC`, parentID)
 	if err != nil {
@@ -84,7 +85,7 @@ func (r *WorkItemRepository) ListSubItems(ctx context.Context, parentID uuid.UUI
 		if err := rows.Scan(
 			&item.ID, &item.ProjectID, &item.ProjectKey, &item.ItemNumber, &item.DisplayID,
 			&item.Type, &item.Title, &item.Status, &item.StatusCategory, &item.Priority,
-			&assigneeID, &assigneeName, &item.Position,
+			&assigneeID, &assigneeName, &item.AssigneeKind, &item.AssigneeAgentIcon, &item.Position,
 		); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("scanning sub-item: %w", err)

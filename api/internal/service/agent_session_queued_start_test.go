@@ -495,6 +495,15 @@ func TestQueuedStart_Advance(t *testing.T) {
 	}
 }
 
+func TestQueuedStart_StartCarriesTheMoversKind(t *testing.T) {
+	x := newQSTest(t)
+	x.mover.Kind = model.UserKindAgent
+	x.advance()
+	if len(x.starter.calls) != 1 || x.starter.calls[0].info.Kind != model.UserKindAgent {
+		t.Fatalf("starts = %+v, want one carrying the mover row's kind", x.starter.calls)
+	}
+}
+
 // One run spends at most queuedStartBudget: once a start has taken it past
 // that, the next due row is not claimed, and stays queued for the next run.
 func TestQueuedStart_BudgetStopsBeforeNextClaim(t *testing.T) {

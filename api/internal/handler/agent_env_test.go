@@ -739,6 +739,46 @@ func TestAgentEnv_AgentRefused(t *testing.T) {
 	}
 }
 
+// An agent user is refused wherever Loom Agent is, whatever role it is given.
+func TestAgentEnv_Manage_AgentUserRefused(t *testing.T) {
+	e := newAgentEnvEnv(t)
+	agent := *e.nsOwner
+	agent.Kind = model.UserKindAgent
+	projectAgent := *e.projOwner
+	projectAgent.Kind = model.UserKindAgent
+	admin := *e.global
+	admin.Kind = model.UserKindAgent
+	calls := []struct {
+		info               *model.AuthInfo
+		method, path, body string
+	}{}
+	for _, c := range []struct {
+		info *model.AuthInfo
+		path string
+	}{{&agent, e.nsPath()}, {&agent, e.repoPath()}, {&projectAgent, e.projPath()}, {&admin, e.nsPath()}} {
+		for _, m := range []struct{ method, suffix, body string }{
+			{"GET", "", ""},
+			{"POST", "", agentEnvBody("X", "x", true)},
+			{"PATCH", "/X", `{"value":"y"}`},
+			{"DELETE", "/X", ""},
+		} {
+			calls = append(calls, struct {
+				info               *model.AuthInfo
+				method, path, body string
+			}{c.info, m.method, c.path + m.suffix, m.body})
+		}
+	}
+	for _, c := range calls {
+		agentEnvError(t, e.do(c.info, c.method, c.path, c.body), http.StatusBadRequest, "agent_user_not_allowed")
+	}
+	for _, method := range []string{"GET", "PUT"} {
+		agentEnvError(t, e.do(&agent, method, e.defaultsPath(), `{"names":[]}`), http.StatusBadRequest, "agent_user_not_allowed")
+	}
+	if n := e.store.callCount(); n != 0 {
+		t.Errorf("the store saw %d calls, want none", n)
+	}
+}
+
 func TestAgentEnv_Delete(t *testing.T) {
 	e := newAgentEnvEnv(t)
 	e.post(t, e.nsOwner, e.nsPath(), agentEnvBody("GONE", "x", true))

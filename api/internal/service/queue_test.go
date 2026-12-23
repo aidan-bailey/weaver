@@ -125,7 +125,7 @@ func newTestQueueService() (*QueueService, *mockQueueRepo, *mockProjectRepo, *mo
 	memberRepo := newMockProjectMemberRepo()
 	categoryRepo := newMockQueueCategoryRepo()
 	queueTeamRepo := newMockQueueTeamRepo()
-	svc := NewQueueService(queueRepo, categoryRepo, queueTeamRepo, projectRepo, memberRepo)
+	svc := NewQueueService(queueRepo, categoryRepo, queueTeamRepo, projectRepo, memberRepo, newMockAdminUserRepo())
 	return svc, queueRepo, projectRepo, memberRepo, categoryRepo, queueTeamRepo
 }
 

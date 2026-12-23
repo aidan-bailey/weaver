@@ -19,6 +19,9 @@ import { useMigrateProject } from '@/hooks/useNamespaces'
 import { clearLastProjectKey } from '@/hooks/useLastProjectKey'
 import { NamespaceIcon } from '@/components/NamespaceIcon'
 import { UserSearchInput } from '@/components/UserSearchInput'
+import { AgentWallsSection } from '@/components/projects/AgentWallsSection'
+import { UserName } from '@/components/ui/UserName'
+import { isAgent, memberRoleFor } from '@/utils/userKind'
 import { MentionSearchModal } from '@/components/ui/MentionSearchModal'
 import { useMentionAutocomplete } from '@/hooks/useMentionAutocomplete'
 import { getLocalizedError } from '@/utils/apiError'
@@ -406,7 +409,7 @@ export function ProjectSettingsPage() {
     const failures: string[] = []
     for (const u of stagedUsers) {
       try {
-        await addMemberMutation.mutateAsync({ user_id: u.id, role: newMemberRole })
+        await addMemberMutation.mutateAsync({ user_id: u.id, role: memberRoleFor(u, newMemberRole) })
       } catch (err) {
         failures.push(getLocalizedError(err, t, 'projects.settings.addMemberError'))
       }
@@ -556,6 +559,8 @@ export function ProjectSettingsPage() {
             )}
           </form>
 
+          <AgentWallsSection key={project.id} project={project} canEdit={canManageMembers} />
+
           {/* Danger Zone */}
           {canManageMembers && (
             <div className="border border-red-300 dark:border-red-800 rounded-lg">
@@ -631,9 +636,9 @@ export function ProjectSettingsPage() {
                       key={u.id}
                       className="inline-flex items-center gap-2 rounded-full bg-gray-100 dark:bg-gray-700 px-3 py-1 text-xs text-gray-800 dark:text-gray-200"
                     >
-                      <Avatar name={u.display_name} avatarUrl={u.avatar_url} size="xs" />
-                      <span className="font-medium">{u.display_name}</span>
-                      <span className="text-gray-500 dark:text-gray-400 hidden sm:inline">{u.email}</span>
+                      <Avatar name={u.display_name} avatarUrl={u.avatar_url} agentIcon={u.agent_icon} size="xs" />
+                      <span className="font-medium"><UserName name={u.display_name} user={u} /></span>
+                      {!isAgent(u) && <span className="text-gray-500 dark:text-gray-400 hidden sm:inline">{u.email}</span>}
                       <button
                         type="button"
                         className="ml-1 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
@@ -660,19 +665,20 @@ export function ProjectSettingsPage() {
                 const canEditRole = canManageMembers && (!memberIsOwner || isOwner)
 
                 return (
-                  <div key={member.user_id} className="flex flex-wrap items-center justify-between gap-2 p-3">
+                  <div key={member.user_id} data-testid={`member-row-${member.user_id}`} className="flex flex-wrap items-center justify-between gap-2 p-3">
                     <div className="flex items-center gap-3 min-w-0">
-                      <Avatar name={member.display_name} avatarUrl={member.avatar_url} size="sm" />
+                      <Avatar name={member.display_name} avatarUrl={member.avatar_url} agentIcon={member.agent_icon} size="sm" />
                       <div className="min-w-0">
                         <p className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">
-                          {member.display_name}
+                          <UserName name={member.display_name} user={member} />
                           {isSelf && <span className="ml-1 text-xs text-gray-400">({t('common.you')})</span>}
                         </p>
-                        <p className="text-xs text-gray-500 dark:text-gray-400 truncate">{member.email}</p>
+                        {!isAgent(member) && <p className="text-xs text-gray-500 dark:text-gray-400 truncate">{member.email}</p>}
                       </div>
                     </div>
                     <div className="flex items-center gap-2 flex-shrink-0 ml-auto">
-                      {canEditRole ? (
+                      {/* An agent can only be a member, so its role is text for everyone. */}
+                      {canEditRole && !isAgent(member) ? (
                         <>
                           {saved[`role:${member.user_id}`] && (
                             <Check className="h-5 w-5 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
@@ -689,20 +695,22 @@ export function ProjectSettingsPage() {
                               />
                             </span>
                           </Tooltip>
-                          <Tooltip content={isLastOwner ? t('projects.settings.lastOwnerTooltip') : undefined}>
-                            <button
-                              className={`p-1 ${isLastOwner ? 'text-gray-300 dark:text-gray-600 cursor-not-allowed' : 'text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300'}`}
-                              onClick={() => !isLastOwner && setRemoveTarget({ userId: member.user_id, name: member.display_name })}
-                              disabled={isLastOwner}
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          </Tooltip>
                         </>
                       ) : (
                         <Badge color={ROLE_BADGE_COLORS[member.role] ?? 'gray'}>
                           {t(`projects.settings.roles.${member.role}`)}
                         </Badge>
+                      )}
+                      {canEditRole && (
+                        <Tooltip content={isLastOwner ? t('projects.settings.lastOwnerTooltip') : undefined}>
+                          <button
+                            className={`p-1 ${isLastOwner ? 'text-gray-300 dark:text-gray-600 cursor-not-allowed' : 'text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300'}`}
+                            onClick={() => !isLastOwner && setRemoveTarget({ userId: member.user_id, name: member.display_name })}
+                            disabled={isLastOwner}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </Tooltip>
                       )}
                     </div>
                   </div>

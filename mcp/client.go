@@ -72,11 +72,15 @@ type listMeta struct {
 	Total   int     `json:"total"`
 }
 
+// kindAgent is the API's "kind" for a user that stands for an agent.
+const kindAgent = "agent"
+
 type User struct {
 	ID          string `json:"id"`
 	Email       string `json:"email"`
 	DisplayName string `json:"display_name"`
 	GlobalRole  string `json:"global_role"`
+	Kind        string `json:"kind"`
 }
 
 type Project struct {
@@ -1089,6 +1093,7 @@ type ProjectMember struct {
 	Email       string `json:"email"`
 	DisplayName string `json:"display_name"`
 	Role        string `json:"role"`
+	Kind        string `json:"kind"`
 	CreatedAt   string `json:"created_at"`
 }
 

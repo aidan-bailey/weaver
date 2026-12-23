@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useWorkItems, useBulkUpdateWorkItems, type BulkUpdateResult } from '@/hooks/useWorkItems'
 import { useQueue } from '@/hooks/useQueues'
 import { useMembers } from '@/hooks/useProjects'
+import { pickablePeople } from '@/utils/userKind'
 import { useProjectLabels } from '@/hooks/useLabels'
 import { useProjectWorkflow, useAvailableStatuses } from '@/hooks/useWorkflows'
 import { useColumnWidths } from '@/hooks/useColumnWidths'
@@ -462,7 +463,7 @@ export function QueueWorkItemsPage() {
             <Select onChange={(e) => handleBulkAssign(e.target.value)} value="" disabled={bulkMutation.isPending}>
               <option value="">{t('workitems.bulk.assign')}</option>
               <option value="unassign">{t('workitems.bulk.unassign')}</option>
-              {(members ?? []).map((m) => (
+              {pickablePeople(members ?? []).map((m) => (
                 <option key={m.user_id} value={m.user_id}>{m.display_name}</option>
               ))}
             </Select>
@@ -525,9 +526,8 @@ export function QueueWorkItemsPage() {
               <p className="text-center text-sm text-gray-500 dark:text-gray-400 py-12">{t('queues.noItems')}</p>
             ) : (
               allItems.map((item) => {
-                const assigneeName = item.assignee_id
-                  ? members?.find(m => m.user_id === item.assignee_id)?.display_name ?? t('userPicker.unassigned')
-                  : t('userPicker.unassigned')
+                const assignee = members?.find((m) => m.user_id === item.assignee_id)
+                const assigneeName = assignee?.display_name ?? t('userPicker.unassigned')
                 return (
                   <WorkItemMobileCard
                     key={item.id}
@@ -535,6 +535,7 @@ export function QueueWorkItemsPage() {
                     statuses={allStatuses ?? statuses}
                     showDates
                     assigneeName={assigneeName}
+                    assignee={assignee}
                     isWatching={false}
                     isCompleted={strikethroughEnabled && isItemCompleted(item.status, allStatuses ?? statuses)}
                     onClick={() => navigateToItem(item)}

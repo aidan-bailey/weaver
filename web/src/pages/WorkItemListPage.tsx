@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useKeyboardShortcut } from '@/hooks/useKeyboardShortcut'
 import { useWorkItems, useBulkUpdateWorkItems, useDeleteWorkItem, type BulkUpdateResult } from '@/hooks/useWorkItems'
 import { useMembers } from '@/hooks/useProjects'
+import { pickablePeople } from '@/utils/userKind'
 import { useProjectWorkflow, useAvailableStatuses } from '@/hooks/useWorkflows'
 import { useMilestones } from '@/hooks/useMilestones'
 import { useProjectRepos } from '@/hooks/useRepositories'
@@ -441,7 +442,7 @@ export function WorkItemListPage() {
             <Select onChange={(e) => handleBulkAssign(e.target.value)} value="" disabled={bulkMutation.isPending}>
               <option value="">{t('workitems.bulk.assign')}</option>
               <option value="unassign">{t('workitems.bulk.unassign')}</option>
-              {(members ?? []).map((m) => (
+              {pickablePeople(members ?? []).map((m) => (
                 <option key={m.user_id} value={m.user_id}>{m.display_name}</option>
               ))}
             </Select>
@@ -532,9 +533,8 @@ export function WorkItemListPage() {
               <p className="text-center text-sm text-gray-500 dark:text-gray-400 py-12">{t('workitems.empty')}</p>
             ) : (
               allItems.map((item) => {
-                const assigneeName = item.assignee_id
-                  ? members?.find(m => m.user_id === item.assignee_id)?.display_name ?? t('userPicker.unassigned')
-                  : t('userPicker.unassigned')
+                const assignee = members?.find((m) => m.user_id === item.assignee_id)
+                const assigneeName = assignee?.display_name ?? t('userPicker.unassigned')
                 return (
                   <WorkItemMobileCard
                     key={item.id}
@@ -542,6 +542,7 @@ export function WorkItemListPage() {
                     statuses={allStatuses ?? statuses}
                     showDates={showDates}
                     assigneeName={assigneeName}
+                    assignee={assignee}
                     inboxItemId={inboxByWorkItemId.get(item.id)}
                     isWatching={watchedItemIdSet.has(item.id)}
                     agentSession={agentSessions.get(item.id)}

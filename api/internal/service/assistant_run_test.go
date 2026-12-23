@@ -227,10 +227,11 @@ func (m runItemsMock) GetByID(_ context.Context, id uuid.UUID) (*model.WorkItem,
 type runUsersMock struct {
 	role   string
 	active bool
+	kind   string
 }
 
 func (m runUsersMock) GetByID(_ context.Context, id uuid.UUID) (*model.User, error) {
-	return &model.User{ID: id, Email: "ada@example.test", GlobalRole: m.role, IsActive: m.active}, nil
+	return &model.User{ID: id, Email: "ada@example.test", GlobalRole: m.role, IsActive: m.active, Kind: m.kind}, nil
 }
 
 // runPostedComment is one CreateComment call.
@@ -575,6 +576,7 @@ func TestAssistantRunEnqueue_ErrorsFromTheLookups(t *testing.T) {
 
 func TestAssistantRunPass_StartsNoMoreThanTheCap(t *testing.T) {
 	e := newRunSvcEnv(t, 2)
+	e.users.kind = model.UserKindAgent
 	var runs []model.AssistantRun
 	for i := 0; i < 5; i++ {
 		runs = append(runs, e.queue(t))
@@ -592,6 +594,9 @@ func TestAssistantRunPass_StartsNoMoreThanTheCap(t *testing.T) {
 	if first.User == nil || first.User.GlobalRole != model.RoleAdmin || first.User.Email != "ada@example.test" ||
 		first.User.UserID != runs[0].UserID || first.Text != "/triage" {
 		t.Fatalf("turn = %+v user %+v", first, first.User)
+	}
+	if first.User.Kind != model.UserKindAgent {
+		t.Errorf("turn user kind = %q, want the user row's kind", first.User.Kind)
 	}
 	if first.Rule != assistant.UnattendedStandard || first.SkillName == nil || *first.SkillName != "triage" {
 		t.Fatalf("turn rule %q skill %v, want the standard rule and the triage skill", first.Rule, first.SkillName)
@@ -1031,6 +1036,7 @@ func TestAssistantRunEnded_DoneStopsTheChat(t *testing.T) {
 
 func TestAssistantRunEnded_FailedLeavesNoteAndEvent(t *testing.T) {
 	e := newRunSvcEnv(t, 2)
+	e.users.kind = model.UserKindAgent
 	r := e.runningRun()
 	e.svc.RunTurnEnded(context.Background(), r.ID, *r.ConversationID, "usage_limit")
 	got := e.endedRuns()
@@ -1050,6 +1056,9 @@ func TestAssistantRunEnded_FailedLeavesNoteAndEvent(t *testing.T) {
 	}
 	if c.projectKey != "PROJ" || c.number != 1 || c.info.UserID != r.UserID || c.info.GlobalRole != model.RoleAdmin {
 		t.Fatalf("comment posted as %+v on %s-%d", c.info, c.projectKey, c.number)
+	}
+	if c.info.Kind != model.UserKindAgent {
+		t.Errorf("comment info kind = %q, want the user row's kind", c.info.Kind)
 	}
 	if len(e.events.events) != 1 {
 		t.Fatalf("events = %+v", e.events.events)

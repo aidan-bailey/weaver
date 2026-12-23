@@ -53,6 +53,8 @@ A refusal a signed-in caller or a key receives is a keyed error (git's push refu
 
 The counts of users (the admin's statistics, the fallback owner of the default namespace) count people only.
 
+The admin's user responses carry `agent_deleted` for an agent's user whose agent was deleted (`adminUserResponse`; `userColumns` reads `a.deleted_at IS NOT NULL`). Admin → Users draws the "Disabled" badge in place of Enable when `canEnable` (`web/src/utils/userKind.ts`) is false.
+
 The helpers are in `api/internal/service/agent_user_rules.go`.
 
 ### Adding a path the fence must cover
@@ -121,6 +123,16 @@ A new switch also needs a column (a migration, default on), a field of `model.Ag
 ## What later items change
 
 - **ADEVT-1611 (keys, assignment, instances).** A session start mints its key through `AuthService.CreateAPIKey`, which refuses an agent user, so an instance needs its own mint path. The assignee refusal becomes the hand-off and agents enter the assignee picker. Land, push and the session reads are held to the key's own instance, and the session reads open. Migration `000128`'s down deletes agent users and their memberships and will stop on a foreign key once an agent user has written anything; nothing lets one write before this item, so fix the down with it.
+
+  A hand-off will also meet these:
+
+  - `UserPicker` (`web/src/components/ui/UserPicker.tsx`) serves the assignee and the on-call override (`web/src/components/OncallTab.tsx`). Dropping its `pickablePeople` to offer agents as assignees would offer them for on-call too, so it needs a prop.
+  - The project member list returns disabled users and doesn't say so (`listProjectMembersQuery`), so a deleted agent that is still a member would be offered as an assignee.
+  - No agent has ever been an assignee, so the places that show one are untried with an agent: the narrow name boxes in `SubItemList`, `WorkItemMobileCard` and `InboxPage`, the assignee filter's options and the graph's take-over question.
+  - An agent's key can link any item of its project to a pull request, and Weaver's move of the linked items after a merge has no wall (`api/internal/service/pull_request_item_moves.go`). The design exempts that move; which items an instance may link is open for this item's design.
+  - Migration `000128`'s down followed by its up loses agents' memberships, and `EnsureAgentUsers` then makes each live agent a new, active user, so one an admin had disabled is on again.
+  - The disable confirmation (`admin.users.disableConfirmBody`) tells an admin the user "will not be able to log in", which an agent never could.
+  - The MCP tool definitions are 25 bytes under their size target (`maxDefinitionBytes`, `mcp/server_test.go`), so tools added to an instance's tool set need room made for them.
 - **ADEVT-1616 (the git server).** "An agent may not push" becomes "may push its own instance's branch".
 
 ## Traps
@@ -131,7 +143,8 @@ A new switch also needs a column (a migration, default on), a field of `model.Ag
 - **The status walls sit on an item's `PATCH` alone,** the only route where an agent's key can change an existing item's status. A new path that changes one goes through `UpdateWithWarnings`, or has no wall.
 - **An agent that names a status the workflow lacks gets 403 `agent_status_unresolved`,** where a person gets 409: the strict check can't find its category.
 - **`agent_moves_items` does not limit creation.** An agent can create an item on such a workflow, in a todo or in-progress status, never done or cancelled.
-- **An agent's update writes what its check resolved.** `checkAgentStatusChange` returns the change it let through, and the type-change and status blocks of `UpdateWithWarnings` take the workflow (through `updateWorkflowID`), the status and the categories from it. Keep it so: looking them up again can fall back to the project's default workflow and write what nothing checked. `TestUpdate_AgentWritesTheCheckedChange` and `TestUpdate_AgentStatusChange_ChecksRunOnTheCheckedWorkflow` pin it. Creating an item, and a person's update, still resolve leniently.
+- **An agent's update writes what its check resolved.** `checkAgentStatusChange` returns the change it let through, and the type-change and status blocks of `UpdateWithWarnings` take the workflow (through `updateWorkflowID`), the status and the categories from it. Keep it so: looking them up again can fall back to the project's default workflow and write what nothing checked. `TestUpdate_AgentWritesTheCheckedChange` and `TestUpdate_AgentStatusChange_ChecksRunOnTheCheckedWorkflow` pin it. An agent's create resolves strictly too (`agentStartingStatus`, pinned by `TestCreate_AgentResolvesTheWorkflowStrictly`): a workflow or initial status that can't be read refuses it with `agent_status_unresolved`. Only a person's create and update are lenient.
+- **A column added to `userColumns` from the agent join also goes in the `GROUP BY` of `searchUsersQuery`** (`api/internal/repository/user.go`). Without it Postgres refuses the user search, which only a `TestDB_*` run shows.
 - **A rebuilt `AuthInfo` keeps the caller's kind.** The portal's elevated calls (`portalElevatedInfo`, `UpdatePortalTicket`) build a fresh one with an admin's role; one that dropped the kind would lift every fence and wall behind it.
 - **The mail sender parses the recipient,** so `Name <x@agents.weaver.local>` is dropped too, and a test email to a reserved address reports success without sending. This also drops mail to an OAuth user whose provider gave no verified address.
 

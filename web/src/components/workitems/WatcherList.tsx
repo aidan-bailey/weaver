@@ -116,7 +116,7 @@ export function WatcherList({ projectKey, itemNumber, members, currentUserRole }
                 </div>
                 {canRemove && (
                   <button
-                    className="inline-flex items-center justify-center w-7 h-7 rounded-md text-red-400 hover:text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:text-red-300 dark:hover:bg-red-900/30 transition-colors sm:opacity-0 sm:group-hover/watcher:opacity-100 shrink-0 ml-2"
+                    className="inline-flex items-center justify-center w-7 h-7 rounded-md text-red-400 hover:text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:text-red-300 dark:hover:bg-red-900/30 transition-colors can-hover:opacity-0 group-hover/watcher:opacity-100 focus-visible:opacity-100 shrink-0 ml-2"
                     onClick={() => removeMutation.mutate(w.user_id)}
                     aria-label={t('common.remove')}
                   >
@@ -197,7 +197,7 @@ function AddWatcherForm({ members, existingWatcherIds, onAdd, isPending }: AddWa
               <li key={m.user_id}>
                 <button
                   type="button"
-                  className="w-full text-left px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-900 dark:text-gray-100"
+                  className="w-full text-start px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-900 dark:text-gray-100"
                   onClick={() => {
                     onAdd(m.user_id)
                     setOpen(false)

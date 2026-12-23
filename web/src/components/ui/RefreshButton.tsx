@@ -114,27 +114,29 @@ function DropdownMenu({
 
   useEffect(() => {
     const trigger = triggerRef.current
-    if (!trigger) return
+    const menu = dropdownRef.current
+    if (!trigger || !menu) return
     const rect = trigger.getBoundingClientRect()
     setStyle({
       position: 'fixed',
       top: rect.bottom + 4,
-      right: window.innerWidth - rect.right,
+      // The menu ends where the button does, unless that puts its start off the window's left edge.
+      left: Math.max(8, rect.right - menu.offsetWidth),
       opacity: 1,
     })
-  }, [triggerRef])
+  }, [triggerRef, dropdownRef])
 
   return createPortal(
     <div
       ref={dropdownRef}
-      className="z-50 min-w-[120px] rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-lg py-1 animate-in fade-in duration-100"
+      className="z-50 flex w-max min-w-[120px] flex-col rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-lg py-1"
       style={style}
     >
       {INTERVAL_OPTIONS.map((opt) => (
         <button
           key={opt.value}
           onClick={() => onSelect(opt.value)}
-          className={`w-full text-left px-3 py-1.5 text-sm transition-colors ${
+          className={`w-full text-start px-3 py-1.5 text-sm transition-colors ${
             interval === opt.value
               ? 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 font-medium'
               : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'

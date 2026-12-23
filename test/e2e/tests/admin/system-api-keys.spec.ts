@@ -270,9 +270,9 @@ test.describe('System API Keys — UI', () => {
     const keyRow = page
       .locator('div')
       .filter({ has: page.getByText(originalName, { exact: true }) })
-      .filter({ has: page.getByTitle('Rename', { exact: true }) })
+      .filter({ has: page.getByRole('button', { name: 'Rename', exact: true }) })
       .last();
-    await keyRow.getByTitle('Rename', { exact: true }).click();
+    await keyRow.getByRole('button', { name: 'Rename', exact: true }).click();
 
     // The edit field replaces the name, so find the row again by its key prefix and the open edit form,
     // which only the row being renamed has.
@@ -326,7 +326,7 @@ test.describe('System API Keys — UI', () => {
     await attach(page, testInfo, '02-delete-modal');
 
     // Confirm deletion
-    await page.getByRole('button', { name: 'Delete' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
 
     // Wait for modal to close, then verify key is gone from the list
     await expect(page.getByRole('heading', { name: 'Delete System API Key' })).not.toBeVisible();

@@ -128,7 +128,7 @@ function TreeNode({ path, depth, ...ctx }: TreeNodeProps) {
                     aria-label={name}
                     aria-expanded={open}
                     onClick={() => onToggle(e.path)}
-                    className="shrink-0 p-0.5 rounded text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+                    className="shrink-0 p-1.5 -m-1 rounded text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
                   >
                     <ChevronRight className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-90' : ''}`} aria-hidden="true" />
                   </button>

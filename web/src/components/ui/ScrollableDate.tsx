@@ -39,7 +39,7 @@ export function ScrollableDate({ date, className = '' }: ScrollableDateProps) {
       )}
       <span
         ref={ref}
-        className="overflow-x-auto scrollbar-none text-xs text-gray-400 dark:text-gray-500 whitespace-nowrap min-w-0"
+        className="overflow-x-auto scrollbar-none text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap min-w-0"
         onScroll={checkScroll}
       >
         {new Date(date).toLocaleString()}

@@ -24,6 +24,15 @@ async function gotoAuthSettings(page: any) {
   await dismissWelcomeModal(page);
 }
 
+/** Clicks the toggle and waits for its save: the switch moves at once, and a reload would cancel the request. */
+async function clickToggle(page: any, toggle: any) {
+  const saved = page.waitForResponse(
+    (r: any) => r.request().method() === 'PUT' && new URL(r.url()).pathname.endsWith('/admin/settings/auth_microsoft_enabled'),
+  );
+  await toggle.click();
+  expect((await saved).ok()).toBe(true);
+}
+
 /** Locate the Microsoft card container on the auth settings page */
 function microsoftCard(page: any) {
   return page.locator('div.rounded-lg').filter({ hasText: 'Microsoft' }).filter({ hasText: 'Allow users to sign in with their Microsoft account.' });
@@ -138,7 +147,7 @@ adminTest.describe('Microsoft Authentication — Admin Settings', () => {
     await expect(toggle).toHaveAttribute('aria-checked', 'false');
 
     // Click to enable
-    await toggle.click();
+    await clickToggle(page, toggle);
     await expect(toggle).toHaveAttribute('aria-checked', 'true');
 
     // Reload page — toggle should still be on (persisted to DB via API)
@@ -160,7 +169,7 @@ adminTest.describe('Microsoft Authentication — Admin Settings', () => {
     await expect(toggle).toHaveAttribute('aria-checked', 'true');
 
     // Click to disable
-    await toggle.click();
+    await clickToggle(page, toggle);
     await expect(toggle).toHaveAttribute('aria-checked', 'false');
 
     // Reload page — toggle should still be off

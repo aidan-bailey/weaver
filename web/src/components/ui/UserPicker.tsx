@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useId } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { ProjectMember } from '@/api/projects'
 import { Avatar } from '@/components/ui/Avatar'
@@ -11,10 +11,13 @@ interface UserPickerProps {
   onChange: (userId: string | null) => void
   placeholder?: string
   disabled?: boolean
+  /** The id of the field's visible label, which names the button together with the chosen person. */
+  labelledBy?: string
 }
 
-export function UserPicker({ members, value, onChange, placeholder, disabled }: UserPickerProps) {
+export function UserPicker({ members, value, onChange, placeholder, disabled, labelledBy }: UserPickerProps) {
   const { t } = useTranslation()
+  const valueId = useId()
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
   const ref = useRef<HTMLDivElement>(null)
@@ -49,17 +52,18 @@ export function UserPicker({ members, value, onChange, placeholder, disabled }: 
       {/* Display / trigger */}
       <button
         type="button"
-        className={`block w-full rounded-md border border-gray-300 dark:border-gray-600 px-3 py-2 text-sm text-left shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 bg-white dark:bg-gray-800 ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
+        className={`block w-full rounded-md border border-gray-300 dark:border-gray-600 px-3 py-2 text-sm text-start shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 bg-white dark:bg-gray-800 ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
         onClick={() => { if (disabled) return; setOpen(!open); setTimeout(() => inputRef.current?.focus(), 0) }}
         disabled={disabled}
+        aria-labelledby={labelledBy && `${labelledBy} ${valueId}`}
       >
         {selected ? (
           <span className="flex items-center gap-2 text-gray-900 dark:text-gray-100">
             <Avatar name={selected.display_name} avatarUrl={selected.avatar_url} agentIcon={selected.agent_icon} size="xs" />
-            <UserName name={selected.display_name} user={selected} />
+            <span id={valueId}><UserName name={selected.display_name} user={selected} /></span>
           </span>
         ) : (
-          <span className="text-gray-400 dark:text-gray-500">{value ? t('userPicker.unknownUser') : t('userPicker.unassigned')}</span>
+          <span id={valueId} className="text-gray-400 dark:text-gray-500">{value ? t('userPicker.unknownUser') : t('userPicker.unassigned')}</span>
         )}
       </button>
 
@@ -80,7 +84,7 @@ export function UserPicker({ members, value, onChange, placeholder, disabled }: 
             <li>
               <button
                 type="button"
-                className={`w-full text-left px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 ${
+                className={`w-full text-start px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 ${
                   !value ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300' : 'text-gray-500 dark:text-gray-400 italic'
                 }`}
                 onClick={() => { onChange(null); setOpen(false); setSearch('') }}
@@ -92,7 +96,7 @@ export function UserPicker({ members, value, onChange, placeholder, disabled }: 
               <li key={m.user_id}>
                 <button
                   type="button"
-                  className={`w-full text-left px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 ${
+                  className={`w-full text-start px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 ${
                     m.user_id === value ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300' : 'text-gray-900 dark:text-gray-100'
                   }`}
                   onClick={() => { onChange(m.user_id); setOpen(false); setSearch('') }}

@@ -17,7 +17,7 @@ export function AgentOpenItemLink({ to, displayId }: { to: string; displayId: st
         to={to}
         aria-label={label}
         data-testid="agent-row-open-item"
-        className="rounded-md p-0.5 text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800"
+        className="-my-0.5 rounded-md p-1 text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800"
       >
         <ArrowUpRight className="h-4 w-4" aria-hidden />
       </Link>

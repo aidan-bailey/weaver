@@ -295,14 +295,18 @@ test.describe('Sticky work item header and attributes panel', () => {
   test('the tooltips in the row under the pinned header show over it', async ({ page, request, testUser, testProject }) => {
     await openLongWorkItem(page, request, testUser.token, testProject.key, 'Sticky tooltip item');
     const descriptionRow = page.locator('.group\\/desc');
-    const buttons = [
-      descriptionRow.getByRole('button', { name: 'Edit', exact: true }),
-      descriptionRow.getByRole('button', { name: 'Copy to clipboard', exact: true }),
+    const edit = descriptionRow.getByRole('button', { name: 'Edit', exact: true });
+    const copy = descriptionRow.getByRole('button', { name: 'Copy to clipboard', exact: true });
+    // The Edit button draws its label inside itself; the copy button's is the shared Tooltip, drawn at the end of the page.
+    const labels = [
+      { button: edit, label: edit.locator('span') },
+      { button: copy, label: page.getByRole('tooltip').filter({ hasText: 'Copy to clipboard' }) },
     ];
-    for (const button of buttons) {
+    for (const { button, label } of labels) {
       await button.hover();
+      await expect(label).toBeVisible();
       // Hit-test the tooltip as if it took the pointer: nothing may paint over it.
-      const onTop = await button.locator('span').evaluate((el) => {
+      const onTop = await label.evaluate((el) => {
         el.style.pointerEvents = 'auto';
         const r = el.getBoundingClientRect();
         const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);

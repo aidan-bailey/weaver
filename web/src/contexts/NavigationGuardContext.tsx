@@ -1,17 +1,30 @@
 import { createContext, useContext, useCallback, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import type { ReactNode, MutableRefObject } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
+import type { MouseEvent, ReactNode, MutableRefObject } from 'react'
+import { isPlainLeftClick } from '@/utils/middleClick'
 
-type NavigateOptions = { state?: unknown }
+interface NavigateOptions {
+  state?: unknown
+  /** Runs right before the navigation, so not at all when the reader stays. */
+  before?: () => void
+}
 
 interface NavigationGuardContextValue {
   /** Ref to a guard function — return true to block navigation */
   guardRef: MutableRefObject<(() => boolean) | null>
   /** Ref to a callback invoked when the user cancels (keeps editing) */
   cancelCallbackRef: MutableRefObject<(() => void) | null>
-  /** Navigate only if no guard blocks; otherwise store the pending path and options */
+  /**
+   * Navigate, unless a guard blocks: then store the path and options until the reader decides. A target on the page
+   * already open (another comment of the same item) leaves nothing, so it never asks.
+   */
   guardedNavigate: (path: string, options?: NavigateOptions) => void
-  /** The path that was blocked (null if none) */
+  /**
+   * For the `onClickCapture` of an area whose links must ask too: holds a plain click on a link into the app while a
+   * guard blocks, and says whether it did. Capture runs before Link's own handler, which skips a prevented click.
+   */
+  guardLinkClick: (e: MouseEvent) => boolean
+  /** The path that was blocked (null if none, or once the page that asked is gone) */
   pendingPath: string | null
   /** Confirm the pending navigation — navigates and clears */
   confirmNavigation: () => void
@@ -25,34 +38,48 @@ export function NavigationGuardProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate()
   const guardRef = useRef<(() => boolean) | null>(null)
   const cancelCallbackRef = useRef<(() => void) | null>(null)
-  const [pendingPath, setPendingPath] = useState<string | null>(null)
-  const pendingOptionsRef = useRef<NavigateOptions | undefined>(undefined)
+  const { pathname } = useLocation()
+  const [held, setHeld] = useState<{ path: string; options?: NavigateOptions; from: string } | null>(null)
+  // The question belongs to the page that asked. The browser's Back takes both away, and the next page must not go on
+  // to the target. Cleared while rendering: that page's own effects run before any of this component's.
+  if (held && held.from !== pathname) setHeld(null)
 
-  const guardedNavigate = useCallback((path: string, options?: NavigateOptions) => {
-    if (guardRef.current?.()) {
-      pendingOptionsRef.current = options
-      setPendingPath(path)
-    } else {
-      navigate(path, options)
-    }
+  const go = useCallback((path: string, options?: NavigateOptions) => {
+    options?.before?.()
+    navigate(path, { state: options?.state })
   }, [navigate])
 
+  const guardedNavigate = useCallback((path: string, options?: NavigateOptions) => {
+    const leavesPage = new URL(path, window.location.href).pathname !== window.location.pathname
+    if (leavesPage && guardRef.current?.()) {
+      setHeld({ path, options, from: pathname })
+    } else {
+      go(path, options)
+    }
+  }, [go, pathname])
+
+  const guardLinkClick = useCallback((e: MouseEvent) => {
+    if (!guardRef.current?.() || !isPlainLeftClick(e)) return false
+    const a = (e.target as Element).closest?.('a[href]') as HTMLAnchorElement | null
+    if (!a || (a.target && a.target !== '_self') || a.hasAttribute('download')) return false
+    if (a.origin !== window.location.origin || a.pathname.startsWith('/api/') || a.pathname === window.location.pathname) return false
+    e.preventDefault()
+    guardedNavigate(a.pathname + a.search + a.hash)
+    return true
+  }, [guardedNavigate])
+
   const confirmNavigation = useCallback(() => {
-    const path = pendingPath
-    const options = pendingOptionsRef.current
-    pendingOptionsRef.current = undefined
-    setPendingPath(null)
-    if (path) navigate(path, options)
-  }, [pendingPath, navigate])
+    setHeld(null)
+    if (held) go(held.path, held.options)
+  }, [held, go])
 
   const cancelNavigation = useCallback(() => {
-    pendingOptionsRef.current = undefined
-    setPendingPath(null)
+    setHeld(null)
     cancelCallbackRef.current?.()
   }, [])
 
   return (
-    <NavigationGuardContext.Provider value={{ guardRef, cancelCallbackRef, guardedNavigate, pendingPath, confirmNavigation, cancelNavigation }}>
+    <NavigationGuardContext.Provider value={{ guardRef, cancelCallbackRef, guardedNavigate, guardLinkClick, pendingPath: held?.path ?? null, confirmNavigation, cancelNavigation }}>
       {children}
     </NavigationGuardContext.Provider>
   )

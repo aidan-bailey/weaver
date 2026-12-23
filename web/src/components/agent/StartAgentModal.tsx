@@ -194,7 +194,7 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
           </Select>
         )}
         {(models || efforts) && (
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {models && (
               <Select label={t('agent.model')} value={selectedModel} onChange={(e) => setModel(e.target.value)}>
                 {models.options.map((o) => (
@@ -212,7 +212,7 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
           </div>
         )}
         {envOptions.length > 0 && (
-          <fieldset className="space-y-1">
+          <fieldset className="min-w-0 space-y-1">
             <legend className="text-sm font-medium text-gray-700 dark:text-gray-300">{t('agent.environment')}</legend>
             <ul className={`divide-y divide-gray-200 rounded-lg border dark:divide-gray-700 ${BORDER}`}>
               {envOptions.map((o) => (
@@ -223,9 +223,9 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
                       aria-label={o.name}
                       checked={envSelection.includes(o.name)}
                       onChange={() => setEnvPicks({ repo: startRepoId, names: toggleAgentEnvPick(envSelection, o.name, envOptions) })}
-                      className="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-800"
+                      className="h-4 w-4 shrink-0 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-800"
                     />
-                    <span className="min-w-0 truncate font-mono text-xs text-gray-900 dark:text-gray-100">{o.name}</span>
+                    <span className="min-w-0 break-all font-mono text-xs text-gray-900 dark:text-gray-100">{o.name}</span>
                   </label>
                   {o.secret && <Badge>{t('agentEnv.manager.secretBadge')}</Badge>}
                   <span className={`text-xs ${MUTED}`}>{agentEnvOwnerText(t, o.owner, projectKey)}</span>

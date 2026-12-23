@@ -24,7 +24,8 @@ import { buildTimeline, commentEditUnsaved, eventLine } from '@/utils/pullReques
 // Written by Weaver project members, so it renders as item comments do.
 const MARKDOWN_COMPONENTS = getMarkdownComponents()
 const CARD = 'rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-800'
-const LINK_BUTTON = 'text-xs font-medium text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100'
+const LINK_BUTTON =
+  'px-2 py-1.5 rounded-md text-xs font-medium text-gray-500 hover:text-gray-900 hover:bg-gray-100 dark:text-gray-400 dark:hover:text-gray-100 dark:hover:bg-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500'
 
 /** The comment being edited and its text so far; the page holds it so an unsaved edit blocks leaving. */
 export interface CommentEdit {
@@ -130,7 +131,7 @@ export function PullRequestConversation(props: PullRequestConversationProps) {
           </span>
           {c.edit_count > 0 && <span className={`text-xs ${MUTED}`}>{t('pullRequests.comment.edited')}</span>}
           {!readOnly && !isEditing && (
-            <span className="ml-auto flex items-center gap-3">
+            <span className="-my-1.5 -me-2 ms-auto flex items-center">
               {isAuthor && (
                 <button
                   type="button"

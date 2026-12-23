@@ -51,7 +51,7 @@ export function ExpandableConfigCard({
       <div className={`flex justify-between p-6${headerExtra ? ' items-stretch' : ' items-center'}`}>
         <button
           type="button"
-          className="flex flex-1 items-center gap-2 text-left"
+          className="flex flex-1 items-center gap-2 text-start"
           onClick={onToggleExpand}
         >
           {expanded ? (
@@ -69,7 +69,7 @@ export function ExpandableConfigCard({
           </div>
         </button>
         <div className={`ml-4 shrink-0 flex flex-col items-center${headerExtra ? ' justify-between' : ''}`} onClick={(e) => e.stopPropagation()}>
-          <Toggle enabled={enabled} onChange={onToggle} disabled={toggleDisabled} />
+          <Toggle enabled={enabled} onChange={onToggle} disabled={toggleDisabled} label={title} />
           {headerExtra}
         </div>
       </div>

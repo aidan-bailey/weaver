@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
+import { useState, useRef, useEffect, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Trans, useTranslation } from 'react-i18next'
@@ -12,6 +12,7 @@ import { Spinner } from '@/components/ui/Spinner'
 import { Avatar } from '@/components/ui/Avatar'
 import { Badge } from '@/components/ui/Badge'
 import { Tooltip } from '@/components/ui/Tooltip'
+import { TruncatedName } from '@/components/ui/TruncatedName'
 import { Tabs } from '@/components/ui/Tabs'
 import { Check, Trash2, Copy, Link, AlertTriangle, ArrowRightLeft, ChevronDown, Info, Mail } from 'lucide-react'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
@@ -32,31 +33,6 @@ import { LabelManager } from '@/components/labels/LabelManager'
 import { AgentEnvManager } from '@/components/agentEnv/AgentEnvManager'
 import { useLoomSettings } from '@/hooks/useAgentSession'
 import type { UserSearchResult } from '@/api/users'
-
-function TruncatedName({ name, className }: { name: string; className?: string }) {
-  const ref = useRef<HTMLSpanElement>(null)
-  const [isTruncated, setIsTruncated] = useState(false)
-
-  const checkTruncation = useCallback(() => {
-    const el = ref.current
-    if (el) setIsTruncated(el.scrollWidth > el.clientWidth)
-  }, [])
-
-  useEffect(() => {
-    checkTruncation()
-  }, [name, checkTruncation])
-
-  const span = (
-    <span ref={ref} className={className} onMouseEnter={checkTruncation}>
-      {name}
-    </span>
-  )
-
-  if (isTruncated) {
-    return <Tooltip content={name}>{span}</Tooltip>
-  }
-  return span
-}
 
 function formatRelativeTime(date: Date): string {
   const now = new Date()
@@ -126,12 +102,15 @@ function RoleSelect({
     const btn = buttonRef.current?.getBoundingClientRect()
     const menu = menuRef.current
     if (!btn) return { top: 0, left: 0 }
+    // Measured, not assumed: the menu's width and height are in rem, so they grow with the font size setting.
     const menuHeight = menu?.offsetHeight ?? 320
+    const menuWidth = menu?.offsetWidth ?? 288
     const spaceBelow = window.innerHeight - btn.bottom - 4
     const openAbove = spaceBelow < menuHeight && btn.top > spaceBelow
+    const onScreen = (at: number, size: number, room: number) => Math.max(8, Math.min(at, room - size - 8))
     return {
-      top: openAbove ? btn.top - menuHeight - 4 : btn.bottom + 4,
-      left: Math.min(btn.right - 288, window.innerWidth - 296),
+      top: onScreen(openAbove ? btn.top - menuHeight - 4 : btn.bottom + 4, menuHeight, window.innerHeight),
+      left: onScreen(btn.right - 288, menuWidth, window.innerWidth),
     }
   }
 
@@ -191,7 +170,7 @@ function RoleMenu({
   return (
     <div
       ref={menuRef}
-      className="fixed z-[9999] w-72 rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-lg py-1 max-h-80 overflow-y-auto"
+      className="fixed z-[9999] w-72 max-w-[calc(100vw-1rem)] rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 shadow-lg py-1 max-h-80 overflow-y-auto"
       style={pos}
     >
       {allRoles.map((role) => (
@@ -199,7 +178,7 @@ function RoleMenu({
           key={role}
           type="button"
           onClick={() => { onChange(role); setOpen(false) }}
-          className={`w-full text-left px-3 py-2 text-sm flex items-center gap-2 ${
+          className={`w-full text-start px-3 py-2 text-sm flex items-center gap-2 ${
             role === value
               ? 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300'
               : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
@@ -453,6 +432,12 @@ export function ProjectSettingsPage() {
   }
 
   function handleInviteByEmail(email: string) {
+    // The API refuses an invite with the role owner.
+    if (newMemberRole === 'owner') {
+      setMemberError(t('projects.settings.emailInviteOwnerError'))
+      return
+    }
+    setMemberError('')
     setEmailInput(email)
     setShowEmailInviteModal(true)
   }
@@ -606,28 +591,33 @@ export function ProjectSettingsPage() {
           {canManageMembers && (
             <div className="border border-gray-200 dark:border-gray-700 rounded-lg p-4 space-y-3">
               <h3 className="text-sm font-medium text-gray-900 dark:text-gray-100">{t('projects.settings.addUser')}</h3>
-              <div className="flex gap-2 items-start">
+              <div className="flex flex-wrap gap-2 items-start">
                 <UserSearchInput
                   excludeUserIds={[...memberIds, ...stagedUsers.map((u) => u.id)]}
-                  currentNamespaceSlug={project.namespace_slug}
+                  currentNamespaceSlug={hasMultipleNamespaces ? project.namespace_slug : undefined}
                   onSelectMember={handleStageUser}
                   onInviteEmail={handleInviteByEmail}
                 />
-                <RoleSelect
-                  value={newMemberRole}
-                  onChange={setNewMemberRole}
-                  roles={assignableRoles}
-                  isOwner={isOwner}
-                />
-                <Button
-                  disabled={stagedUsers.length === 0 || addMemberMutation.isPending}
-                  onClick={handleAddMember}
-                >
-                  {addMemberMutation.isPending ? t('common.saving') : t('common.add')}
-                </Button>
-                {(saved.addMember || saved.emailInvite) && (
-                  <Check className="h-5 w-5 text-green-500 animate-[pulse_0.6s_ease-in-out_2] mt-2" />
-                )}
+                <div className="ms-auto flex gap-2 items-start">
+                  <RoleSelect
+                    value={newMemberRole}
+                    onChange={(role) => {
+                      setMemberError('') // it can be about the role chosen before
+                      setNewMemberRole(role)
+                    }}
+                    roles={assignableRoles}
+                    isOwner={isOwner}
+                  />
+                  <Button
+                    disabled={stagedUsers.length === 0 || addMemberMutation.isPending}
+                    onClick={handleAddMember}
+                  >
+                    {addMemberMutation.isPending ? t('common.saving') : t('common.add')}
+                  </Button>
+                  {(saved.addMember || saved.emailInvite) && (
+                    <Check className="h-5 w-5 text-green-500 animate-[pulse_0.6s_ease-in-out_2] mt-2" />
+                  )}
+                </div>
               </div>
               {stagedUsers.length > 0 && (
                 <div className="flex flex-wrap gap-2">
@@ -676,7 +666,7 @@ export function ProjectSettingsPage() {
                         {!isAgent(member) && <p className="text-xs text-gray-500 dark:text-gray-400 truncate">{member.email}</p>}
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 flex-shrink-0 ml-auto">
+                    <div className="flex items-center gap-2 flex-shrink-0 ms-auto">
                       {/* An agent can only be a member, so its role is text for everyone. */}
                       {canEditRole && !isAgent(member) ? (
                         <>
@@ -707,6 +697,7 @@ export function ProjectSettingsPage() {
                             className={`p-1 ${isLastOwner ? 'text-gray-300 dark:text-gray-600 cursor-not-allowed' : 'text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300'}`}
                             onClick={() => !isLastOwner && setRemoveTarget({ userId: member.user_id, name: member.display_name })}
                             disabled={isLastOwner}
+                            aria-label={t('projects.settings.removeMemberConfirmTitle')}
                           >
                             <Trash2 className="h-4 w-4" />
                           </button>
@@ -733,7 +724,7 @@ export function ProjectSettingsPage() {
                       </p>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 flex-shrink-0 ml-auto">
+                  <div className="flex items-center gap-2 flex-shrink-0 ms-auto">
                     <Badge color="yellow">{t('projects.settings.invitedBadge')}</Badge>
                     {canManageMembers ? (
                       <>
@@ -743,6 +734,7 @@ export function ProjectSettingsPage() {
                         <button
                           className="p-1 text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300"
                           onClick={() => setRevokeTarget({ id: invite.id, code: invite.code })}
+                          aria-label={t('projects.settings.deleteInviteConfirmTitle')}
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
@@ -795,8 +787,9 @@ export function ProjectSettingsPage() {
             <h3 className="text-sm font-medium text-gray-900 dark:text-gray-100">{t('projects.settings.createInvite')}</h3>
             <div className="flex gap-2 items-end flex-wrap">
               <div>
-                <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">{t('projects.settings.inviteRole')}</label>
+                <label htmlFor="invite-role" className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">{t('projects.settings.inviteRole')}</label>
                 <select
+                  id="invite-role"
                   className="rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-2 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   value={inviteRole}
                   onChange={(e) => {
@@ -814,8 +807,9 @@ export function ProjectSettingsPage() {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">{t('projects.settings.inviteExpiration')}</label>
+                <label htmlFor="invite-expiration" className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">{t('projects.settings.inviteExpiration')}</label>
                 <select
+                  id="invite-expiration"
                   className="rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-2 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   value={inviteExpiration}
                   onChange={(e) => setInviteExpiration(e.target.value)}
@@ -828,8 +822,9 @@ export function ProjectSettingsPage() {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">{t('projects.settings.inviteMaxUses')}</label>
+                <label htmlFor="invite-max-uses" className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">{t('projects.settings.inviteMaxUses')}</label>
                 <input
+                  id="invite-max-uses"
                   type="number"
                   min="0"
                   className="w-24 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-2 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -884,10 +879,13 @@ export function ProjectSettingsPage() {
                 return (
                   <div key={invite.id} className="p-3 space-y-2">
                     <div className="flex flex-wrap items-center gap-3">
-                      <TruncatedName
-                        name={invite.created_by_name}
-                        className="text-xs font-semibold text-gray-900 dark:text-gray-100 whitespace-nowrap truncate w-[80px] flex-shrink-0 inline-block"
-                      />
+                      {/* As wide as the name while the row has room, and never so wide that the buttons wrap. */}
+                      <div className="min-w-[80px] max-w-max flex-1 basis-[80px]">
+                        <TruncatedName
+                          name={invite.created_by_name}
+                          className="text-xs font-semibold text-gray-900 dark:text-gray-100"
+                        />
+                      </div>
                       <code className="text-xs bg-gray-100 dark:bg-gray-700 px-2 py-0.5 rounded text-gray-700 dark:text-gray-300">
                         {invite.code}
                       </code>
@@ -895,14 +893,17 @@ export function ProjectSettingsPage() {
                         {t(`projects.settings.roles.${invite.role}`)}
                       </Badge>
                       {invite.invitee_email && (
-                        <span className="text-xs text-gray-500 dark:text-gray-400 truncate max-w-[160px]" title={invite.invitee_email}>
-                          {invite.invitee_email}
-                        </span>
+                        <div className="min-w-0 max-w-[160px]">
+                          <TruncatedName
+                            name={invite.invitee_email}
+                            className="text-xs text-gray-500 dark:text-gray-400"
+                          />
+                        </div>
                       )}
                       {isExpired && (
                         <Badge color="gray">{t('projects.settings.inviteExpired')}</Badge>
                       )}
-                      <div className="ml-auto flex items-center gap-3 flex-shrink-0">
+                      <div className="ms-auto flex items-center gap-3 flex-shrink-0">
                         <span className="hidden md:inline text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">
                           {invite.max_uses > 0
                             ? t('projects.settings.inviteUsage', { count: invite.use_count, max: invite.max_uses })
@@ -929,6 +930,7 @@ export function ProjectSettingsPage() {
                               navigator.clipboard.writeText(invite.url)
                               showSaved(`copy:${invite.id}`)
                             }}
+                            aria-label={t('projects.settings.inviteCopy')}
                           >
                             <Copy className="h-4 w-4" />
                           </button>
@@ -936,6 +938,7 @@ export function ProjectSettingsPage() {
                         <button
                           className="p-1 text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300"
                           onClick={() => setRevokeTarget({ id: invite.id, code: invite.code })}
+                          aria-label={t('projects.settings.deleteInviteConfirmTitle')}
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
@@ -1114,13 +1117,13 @@ export function ProjectSettingsPage() {
                     color={selected.color}
                     className="h-4 w-4 shrink-0"
                   />
-                  <span className="flex-1 text-left truncate">
+                  <span className="flex-1 text-start truncate">
                     {selected.display_name}
                   </span>
                   <span className="text-xs text-gray-400 dark:text-gray-500 shrink-0">{selected.slug}</span>
                 </>
               ) : (
-                <span className="flex-1 text-left text-gray-400 dark:text-gray-500">{t('projects.settings.selectNamespace')}</span>
+                <span className="flex-1 text-start text-gray-400 dark:text-gray-500">{t('projects.settings.selectNamespace')}</span>
               )
             })()}
             <ChevronDown className="h-4 w-4 shrink-0 text-gray-400" />
@@ -1145,7 +1148,7 @@ export function ProjectSettingsPage() {
                       setTransferTarget(ns.slug)
                       setTransferDropdownOpen(false)
                     }}
-                    className={`w-full text-left px-3 py-2 text-sm flex items-center gap-2.5 ${
+                    className={`w-full text-start px-3 py-2 text-sm flex items-center gap-2.5 ${
                       ns.slug === transferTarget
                         ? 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300'
                         : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'

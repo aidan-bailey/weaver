@@ -74,7 +74,7 @@ export function ParentBreadcrumb({ parent, projectKey, itemNumber, readOnly = fa
               onClick={handleUnlink}
               disabled={updateMutation.isPending}
               aria-label={t('subItems.unlink')}
-              className="inline-flex items-center justify-center w-5 h-5 rounded text-gray-400 hover:text-red-600 hover:bg-red-50 dark:text-gray-500 dark:hover:text-red-400 dark:hover:bg-red-900/30 transition-opacity sm:opacity-0 sm:group-hover/parent:opacity-100 focus:opacity-100 disabled:opacity-50 shrink-0"
+              className="inline-flex items-center justify-center w-5 h-5 rounded text-gray-400 hover:text-red-600 hover:bg-red-50 dark:text-gray-500 dark:hover:text-red-400 dark:hover:bg-red-900/30 transition-opacity can-hover:opacity-0 group-hover/parent:opacity-100 focus:opacity-100 disabled:opacity-50 shrink-0"
             >
               <X className="h-3.5 w-3.5" />
             </button>

@@ -24,12 +24,13 @@ export function DiffPreviewModal({ target, onClose }: DiffPreviewModalProps) {
     : t('activity.diff.commentTitle')
 
   return (
-    <Modal open={!!target} onClose={onClose} size="full">
+    <Modal open={!!target} onClose={onClose} label={title} size="full">
       <div className="flex flex-col h-full">
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-gray-200 dark:border-gray-700 shrink-0">
           <span className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate min-w-0">{title}</span>
           <button
+            aria-label={t('common.close')}
             className="p-1.5 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
             onClick={onClose}
           >

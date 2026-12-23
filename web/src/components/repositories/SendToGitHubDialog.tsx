@@ -155,12 +155,12 @@ function Body({ state, view, ago }: { state: RepoSendState; view: View; ago: (is
             <p className={text}>{t('repositories.send.aheadCount', { branch, count: state.ahead })}</p>
           )}
           {state.commits.length > 0 && (
-            <ul data-testid="send-dialog-commits" className="space-y-1">
+            <ul data-testid="send-dialog-commits" className="space-y-2 sm:space-y-1">
               {state.commits.map((commit) => (
-                <li key={commit.hash} className="flex items-baseline gap-3 text-sm">
+                <li key={commit.hash} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-sm">
                   <code className="shrink-0 font-mono text-xs text-gray-500 dark:text-gray-400">{shortHash(commit.hash)}</code>
-                  <span className="min-w-0 flex-1 truncate text-gray-900 dark:text-gray-100">{commit.subject}</span>
-                  <span className={`shrink-0 text-xs ${MUTED}`}>
+                  <span className="order-first min-w-0 basis-full break-words text-gray-900 dark:text-gray-100 sm:order-none sm:flex-1 sm:truncate">{commit.subject}</span>
+                  <span className={`min-w-0 truncate text-xs sm:shrink-0 ${MUTED}`}>
                     {commit.author} · {ago(commit.authored_at)}
                   </span>
                 </li>

@@ -150,7 +150,7 @@ test.describe('Agent users', () => {
     await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
     const sidebar = page.getByRole('complementary', { name: 'Properties', exact: true });
     const assignee = sidebar.locator('div', { has: page.locator('> label', { hasText: /^Assignee$/ }) }).first();
-    await assignee.getByRole('button', { name: 'Unassigned', exact: true }).click();
+    await assignee.getByRole('button', { name: 'Assignee Unassigned', exact: true }).click();
     // The owner in the list shows the members have loaded, and the agent is one of them.
     await expect(assignee.getByRole('button').filter({ hasText: testUser.email })).toBeVisible();
     await expect(assignee.getByRole('button').filter({ hasText: agent.name })).toHaveCount(0);

@@ -104,7 +104,7 @@ export function WorkflowStatusesEditor({
             >
               {isSelected && <span className="text-indigo-500">&#10003;</span>}
               {statusText(t, status.name, status.display_name)}
-              <span className="text-[10px] opacity-60">({status.category})</span>
+              <span className="text-[10px] opacity-60">({t(`global.categories.${status.category}`)})</span>
             </button>
           )
         })}

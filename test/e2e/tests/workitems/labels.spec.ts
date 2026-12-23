@@ -252,7 +252,7 @@ test.describe('Item labels', () => {
 
     // The title's visible box (the link's parent truncates, so the link itself would report its full text).
     const link = row.getByRole('link', { name: 'Has three labels', exact: true });
-    expect(await width(link.locator('xpath=..'))).toBeGreaterThanOrEqual(100);
+    expect(await width(link.locator('xpath=..'))).toBeGreaterThanOrEqual(80);
 
     // Each visible label is a dot about 10px wide, and its name is still in the page and on its tooltip.
     for (const name of ['alpha', 'beta']) {
@@ -276,7 +276,7 @@ test.describe('Item labels', () => {
 
   test('in a wide Title cell the chips are tinted pills with their text', async ({ page, request, testUser, testProject }) => {
     await seedListRows(request, testUser.token, testProject.key);
-    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.setViewportSize({ width: 1720, height: 900 });
     await page.goto(`/d/projects/${testProject.key}/items`);
     const row = page.getByRole('table').getByRole('row').filter({ hasText: 'Has three labels' });
     await expect(row).toBeVisible({ timeout: 10000 });

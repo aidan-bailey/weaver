@@ -2,7 +2,8 @@ import { useState, useMemo, useEffect, useRef } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useKeyboardShortcut } from '@/hooks/useKeyboardShortcut'
-import { useWorkItems, useBulkUpdateWorkItems, useDeleteWorkItem, type BulkUpdateResult } from '@/hooks/useWorkItems'
+import { useBulkUpdateWorkItems, useDeleteWorkItem, type BulkUpdateResult } from '@/hooks/useWorkItems'
+import { useWorkItemPages } from '@/hooks/useItemPages'
 import { useMembers } from '@/hooks/useProjects'
 import { pickablePeople } from '@/utils/userKind'
 import { useProjectWorkflow, useAvailableStatuses } from '@/hooks/useWorkflows'
@@ -17,6 +18,7 @@ import { useProjectRole } from '@/hooks/useProjectRole'
 import { useRefreshInterval } from '@/hooks/useRefreshInterval'
 import { DataTable } from '@/components/ui/DataTable'
 import { Button } from '@/components/ui/Button'
+import { LoadMoreButton } from '@/components/ui/LoadMoreButton'
 import { Select } from '@/components/ui/Select'
 import { Spinner } from '@/components/ui/Spinner'
 import { Modal } from '@/components/ui/Modal'
@@ -25,12 +27,12 @@ import { RefreshButton } from '@/components/ui/RefreshButton'
 import { CreateWorkItemModal } from '@/components/workitems/CreateWorkItemModal'
 import { WorkItemGraphView } from '@/components/workitems/graph/WorkItemGraphView'
 import { BoardView } from '@/components/workitems/BoardView'
-import { BOARD_PAGE_CLASS } from '@/components/workitems/WorkItemBoard'
+import { PAGED_BOARD_CLASS, boardPageClass } from '@/components/workitems/pagedBoard'
 import { useProjectAgentSessions } from '@/hooks/useAgentSession'
 import { formatBulkUpdateErrors } from '@/utils/subItems'
 import { WorkItemMobileCard } from '@/components/workitems/WorkItemMobileCard'
 import { useColumnWidths } from '@/hooks/useColumnWidths'
-import { useInboxItems } from '@/hooks/useInbox'
+import { useWholeInbox } from '@/hooks/useInbox'
 import { BulkLabelControl } from '@/components/labels/BulkLabelControl'
 import { SavedSearchSelector } from '@/components/workitems/SavedSearchSelector'
 import { openInNewWindow } from '@/utils/middleClick'
@@ -39,16 +41,18 @@ import { ItemsPageHeader } from '@/components/workitems/ItemsPageHeader'
 import { useWorkItemColumns } from '@/components/workitems/useWorkItemColumns'
 import { useListKeyboardNav } from '@/hooks/useListKeyboardNav'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
+import { useAuth } from '@/contexts/AuthContext'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { graphLayoutKey, useWorkItemGraph, type GraphSource } from '@/hooks/useWorkItemGraph'
 import { itemPath } from '@/utils/globalView'
 
 import type { Label, LabelChange } from '@/api/labelTypes'
-import { listWorkItems, type WorkItem } from '@/api/workitems'
+import type { WorkItem } from '@/api/workitems'
 import type { WorkflowStatus } from '@/api/workflows'
 import type { GraphNode } from '@/utils/workItemGraph'
 import { useWatchedItemIDs } from '@/hooks/useWorkItems'
 import { useAssistantPageExtras } from '@/hooks/useDock'
+import { assigneeName } from '@/utils/assigneeName'
 import { countNeedingStartConfirm } from '@/utils/dependencies'
 import { useStartBlockedConfirm } from '@/components/workitems/StartBlockedConfirm'
 import { TransitionWarningsBanner } from '@/components/workitems/TransitionWarningsBanner'
@@ -65,6 +69,7 @@ function isItemCompleted(status: string, statuses: WorkflowStatus[]): boolean {
 
 export function WorkItemListPage() {
   const { t, i18n } = useTranslation()
+  const { user } = useAuth()
   const { projectKey } = useParams<{ projectKey: string }>()
   const agentSessions = useProjectAgentSessions(projectKey ?? '')
   const navigate = useNavigate()
@@ -117,13 +122,14 @@ export function WorkItemListPage() {
     q: debouncedSearch || undefined,
     sort,
     order,
-    limit: viewMode === 'board' ? 200 : 50,
+    limit: viewMode === 'board' ? 100 : 50, // 100 is the most the API answers with
   }), [filter, debouncedSearch, viewMode, sort, order])
 
   const { refreshInterval, setRefreshInterval } = useRefreshInterval()
 
   const isGraph = viewMode === 'graph'
-  const { data: result, isLoading, refetch, isFetching } = useWorkItems(projectKey ?? '', activeFilter, refreshInterval, !isGraph)
+  const { query, loadMore, isLoadingMore } = useWorkItemPages(projectKey ?? '', activeFilter, refreshInterval, !isGraph)
+  const { data: pages, isLoading, refetch, isFetching, hasNextPage } = query
   const graphSource = useMemo<GraphSource>(
     () => ({ kind: 'project', projectKey: projectKey ?? '', filter: activeFilter }),
     [projectKey, activeFilter],
@@ -133,7 +139,8 @@ export function WorkItemListPage() {
   const deleteMutation = useDeleteWorkItem(projectKey ?? '')
   const bulkMutation = useBulkUpdateWorkItems(projectKey ?? '')
   const { confirm: confirmStartBlocked, dialog: startBlockedDialog } = useStartBlockedConfirm()
-  const items = useMemo(() => result?.data ?? [], [result?.data])
+  const allItems = useMemo(() => pages?.pages.flatMap((page) => page.data) ?? [], [pages])
+  const allSelected = allItems.length > 0 && allItems.every((i) => selected.has(i.item_number))
 
   function toggleSelect(itemNumber: number) {
     setSelected((prev) => {
@@ -145,11 +152,7 @@ export function WorkItemListPage() {
   }
 
   function toggleSelectAll() {
-    if (selected.size === items.length) {
-      setSelected(new Set())
-    } else {
-      setSelected(new Set(items.map((i) => i.item_number)))
-    }
+    setSelected(allSelected ? new Set() : new Set(allItems.map((i) => i.item_number)))
   }
 
   function handleBulkResult(result: BulkUpdateResult) {
@@ -234,12 +237,6 @@ export function WorkItemListPage() {
     bulkMutation.mutate(updates, { onSuccess: handleBulkResult })
   }
 
-  const [loadedPages, setLoadedPages] = useState<WorkItem[][]>([])
-
-  const allItems = useMemo(() => {
-    if (loadedPages.length === 0) return items
-    return [...items, ...loadedPages.flat()]
-  }, [items, loadedPages])
   const selectedWorkItems = useMemo(() => allItems.filter((i) => selected.has(i.item_number)), [allItems, selected])
 
   function itemHref(item: WorkItem): string {
@@ -270,7 +267,6 @@ export function WorkItemListPage() {
   const [prevFilterKey, setPrevFilterKey] = useState(filterKey)
   if (filterKey !== prevFilterKey) {
     setPrevFilterKey(filterKey)
-    setLoadedPages([])
     setSelected(new Set())
     setActiveRow(-1)
   }
@@ -297,7 +293,7 @@ export function WorkItemListPage() {
   useKeyboardShortcut({ key: '#' }, () => setShowDeleteConfirm(true), canEdit && (selected.size > 0 || activeRow >= 0))
 
   // Inbox: track which work items are already in inbox
-  const { data: inboxData } = useInboxItems()
+  const { data: inboxData } = useWholeInbox()
   const inboxByWorkItemId = useMemo(() => {
     const map = new Map<string, string>()
     if (inboxData?.items) {
@@ -329,7 +325,7 @@ export function WorkItemListPage() {
   })
 
   return (
-    <div className={viewMode === 'board' ? BOARD_PAGE_CLASS : 'space-y-4'}>
+    <div className={viewMode === 'board' ? boardPageClass(hasNextPage) : 'space-y-4'}>
       {startBlockedDialog}
       <ItemsPageHeader
         title={
@@ -497,13 +493,13 @@ export function WorkItemListPage() {
       ) : viewMode === 'list' ? (
         <>
           {/* Desktop: table view */}
-          <div className="hidden lg:block border dark:border-gray-700 rounded-lg overflow-hidden">
+          <div className="hidden lg:block border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden">
             {!readOnly && (
-              <div className="bg-gray-50 dark:bg-gray-800 px-6 py-2 border-b dark:border-gray-700">
+              <div className="bg-gray-50 dark:bg-gray-800 px-6 py-2 border-b border-gray-200 dark:border-gray-700">
                 <label className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
                   <input
                     type="checkbox"
-                    checked={items.length > 0 && selected.size === items.length}
+                    checked={allSelected}
                     onChange={toggleSelectAll}
                   />
                   {t('common.selectAll')}
@@ -532,61 +528,48 @@ export function WorkItemListPage() {
             {allItems.length === 0 ? (
               <p className="text-center text-sm text-gray-500 dark:text-gray-400 py-12">{t('workitems.empty')}</p>
             ) : (
-              allItems.map((item) => {
-                const assignee = members?.find((m) => m.user_id === item.assignee_id)
-                const assigneeName = assignee?.display_name ?? t('userPicker.unassigned')
-                return (
-                  <WorkItemMobileCard
-                    key={item.id}
-                    item={item}
-                    statuses={allStatuses ?? statuses}
-                    showDates={showDates}
-                    assigneeName={assigneeName}
-                    assignee={assignee}
-                    inboxItemId={inboxByWorkItemId.get(item.id)}
-                    isWatching={watchedItemIdSet.has(item.id)}
-                    agentSession={agentSessions.get(item.id)}
-                    isCompleted={strikethroughEnabled && isItemCompleted(item.status, allStatuses ?? statuses)}
-                    onClick={() => openItem(item)}
-                    onMiddleClick={() => openInNewWindow(itemHref(item))}
-                  />
-                )
-              })
+              allItems.map((item) => (
+                <WorkItemMobileCard
+                  key={item.id}
+                  item={item}
+                  statuses={allStatuses ?? statuses}
+                  showDates={showDates}
+                  assigneeName={assigneeName(item.assignee_id, members, user, t)}
+                  assignee={members?.find((m) => m.user_id === item.assignee_id)}
+                  inboxItemId={inboxByWorkItemId.get(item.id)}
+                  isWatching={watchedItemIdSet.has(item.id)}
+                  agentSession={agentSessions.get(item.id)}
+                  isCompleted={strikethroughEnabled && isItemCompleted(item.status, allStatuses ?? statuses)}
+                  onClick={() => openItem(item)}
+                  onMiddleClick={() => openInNewWindow(itemHref(item))}
+                />
+              ))
             )}
           </div>
-
-          {result?.meta.has_more && (
-            <div className="flex justify-center pt-2">
-              <Button
-                variant="secondary"
-                onClick={async () => {
-                  const lastItem = allItems[allItems.length - 1]
-                  if (!lastItem) return
-                  const next = await listWorkItems(projectKey ?? '', { ...activeFilter, cursor: lastItem.id })
-                  setLoadedPages((prev) => [...prev, next.data])
-                }}
-              >
-                {t('common.loadMore')}
-              </Button>
-            </div>
-          )}
         </>
       ) : (
-        <BoardView
-          projectKey={projectKey ?? ''}
-          items={allItems}
-          statuses={statuses}
-          allStatuses={allStatuses}
-          transitionsMap={transitionsMap}
-          readOnly={readOnly}
-          strikethroughCompleted={strikethroughEnabled}
-          agentSessions={agentSessions}
-          onItemClick={(item) => {
-            sessionStorage.setItem(filterStorageKey, view.paramsString())
-            navigate(itemHref(item))
-          }}
-          hrefFor={itemHref}
-        />
+        <div className={PAGED_BOARD_CLASS}>
+          <BoardView
+            projectKey={projectKey ?? ''}
+            items={allItems}
+            statuses={statuses}
+            allStatuses={allStatuses}
+            transitionsMap={transitionsMap}
+            readOnly={readOnly}
+            strikethroughCompleted={strikethroughEnabled}
+            agentSessions={agentSessions}
+            onItemClick={(item) => {
+              sessionStorage.setItem(filterStorageKey, view.paramsString())
+              navigate(itemHref(item))
+            }}
+            hrefFor={itemHref}
+          />
+        </div>
+      )}
+      {!isGraph && hasNextPage && (
+        <div className="flex justify-center pt-2">
+          <LoadMoreButton loading={isLoadingMore} onClick={() => void loadMore()} />
+        </div>
       )}
 
       <CreateWorkItemModal

@@ -83,7 +83,7 @@ export function MemorySidebar({
       >
         <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
         <span className="font-mono truncate">MEMORY.md</span>
-        <span className="ml-auto shrink-0 rounded bg-gray-100 dark:bg-gray-700 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-gray-500 dark:text-gray-300">
+        <span className="ms-auto shrink-0 rounded bg-gray-100 dark:bg-gray-700 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-gray-500 dark:text-gray-300">
           {t('memories.generated')}
         </span>
       </Link>
@@ -95,7 +95,7 @@ export function MemorySidebar({
         >
           <ListChecks className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span className="truncate">{t('memories.proposals.title')}</span>
-          <span className="ml-auto shrink-0 rounded bg-gray-100 dark:bg-gray-700 px-1.5 py-0.5 text-[10px] font-medium text-gray-600 dark:text-gray-300">
+          <span className="ms-auto shrink-0 rounded bg-gray-100 dark:bg-gray-700 px-1.5 py-0.5 text-[10px] font-medium text-gray-600 dark:text-gray-300">
             {list.open_proposals}
           </span>
         </Link>

@@ -9,13 +9,20 @@ import {
   type InboxFilter,
 } from '@/api/inbox'
 
-export function useInboxItems(filter: InboxFilter = {}, refetchInterval?: number) {
+export function useInboxItems(filter: InboxFilter = {}, refetchInterval?: number, enabled = true) {
   return useQuery({
     queryKey: ['inbox', 'items', filter],
     queryFn: () => listInboxItems(filter),
+    enabled,
     refetchInterval: refetchInterval || undefined,
     placeholderData: keepPreviousData,
   })
+}
+
+/** All of the inbox, for the icons that say which rows are in it: it holds 100 items at most, and a request returns up to 100. */
+const WHOLE_INBOX: InboxFilter = { limit: 100, include_completed: true }
+export function useWholeInbox() {
+  return useInboxItems(WHOLE_INBOX)
 }
 
 export function useInboxCount() {

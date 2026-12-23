@@ -30,7 +30,7 @@ function WaitTime({ since, kind, now }: { since: string | null | undefined; kind
   return (
     <span className="relative group/waiting cursor-default">
       {t(kind === 'answer' ? 'feed.needsYou.waiting' : 'agent.wait.finished', { when })}
-      <span className="pointer-events-none absolute left-0 top-full mt-1 z-10 px-2 py-1 text-xs text-white bg-gray-900 dark:bg-gray-700 rounded whitespace-nowrap opacity-0 group-hover/waiting:opacity-100 transition-opacity">
+      <span className="pointer-events-none absolute left-0 top-full mt-1 z-10 hidden can-hover:block px-2 py-1 text-xs text-white bg-gray-900 dark:bg-gray-700 rounded whitespace-nowrap opacity-0 group-hover/waiting:opacity-100 transition-opacity">
         {new Date(since).toLocaleString(i18n.language)}
       </span>
     </span>

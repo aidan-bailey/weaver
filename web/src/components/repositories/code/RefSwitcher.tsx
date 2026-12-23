@@ -83,7 +83,7 @@ function RefPanel({
               <button
                 type="button"
                 onClick={() => onPick(r.name)}
-                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-gray-900 hover:bg-gray-100 dark:text-gray-100 dark:hover:bg-gray-700"
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-start text-sm text-gray-900 hover:bg-gray-100 dark:text-gray-100 dark:hover:bg-gray-700"
               >
                 <Check className={`h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400 ${current ? '' : 'invisible'}`} aria-hidden="true" />
                 <span className="min-w-0 flex-1 truncate">{r.name}</span>

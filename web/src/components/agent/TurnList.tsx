@@ -5,7 +5,6 @@ import type { Item as ItemData, ItemKind, Step, Turn } from '@/api/loomTypes'
 import { clock, turnLabel } from '@/utils/loomTurns'
 import { LoomMarkdown } from './LoomMarkdown'
 import { BORDER, ERROR_TEXT, MUTED } from '@/components/ui/styles'
-import { FAINT } from './styles'
 
 const FOLD_LINES = 12
 
@@ -20,7 +19,7 @@ function Prompt({ turn }: { turn: Turn }): ReactElement {
   const who = label.text ?? t(label.key ?? '', label.params)
   return (
     <fieldset className={`rounded-lg border ${BORDER} px-3 pb-2`}>
-      <legend className={`px-1 text-[11px] uppercase ${FAINT}`}>{at === '' ? who : `${who} · ${at}`}</legend>
+      <legend className={`px-1 text-[11px] uppercase ${MUTED}`}>{at === '' ? who : `${who} · ${at}`}</legend>
       <div className={`text-sm break-words whitespace-pre-wrap text-gray-900 dark:text-gray-100 ${turn.command ? 'font-mono' : ''}`}>
         {turn.cut && !folded ? shown + '…' : shown}
       </div>
@@ -157,7 +156,7 @@ function ClaudeSide({ turn, live, remote }: { turn: Turn; live: boolean; remote:
   const label = live ? t('agent.turns.working') : at === '' ? claude : `${claude} · ${at}`
   return (
     <div className="mt-2 space-y-1">
-      {said && <div className={`text-[11px] uppercase ${FAINT}`}>{label}</div>}
+      {said && <div className={`text-[11px] uppercase ${MUTED}`}>{label}</div>}
       {items.map((item, i) => (
         <Item key={i} item={item} live={live} remote={remote} autoOpen={live && (i === lastSteps || i === lastThinking)} />
       ))}

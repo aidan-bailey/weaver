@@ -7,6 +7,7 @@ import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { Badge } from '@/components/ui/Badge'
 import { CopyButton } from '@/components/ui/CopyButton'
+import { Tooltip } from '@/components/ui/Tooltip'
 import { useAPIKeys, useCreateAPIKey, useRenameAPIKey, useDeleteAPIKey } from '@/hooks/useAPIKeys'
 import type { APIKey, CreatedAPIKey } from '@/api/auth'
 
@@ -132,8 +133,9 @@ export function APIKeysPage() {
         <h2 className="text-sm font-medium text-gray-900 dark:text-gray-100 mb-4">{t('preferences.apiKeys.createNew')}</h2>
         <form onSubmit={handleCreate} className="space-y-4">
           <div>
-            <label className="block text-sm text-gray-600 dark:text-gray-400 mb-1">{t('preferences.apiKeys.name')}</label>
+            <label htmlFor="api-key-name" className="block text-sm text-gray-600 dark:text-gray-400 mb-1">{t('preferences.apiKeys.name')}</label>
             <Input
+              id="api-key-name"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={t('preferences.apiKeys.namePlaceholder')}
@@ -141,8 +143,9 @@ export function APIKeysPage() {
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm text-gray-600 dark:text-gray-400 mb-1">{t('preferences.apiKeys.permissions')}</label>
+              <label htmlFor="api-key-permissions" className="block text-sm text-gray-600 dark:text-gray-400 mb-1">{t('preferences.apiKeys.permissions')}</label>
               <select
+                id="api-key-permissions"
                 value={permission}
                 onChange={(e) => setPermission(e.target.value)}
                 className="w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 px-3 py-2 text-sm text-gray-900 dark:text-gray-100"
@@ -153,8 +156,9 @@ export function APIKeysPage() {
               </select>
             </div>
             <div>
-              <label className="block text-sm text-gray-600 dark:text-gray-400 mb-1">{t('preferences.apiKeys.expiration')}</label>
+              <label htmlFor="api-key-expiration" className="block text-sm text-gray-600 dark:text-gray-400 mb-1">{t('preferences.apiKeys.expiration')}</label>
               <select
+                id="api-key-expiration"
                 value={expiration}
                 onChange={(e) => setExpiration(e.target.value)}
                 className="w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 px-3 py-2 text-sm text-gray-900 dark:text-gray-100"
@@ -189,13 +193,14 @@ export function APIKeysPage() {
               <div key={key.id} className="p-4 bg-white dark:bg-gray-800 first:rounded-t-lg last:rounded-b-lg">
                 <div className="flex items-center justify-between">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2 mb-1">
+                    <div className="flex flex-wrap items-center gap-2 mb-1">
                       {isEditing ? (
                         <form
                           className="flex items-center gap-1"
                           onSubmit={(e) => { e.preventDefault(); handleRename(key.id) }}
                         >
                           <Input
+                            aria-label={t('preferences.apiKeys.renameKey')}
                             value={editingName}
                             onChange={(e) => setEditingName(e.target.value)}
                             className="h-7 text-sm w-48"
@@ -206,6 +211,7 @@ export function APIKeysPage() {
                             type="submit"
                             className="p-1 text-gray-400 hover:text-green-600 dark:hover:text-green-400 transition-colors"
                             disabled={renameMutation.isPending}
+                            aria-label={t('common.save')}
                           >
                             <Check className="h-4 w-4" />
                           </button>
@@ -213,6 +219,7 @@ export function APIKeysPage() {
                             type="button"
                             className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
                             onClick={() => { setEditingKeyId(null); setEditingName('') }}
+                            aria-label={t('common.cancel')}
                           >
                             <X className="h-4 w-4" />
                           </button>
@@ -226,7 +233,7 @@ export function APIKeysPage() {
                       <Badge color="gray">{permissionLabel(key.permissions)}</Badge>
                       {exp.expired && <Badge color="red">{exp.text}</Badge>}
                     </div>
-                    <div className="flex items-center gap-3 text-xs text-gray-500 dark:text-gray-400">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500 dark:text-gray-400">
                       <span><code>{key.key_prefix}...</code></span>
                       <span>{t('preferences.apiKeys.createdAt')}: {new Date(key.created_at).toLocaleDateString()}</span>
                       <span>{t('preferences.apiKeys.lastUsed')}: {key.last_used_at ? new Date(key.last_used_at).toLocaleDateString() : t('preferences.apiKeys.lastUsedNever')}</span>
@@ -236,19 +243,22 @@ export function APIKeysPage() {
                   </div>
                   <div className="flex items-center gap-1">
                     {!isEditing && (
-                      <button
-                        type="button"
-                        className="p-1.5 text-gray-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors"
-                        onClick={() => { setEditingKeyId(key.id); setEditingName(key.name) }}
-                        title={t('preferences.apiKeys.rename')}
-                      >
-                        <Pencil className="h-4 w-4" />
-                      </button>
+                      <Tooltip content={t('preferences.apiKeys.rename')}>
+                        <button
+                          type="button"
+                          className="p-1.5 text-gray-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors"
+                          onClick={() => { setEditingKeyId(key.id); setEditingName(key.name) }}
+                          aria-label={t('preferences.apiKeys.rename')}
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                      </Tooltip>
                     )}
                     <button
                       type="button"
                       className="p-1.5 text-gray-400 hover:text-red-600 dark:hover:text-red-400 transition-colors"
                       onClick={() => setDeleteTarget(key)}
+                      aria-label={t('common.delete')}
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -266,20 +276,18 @@ export function APIKeysPage() {
         onClose={() => setDeleteTarget(null)}
         title={t('preferences.apiKeys.deleteConfirmTitle')}
       >
-        <div className="p-4">
-          <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
-            <Trans
-              i18nKey="preferences.apiKeys.deleteConfirmBody"
-              values={{ name: deleteTarget?.name }}
-              components={{ bold: <strong className="font-semibold text-gray-900 dark:text-gray-100" /> }}
-            />
-          </p>
-          <div className="flex justify-end gap-2">
-            <Button variant="secondary" onClick={() => setDeleteTarget(null)}>{t('common.cancel')}</Button>
-            <Button variant="danger" onClick={handleDelete} disabled={deleteMutation.isPending}>
-              {deleteMutation.isPending ? <Spinner className="h-4 w-4" /> : t('common.delete')}
-            </Button>
-          </div>
+        <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
+          <Trans
+            i18nKey="preferences.apiKeys.deleteConfirmBody"
+            values={{ name: deleteTarget?.name }}
+            components={{ bold: <strong className="font-semibold text-gray-900 dark:text-gray-100" /> }}
+          />
+        </p>
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={() => setDeleteTarget(null)}>{t('common.cancel')}</Button>
+          <Button variant="danger" onClick={handleDelete} disabled={deleteMutation.isPending}>
+            {deleteMutation.isPending ? <Spinner className="h-4 w-4" /> : t('common.delete')}
+          </Button>
         </div>
       </Modal>
     </div>

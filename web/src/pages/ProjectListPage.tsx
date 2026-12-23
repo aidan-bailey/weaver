@@ -108,10 +108,12 @@ export function ProjectListPage() {
       && projects
       && projects.length === 1
       && projects[0].member_role === 'customer'
+      // Just after a switch the list is still the last namespace's, whose project would undo the switch.
+      && (isGlobal || (projects[0].namespace_slug || 'default') === activeSlug)
     ) {
       navigate(projectUrl(projects[0]), { replace: true })
     }
-  }, [projects, location.state, navigate, projectUrl])
+  }, [projects, location.state, navigate, projectUrl, isGlobal, activeSlug])
 
   const { namespaces, activeNamespace, showSwitcher } = useNamespaceContext()
 
@@ -226,15 +228,17 @@ export function ProjectListPage() {
     e.preventDefault()
     setFormError('')
     if (!name.trim() || !key.trim()) return
+    // The namespace the dialog shows, which need not be the one being browsed.
+    const namespaceSlug = selectedNs?.slug
     createMutation.mutate(
-      { name: name.trim(), key: key.trim().toUpperCase(), description: description.trim() || undefined },
+      { name: name.trim(), key: key.trim().toUpperCase(), description: description.trim() || undefined, namespaceSlug },
       {
         onSuccess: (project) => {
           setShowCreate(false)
           setName('')
           setKey('')
           setDescription('')
-          navigate(p(`/projects/${project.key}`))
+          navigate(namespaceSlug ? projectPath(namespaceSlug, project.key) : p(`/projects/${project.key}`))
         },
         onError: (err) => {
           setFormError(getLocalizedError(err, t, 'projects.createError'))
@@ -288,7 +292,7 @@ export function ProjectListPage() {
                     <NamespaceIcon icon={ns?.icon ?? group.rows[0].namespace_icon ?? 'globe'} color={ns?.color ?? group.rows[0].namespace_color} className="h-4 w-4 shrink-0" />
                     {ns?.display_name ?? group.slug}
                   </h2>
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 xl:grid-cols-3">
                     {group.rows.map((proj) => {
                       const isCustomer = proj.member_role === 'customer'
                       return (
@@ -358,7 +362,7 @@ export function ProjectListPage() {
               <button
                 key={proj.key}
                 onClick={() => navigate(p(`/projects/${proj.key}${isCustomer ? '/support' : ''}`))}
-                className="w-full text-left bg-white dark:bg-gray-800 rounded-lg shadow p-4 active:bg-gray-50 dark:active:bg-gray-700 transition-colors"
+                className="w-full text-start bg-white dark:bg-gray-800 rounded-lg shadow p-4 active:bg-gray-50 dark:active:bg-gray-700 transition-colors"
               >
                 <div className="flex items-center gap-3">
                   <ProjectKeyBadge>{proj.key}</ProjectKeyBadge>
@@ -468,7 +472,7 @@ export function ProjectListPage() {
                 type="button"
                 onClick={() => setShowNsPicker(true)}
                 disabled={atLimit}
-                className="w-full flex items-center gap-2.5 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 px-3 py-2 text-sm text-left hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
+                className="w-full flex items-center gap-2.5 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 px-3 py-2 text-sm text-start hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
               >
                 <NamespaceIcon icon={selectedNs?.icon ?? 'globe'} color={selectedNs?.color} className="h-4 w-4 shrink-0" />
                 <span className="flex-1 truncate text-gray-900 dark:text-gray-100">
@@ -501,7 +505,7 @@ export function ProjectListPage() {
                 setSelectedNamespace(ns.slug)
                 setShowNsPicker(false)
               }}
-              className={`w-full text-left px-3 py-3 rounded-md text-sm flex items-center gap-3 ${
+              className={`w-full text-start px-3 py-3 rounded-md text-sm flex items-center gap-3 ${
                 ns.slug === selectedNamespace
                   ? 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300'
                   : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
@@ -523,7 +527,7 @@ export function ProjectListPage() {
         <div className="border-t border-gray-100 dark:border-gray-700 mt-3 pt-3">
           <button
             onClick={() => setShowNsCreate(true)}
-            className="w-full text-left px-3 py-2.5 rounded-md text-sm text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-3"
+            className="w-full text-start px-3 py-2.5 rounded-md text-sm text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-3"
           >
             <Plus className="h-5 w-5" />
             {t('namespaces.createNew')}

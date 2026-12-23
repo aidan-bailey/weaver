@@ -72,8 +72,8 @@ export function SystemFeaturesPage() {
 
       {/* Activity Graph */}
       <div className="rounded-lg border border-gray-200 dark:border-gray-700 p-6">
-        <div className="flex items-center justify-between">
-          <div>
+        <div className="flex items-center justify-between gap-4">
+          <div className="min-w-0 break-words">
             <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">
               {t('admin.features.statsTimeline.title')}
             </h3>
@@ -84,6 +84,7 @@ export function SystemFeaturesPage() {
           <Toggle
             enabled={statsTimelineEnabled}
             onChange={(val) => handleToggle('feature_stats_timeline', val)}
+            label={t('admin.features.statsTimeline.title')}
           />
         </div>
         {toggleError('feature_stats_timeline')}
@@ -91,9 +92,9 @@ export function SystemFeaturesPage() {
 
       {/* Semantic Search */}
       <div className="rounded-lg border border-gray-200 dark:border-gray-700 p-6">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-4">
           <div>
-            <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100 flex items-center gap-2">
+            <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100 flex flex-wrap items-center gap-x-2 gap-y-1">
               {t('admin.features.semanticSearch.title')}
               <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium bg-gray-100 text-gray-500 dark:bg-gray-700/50 dark:text-gray-400">
                 <FlaskConical className="h-3 w-3" />
@@ -115,6 +116,7 @@ export function SystemFeaturesPage() {
             enabled={semanticSearchEnabled}
             onChange={(val) => handleToggle('feature_semantic_search', val)}
             disabled={!ollamaAvailable}
+            label={t('admin.features.semanticSearch.title')}
           />
         </div>
         {toggleError('feature_semantic_search')}
@@ -125,7 +127,7 @@ export function SystemFeaturesPage() {
 
       {/* Agent chats waiting on you */}
       <div className="rounded-lg border border-gray-200 dark:border-gray-700 p-6" data-testid="assistant-waiting-card">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-4">
           <div>
             <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">
               {t('admin.features.assistantWaiting.title')}
@@ -153,7 +155,7 @@ export function SystemFeaturesPage() {
 
       {/* Namespaces */}
       <div className="rounded-lg border border-gray-200 dark:border-gray-700 p-6">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-4">
           <div>
             <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">
               {t('admin.features.namespaces.title')}
@@ -171,6 +173,7 @@ export function SystemFeaturesPage() {
             enabled={namespacesEnabled}
             onChange={(val) => handleToggle('namespaces_enabled', val)}
             disabled={!namespacesEnabled ? false : hasCustomNamespaces > 0}
+            label={t('admin.features.namespaces.title')}
           />
         </div>
         {toggleError('namespaces_enabled')}

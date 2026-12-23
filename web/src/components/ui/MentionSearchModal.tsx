@@ -283,7 +283,7 @@ export function MentionSearchModal({ open, position, onClose, onSelect, project 
                 data-selected={isSelected}
                 onClick={() => void pick(result)}
                 onMouseEnter={() => setSelectedIndex(globalIndex)}
-                className={`w-full text-left flex items-center gap-2 px-3 py-1.5 text-sm ${
+                className={`w-full text-start flex items-center gap-2 px-3 py-1.5 text-sm ${
                   isSelected
                     ? 'bg-indigo-50 dark:bg-indigo-900/30'
                     : 'hover:bg-gray-50 dark:hover:bg-gray-700'

@@ -6,6 +6,8 @@ import { Modal } from '@/components/ui/Modal'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Avatar } from '@/components/ui/Avatar'
+import { Tooltip } from '@/components/ui/Tooltip'
+import { getLocalizedError } from '@/utils/apiError'
 import { pickablePeople } from '@/utils/userKind'
 import { useCreateEscalationList, useUpdateEscalationList, useEscalationListDetail } from '@/hooks/useEscalation'
 import type { ProjectMember } from '@/api/projects'
@@ -196,8 +198,8 @@ export function EscalationListModal({ open, onClose, onSave, projectKey, editing
             onSave?.()
             onClose()
           },
-          onError: () => {
-            setError(t('escalation.saveError'))
+          onError: (err) => {
+            setError(getLocalizedError(err, t, 'escalation.saveError'))
           },
         }
       )
@@ -207,8 +209,8 @@ export function EscalationListModal({ open, onClose, onSave, projectKey, editing
           onSave?.()
           onClose()
         },
-        onError: () => {
-          setError(t('escalation.saveError'))
+        onError: (err) => {
+          setError(getLocalizedError(err, t, 'escalation.saveError'))
         },
       })
     }
@@ -285,14 +287,16 @@ export function EscalationListModal({ open, onClose, onSave, projectKey, editing
                         </div>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      className="text-gray-400 hover:text-red-500 p-1"
-                      onClick={() => removeLevel(index)}
-                      title={t('escalation.removeLevel')}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                    <Tooltip content={t('escalation.removeLevel')}>
+                      <button
+                        type="button"
+                        aria-label={t('escalation.removeLevel')}
+                        className="text-gray-400 hover:text-red-500 p-1"
+                        onClick={() => removeLevel(index)}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </Tooltip>
                   </div>
 
                   {/* Users and Teams */}
@@ -314,6 +318,7 @@ export function EscalationListModal({ open, onClose, onSave, projectKey, editing
                             <span>{team.name}</span>
                             <button
                               type="button"
+                              aria-label={t('common.remove')}
                               className="ml-0.5 hover:text-red-500"
                               onClick={() => removeTeamFromLevel(index, team.id)}
                             >
@@ -331,6 +336,7 @@ export function EscalationListModal({ open, onClose, onSave, projectKey, editing
                             <span>{user.display_name}</span>
                             <button
                               type="button"
+                              aria-label={t('common.remove')}
                               className="ml-0.5 hover:text-red-500"
                               onClick={() => removeUserFromLevel(index, user.id)}
                             >
@@ -479,7 +485,7 @@ function MemberTeamPicker({
                       <li key={`team-${team.id}`}>
                         <button
                           type="button"
-                          className="w-full text-left px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-900 dark:text-gray-100 flex items-center gap-2"
+                          className="w-full text-start px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-900 dark:text-gray-100 flex items-center gap-2"
                           onClick={() => handleSelectTeam(team)}
                         >
                           <span className="shrink-0 h-5 w-5 rounded-full bg-green-100 dark:bg-green-900/40 flex items-center justify-center">
@@ -503,7 +509,7 @@ function MemberTeamPicker({
                       <li key={member.user_id}>
                         <button
                           type="button"
-                          className="w-full text-left px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-900 dark:text-gray-100 flex items-center gap-2"
+                          className="w-full text-start px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-900 dark:text-gray-100 flex items-center gap-2"
                           onClick={() => handleSelectMember(member)}
                         >
                           <span className="shrink-0"><Avatar name={member.display_name} avatarUrl={member.avatar_url} size="xs" /></span>

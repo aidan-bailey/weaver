@@ -31,6 +31,11 @@ func newMockEscalationRepo() *mockEscalationRepo {
 }
 
 func (m *mockEscalationRepo) Create(_ context.Context, el *model.EscalationList) error {
+	for _, other := range m.lists {
+		if other.ID != el.ID && other.ProjectID == el.ProjectID && other.Name == el.Name {
+			return model.ErrAlreadyExists
+		}
+	}
 	now := time.Now()
 	el.CreatedAt = now
 	el.UpdatedAt = now
@@ -60,6 +65,11 @@ func (m *mockEscalationRepo) List(_ context.Context, projectID uuid.UUID) ([]mod
 }
 
 func (m *mockEscalationRepo) Update(_ context.Context, el *model.EscalationList) error {
+	for _, other := range m.lists {
+		if other.ID != el.ID && other.ProjectID == el.ProjectID && other.Name == el.Name {
+			return model.ErrAlreadyExists
+		}
+	}
 	if _, ok := m.lists[el.ID]; !ok {
 		return model.ErrNotFound
 	}

@@ -172,7 +172,7 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
   const lastUser = useMemo(() => lastUserTurn(state?.items ?? []), [state])
 
   return (
-    <Modal open onClose={onClose} onEscape={onClose} dismissable={false} className="flex h-[min(80dvh,40rem)] flex-col !overflow-hidden !p-0">
+    <Modal open onClose={onClose} onEscape={onClose} dismissable={false} label={t('assistant.tempChat')} className="flex h-[min(80dvh,40rem)] flex-col !overflow-hidden !p-0">
       <div className="flex min-h-0 flex-1 flex-col" data-testid="assistant-temp-chat">
         <header className="flex items-start gap-3 border-b border-gray-200 px-4 py-3 dark:border-gray-700">
           <div className="min-w-0 flex-1">

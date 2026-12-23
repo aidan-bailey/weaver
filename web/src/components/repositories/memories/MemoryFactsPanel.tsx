@@ -117,7 +117,7 @@ export function MemoryFactsPanel({
   return (
     <aside
       aria-label={t('memories.facts.title')}
-      className="w-full md:w-80 md:shrink-0 rounded-lg border border-gray-200 dark:border-gray-700 p-3 space-y-2"
+      className="w-full @3xl:w-80 @3xl:shrink-0 rounded-lg border border-gray-200 dark:border-gray-700 p-3 space-y-2"
     >
       <h4 className="text-sm font-semibold text-gray-900 dark:text-gray-100">{t('memories.facts.title')}</h4>
       <p className="text-xs">

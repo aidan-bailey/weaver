@@ -161,13 +161,13 @@ export function ProjectWorkflowsPage() {
       {activeTab === 'workflow' && (<>
       {/* Workflow Definitions */}
       <div>
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">{t('workflows.definitionsTitle')}</h2>
             <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('workflows.definitionsDescription')}</p>
           </div>
           {canManage && (
-            <Button onClick={() => openEditor()} className="border border-transparent">
+            <Button onClick={() => openEditor()} className="shrink-0 border border-transparent">
               <span className="sm:hidden">{t('workitems.newShort')}</span>
               <span className="hidden sm:inline">{t('workflows.create')}</span>
             </Button>
@@ -193,7 +193,7 @@ export function ProjectWorkflowsPage() {
                     <Badge color="gray">{t('common.system')}</Badge>
                   </div>
                   <Tooltip content={t('workflows.viewDetails')}>
-                    <Button variant="ghost" size="sm" onClick={() => setViewingWorkflowId(wf.id)}>
+                    <Button variant="ghost" size="sm" aria-label={t('workflows.viewDetails')} onClick={() => setViewingWorkflowId(wf.id)}>
                       <Eye className="h-3.5 w-3.5" />
                     </Button>
                   </Tooltip>
@@ -243,7 +243,7 @@ export function ProjectWorkflowsPage() {
                   <div className="flex items-center gap-1">
                     {savedId === wf.id && <Check className="h-5 w-5 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />}
                     <Tooltip content={t('workflows.viewDetails')}>
-                      <Button variant="ghost" size="sm" onClick={() => setViewingWorkflowId(wf.id)}>
+                      <Button variant="ghost" size="sm" aria-label={t('workflows.viewDetails')} onClick={() => setViewingWorkflowId(wf.id)}>
                         <Eye className="h-3.5 w-3.5" />
                       </Button>
                     </Tooltip>
@@ -260,7 +260,7 @@ export function ProjectWorkflowsPage() {
                           </Button>
                         </Tooltip>
                         <Tooltip content={t('common.delete')}>
-                          <Button variant="ghost" size="sm" onClick={() => setDeleteTarget({ id: wf.id, name: wf.name })}>
+                          <Button variant="ghost" size="sm" aria-label={t('common.delete')} onClick={() => setDeleteTarget({ id: wf.id, name: wf.name })}>
                             <Trash2 className="h-3.5 w-3.5 text-red-500" />
                           </Button>
                         </Tooltip>
@@ -293,16 +293,17 @@ export function ProjectWorkflowsPage() {
         {['task', 'ticket', 'bug', 'feedback', 'epic'].map((itemType) => {
           const mapping = typeWorkflows?.find((tw) => tw.work_item_type === itemType)
           return (
-            <div key={itemType} className="flex items-center justify-between p-3">
-              <span className="text-sm font-medium text-gray-900 dark:text-gray-100">
+            <div key={itemType} className="flex items-center justify-between gap-3 p-3">
+              <span className="shrink-0 text-sm font-medium text-gray-900 dark:text-gray-100">
                 {t(`workitems.types.${itemType}`)}
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex min-w-0 items-center gap-2">
                 {saved[`wf:${itemType}`] && (
-                  <Check className="h-5 w-5 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
+                  <Check className="h-5 w-5 shrink-0 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
                 )}
                 <select
-                  className="rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-1.5 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed"
+                  aria-label={t(`workitems.types.${itemType}`)}
+                  className="min-w-0 truncate rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-1.5 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed"
                   value={mapping?.workflow_id ?? ''}
                   onChange={(e) => {
                     setWorkflowError('')
@@ -335,13 +336,13 @@ export function ProjectWorkflowsPage() {
       {activeTab === 'escalation' && (<>
       {/* Escalation Lists */}
       <div>
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">{t('escalation.title')}</h2>
             <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('escalation.description')}</p>
           </div>
           {canManage && (
-            <Button onClick={() => { setEditingEscalationId(null); setEscalationEditorOpen(true) }} className="border border-transparent">
+            <Button onClick={() => { setEditingEscalationId(null); setEscalationEditorOpen(true) }} className="shrink-0 border border-transparent">
               <span className="sm:hidden">{t('workitems.newShort')}</span>
               <span className="hidden sm:inline">{t('escalation.create')}</span>
             </Button>
@@ -365,7 +366,7 @@ export function ProjectWorkflowsPage() {
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    className="flex items-center gap-2 text-left flex-1 min-w-0"
+                    className="flex items-center gap-2 text-start flex-1 min-w-0"
                     onClick={() => {
                       setExpandedEscalationIds((prev) => {
                         const next = new Set(prev)
@@ -383,12 +384,12 @@ export function ProjectWorkflowsPage() {
                     {canManage && (
                       <>
                         <Tooltip content={t('common.edit')}>
-                          <Button variant="ghost" size="sm" onClick={() => { setEditingEscalationId(el.id); setEscalationEditorOpen(true) }}>
+                          <Button variant="ghost" size="sm" aria-label={t('common.edit')} onClick={() => { setEditingEscalationId(el.id); setEscalationEditorOpen(true) }}>
                             <Pencil className="h-3.5 w-3.5" />
                           </Button>
                         </Tooltip>
                         <Tooltip content={t('common.delete')}>
-                          <Button variant="ghost" size="sm" onClick={() => setEscalationDeleteTarget({ id: el.id, name: el.name })}>
+                          <Button variant="ghost" size="sm" aria-label={t('common.delete')} onClick={() => setEscalationDeleteTarget({ id: el.id, name: el.name })}>
                             <Trash2 className="h-3.5 w-3.5 text-red-500" />
                           </Button>
                         </Tooltip>
@@ -448,22 +449,24 @@ export function ProjectWorkflowsPage() {
           const hasSlaForType = slaTargets?.some((t) => t.work_item_type === itemType)
           return (
             <div key={itemType} className="p-3">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-medium text-gray-900 dark:text-gray-100">
+              <div className="flex items-center justify-between gap-3">
+                <span className="shrink-0 text-sm font-medium text-gray-900 dark:text-gray-100">
                   {t(`workitems.types.${itemType}`)}
                 </span>
-                <div className="flex items-center gap-2">
+                <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
+                  {/* Takes only the room the select leaves; on a narrower window it gets a line of its own below. */}
                   {hasEscalation && !hasSlaForType && (
-                    <span className="hidden sm:inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
-                      <AlertTriangle className="h-3.5 w-3.5" />
+                    <span className="hidden flex-1 items-center justify-end gap-1 text-xs text-amber-600 dark:text-amber-400 xl:flex">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                       {t('escalation.noSlaWarning')}
                     </span>
                   )}
                   {saved[`esc:${itemType}`] && (
-                    <Check className="h-5 w-5 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
+                    <Check className="h-5 w-5 shrink-0 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
                   )}
                   <select
-                    className="rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-1.5 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed"
+                    aria-label={t(`workitems.types.${itemType}`)}
+                    className="min-w-0 truncate rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-1.5 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed"
                     value={escMapping?.escalation_list_id ?? ''}
                     onChange={(e) => {
                       setEscalationMappingError('')
@@ -496,6 +499,7 @@ export function ProjectWorkflowsPage() {
                   </select>
                   <Tooltip content={canManage ? t('sla.configure') : t('sla.view')}>
                     <button
+                      aria-label={canManage ? t('sla.configure') : t('sla.view')}
                       className="rounded-md border border-gray-300 dark:border-gray-600 p-2 text-gray-400 hover:text-indigo-600 dark:hover:text-indigo-400 disabled:opacity-50 disabled:cursor-not-allowed"
                       onClick={() => {
                         if (wfMapping?.workflow_id) {
@@ -511,9 +515,9 @@ export function ProjectWorkflowsPage() {
                 </div>
               </div>
               {hasEscalation && !hasSlaForType && (
-                <div className="mt-1.5 sm:hidden">
+                <div className="mt-1.5 xl:hidden">
                   <span className="inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
-                    <AlertTriangle className="h-3.5 w-3.5" />
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                     {t('escalation.noSlaWarning')}
                   </span>
                 </div>
@@ -582,12 +586,13 @@ export function ProjectWorkflowsPage() {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-4">
+                  <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
                     <div>
                       <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                         {t('businessHours.startHour')}
                       </label>
                       <select
+                        aria-label={t('businessHours.startHour')}
                         className="w-full rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-1.5 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed"
                         value={currentStart}
                         onChange={(e) => setBhStart(Number(e.target.value))}
@@ -603,6 +608,7 @@ export function ProjectWorkflowsPage() {
                         {t('businessHours.endHour')}
                       </label>
                       <select
+                        aria-label={t('businessHours.endHour')}
                         className="w-full rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-1.5 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed"
                         value={currentEnd}
                         onChange={(e) => setBhEnd(Number(e.target.value))}
@@ -613,7 +619,7 @@ export function ProjectWorkflowsPage() {
                         ))}
                       </select>
                     </div>
-                    <div>
+                    <div className="col-span-2 sm:col-span-1">
                       <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                         {t('businessHours.timezone')}
                       </label>
@@ -779,7 +785,6 @@ export function ProjectWorkflowsPage() {
           onSuccess={(id) => {
             flashSaved(id)
           }}
-          onError={setError}
         />
       )}
 
@@ -824,6 +829,7 @@ function ScrollableRecipientList({
   users: { id: string; display_name: string; avatar_url?: string }[]
   teams: { id: string; name: string }[]
 }) {
+  const { t } = useTranslation()
   const scrollRef = useRef<HTMLDivElement>(null)
   const [canScrollLeft, setCanScrollLeft] = useState(false)
   const [canScrollRight, setCanScrollRight] = useState(false)
@@ -851,7 +857,7 @@ function ScrollableRecipientList({
   return (
     <div className="flex items-center gap-1 min-w-0 flex-1">
       {canScrollLeft && (
-        <button type="button" onClick={() => scroll('left')} className="shrink-0 p-0.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300">
+        <button type="button" aria-label={t('common.scrollLeft')} onClick={() => scroll('left')} className="shrink-0 p-0.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300">
           <ChevronLeft className="h-3.5 w-3.5" />
         </button>
       )}
@@ -880,7 +886,7 @@ function ScrollableRecipientList({
         ))}
       </div>
       {canScrollRight && (
-        <button type="button" onClick={() => scroll('right')} className="shrink-0 p-0.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300">
+        <button type="button" aria-label={t('common.scrollRight')} onClick={() => scroll('right')} className="shrink-0 p-0.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300">
           <ChevronRight className="h-3.5 w-3.5" />
         </button>
       )}
@@ -969,13 +975,11 @@ function WorkflowEditorModal({
   workflowId,
   onClose,
   onSuccess,
-  onError,
 }: {
   projectKey: string
   workflowId: string | null
   onClose: () => void
   onSuccess: (msg: string) => void
-  onError: (msg: string) => void
 }) {
   const { t } = useTranslation()
   const { data: existingWorkflow } = useProjectWorkflowDetail(projectKey, workflowId ?? '')
@@ -1106,7 +1110,7 @@ function WorkflowEditorModal({
             onClose()
           },
           onError: (err) => {
-            onError(getLocalizedError(err, t, 'workflows.updateError'))
+            setValidationError(getLocalizedError(err, t, 'workflows.updateError'))
           },
         },
       )
@@ -1117,7 +1121,7 @@ function WorkflowEditorModal({
           onClose()
         },
         onError: (err) => {
-          onError(getLocalizedError(err, t, 'workflows.createError'))
+          setValidationError(getLocalizedError(err, t, 'workflows.createError'))
         },
       })
     }
@@ -1133,10 +1137,6 @@ function WorkflowEditorModal({
       className="!max-w-2xl overflow-x-hidden"
     >
       <div className="space-y-5">
-        {validationError && (
-          <p className="text-sm text-red-600 dark:text-red-400">{validationError}</p>
-        )}
-
         {/* Name */}
         <Input
           label={t('workflows.workflowName')}
@@ -1208,11 +1208,13 @@ function WorkflowEditorModal({
           {transitions.length === 0 ? (
             <p className="text-sm text-gray-500 dark:text-gray-400">{t('workflows.noTransitionsYet')}</p>
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-4 sm:space-y-2">
               {transitions.map((tr, idx) => (
-                <div key={idx} className="flex items-center gap-2">
+                // On a phone the two statuses take a line of their own, so that both can be read.
+                <div key={idx} className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
                   <select
-                    className="min-w-0 flex-1 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    aria-label={t('workflows.fromStatus')}
+                    className="min-w-0 flex-1 basis-[40%] sm:basis-0 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     value={tr.from_status}
                     onChange={(e) => updateTransition(idx, 'from_status', e.target.value)}
                   >
@@ -1222,7 +1224,8 @@ function WorkflowEditorModal({
                   </select>
                   <ArrowRight className="h-3.5 w-3.5 text-gray-400 shrink-0" />
                   <select
-                    className="min-w-0 flex-1 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    aria-label={t('workflows.toStatus')}
+                    className="min-w-0 flex-1 basis-[40%] sm:basis-0 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     value={tr.to_status}
                     onChange={(e) => updateTransition(idx, 'to_status', e.target.value)}
                   >
@@ -1232,13 +1235,14 @@ function WorkflowEditorModal({
                   </select>
                   <input
                     type="text"
-                    className="min-w-0 w-16 sm:w-28 shrink rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    className="min-w-0 flex-1 basis-1/2 sm:flex-none sm:basis-auto sm:w-28 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     placeholder={t('workflows.transitionName')}
                     value={tr.name}
                     onChange={(e) => updateTransition(idx, 'name', e.target.value)}
                   />
                   <button
                     type="button"
+                    aria-label={t('common.remove')}
                     className="text-gray-400 hover:text-red-500 p-1"
                     onClick={() => removeTransition(idx)}
                   >
@@ -1249,6 +1253,9 @@ function WorkflowEditorModal({
             </div>
           )}
         </div>
+
+        {/* Beside the buttons: the top of this long form is scrolled away when Save is pressed. */}
+        {validationError && <p className="text-sm text-red-600 dark:text-red-400">{validationError}</p>}
 
         {/* Actions */}
         <div className="flex justify-end gap-2 pt-2 border-t border-gray-200 dark:border-gray-700">

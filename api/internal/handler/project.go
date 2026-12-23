@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,6 +73,7 @@ type projectResponse struct {
 	AgentWalls             model.AgentWalls           `json:"agent_walls"`
 	AvailableRoles         []string                   `json:"available_roles"`
 	ItemCounter            int                        `json:"item_counter"`
+	NamespaceSlug          string                     `json:"namespace_slug,omitempty"`
 	CreatedAt              time.Time                  `json:"created_at"`
 	UpdatedAt              time.Time                  `json:"updated_at"`
 }
@@ -82,7 +84,6 @@ type projectListItemResponse struct {
 	OpenCount       int    `json:"open_count"`
 	InProgressCount int    `json:"in_progress_count"`
 	MemberRole      string `json:"member_role,omitempty"`
-	NamespaceSlug   string `json:"namespace_slug,omitempty"`
 	NamespaceIcon   string `json:"namespace_icon,omitempty"`
 	NamespaceColor  string `json:"namespace_color,omitempty"`
 }
@@ -113,6 +114,20 @@ func toProjectResponse(p *model.Project) projectResponse {
 		CreatedAt:              p.CreatedAt,
 		UpdatedAt:              p.UpdatedAt,
 	}
+}
+
+// toProjectResponseWithNamespace is toProjectResponse with the slug of the
+// namespace the project is in. As in List, a slug that can't be looked up is
+// logged and left out rather than failing the request.
+func (h *ProjectHandler) toProjectResponseWithNamespace(ctx context.Context, p *model.Project) projectResponse {
+	resp := toProjectResponse(p)
+	infos, err := h.projects.ResolveProjectNamespacesByIDs(ctx, []uuid.UUID{p.ID})
+	if err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("project_key", p.Key).Msg("failed to resolve project namespace")
+		return resp
+	}
+	resp.NamespaceSlug = infos[p.ID].NamespaceSlug
+	return resp
 }
 
 func toMemberResponse(m *model.ProjectMemberWithUser) memberResponse {
@@ -168,7 +183,7 @@ func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeData(w, http.StatusCreated, toProjectResponse(project))
+	writeData(w, http.StatusCreated, h.toProjectResponseWithNamespace(r.Context(), project))
 }
 
 // List handles GET /api/v1/projects
@@ -253,7 +268,7 @@ func (h *ProjectHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeData(w, http.StatusOK, toProjectResponse(project))
+	writeData(w, http.StatusOK, h.toProjectResponseWithNamespace(r.Context(), project))
 }
 
 // Update handles PATCH /api/v1/projects/{projectKey}
@@ -302,7 +317,7 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeData(w, http.StatusOK, toProjectResponse(project))
+	writeData(w, http.StatusOK, h.toProjectResponseWithNamespace(r.Context(), project))
 }
 
 // Delete handles DELETE /api/v1/projects/{projectKey}

@@ -10,11 +10,11 @@ import { markdownComponents } from '@/components/ui/markdownComponents'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useWorkItem } from '@/hooks/useWorkItems'
 import { paneNamespace, type DockItem } from '@/utils/agentDock'
-import { getLocalizedError } from '@/utils/apiError'
 import type { PanelTab } from '@/utils/agentPanel'
 import { itemPath } from '@/utils/globalView'
 import { ChangeCounts } from '@/components/ui/ChangeCounts'
 import { BORDER, ERROR_TEXT, MUTED } from '@/components/ui/styles'
+import { itemLoadError } from './itemLoadError'
 
 interface AgentItemHeaderProps {
   item: DockItem
@@ -53,12 +53,32 @@ export function AgentItemHeader({ item, rowTitle, descriptionOpen, onToggleDescr
   const title = data?.title ?? rowTitle
 
   return (
-    <header className={`border-b pb-2 ${BORDER}`}>
+    <header className={`mb-3 border-b pb-2 ${BORDER}`}>
       <div className="flex items-center gap-2">
         <span className={`shrink-0 font-mono text-sm ${MUTED}`}>{data?.display_id ?? `${item.projectKey}-${item.itemNumber}`}</span>
         {title !== undefined && <h2 className="min-w-0 line-clamp-2 break-words text-base font-semibold text-gray-900 dark:text-gray-100">{title}</h2>}
+        <Link
+          to={itemPath(item.namespace, item.projectKey, item.itemNumber)}
+          className="-my-1 ml-auto flex shrink-0 items-center gap-1 py-1 text-sm text-indigo-600 hover:underline dark:text-indigo-400"
+        >
+          {t('agentWorkspace.openItem')}
+          <ArrowUpRight className="h-4 w-4" aria-hidden />
+        </Link>
+      </div>
+      {/* Under the title, not beside it: beside it they leave a phone's title no width. */}
+      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+        <button
+          type="button"
+          onClick={onToggleDescription}
+          aria-expanded={descriptionOpen}
+          aria-controls={regionId}
+          className={`flex items-center gap-1 py-1 text-xs font-medium ${MUTED} hover:text-gray-700 dark:hover:text-gray-200`}
+        >
+          <ChevronRight className={`h-3.5 w-3.5 transition-transform ${descriptionOpen ? 'rotate-90' : ''}`} aria-hidden />
+          {t('workitems.detail.description')}
+        </button>
         {panelButtons && (
-          <div className="ml-auto flex shrink-0 items-center gap-2">
+          <div className="ml-auto flex flex-wrap items-center gap-2">
             {panelButtons.mockup && (
               <button type="button" onClick={() => panelButtons.onOpen('mockup')} className={PANEL_BUTTON}>
                 {t('agentMockup.label')}
@@ -98,31 +118,14 @@ export function AgentItemHeader({ item, rowTitle, descriptionOpen, onToggleDescr
             )}
           </div>
         )}
-        <Link
-          to={itemPath(item.namespace, item.projectKey, item.itemNumber)}
-          className={`${panelButtons ? '' : 'ml-auto '}flex shrink-0 items-center gap-1 text-sm text-indigo-600 hover:underline dark:text-indigo-400`}
-        >
-          {t('agentWorkspace.openItem')}
-          <ArrowUpRight className="h-4 w-4" aria-hidden />
-        </Link>
       </div>
-      <button
-        type="button"
-        onClick={onToggleDescription}
-        aria-expanded={descriptionOpen}
-        aria-controls={regionId}
-        className={`mt-1 flex items-center gap-1 text-xs font-medium ${MUTED} hover:text-gray-700 dark:hover:text-gray-200`}
-      >
-        <ChevronRight className={`h-3.5 w-3.5 transition-transform ${descriptionOpen ? 'rotate-90' : ''}`} aria-hidden />
-        {t('workitems.detail.description')}
-      </button>
       {/* The region stays for aria-controls; its body renders only while open, so a closed one fetches no images. */}
       <div id={regionId} hidden={!descriptionOpen} className="mt-2 max-h-[33dvh] overflow-y-auto">
         {!descriptionOpen ? null : isLoading ? (
           <Spinner />
         ) : error ? (
           <p className={`text-sm ${ERROR_TEXT}`}>
-            {getLocalizedError(error, t, 'agentWorkspace.itemLoadFailed')}
+            {itemLoadError(error, t, 'agentWorkspace.itemLoadFailed')}
           </p>
         ) : !data?.description ? (
           <p className={`text-sm ${MUTED}`}>{t('agentWorkspace.noDescription')}</p>

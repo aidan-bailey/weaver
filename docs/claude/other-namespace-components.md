@@ -11,6 +11,7 @@
 - A new hook or API function the pane uses needs the `namespace` parameter in both its request and its key, or that one call quietly reads the active namespace.
 - An invalidation after a mutation uses `namespacedKey(['projects', projectKey, 'items'], namespace)`, the same key the query was read under.
 - The slug in a strip row (`namespace_slug`) is the real one; the URL segment for the default namespace is `d`.
+- The default namespace is open to every user, and only the first admin has a `namespace_members` row in it, so a check that asks for a member row there answers no for almost everyone. Ask `isOutsideNamespace` (`web/src/utils/namespaceMembership.ts`), which Add user in a project's settings uses to tell who gets an invite by email. In any other namespace a person belongs to it as a member or through one of its projects (`ListByUser`, `api/internal/repository/namespace.go`; `searchUsersQuery`, `api/internal/repository/user.go`), while access to the namespace's own pages goes by the member row alone.
 
 ## The Graph page's selection card
 

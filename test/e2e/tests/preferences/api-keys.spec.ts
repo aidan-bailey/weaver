@@ -105,7 +105,7 @@ test.describe('API Key Management', () => {
     await attach(page, testInfo, '02-delete-modal');
 
     // Confirm deletion
-    await page.getByRole('button', { name: 'Delete' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
 
     // Wait for modal to close, then verify key is gone from the list
     await expect(page.getByRole('heading', { name: 'Delete API Key' })).not.toBeVisible();

@@ -1,7 +1,7 @@
 import { test as base, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { randomUUID } from 'crypto';
-import { openPaletteAndType } from '../../lib/palette';
+import { openPaletteAndType, paletteInput } from '../../lib/palette';
 
 /**
  * The namespace half of the command palette's navigation catalog (TF-431).
@@ -94,6 +94,51 @@ test.describe('Command palette — namespace rows', () => {
       timeout: 10000,
     });
     await expect(page.getByText('Project not found.')).toHaveCount(0);
+  });
+
+  test('a namespace row asks before it drops text typed on an item, and switches only on Discard', async ({ page, request }) => {
+    const adminToken = getAdminToken();
+    const key = `D${randomUUID().slice(0, 4).toUpperCase()}`;
+    await api.createProject(request, adminToken, key, `Palette Draft ${uid}`);
+    try {
+      const item = await api.createWorkItem(request, adminToken, key, { title: 'Drafted on', type: 'task' });
+      await page.goto(`/d/projects/${key}/items/${item.item_number}`);
+      const draft = page.getByPlaceholder(/^Add a comment/);
+      await draft.fill('Half an answer', { timeout: 15000 });
+      const asks = (name: string) => page.getByRole('dialog').filter({ has: page.getByRole('heading', { name, exact: true }) });
+      // By its button: the shortcut stays quiet while a text box has the focus.
+      const switchNamespace = async () => {
+        await page.getByRole('button', { name: 'Search', exact: true }).filter({ visible: true }).click();
+        await paletteInput(page).fill(uid);
+        await navRow(page, `Switch to ${nsName}`).click();
+      };
+
+      let ask = asks('Unsaved comment');
+      await switchNamespace();
+      await ask.getByRole('button', { name: 'Keep editing', exact: true }).click();
+      await expect(ask).toHaveCount(0);
+      expect(new URL(page.url()).pathname).toBe(`/d/projects/${key}/items/${item.item_number}`);
+      await expect(draft).toHaveValue('Half an answer');
+      expect(await page.evaluate(() => localStorage.getItem('weaver_namespace'))).not.toBe(nsSlug);
+
+      // The page keeps a comment itself, but a form's text goes with the form: a switch that ran before the answer
+      // resets the item under it.
+      await page.getByRole('button', { name: 'Time', exact: true }).click();
+      const work = page.getByPlaceholder('What did you work on?').filter({ visible: true });
+      await work.fill('Half an hour');
+      ask = asks('Discard unsaved changes?');
+      await switchNamespace();
+      await ask.getByRole('button', { name: 'Keep editing', exact: true }).click();
+      await expect(ask).toHaveCount(0);
+      await expect(work).toHaveValue('Half an hour');
+
+      await switchNamespace();
+      await ask.getByRole('button', { name: 'Discard', exact: true }).click();
+      await expect(page).toHaveURL(new RegExp(`/${nsSlug}/projects/?$`), { timeout: 10000 });
+      await expect(page.getByRole('row', { name: new RegExp(nsProjectName) })).toBeVisible({ timeout: 10000 });
+    } finally {
+      await api.deleteProject(request, adminToken, key).catch(() => {});
+    }
   });
 
   test('a non-default namespace also offers its settings page', async ({ page }) => {

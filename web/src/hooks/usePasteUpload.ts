@@ -1,4 +1,4 @@
-import { useCallback } from 'react'
+import { useCallback, useState } from 'react'
 import { uploadAttachment, getAttachmentDownloadURL } from '@/api/workitems'
 import { useQueryClient } from '@tanstack/react-query'
 
@@ -10,6 +10,9 @@ interface UsePasteUploadOptions {
 
 export function usePasteUpload({ projectKey, itemNumber, onTextChange }: UsePasteUploadOptions) {
   const qc = useQueryClient()
+  // The items that uploads are running for, one entry per upload: a page can move on to another item meanwhile.
+  const [running, setRunning] = useState<readonly string[]>([])
+  const target = `${projectKey}/${itemNumber}`
 
   const handleFile = useCallback(
     async (file: File) => {
@@ -17,6 +20,7 @@ export function usePasteUpload({ projectKey, itemNumber, onTextChange }: UsePast
       const placeholder = `![Uploading ${filename}...]()`
 
       onTextChange((prev) => prev + placeholder)
+      setRunning((all) => [...all, target])
 
       try {
         const attachment = await uploadAttachment(projectKey, itemNumber, file)
@@ -30,9 +34,11 @@ export function usePasteUpload({ projectKey, itemNumber, onTextChange }: UsePast
         qc.invalidateQueries({ queryKey: ['projects', projectKey, 'items', itemNumber, 'attachments'] })
       } catch {
         onTextChange((prev) => prev.replace(placeholder, `[Upload failed: ${filename}]`))
+      } finally {
+        setRunning((all) => all.filter((_, i) => i !== all.indexOf(target)))
       }
     },
-    [projectKey, itemNumber, onTextChange, qc],
+    [projectKey, itemNumber, target, onTextChange, qc],
   )
 
   const handlePaste = useCallback(
@@ -75,5 +81,6 @@ export function usePasteUpload({ projectKey, itemNumber, onTextChange }: UsePast
     [],
   )
 
-  return { handlePaste, handleDrop, handleDragOver }
+  /** `uploading`: the text still holds a placeholder where the file's link goes, so it isn't ready to be saved. */
+  return { handlePaste, handleDrop, handleDragOver, uploading: running.includes(target) }
 }

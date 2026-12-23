@@ -46,7 +46,7 @@ export function ItemPullRequests({ projectKey, itemNumber, itemTitle, readOnly }
             key={pr.id}
             className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-gray-200 px-3 py-2 dark:border-gray-700"
           >
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
+            <div className="flex min-w-0 grow basis-60 items-center gap-1.5 text-sm">
               <span className="shrink-0 text-gray-500 dark:text-gray-400">{pullRef(pr)}</span>
               <Link
                 to={pullRequestPath(projectBase, pr.repository.id, pr.number)}

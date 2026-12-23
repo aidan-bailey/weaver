@@ -27,6 +27,7 @@ import { AppSidebar } from '@/components/AppSidebar'
 import { DockProvider } from '@/contexts/DockContext'
 import { ScreensProvider } from '@/contexts/ScreensContext'
 import { useDockActions, useDockFrame, useDockHalves } from '@/hooks/useDock'
+import { usePageTitle } from '@/hooks/usePageTitle'
 import { useNeedsYouCount } from '@/hooks/useAgentSession'
 import { useWaitingChatCount } from '@/hooks/useAssistant'
 import { Dock } from '@/components/dock/Dock'
@@ -54,6 +55,7 @@ function AppShellContent() {
   const [searchOpen, setSearchOpen] = useState(false)
   const [welcomeOpen, setWelcomeOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
+  const menuButtonRef = useRef<HTMLButtonElement>(null)
 
   const { data: welcomeDismissed, isSuccess: welcomeLoaded, isError: welcomeNotFound } = usePreference<boolean>('welcome_dismissed')
   const { mutate: savePref } = useSetPreference()
@@ -100,6 +102,9 @@ function AppShellContent() {
   // The label follows the URL's scope, so it never names a project the page isn't in.
   const labelProject = scope.projectKey && activeProject?.key === scope.projectKey ? activeProject : undefined
 
+  // The project comes from the URL alone: on a user page the scope is only remembered, and the inbox is no project's.
+  usePageTitle(adminMatch ? t('admin.title') : preferencesMatch ? t('preferences.navTitle') : routeProjectKey)
+
   // If the remembered project no longer exists (e.g. deleted or DB reset), clear
   // the stored key so the sidebar and top bar don't show a stale reference.
   // Skip this for customer projects — we didn't fetch them, so there's no error to act on.
@@ -119,13 +124,22 @@ function AppShellContent() {
 
   useEffect(() => {
     if (!menuOpen) return
-    const handler = (e: MouseEvent) => {
+    const onMouseDown = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setMenuOpen(false)
       }
     }
-    document.addEventListener('mousedown', handler)
-    return () => document.removeEventListener('mousedown', handler)
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      setMenuOpen(false)
+      menuButtonRef.current?.focus()
+    }
+    document.addEventListener('mousedown', onMouseDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
   }, [menuOpen])
 
   // Sequential combos: g-i (inbox), g-o (project items)
@@ -183,7 +197,7 @@ function AppShellContent() {
     <div className="min-h-dvh flex flex-col bg-gray-50 dark:bg-gray-900">
       <nav className="sticky top-0 z-40 pt-(--safe-top) bg-white dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700">
         <div className={containerClass(true)}>
-          <div className="flex justify-between h-14 relative">
+          <div className="flex justify-between gap-2 h-14 relative">
             <div className="flex items-center gap-6 min-w-0">
               {/* Desktop: always show brand name */}
               <button onClick={() => guardedNavigate(p('/projects'))} className="hidden sm:block text-lg font-bold text-indigo-600 dark:text-indigo-400 shrink-0">
@@ -191,20 +205,19 @@ function AppShellContent() {
               </button>
               {/* Mobile: home icon + project key when any project active, brand when none */}
               {labelProject ? (
-                <div className="flex sm:hidden items-center gap-2 min-w-0">
+                <div className="flex sm:hidden items-center gap-1 min-w-0">
+                  {/* The narrowest phones have no room for it beside the key; the menu lists Projects too. */}
                   <button
                     onClick={() => guardedNavigate(p('/projects'))}
-                    className="p-1.5 rounded-md text-indigo-600 dark:text-indigo-400 hover:bg-gray-100 dark:hover:bg-gray-800 shrink-0"
+                    className="-ml-1.5 max-[375px]:hidden p-1.5 rounded-md text-indigo-600 dark:text-indigo-400 hover:bg-gray-100 dark:hover:bg-gray-800 shrink-0"
                     aria-label={t('nav.home')}
                   >
                     <Home className="h-5 w-5" />
                   </button>
-                  <span className="shrink-0">
-                    <ProjectKeyBadge size="nav-mobile">{labelProject.key}</ProjectKeyBadge>
-                  </span>
+                  <ProjectKeyBadge size="nav-mobile">{labelProject.key}</ProjectKeyBadge>
                 </div>
               ) : (
-                <button onClick={() => guardedNavigate(p('/projects'))} className="sm:hidden text-lg font-bold text-indigo-600 dark:text-indigo-400 shrink-0">
+                <button onClick={() => guardedNavigate(p('/projects'))} className="sm:hidden text-lg font-bold text-indigo-600 dark:text-indigo-400 min-w-0 truncate">
                   {brandName}
                 </button>
               )}
@@ -227,7 +240,7 @@ function AppShellContent() {
                 </div>
               ) : null}
             </div>
-            <div className="relative flex items-center gap-1.5 sm:gap-2 shrink-0" ref={menuRef}>
+            <div className="relative flex items-center sm:gap-2 shrink-0" ref={menuRef}>
               <button
                 onClick={() => setSearchOpen(true)}
                 className="p-2 rounded-md text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800"
@@ -293,20 +306,23 @@ function AppShellContent() {
               </button>
               <div className="hidden sm:block w-px h-5 bg-gray-200 dark:bg-gray-700 mx-1" />
               <button
+                ref={menuButtonRef}
                 onClick={() => setMenuOpen(!menuOpen)}
+                aria-label={user?.display_name}
+                aria-expanded={menuOpen}
                 className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300 hover:text-gray-900 dark:hover:text-gray-100"
               >
                 <Avatar name={user?.display_name ?? ''} avatarUrl={user?.avatar_url} size="sm" />
-                <span className="hidden sm:block">{user?.display_name}</span>
+                <span className="hidden lg:block max-w-48 xl:max-w-80 truncate">{user?.display_name}</span>
               </button>
               {menuOpen && (
-                <div className="absolute right-0 top-full mt-1 w-48 bg-white/95 dark:bg-gray-800/95 sm:bg-white/40 sm:dark:bg-gray-800/40 backdrop-blur-sm rounded-md shadow-lg border border-gray-200 dark:border-gray-600 py-1 z-50">
-                  <div className="px-4 py-2 text-xs text-gray-500 dark:text-gray-400 border-b border-gray-100 dark:border-gray-700">
+                <div className="absolute end-0 top-full mt-1 w-max min-w-48 max-w-64 bg-white/95 dark:bg-gray-800/95 sm:bg-white/40 sm:dark:bg-gray-800/40 backdrop-blur-sm rounded-md shadow-lg border border-gray-200 dark:border-gray-600 py-1 z-50">
+                  <div className="px-4 py-2 text-xs text-gray-500 dark:text-gray-400 border-b border-gray-100 dark:border-gray-700 wrap-anywhere">
                     {user?.email}
                   </div>
                   <button
                     onClick={() => { setMenuOpen(false); guardedNavigate('/preferences') }}
-                    className="w-full text-left px-4 py-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
+                    className="w-full text-start px-4 py-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
                   >
                     <UserCog className="h-4 w-4 text-gray-400 dark:text-gray-500" />
                     {t('nav.preferences')}
@@ -314,7 +330,7 @@ function AppShellContent() {
                   {user?.global_role === 'admin' && (
                     <button
                       onClick={() => { setMenuOpen(false); guardedNavigate('/admin') }}
-                      className="w-full text-left px-4 py-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
+                      className="w-full text-start px-4 py-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
                     >
                       <Settings className="h-4 w-4 text-gray-400 dark:text-gray-500" />
                       {t('nav.systemSettings')}
@@ -322,7 +338,7 @@ function AppShellContent() {
                   )}
                   <button
                     onClick={() => { setMenuOpen(false); setWelcomeOpen(true) }}
-                    className="w-full text-left px-4 py-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
+                    className="w-full text-start px-4 py-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
                   >
                     <HelpCircle className="h-4 w-4 text-gray-400 dark:text-gray-500" />
                     {t('nav.help')}
@@ -330,7 +346,7 @@ function AppShellContent() {
                   <div className="border-t border-gray-100 dark:border-gray-700" />
                   <button
                     onClick={handleLogout}
-                    className="w-full text-left px-4 py-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
+                    className="w-full text-start px-4 py-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
                   >
                     <LogOut className="h-4 w-4 text-gray-400 dark:text-gray-500" />
                     {t('nav.signOut')}

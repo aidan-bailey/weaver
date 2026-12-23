@@ -127,7 +127,7 @@ export function SystemWorkflowsPage() {
                     </Link>
                   </Tooltip>
                   <Tooltip content={t('workflows.viewDetails')}>
-                    <Button variant="ghost" size="sm" onClick={() => setViewingWorkflowId(wf.id)}>
+                    <Button variant="ghost" size="sm" aria-label={t('workflows.viewDetails')} onClick={() => setViewingWorkflowId(wf.id)}>
                       <Eye className="h-3.5 w-3.5" />
                     </Button>
                   </Tooltip>
@@ -143,7 +143,7 @@ export function SystemWorkflowsPage() {
                   </Tooltip>
                   <Tooltip content={wf.is_default ? t('admin.workflows.cannotDeleteDefault') : t('common.delete')}>
                     <span>
-                      <Button variant="ghost" size="sm" onClick={() => setDeleteTarget({ id: wf.id, name: wf.name })} disabled={wf.is_default}>
+                      <Button variant="ghost" size="sm" aria-label={t('common.delete')} onClick={() => setDeleteTarget({ id: wf.id, name: wf.name })} disabled={wf.is_default}>
                         <Trash2 className={`h-3.5 w-3.5 ${wf.is_default ? 'text-gray-300 dark:text-gray-600' : 'text-red-500'}`} />
                       </Button>
                     </span>
@@ -172,16 +172,17 @@ export function SystemWorkflowsPage() {
         {['task', 'ticket', 'bug', 'feedback', 'epic'].map((itemType) => {
           const currentWfId = (defaultTypeWorkflows as Record<string, string> | undefined)?.[itemType] ?? ''
           return (
-            <div key={itemType} className="flex items-center justify-between p-3">
-              <span className="text-sm font-medium text-gray-900 dark:text-gray-100">
+            <div key={itemType} className="flex items-center justify-between gap-3 p-3">
+              <span className="shrink-0 text-sm font-medium text-gray-900 dark:text-gray-100">
                 {t(`workitems.types.${itemType}`)}
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex min-w-0 items-center gap-2">
                 {savedId === `dtw:${itemType}` && (
-                  <Check className="h-5 w-5 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
+                  <Check className="h-5 w-5 shrink-0 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
                 )}
                 <select
-                  className="min-w-0 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-1.5 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed"
+                  aria-label={t(`workitems.types.${itemType}`)}
+                  className="min-w-0 truncate rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-1.5 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed"
                   value={currentWfId}
                   onChange={(e) => {
                     const updated = { ...(defaultTypeWorkflows as Record<string, string> ?? {}), [itemType]: e.target.value }
@@ -219,7 +220,6 @@ export function SystemWorkflowsPage() {
           onSuccess={(id) => {
             flashSaved(id)
           }}
-          onError={(msg) => showNotification(msg, 'error')}
         />
       )}
 
@@ -327,12 +327,10 @@ function SystemWorkflowEditorModal({
   workflowId,
   onClose,
   onSuccess,
-  onError,
 }: {
   workflowId: string | null
   onClose: () => void
   onSuccess: (id: string) => void
-  onError: (msg: string) => void
 }) {
   const { t } = useTranslation()
   const { data: existingWorkflow } = useWorkflow(workflowId ?? '')
@@ -482,6 +480,7 @@ function SystemWorkflowEditorModal({
   }
 
   function doSave(input: CreateWorkflowInput) {
+    setValidationError('')
     if (isEdit && workflowId) {
       updateMutation.mutate(
         { workflowId, input },
@@ -491,7 +490,7 @@ function SystemWorkflowEditorModal({
             onClose()
           },
           onError: (err) => {
-            onError(getLocalizedError(err, t, 'workflows.updateError'))
+            setValidationError(getLocalizedError(err, t, 'workflows.updateError'))
           },
         },
       )
@@ -502,7 +501,7 @@ function SystemWorkflowEditorModal({
           onClose()
         },
         onError: (err) => {
-          onError(getLocalizedError(err, t, 'workflows.createError'))
+          setValidationError(getLocalizedError(err, t, 'workflows.createError'))
         },
       })
     }
@@ -547,6 +546,7 @@ function SystemWorkflowEditorModal({
               </li>
             ))}
           </ul>
+          {validationError && <p className="text-sm text-red-600 dark:text-red-400">{validationError}</p>}
           <div className="flex justify-end gap-2 pt-2 border-t border-gray-200 dark:border-gray-700">
             <Button variant="secondary" onClick={() => setPendingDrops(null)} disabled={isPending}>
               {t('admin.workflowActions.dropBack')}
@@ -558,10 +558,6 @@ function SystemWorkflowEditorModal({
         </div>
       ) : (
         <div className="space-y-5">
-          {validationError && (
-            <p className="text-sm text-red-600 dark:text-red-400">{validationError}</p>
-          )}
-
           {/* Name */}
           <Input
             label={t('workflows.workflowName')}
@@ -633,11 +629,13 @@ function SystemWorkflowEditorModal({
             {transitions.length === 0 ? (
               <p className="text-sm text-gray-500 dark:text-gray-400">{t('workflows.noTransitionsYet')}</p>
             ) : (
-              <div className="space-y-2">
+              <div className="space-y-4 sm:space-y-2">
                 {transitions.map((tr, idx) => (
-                  <div key={idx} className="flex items-center gap-2">
+                  // On a phone the two statuses take a line of their own, so that both can be read.
+                  <div key={idx} className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
                     <select
-                      className="min-w-0 flex-1 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      aria-label={t('workflows.fromStatus')}
+                      className="min-w-0 flex-1 basis-[40%] sm:basis-0 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                       value={tr.from_status}
                       onChange={(e) => updateTransition(idx, 'from_status', e.target.value)}
                     >
@@ -647,7 +645,8 @@ function SystemWorkflowEditorModal({
                     </select>
                     <ArrowRight className="h-3.5 w-3.5 text-gray-400 shrink-0" />
                     <select
-                      className="min-w-0 flex-1 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      aria-label={t('workflows.toStatus')}
+                      className="min-w-0 flex-1 basis-[40%] sm:basis-0 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                       value={tr.to_status}
                       onChange={(e) => updateTransition(idx, 'to_status', e.target.value)}
                     >
@@ -657,7 +656,7 @@ function SystemWorkflowEditorModal({
                     </select>
                     <input
                       type="text"
-                      className="min-w-0 w-16 sm:w-28 shrink rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      className="min-w-0 flex-1 basis-1/2 sm:flex-none sm:basis-auto sm:w-28 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                       placeholder={t('workflows.transitionName')}
                       value={tr.name}
                       onChange={(e) => updateTransition(idx, 'name', e.target.value)}
@@ -670,6 +669,7 @@ function SystemWorkflowEditorModal({
                     )}
                     <button
                       type="button"
+                      aria-label={t('common.remove')}
                       className="text-gray-400 hover:text-red-500 p-1"
                       onClick={() => removeTransition(idx)}
                     >
@@ -680,6 +680,9 @@ function SystemWorkflowEditorModal({
               </div>
             )}
           </div>
+
+          {/* Beside the buttons: the top of this long form is scrolled away when Save is pressed. */}
+          {validationError && <p className="text-sm text-red-600 dark:text-red-400">{validationError}</p>}
 
           {/* Actions */}
           <div className="flex justify-end gap-2 pt-2 border-t border-gray-200 dark:border-gray-700">

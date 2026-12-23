@@ -44,7 +44,16 @@ const ROLE_BADGE_COLORS: Record<string, 'indigo' | 'blue' | 'green' | 'gray' | '
   member: 'green',
 }
 
+/** A page of its own for each namespace: what is typed in one's settings never shows in the next one's. */
 export function NamespaceSettingsPage() {
+  const { namespace } = useParams<{ namespace: string }>()
+  // Kept above the namespace's page, which a new slug replaces: that save shows its check mark on the page it opens.
+  const [savedSlug, setSavedSlug] = useState<string | null>(null)
+  return <NamespaceSettings key={namespace} savedSlug={savedSlug} onSaved={setSavedSlug} />
+}
+
+/** `savedSlug` is the namespace whose general settings were saved a moment ago; `onSaved` sets it, and clears it with null. */
+function NamespaceSettings({ savedSlug, onSaved }: { savedSlug: string | null; onSaved: (slug: string | null) => void }) {
   const { t } = useTranslation()
   const { namespace: urlNamespace } = useParams<{ namespace: string }>()
   const slug = fromUrlSegment(urlNamespace ?? 'd')
@@ -151,7 +160,8 @@ export function NamespaceSettingsPage() {
         setSlugInput(null)
         setIconInput(null)
         setColorInput(null)
-        showSaved('general')
+        onSaved(updated.slug)
+        setTimeout(() => onSaved(null), 2000)
         if (updated.slug !== slug) {
           navigate(`/${toUrlSegment(updated.slug)}/settings`, { replace: true })
         }
@@ -297,6 +307,7 @@ export function NamespaceSettingsPage() {
                             type="button"
                             disabled={!canManage}
                             onClick={() => setIconInput(iconName)}
+                            aria-label={iconName}
                             className={`p-2 rounded-lg border-2 transition-all ${
                               selected
                                 ? `border-current ${getColorClasses(currentColor).text} bg-gray-100 dark:bg-gray-700`
@@ -351,7 +362,7 @@ export function NamespaceSettingsPage() {
                 <Button type="submit" disabled={!hasChanges || updateMutation.isPending}>
                   {updateMutation.isPending ? t('common.saving') : t('common.save')}
                 </Button>
-                {saved.general && (
+                {savedSlug === slug && (
                   <Check className="h-5 w-5 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
                 )}
               </div>
@@ -388,31 +399,36 @@ export function NamespaceSettingsPage() {
           {canManage && (
             <div className="border border-gray-200 dark:border-gray-700 rounded-lg p-4 space-y-3">
               <h3 className="text-sm font-medium text-gray-900 dark:text-gray-100">{t('namespaces.inviteByEmail')}</h3>
-              <div className="flex gap-2 items-end">
-                <div className="flex-1 min-w-0">
+              <div className="flex flex-wrap gap-2 items-end">
+                {/* With no room for the address beside the role and the button, it takes a line of its own. */}
+                <div className="min-w-0 flex-1 basis-64">
                   <Input
                     type="email"
+                    aria-label={t('namespaces.inviteByEmail')}
                     placeholder={t('namespaces.emailInvitePlaceholder')}
                     value={emailInput}
                     onChange={(e) => setEmailInput(e.target.value)}
                   />
                 </div>
-                <select
-                  className="shrink-0 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-2 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  value={newMemberRole}
-                  onChange={(e) => setNewMemberRole(e.target.value)}
-                >
-                  {ROLE_OPTIONS.map((role) => (
-                    <option key={role} value={role}>{t(`namespaces.roles.${role}`)}</option>
-                  ))}
-                </select>
-                <Button
-                  disabled={!emailInput.trim() || createInviteMutation.isPending}
-                  onClick={() => setShowEmailInviteModal(true)}
-                >
-                  {createInviteMutation.isPending ? t('common.saving') : t('namespaces.sendInvite')}
-                </Button>
-                {saved.emailInvite && <Check className="h-5 w-5 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />}
+                <div className="flex flex-wrap items-end gap-2">
+                  <select
+                    className="shrink-0 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-2 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    aria-label={t('admin.directory.col.role')}
+                    value={newMemberRole}
+                    onChange={(e) => setNewMemberRole(e.target.value)}
+                  >
+                    {ROLE_OPTIONS.map((role) => (
+                      <option key={role} value={role}>{t(`namespaces.roles.${role}`)}</option>
+                    ))}
+                  </select>
+                  <Button
+                    disabled={!emailInput.trim() || createInviteMutation.isPending}
+                    onClick={() => setShowEmailInviteModal(true)}
+                  >
+                    {createInviteMutation.isPending ? t('common.saving') : t('namespaces.sendInvite')}
+                  </Button>
+                  {saved.emailInvite && <Check className="h-5 w-5 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />}
+                </div>
               </div>
             </div>
           )}
@@ -438,13 +454,14 @@ export function NamespaceSettingsPage() {
                         <p className="text-xs text-gray-500 dark:text-gray-400 truncate">{member.email}</p>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 flex-shrink-0 ml-auto">
+                    <div className="flex items-center gap-2 flex-shrink-0 ms-auto">
                       {canEditRole ? (
                         <>
                           {saved[`role:${member.user_id}`] && <Check className="h-5 w-5 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />}
                           <Tooltip content={isLastOwner ? t('namespaces.lastOwnerTooltip') : undefined}>
                             <select
                               className="rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed"
+                              aria-label={t('admin.directory.col.role')}
                               value={member.role}
                               onChange={(e) => handleRoleChange(member.user_id, e.target.value)}
                               disabled={updateRoleMutation.isPending || isLastOwner}
@@ -460,6 +477,7 @@ export function NamespaceSettingsPage() {
                               className={`p-1 ${isLastOwner ? 'text-gray-300 dark:text-gray-600 cursor-not-allowed' : 'text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300'}`}
                               onClick={() => !isLastOwner && setRemoveTarget({ userId: member.user_id, name: member.display_name })}
                               disabled={isLastOwner}
+                              aria-label={t('common.remove')}
                             >
                               <Trash2 className="h-4 w-4" />
                             </button>
@@ -486,7 +504,7 @@ export function NamespaceSettingsPage() {
                       </p>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 flex-shrink-0 ml-auto">
+                  <div className="flex items-center gap-2 flex-shrink-0 ms-auto">
                     <Badge color="yellow">{t('namespaces.invitedBadge')}</Badge>
                     <Badge color={ROLE_BADGE_COLORS[invite.role] ?? 'gray'}>
                       {t(`namespaces.roles.${invite.role}`)}
@@ -495,6 +513,7 @@ export function NamespaceSettingsPage() {
                       <button
                         className="p-1 text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300"
                         onClick={() => setRevokeTarget({ id: invite.id, email: invite.invitee_email ?? '' })}
+                        aria-label={t('namespaces.revokeInviteConfirmTitle')}
                       >
                         <Trash2 className="h-4 w-4" />
                       </button>
@@ -545,6 +564,9 @@ export function NamespaceSettingsPage() {
               value={deleteConfirmText}
               onChange={(e) => setDeleteConfirmText(e.target.value)}
               placeholder={namespace.slug}
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
             />
             <div className="flex justify-end gap-2 mt-4">
               <Button variant="secondary" onClick={() => setShowDeleteModal(false)}>{t('common.cancel')}</Button>

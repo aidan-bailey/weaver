@@ -154,13 +154,14 @@ export async function deleteOncallOverride(projectKey: string, teamId: string, o
   await api.delete(`${nsPrefix()}/projects/${projectKey}/teams/${teamId}/oncall/overrides/${overrideId}`)
 }
 
+/** One page of a rotation's history, newest first, and how many entries the history has in all. */
 export async function getOncallHistory(projectKey: string, teamId: string, limit?: number, offset?: number) {
   const params: Record<string, string> = {}
   if (limit !== undefined) params.limit = String(limit)
   if (offset !== undefined) params.offset = String(offset)
-  const res = await api.get<DataResponse<OncallRotationHistory[]>>(
+  const res = await api.get<DataResponse<OncallRotationHistory[]> & { total: number }>(
     `${nsPrefix()}/projects/${projectKey}/teams/${teamId}/oncall/history`,
     { params },
   )
-  return res.data.data
+  return { entries: res.data.data, total: res.data.total }
 }

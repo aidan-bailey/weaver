@@ -19,7 +19,8 @@ func NewEscalationRepository(db *sql.DB) *EscalationRepository {
 	return &EscalationRepository{db: db}
 }
 
-// Create inserts a new escalation list with its levels and level users in a single transaction.
+// Create inserts a new escalation list with its levels and level users in a
+// single transaction. A name the project already has is model.ErrAlreadyExists.
 func (r *EscalationRepository) Create(ctx context.Context, el *model.EscalationList) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -33,7 +34,7 @@ func (r *EscalationRepository) Create(ctx context.Context, el *model.EscalationL
 		 RETURNING created_at, updated_at`,
 		el.ID, el.ProjectID, el.Name).Scan(&el.CreatedAt, &el.UpdatedAt)
 	if err != nil {
-		return fmt.Errorf("inserting escalation list: %w", err)
+		return mapUniqueWriteError(err, "inserting escalation list")
 	}
 
 	if err := insertLevels(ctx, tx, el); err != nil {
@@ -101,7 +102,8 @@ func (r *EscalationRepository) List(ctx context.Context, projectID uuid.UUID) ([
 	return lists, nil
 }
 
-// Update replaces an escalation list's name, levels, and level users.
+// Update replaces an escalation list's name, levels, and level users. A name
+// another list of the project has is model.ErrAlreadyExists.
 func (r *EscalationRepository) Update(ctx context.Context, el *model.EscalationList) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -114,7 +116,7 @@ func (r *EscalationRepository) Update(ctx context.Context, el *model.EscalationL
 		`UPDATE escalation_lists SET name = $1, updated_at = now() WHERE id = $2`,
 		el.Name, el.ID)
 	if err != nil {
-		return fmt.Errorf("updating escalation list: %w", err)
+		return mapUniqueWriteError(err, "updating escalation list")
 	}
 	n, err := result.RowsAffected()
 	if err != nil {

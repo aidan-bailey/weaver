@@ -17,9 +17,11 @@ import { CheckCircle2, Circle, CircleDot, ListPlus, Loader2, XCircle } from 'luc
 import { getMarkdownComponents } from '@/components/ui/markdownComponents'
 import { useComments, useCreateInlineComment } from '@/hooks/useWorkItems'
 import { useMembers } from '@/hooks/useProjects'
+import { UnsavedFormsTab } from '@/contexts/UnsavedFormsContext'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { usePreference } from '@/hooks/usePreferences'
 import { rehypeSourcePos, resolveSelection, findAnchorRange, findLineElement, type AnchorDraft } from '@/lib/inlineAnchor'
+import { getLocalizedError } from '@/utils/apiError'
 import { classifyTaskListLine } from '@/utils/subItems'
 import { middleClickProps, openInNewWindow } from '@/utils/middleClick'
 import { InlineCommentComposer } from './InlineCommentComposer'
@@ -139,8 +141,8 @@ export function DescriptionWithInlineComments({
   const [pending, setPending] = useState<{ draft: AnchorDraft; pos: FloatingPos } | null>(null)
   const [composer, setComposer] = useState<{ draft: AnchorDraft; pos: FloatingPos } | null>(null)
   const [gutter, setGutter] = useState<GutterMarker[]>([])
-  // Where the inline-thread overlay is pinned (below the anchored line).
-  const [threadPos, setThreadPos] = useState<FloatingPos | null>(null)
+  // How far down the inline-thread overlay is pinned (below the anchored line).
+  const [threadTop, setThreadTop] = useState<number | null>(null)
 
   const baseComponents = useMemo(
     () => getMarkdownComponents({ onImageClick, onAttachmentLinkClick }),
@@ -295,7 +297,7 @@ export function DescriptionWithInlineComments({
                 className={`group/conv relative ml-1.5 inline-flex items-center justify-center w-5 h-5 rounded align-middle text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 dark:text-gray-500 dark:hover:text-indigo-400 dark:hover:bg-indigo-900/30 transition-opacity focus:opacity-100 disabled:opacity-50 ${
                   isConverting
                     ? 'opacity-100'
-                    : 'sm:opacity-0 sm:group-hover/checkbox:opacity-100'
+                    : 'can-hover:opacity-0 group-hover/checkbox:opacity-100'
                 }`}
               >
                 {isConverting ? (
@@ -371,11 +373,13 @@ export function DescriptionWithInlineComments({
     () => orderedRoots.findIndex((c) => c.id === openThreadRootId),
     [orderedRoots, openThreadRootId],
   )
+  const steppedRef = useRef<'prev' | 'next' | null>(null)
   const navigateThread = useCallback(
     (delta: number) => {
       if (orderedRoots.length === 0) return
       const base = openIndex < 0 ? 0 : openIndex
       const next = (base + delta + orderedRoots.length) % orderedRoots.length
+      steppedRef.current = delta < 0 ? 'prev' : 'next'
       onOpenThread?.(orderedRoots[next].id)
     },
     [orderedRoots, openIndex, onOpenThread],
@@ -476,7 +480,7 @@ export function DescriptionWithInlineComments({
   // never resizes the description body.
   useLayoutEffect(() => {
     if (!openRoot?.anchor) {
-      setThreadPos(null)
+      setThreadTop(null)
       return
     }
     const prose = proseRef.current
@@ -497,20 +501,38 @@ export function DescriptionWithInlineComments({
       const el = findLineElement(prose, a.end_line) ?? findLineElement(prose, a.start_line)
       if (el) rect = el.getBoundingClientRect()
     }
-    // Left-align to the text column; vertical position tracks the line.
-    setThreadPos({ top: rect ? rect.bottom - wRect.top + 6 : 0, left: 36 })
+    setThreadTop(rect ? rect.bottom - wRect.top + 6 : 0)
   }, [openRoot, description, comments])
 
   const threadRef = useRef<HTMLDivElement>(null)
+  const threadShown = openRoot !== null && threadTop !== null
+  // All threads share one scrolling box, and each has its own arrows: the next thread opens at its top, and an arrow
+  // that was pressed keeps the focus, so that pressing it again goes on.
+  useLayoutEffect(() => {
+    const box = threadRef.current
+    if (!threadShown || !box) return
+    const stepped = steppedRef.current
+    steppedRef.current = null
+    box.scrollTop = 0
+    if (!stepped) return
+    // A thread kept for its typed reply is hidden, and its arrows have no box.
+    for (const arrow of box.querySelectorAll<HTMLElement>(`[data-step="${stepped}"]`)) {
+      if (arrow.getClientRects().length > 0) arrow.focus({ preventScroll: true })
+    }
+  }, [openThreadRootId, threadShown])
+
   useEffect(() => {
     if (openRoot && threadRef.current) {
       threadRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
     }
-  }, [openRoot, threadPos])
+  }, [openRoot, threadTop])
 
+  // Set at once: isPending comes with the next render, and a double click before it would post the comment twice.
+  const submitting = useRef(false)
   const handleSubmit = useCallback(
     (body: string) => {
-      if (!composer) return
+      if (!composer || submitting.current) return
+      submitting.current = true
       const { draft } = composer
       createInline.mutate(
         {
@@ -529,51 +551,62 @@ export function DescriptionWithInlineComments({
             setPending(null)
             onOpenThread?.(created.id)
           },
+          onSettled: () => {
+            submitting.current = false
+          },
         },
       )
     },
     [composer, createInline, onOpenThread],
   )
 
-  // The gutter and its reserved space only exist once the description has at
-  // least one anchored comment — an empty description gets no left inset.
-  const hasInlineComments = roots.length > 0
+  // The page opens the description's editor on a double click, which would drop what is typed in these two boxes.
+  const keepDoubleClick = (e: React.MouseEvent) => e.stopPropagation()
+
+  // The gutter's space is reserved only for a comment that draws a marker in
+  // it: an outdated one has none, and its text keeps the full width.
+  const hasMarkers = roots.some((c) => c.anchor?.status === 'active')
 
   return (
-    // -ml-2 cancels the description box's left padding so the gutter sits
-    // flush against the box edge (only when there is a gutter to show).
-    <div ref={wrapperRef} className={`relative ${hasInlineComments ? '-ml-2' : ''}`}>
-      {/* Left gutter with a comment marker per anchored line. */}
-      <div className="absolute left-0 top-0 bottom-0 w-6" aria-hidden={gutter.length === 0}>
-        {gutter.map((m) => (
-          <button
-            key={m.rootId}
-            type="button"
-            data-testid="inline-comment-gutter-icon"
-            title={t('inlineComments.gutterTooltip', { count: m.count })}
-            className="absolute left-0 inline-flex items-center justify-center w-6 h-6 rounded-md text-indigo-500 hover:text-indigo-700 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 transition-colors"
-            style={{ top: m.top }}
-            onClick={() => onOpenThread?.(openThreadRootId === m.rootId ? null : m.rootId)}
-          >
-            <svg className="w-4 h-4" viewBox="0 0 20 20" fill="currentColor">
-              <path d="M2 4a2 2 0 012-2h12a2 2 0 012 2v8a2 2 0 01-2 2H7l-4 4v-4H4a2 2 0 01-2-2V4z" />
-            </svg>
-            {m.count > 1 && (
-              <span
-                data-testid="inline-comment-gutter-count"
-                className="absolute -top-1 -right-1 inline-flex items-center justify-center min-w-[14px] h-[14px] px-0.5 rounded-full bg-indigo-600 text-white text-[9px] font-semibold leading-none"
-              >
-                {m.count}
+    // -ml-2 cancels the description box's left padding (it has none on a phone)
+    // so the gutter sits flush against the box edge, only when there is one.
+    <div ref={wrapperRef} className={`relative ${hasMarkers ? 'sm:-ml-2' : ''}`}>
+      {/* Left gutter with a comment marker per anchored line. Not drawn empty: it would lie over the text's start and take its clicks. */}
+      {gutter.length > 0 && (
+        <div className="absolute left-0 top-0 bottom-0 w-6">
+          {gutter.map((m) => (
+            <button
+              key={m.rootId}
+              type="button"
+              data-testid="inline-comment-gutter-icon"
+              aria-label={t('inlineComments.gutterTooltip', { count: m.count })}
+              className="group/marker absolute left-0 hover:z-20 inline-flex items-center justify-center w-6 h-6 rounded-md text-indigo-500 hover:text-indigo-700 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 transition-colors"
+              style={{ top: m.top }}
+              onClick={() => onOpenThread?.(openThreadRootId === m.rootId ? null : m.rootId)}
+            >
+              <svg className="w-4 h-4" viewBox="0 0 20 20" fill="currentColor">
+                <path d="M2 4a2 2 0 012-2h12a2 2 0 012 2v8a2 2 0 01-2 2H7l-4 4v-4H4a2 2 0 01-2-2V4z" />
+              </svg>
+              {m.count > 1 && (
+                <span
+                  data-testid="inline-comment-gutter-count"
+                  className="absolute -top-1 -right-1 inline-flex items-center justify-center min-w-[14px] h-[14px] px-0.5 rounded-full bg-indigo-600 text-white text-[9px] font-semibold leading-none"
+                >
+                  {m.count}
+                </span>
+              )}
+              <span className="pointer-events-none absolute left-full top-1/2 -translate-y-1/2 ml-1.5 px-2 py-1 text-xs text-white bg-gray-900 dark:bg-gray-700 rounded whitespace-nowrap opacity-0 group-hover/marker:opacity-100 transition-opacity">
+                {t('inlineComments.gutterTooltip', { count: m.count })}
               </span>
-            )}
-          </button>
-        ))}
-      </div>
+            </button>
+          ))}
+        </div>
+      )}
 
       {convertError && (
         <p
           data-testid="convert-checkbox-error"
-          className={`text-xs text-red-600 dark:text-red-400 mb-1.5 ${hasInlineComments ? 'pl-9' : ''}`}
+          className={`text-xs text-red-600 dark:text-red-400 mb-1.5 ${hasMarkers ? 'pl-7 sm:pl-9' : ''}`}
         >
           {convertError}
         </p>
@@ -582,7 +615,7 @@ export function DescriptionWithInlineComments({
       <div
         ref={proseRef}
         data-testid="description-body"
-        className={`prose prose-sm dark:prose-invert max-w-none text-gray-700 dark:text-gray-300 break-words ${hasInlineComments ? 'pl-9' : ''}`}
+        className={`prose prose-sm dark:prose-invert max-w-none text-gray-700 dark:text-gray-300 break-words ${hasMarkers ? 'pl-7 sm:pl-9' : ''}`}
       >
         <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSourcePos]} components={markdownComponents}>
           {description}
@@ -597,11 +630,14 @@ export function DescriptionWithInlineComments({
           // preventDefault on mousedown keeps the selection alive through the click.
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
+            createInline.reset()
+            submitting.current = false
             setComposer(pending)
             setPending(null)
           }}
           className="absolute z-20 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-xs shadow-lg"
-          style={{ top: pending.pos.top, left: pending.pos.left }}
+          // Kept inside the text column: 8rem holds the label in every language.
+          style={{ top: pending.pos.top, left: `min(${pending.pos.left}px, calc(100% - 8rem))` }}
         >
           <svg className="w-3.5 h-3.5" viewBox="0 0 20 20" fill="currentColor">
             <path d="M2 4a2 2 0 012-2h12a2 2 0 012 2v8a2 2 0 01-2 2H7l-4 4v-4H4a2 2 0 01-2-2V4z" />
@@ -612,10 +648,16 @@ export function DescriptionWithInlineComments({
 
       {/* Floating composer for a new inline comment. */}
       {composer && (
-        <div className="absolute z-30" style={{ top: composer.pos.top, left: composer.pos.left }}>
+        // Kept inside the text column (w-80 is 20rem): past it a phone's screen ends, and on a desktop the Properties panel paints over it.
+        <div
+          className="absolute z-30 w-80 max-w-full"
+          style={{ top: composer.pos.top, left: `min(${composer.pos.left}px, max(0px, calc(100% - 20rem)))` }}
+          onDoubleClick={keepDoubleClick}
+        >
           <InlineCommentComposer
             selectedText={composer.draft.selectedText}
             submitting={createInline.isPending}
+            error={createInline.isError ? getLocalizedError(createInline.error, t, 'workitems.detail.updateError') : undefined}
             onSubmit={handleSubmit}
             onCancel={() => setComposer(null)}
           />
@@ -623,28 +665,34 @@ export function DescriptionWithInlineComments({
       )}
 
       {/* Inline conversation thread — a floating overlay so it never resizes
-          the description body. */}
-      {openRoot && threadPos && (
-        <div
-          ref={threadRef}
-          className="absolute z-30 w-[26rem] max-w-[calc(100%-2.5rem)] max-h-[75dvh] overflow-y-auto"
-          style={{ top: threadPos.top, left: threadPos.left }}
-        >
-          <InlineCommentThread
-            projectKey={projectKey}
-            itemNumber={itemNumber}
-            root={openRoot}
-            replies={repliesByRoot.get(openRoot.id) ?? []}
-            members={members ?? []}
-            readOnly={readOnly}
-            onClose={() => onOpenThread?.(null)}
-            position={openIndex + 1}
-            total={orderedRoots.length}
-            onPrev={() => navigateThread(-1)}
-            onNext={() => navigateThread(1)}
-          />
-        </div>
-      )}
+          the description body. A thread that isn't open stays mounted while it holds a typed reply, so that the
+          reply, and the reason it didn't save, stay with their own comment. */}
+      <div
+        ref={threadRef}
+        hidden={!threadShown}
+        // Starts where the text does: after the gutter only when there is one.
+        className={`absolute z-30 w-[26rem] max-h-[75dvh] overflow-y-auto ${hasMarkers ? 'left-7 sm:left-9 max-w-[calc(100%-2.5rem)]' : 'start-0 max-w-full'}`}
+        style={{ top: threadTop ?? 0 }}
+        onDoubleClick={keepDoubleClick}
+      >
+        {orderedRoots.map((root, i) => (
+          <UnsavedFormsTab key={root.id} active={root.id === openThreadRootId}>
+            <InlineCommentThread
+              projectKey={projectKey}
+              itemNumber={itemNumber}
+              root={root}
+              replies={repliesByRoot.get(root.id) ?? []}
+              members={members ?? []}
+              readOnly={readOnly}
+              onClose={() => onOpenThread?.(null)}
+              position={i + 1}
+              total={orderedRoots.length}
+              onPrev={() => navigateThread(-1)}
+              onNext={() => navigateThread(1)}
+            />
+          </UnsavedFormsTab>
+        ))}
+      </div>
     </div>
   )
 }

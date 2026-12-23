@@ -3,9 +3,10 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { ArrowRight, MessageSquare } from 'lucide-react'
 import { Avatar } from '@/components/ui/Avatar'
-import { UserName } from '@/components/ui/UserName'
+import { AgentAvatar, UserName } from '@/components/ui/UserName'
 import { Button } from '@/components/ui/Button'
 import { DataTable, type Column } from '@/components/ui/DataTable'
+import { ScrollableRow } from '@/components/ui/ScrollableRow'
 import { Select } from '@/components/ui/Select'
 import { Spinner } from '@/components/ui/Spinner'
 import { PullRequestStateBadge, PullRequestTime } from '@/components/pullRequests/PullRequestBits'
@@ -23,7 +24,7 @@ const STATES: PullRequestFilter['state'][] = ['open', 'closed', 'merged', 'all']
  * the repository live in the address (`pullFilterFromParams`); the default list has a clean URL.
  */
 export function PullRequestList({ projectKey, repositoryId }: { projectKey: string; repositoryId?: string }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { p } = useNamespacePath()
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
@@ -59,19 +60,23 @@ export function PullRequestList({ projectKey, repositoryId }: { projectKey: stri
   }
 
   // Fixed widths: state 112 + author 112 + opened 112 + comments 128 = 464px, which leaves Title
-  // ~484px of the ~948px content area at 1280px with the namespace sidebar open. The branches column
-  // (160px) shows from 2xl up, and is last because DataTable's hidden <col> shifts the widths after it.
+  // ~484px of the ~948px content area at 1280px with the namespace sidebar open. Below xl the author, opened
+  // and comments columns would leave Title nothing, so the title cell shows them on a line of its own. The
+  // branches column (160px) shows from 2xl up, and is last because DataTable's hidden <col> shifts the widths
+  // after it.
+  // German months ("vor 11 Monaten") need more than the 112px that hold every English time.
+  const timeWidth = i18n.resolvedLanguage === 'en' ? 'w-28' : 'w-32'
   const columns: Column<PullRequest>[] = [
     {
       key: 'title',
       header: t('pullRequests.column.pullRequest'),
       render: (pr) => (
-        <div className="flex items-center gap-1.5">
-          <span className="shrink-0 text-gray-500 dark:text-gray-400">{pullRef(pr)}</span>
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 xl:flex-nowrap">
+          <span className="min-w-0 truncate text-gray-500 dark:text-gray-400 xl:shrink-0">{pullRef(pr)}</span>
           <Link
             to={pagePath(pr)}
             onClick={(e) => e.stopPropagation()}
-            className="truncate font-medium text-gray-900 hover:text-indigo-600 dark:text-gray-100 dark:hover:text-indigo-400"
+            className="order-1 line-clamp-3 basis-full whitespace-normal break-words font-medium text-gray-900 hover:text-indigo-600 dark:text-gray-100 dark:hover:text-indigo-400 xl:order-none xl:block xl:basis-auto xl:truncate"
           >
             {pr.title}
           </Link>
@@ -80,6 +85,27 @@ export function PullRequestList({ projectKey, repositoryId }: { projectKey: stri
               {t('pullRequests.github.number', { number: pr.github.number })}
             </span>
           )}
+          <span className="order-2 flex min-w-0 basis-full flex-wrap items-center gap-x-1.5 text-xs text-gray-500 dark:text-gray-400 xl:hidden">
+            {/* Each part carries the dot after it, so no line begins with one. */}
+            {pr.author && (
+              <span className="flex min-w-0 items-center gap-x-1.5">
+                <AgentAvatar name={pr.author.display_name} user={pr.author} />
+                <span className="min-w-0 truncate"><UserName name={pr.author.display_name} user={pr.author} /></span>
+                <span aria-hidden="true">·</span>
+              </span>
+            )}
+            <span className="flex shrink-0 gap-x-1.5">
+              <PullRequestTime iso={pr.created_at} />
+              {pr.comment_count > 0 && <span aria-hidden="true">·</span>}
+            </span>
+            {pr.comment_count > 0 && (
+              <span className="inline-flex shrink-0 items-center gap-1">
+                <MessageSquare className="h-3 w-3" aria-hidden="true" />
+                <span className="sr-only">{t('pullRequests.column.comments')}</span>
+                {pr.comment_count}
+              </span>
+            )}
+          </span>
         </div>
       ),
     },
@@ -88,6 +114,7 @@ export function PullRequestList({ projectKey, repositoryId }: { projectKey: stri
       key: 'author',
       header: t('pullRequests.column.author'),
       className: 'w-28',
+      hiddenBelow: 'xl',
       render: (pr) =>
         pr.author ? (
           <span className="flex items-center gap-1.5 min-w-0">
@@ -98,11 +125,12 @@ export function PullRequestList({ projectKey, repositoryId }: { projectKey: stri
           <span className="text-gray-400 dark:text-gray-500">&mdash;</span>
         ),
     },
-    { key: 'opened', header: t('pullRequests.column.opened'), className: 'w-28', render: (pr) => <PullRequestTime iso={pr.created_at} /> },
+    { key: 'opened', header: t('pullRequests.column.opened'), className: timeWidth, hiddenBelow: 'xl', render: (pr) => <PullRequestTime iso={pr.created_at} /> },
     {
       key: 'comments',
       header: t('pullRequests.column.comments'),
       className: 'w-32',
+      hiddenBelow: 'xl',
       render: (pr) => (
         <span className="inline-flex items-center gap-1 text-gray-600 dark:text-gray-300">
           <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
@@ -166,23 +194,26 @@ export function PullRequestList({ projectKey, repositoryId }: { projectKey: stri
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        <div role="group" aria-label={t('pullRequests.filter.state')} className="inline-flex rounded-md shadow-sm">
-          {STATES.map((value) => (
-            <button
-              key={value}
-              type="button"
-              aria-pressed={filter.state === value}
-              onClick={() => updateFilter({ state: value })}
-              className={`inline-flex items-center border px-3 py-1.5 text-sm font-medium first:rounded-l-md last:rounded-r-md -ml-px first:ml-0 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:z-10 ${
-                filter.state === value
-                  ? 'border-indigo-600 bg-indigo-600 text-white z-10'
-                  : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700'
-              }`}
-            >
-              {stateLabels[value]}
-            </button>
-          ))}
-        </div>
+        {/* The padding keeps the buttons' shadow and focus ring inside the box that scrolls. */}
+        <ScrollableRow className="-m-1 max-w-full" contentClassName="p-1" gradientFrom="from-gray-50 dark:from-gray-900">
+          <div role="group" aria-label={t('pullRequests.filter.state')} className="inline-flex shrink-0 rounded-md shadow-sm">
+            {STATES.map((value) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={filter.state === value}
+                onClick={() => updateFilter({ state: value })}
+                className={`inline-flex items-center border px-3 py-1.5 text-sm font-medium first:rounded-s-md last:rounded-e-md -ms-px first:ms-0 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:z-10 ${
+                  filter.state === value
+                    ? 'border-indigo-600 bg-indigo-600 text-white z-10'
+                    : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700'
+                }`}
+              >
+                {stateLabels[value]}
+              </button>
+            ))}
+          </div>
+        </ScrollableRow>
         {!repositoryId && repoFilter.shown && (
           <div className="w-48">
             <Select

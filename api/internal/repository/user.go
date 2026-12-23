@@ -33,6 +33,12 @@ const listUsersQuery = `SELECT ` + userColumns + ` FROM users u ` + agentJoin + 
 // is the ILIKE pattern, '%%' for everyone: a person matches by part of the email
 // or name, an agent by part of the name or by its whole address. Part of an
 // address would match every agent, since they all share a domain and a prefix.
+//
+// namespace_slugs are the namespaces a user belongs to, as in
+// NamespaceRepository.ListByUser: the ones they are a member of, and the ones
+// they work on a project in. The latter are named only where the caller can see
+// the namespace, so that sharing one project with someone doesn't tell which
+// other namespaces their projects are in.
 const searchUsersQuery = `WITH found AS (
 		(SELECT u.id
 		 FROM users u
@@ -55,15 +61,25 @@ const searchUsersQuery = `WITH found AS (
 		   AND ($2 = '%%' OR u.display_name ILIKE $2 OR lower($2::text) = lower('%' || u.email || '%'))
 		 ORDER BY u.display_name ASC
 		 LIMIT 20)
+	), caller_namespaces AS (
+		SELECT ns.id FROM namespaces ns
+		WHERE EXISTS (SELECT 1 FROM users c WHERE c.id = $1 AND c.global_role = 'admin')
+		   OR EXISTS (SELECT 1 FROM namespace_members nm WHERE nm.namespace_id = ns.id AND nm.user_id = $1)
+		   OR EXISTS (SELECT 1 FROM projects p JOIN project_members pm ON pm.project_id = p.id
+		              WHERE p.namespace_id = ns.id AND p.deleted_at IS NULL AND pm.user_id = $1)
 	)
 	SELECT ` + userColumns + `,
-	       COALESCE(array_agg(DISTINCT ns.slug) FILTER (WHERE ns.slug IS NOT NULL), '{}') AS namespace_slugs
+	       ARRAY(
+	         SELECT ns.slug FROM namespaces ns
+	         WHERE EXISTS (SELECT 1 FROM namespace_members nm WHERE nm.namespace_id = ns.id AND nm.user_id = u.id)
+	            OR (ns.id IN (SELECT id FROM caller_namespaces)
+	                AND EXISTS (SELECT 1 FROM projects p JOIN project_members pm ON pm.project_id = p.id
+	                            WHERE p.namespace_id = ns.id AND p.deleted_at IS NULL AND pm.user_id = u.id))
+	         ORDER BY ns.slug
+	       ) AS namespace_slugs
 	FROM found f
 	JOIN users u ON u.id = f.id
 	` + agentJoin + `
-	LEFT JOIN namespace_members nm ON nm.user_id = u.id
-	LEFT JOIN namespaces ns ON ns.id = nm.namespace_id
-	GROUP BY u.id, a.icon, a.deleted_at
 	ORDER BY (u.kind = 'agent'), u.display_name ASC`
 
 // UserRepository handles user persistence.
@@ -144,7 +160,7 @@ func (r *UserRepository) UpdateAvatarURL(ctx context.Context, id uuid.UUID, avat
 
 // Search returns the active people visible to the caller (co-project members),
 // 20 at most, followed by the active agents, 20 at most, each augmented with
-// the slugs of namespaces they're members of. Each group is ordered by name.
+// the slugs of the namespaces they belong to. Each group is ordered by name.
 // When query is non-empty, people are filtered by email or display_name (ILIKE)
 // and agents by display_name (ILIKE) or their whole email, in any case.
 func (r *UserRepository) Search(ctx context.Context, callerID uuid.UUID, query string) ([]model.UserWithNamespaces, error) {

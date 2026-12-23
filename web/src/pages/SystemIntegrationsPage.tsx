@@ -175,6 +175,9 @@ export function SystemIntegrationsPage() {
                 value={cfg.smtp_host}
                 onChange={(e) => updateField('smtp_host', e.target.value)}
                 placeholder={t('admin.integrations.smtp.smtpHostPlaceholder')}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
               />
               <Input
                 label={t('admin.integrations.smtp.smtpPort')}
@@ -190,6 +193,9 @@ export function SystemIntegrationsPage() {
                 value={cfg.username}
                 onChange={(e) => updateField('username', e.target.value)}
                 placeholder={t('admin.integrations.smtp.usernamePlaceholder')}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
               />
               <Input
                 label={t('admin.integrations.smtp.password')}
@@ -269,6 +275,9 @@ export function SystemIntegrationsPage() {
                   value={cfg.imap_host}
                   onChange={(e) => updateField('imap_host', e.target.value)}
                   placeholder={t('admin.integrations.smtp.imapHostPlaceholder')}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                 />
                 <Input
                   label={t('admin.integrations.smtp.imapPort')}

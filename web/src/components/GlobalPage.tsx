@@ -27,9 +27,9 @@ export function GlobalPageHeader({ title, scopeLabel, isGlobal, namespaces, sele
   const { t } = useTranslation()
   return (
     <div className="sticky-page-header flex flex-wrap items-center gap-x-4 gap-y-2">
-      <h1 className="text-lg font-semibold text-gray-900 dark:text-gray-100 shrink-0">
+      <h1 className="min-w-0 text-lg font-semibold text-gray-900 dark:text-gray-100">
         {title}
-        <span className="ml-2 text-sm font-normal text-gray-500 dark:text-gray-400">{scopeLabel}</span>
+        <span className="ms-2 text-sm font-normal text-gray-500 dark:text-gray-400">{scopeLabel}</span>
       </h1>
       <div className="flex flex-wrap items-center gap-2 flex-1 justify-end">
         {isGlobal && (

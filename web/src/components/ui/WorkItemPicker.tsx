@@ -162,7 +162,7 @@ export function WorkItemPicker({
                     type="button"
                     // The focus stays in the input, not on an option that is about to go.
                     onMouseDown={(e) => e.preventDefault()}
-                    className={`w-full text-left px-3 py-2 text-sm ${idx === activeIndex ? 'bg-gray-100 dark:bg-gray-700' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}
+                    className={`w-full text-start px-3 py-2 text-sm ${idx === activeIndex ? 'bg-gray-100 dark:bg-gray-700' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}
                     onClick={() => {
                       onSelect(item.displayId)
                       setOpen(false)

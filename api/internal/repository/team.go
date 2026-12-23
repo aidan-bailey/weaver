@@ -78,14 +78,15 @@ func (r *TeamRepository) SearchFTS(ctx context.Context, query string, fullProjec
 	return results, rows.Err()
 }
 
-// Create inserts a new team.
+// Create inserts a new team. A name the project already has is
+// model.ErrAlreadyExists.
 func (r *TeamRepository) Create(ctx context.Context, t *model.Team) error {
 	_, err := r.db.ExecContext(ctx,
 		`INSERT INTO teams (id, project_id, name, description)
 		 VALUES ($1, $2, $3, $4)`,
 		t.ID, t.ProjectID, t.Name, t.Description)
 	if err != nil {
-		return fmt.Errorf("inserting team: %w", err)
+		return mapUniqueWriteError(err, "inserting team")
 	}
 	return nil
 }
@@ -111,14 +112,15 @@ func (r *TeamRepository) List(ctx context.Context, projectID uuid.UUID) ([]model
 	return scanTeams(rows)
 }
 
-// Update modifies a team's mutable fields.
+// Update modifies a team's mutable fields. A name another team of the project
+// has is model.ErrAlreadyExists.
 func (r *TeamRepository) Update(ctx context.Context, t *model.Team) error {
 	result, err := r.db.ExecContext(ctx,
 		`UPDATE teams SET name = $1, description = $2, updated_at = now()
 		 WHERE id = $3`,
 		t.Name, t.Description, t.ID)
 	if err != nil {
-		return fmt.Errorf("updating team: %w", err)
+		return mapUniqueWriteError(err, "updating team")
 	}
 	n, err := result.RowsAffected()
 	if err != nil {

@@ -30,6 +30,7 @@ type InboxItemWithWorkItem struct {
 	Status              string     `json:"status"`
 	StatusCategory      string     `json:"status_category"`
 	Priority            string     `json:"priority"`
+	ProjectID           uuid.UUID  `json:"project_id"`
 	ProjectKey          string     `json:"project_key"`
 	ProjectName         string     `json:"project_name"`
 	NamespaceSlug       string     `json:"namespace_slug"`

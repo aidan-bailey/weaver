@@ -10,7 +10,9 @@ import { Button } from '@/components/ui/Button'
 import { ScrollableDate } from '@/components/ui/ScrollableDate'
 import { ViaAgentMark } from '@/components/workitems/ViaAgentMark'
 import { commentViaAgentName } from '@/utils/viaAgent'
+import { useUnsavedForm } from '@/contexts/UnsavedFormsContext'
 import { useCreateInlineComment } from '@/hooks/useWorkItems'
+import { getLocalizedError } from '@/utils/apiError'
 import type { Comment } from '@/api/workitems'
 
 interface Member extends MarkedUser {
@@ -58,6 +60,9 @@ export function InlineCommentThread({
   const [replyBody, setReplyBody] = useState('')
   const replyRef = useRef<HTMLTextAreaElement>(null)
   const createReply = useCreateInlineComment(projectKey, itemNumber)
+  // Set at once: isPending comes with the next render, and a double click before it would post the reply twice.
+  const sending = useRef(false)
+  useUnsavedForm(replyBody.trim() !== '')
   const mdComponents = useMemo(() => getMarkdownComponents(), [])
 
   const outdated = root.anchor?.status === 'outdated'
@@ -71,10 +76,11 @@ export function InlineCommentThread({
   }
 
   function submitReply() {
-    if (!replyBody.trim()) return
+    if (!replyBody.trim() || sending.current) return
+    sending.current = true
     createReply.mutate(
       { body: replyBody, parent_comment_id: root.id, visibility: root.visibility },
-      { onSuccess: () => setReplyBody('') },
+      { onSuccess: () => setReplyBody(''), onSettled: () => { sending.current = false } },
     )
   }
 
@@ -103,6 +109,7 @@ export function InlineCommentThread({
               type="button"
               aria-label={t('inlineComments.prevComment')}
               data-testid="inline-comment-prev"
+              data-step="prev"
               className="inline-flex items-center justify-center w-5 h-5 rounded hover:bg-indigo-100 dark:hover:bg-indigo-900/40 hover:text-indigo-600"
               onClick={onPrev}
             >
@@ -117,6 +124,7 @@ export function InlineCommentThread({
               type="button"
               aria-label={t('inlineComments.nextComment')}
               data-testid="inline-comment-next"
+              data-step="next"
               className="inline-flex items-center justify-center w-5 h-5 rounded hover:bg-indigo-100 dark:hover:bg-indigo-900/40 hover:text-indigo-600"
               onClick={onNext}
             >
@@ -142,16 +150,18 @@ export function InlineCommentThread({
       <div className="divide-y divide-indigo-100 dark:divide-indigo-800">
         {thread.map((c) => (
           <div key={c.id} className="px-3 py-2" data-testid="inline-comment-thread-item">
-            <div className="flex items-center gap-2 mb-1">
-              <Avatar name={authorName(c.author_id)} avatarUrl={author(c.author_id)?.avatar_url} agentIcon={author(c.author_id)?.agent_icon} size="xs" />
-              <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
-                <UserName name={authorName(c.author_id)} user={author(c.author_id)} />
-              </span>
-              {(() => {
-                const viaName = commentViaAgentName(c.via_agent)
-                return viaName ? <ViaAgentMark name={viaName} /> : null
-              })()}
-              <ScrollableDate date={c.created_at} />
+            <div className="flex items-start gap-2 mb-1">
+              <span className="mt-px inline-flex shrink-0"><Avatar name={authorName(c.author_id)} avatarUrl={author(c.author_id)?.avatar_url} agentIcon={author(c.author_id)?.agent_icon} size="xs" /></span>
+              <div className="flex flex-wrap items-center gap-x-2 min-w-0">
+                <span className="text-sm font-medium text-gray-700 dark:text-gray-300 truncate">
+                  <UserName name={authorName(c.author_id)} user={author(c.author_id)} />
+                </span>
+                {(() => {
+                  const viaName = commentViaAgentName(c.via_agent)
+                  return viaName ? <span className="flex items-center gap-2 min-w-0"><ViaAgentMark name={viaName} /></span> : null
+                })()}
+                <ScrollableDate date={c.created_at} className="shrink-0" />
+              </div>
             </div>
             <div className="prose prose-sm dark:prose-invert max-w-none text-gray-900 dark:text-gray-100 break-words pl-7">
               <Markdown remarkPlugins={[remarkGfm]} components={mdComponents}>
@@ -170,6 +180,7 @@ export function InlineCommentThread({
             rows={2}
             placeholder={t('inlineComments.replyPlaceholder')}
             value={replyBody}
+            readOnly={createReply.isPending}
             onChange={(e) => setReplyBody(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && replyBody.trim()) {
@@ -178,6 +189,9 @@ export function InlineCommentThread({
               }
             }}
           />
+          {createReply.isError && (
+            <p role="alert" className="mt-2 text-xs text-red-600 dark:text-red-400">{getLocalizedError(createReply.error, t, 'workitems.detail.updateError')}</p>
+          )}
           <div className="mt-2">
             <Button
               size="sm"

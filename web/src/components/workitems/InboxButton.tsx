@@ -39,7 +39,11 @@ export function InboxButton({ workItemId, inboxItemId, className = '' }: InboxBu
   }
 
   if (saved) {
-    return <Check className={`h-4 w-4 text-green-500 animate-[pulse_0.6s_ease-in-out_2] ${className}`} />
+    return (
+      <span className={`inline-flex ${className}`}>
+        <Check className="h-4 w-4 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />
+      </span>
+    )
   }
 
   return (

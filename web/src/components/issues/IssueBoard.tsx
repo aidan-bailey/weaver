@@ -2,12 +2,13 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { Button } from '@/components/ui/Button'
+import { LoadMoreButton } from '@/components/ui/LoadMoreButton'
 import { Spinner } from '@/components/ui/Spinner'
 import { IssueLabelChips, IssueStateBadge } from '@/components/issues/IssueBits'
 import { BOARD_ROOT_CLASS } from '@/components/workitems/WorkItemBoard'
 import type { GitHubIssue, IssueFilter, IssueRepo, IssueWork } from '@/api/githubIssues'
-import { useIssueList } from '@/hooks/useGitHubIssues'
+import { issueKeys, useIssueList } from '@/hooks/useGitHubIssues'
+import { useLoadMore } from '@/hooks/useItemPages'
 import { getLocalizedError } from '@/utils/apiError'
 import { ISSUE_WORK_VALUES, issueRef, issueWorkKey, uniqueIssues } from '@/utils/githubIssues'
 
@@ -96,7 +97,7 @@ export function IssueBoard({ projectKey, filter, counts, ...links }: IssueBoardP
           </button>
         </div>
       )}
-      <div ref={scrollContainerRef} className="overflow-x-auto pb-4 lg:min-h-80 lg:flex-1">
+      <div ref={scrollContainerRef} className="overflow-x-auto pb-4 lg:min-h-80 lg:grow lg:basis-0">
         <div className="flex min-h-full gap-4">
           {ISSUE_WORK_VALUES.map((work) => (
             <IssueColumn key={work} projectKey={projectKey} filter={filter} work={work} count={counts?.[work]} {...links} />
@@ -116,7 +117,9 @@ function IssueColumn({
 }: CardLinks & { projectKey: string; filter: IssueFilter; work: IssueWork; count: number | undefined }) {
   const { t } = useTranslation()
   const headingId = useId()
-  const list = useIssueList(projectKey, { ...filter, work }, { refetchInterval: COLUMN_REFETCH_MS })
+  const columnFilter = { ...filter, work }
+  const list = useIssueList(projectKey, columnFilter, { refetchInterval: COLUMN_REFETCH_MS })
+  const { loadMore, isLoadingMore } = useLoadMore(list, issueKeys.list(projectKey, columnFilter))
   const issues = uniqueIssues(list.data?.pages)
 
   return (
@@ -145,9 +148,7 @@ function IssueColumn({
       </ul>
       {list.hasNextPage && (
         <div className="flex justify-center pt-2">
-          <Button variant="secondary" size="sm" disabled={list.isFetchingNextPage} onClick={() => list.fetchNextPage()}>
-            {t('common.loadMore')}
-          </Button>
+          <LoadMoreButton loading={isLoadingMore} onClick={() => void loadMore()} />
         </div>
       )}
     </section>

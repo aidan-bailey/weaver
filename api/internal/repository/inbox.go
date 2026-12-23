@@ -138,7 +138,7 @@ func (r *InboxRepository) List(ctx context.Context, userID uuid.UUID, excludeCom
 	selectQuery := fmt.Sprintf(
 		`SELECT i.id, i.user_id, i.work_item_id, i.position, i.created_at,
 		        wi.display_id, wi.title, wi.type, wi.status, COALESCE(ws.category, ''), wi.priority,
-		        p.key, p.name, ns.slug, ns.display_name,
+		        p.id, p.key, p.name, ns.slug, ns.display_name,
 		        wi.assignee_id, COALESCE(u.display_name, ''), COALESCE(u.kind, 'person'), COALESCE(a.icon, ''),
 		        COALESCE(wi.description, ''),
 		        wi.due_date, wi.sla_target_at, wi.updated_at
@@ -162,7 +162,7 @@ func (r *InboxRepository) List(ctx context.Context, userID uuid.UUID, excludeCom
 		err := rows.Scan(
 			&item.ID, &item.UserID, &item.WorkItemID, &item.Position, &item.CreatedAt,
 			&item.DisplayID, &item.Title, &item.Type, &item.Status, &item.StatusCategory, &item.Priority,
-			&item.ProjectKey, &item.ProjectName, &item.NamespaceSlug, &item.NamespaceName,
+			&item.ProjectID, &item.ProjectKey, &item.ProjectName, &item.NamespaceSlug, &item.NamespaceName,
 			&assigneeID, &item.AssigneeDisplayName, &item.AssigneeKind, &item.AssigneeAgentIcon, &item.Description,
 			&dueDate, &slaTargetAt, &item.UpdatedAt,
 		)

@@ -158,15 +158,15 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	token, user, err := h.auth.Login(r.Context(), req.Email, req.Password)
 	if err != nil {
 		if errors.Is(err, model.ErrInvalidCredentials) {
-			writeError(w, http.StatusUnauthorized, CodeUnauthorized, "invalid email or password")
+			writeErrorKeyed(w, http.StatusUnauthorized, CodeUnauthorized, "invalid_credentials", "invalid email or password", nil)
 			return
 		}
 		if errors.Is(err, model.ErrAccountDisabled) {
-			writeError(w, http.StatusForbidden, CodeForbidden, "account is disabled")
+			writeErrorKeyed(w, http.StatusForbidden, CodeForbidden, "account_disabled", "account is disabled", nil)
 			return
 		}
 		if errors.Is(err, model.ErrTooManyLoginAttempts) {
-			writeError(w, http.StatusTooManyRequests, CodeRateLimitExceeded, "too many login attempts, try again later")
+			writeErrorKeyed(w, http.StatusTooManyRequests, CodeRateLimitExceeded, "too_many_login_attempts", "too many login attempts, try again later", nil)
 			return
 		}
 		if errors.Is(err, model.ErrForbidden) {
@@ -227,7 +227,7 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	token, err := h.auth.Refresh(r.Context(), info)
 	if err != nil {
 		if errors.Is(err, model.ErrAccountDisabled) {
-			writeError(w, http.StatusForbidden, CodeForbidden, "account is disabled")
+			writeErrorKeyed(w, http.StatusForbidden, CodeForbidden, "account_disabled", "account is disabled", nil)
 			return
 		}
 		if writeKeyedForbidden(w, err) {
@@ -439,7 +439,7 @@ func (h *AuthHandler) OAuthCallback(w http.ResponseWriter, r *http.Request) {
 	token, user, err := h.auth.OAuthCallback(r.Context(), provider, req.Code, req.State, boundState)
 	if err != nil {
 		if errors.Is(err, model.ErrAccountDisabled) {
-			writeError(w, http.StatusForbidden, CodeForbidden, "account is disabled")
+			writeErrorKeyed(w, http.StatusForbidden, CodeForbidden, "account_disabled", "account is disabled", nil)
 			return
 		}
 		// A closed toggle (sign-up off) is reported as such; any other
@@ -648,7 +648,7 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 
 	if err := h.auth.ChangePassword(r.Context(), info.UserID, req.OldPassword, req.NewPassword); err != nil {
 		if errors.Is(err, model.ErrInvalidCredentials) {
-			writeError(w, http.StatusUnauthorized, CodeUnauthorized, "invalid current password")
+			writeErrorKeyed(w, http.StatusUnauthorized, CodeUnauthorized, "invalid_current_password", "invalid current password", nil)
 			return
 		}
 		if errors.Is(err, model.ErrValidation) {
@@ -991,7 +991,7 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, model.ErrAlreadyExists) {
-			writeError(w, http.StatusConflict, CodeConflict, "a user with this email already exists")
+			writeErrorKeyed(w, http.StatusConflict, CodeConflict, "email_already_exists", "a user with this email already exists", nil)
 			return
 		}
 		if errors.Is(err, model.ErrValidation) {
@@ -1029,11 +1029,11 @@ func (h *AuthHandler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
 	result, err := h.auth.VerifyEmailAndCreateUser(r.Context(), req.Token, req.Password)
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {
-			writeError(w, http.StatusNotFound, CodeNotFound, "invalid or expired verification token")
+			writeErrorKeyed(w, http.StatusNotFound, CodeNotFound, "invalid_verification_link", "invalid or expired verification token", nil)
 			return
 		}
 		if errors.Is(err, model.ErrAlreadyExists) {
-			writeError(w, http.StatusConflict, CodeConflict, "a user with this email already exists")
+			writeErrorKeyed(w, http.StatusConflict, CodeConflict, "email_already_exists", "a user with this email already exists", nil)
 			return
 		}
 		if errors.Is(err, model.ErrValidation) {
@@ -1128,7 +1128,7 @@ func (h *AuthHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	token, user, err := h.auth.ResetPasswordWithToken(r.Context(), req.Token, req.Password)
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {
-			writeError(w, http.StatusNotFound, CodeNotFound, "invalid or expired reset token")
+			writeErrorKeyed(w, http.StatusNotFound, CodeNotFound, "invalid_reset_link", "invalid or expired reset token", nil)
 			return
 		}
 		if errors.Is(err, model.ErrValidation) {

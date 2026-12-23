@@ -5,6 +5,7 @@ import { Spinner } from '@/components/ui/Spinner'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { getToken } from '@/api/client'
 import { getAttachmentDownloadURL } from '@/api/workitems'
+import { useFileDownload } from '@/hooks/useFileDownload'
 import type { Attachment } from '@/api/workitems'
 import { getPreviewType } from '@/utils/filePreview'
 import type { PreviewType } from '@/utils/filePreview'
@@ -39,12 +40,14 @@ export function FilePreviewModal({ target, onClose }: FilePreviewModalProps) {
   const [textContent, setTextContent] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(false)
+  const { download, failed: failedDownload, clearFailed } = useFileDownload()
 
   const info = target ? getTargetInfo(target) : null
 
   useEffect(() => {
     if (target) containerRef.current?.focus()
-  }, [target])
+    clearFailed()
+  }, [target, clearFailed])
 
   useEffect(() => {
     if (!info) return
@@ -87,31 +90,8 @@ export function FilePreviewModal({ target, onClose }: FilePreviewModalProps) {
     }
   }, [target]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  function handleDownload() {
-    if (!info) return
-    const token = getToken()
-    fetch(info.url, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    })
-      .then((res) => {
-        if (!res.ok) return
-        return res.blob()
-      })
-      .then((blob) => {
-        if (!blob) return
-        const url = URL.createObjectURL(blob)
-        const a = document.createElement('a')
-        a.href = url
-        a.download = info.filename
-        document.body.appendChild(a)
-        a.click()
-        a.remove()
-        URL.revokeObjectURL(url)
-      })
-  }
-
   return (
-    <Modal open={!!target} onClose={onClose} size="full">
+    <Modal open={!!target} onClose={onClose} label={info?.filename} size="full">
      <div ref={containerRef} tabIndex={-1} className="flex flex-col h-full outline-none">
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-gray-200 dark:border-gray-700 shrink-0" onMouseEnter={() => containerRef.current?.focus()}>
@@ -130,8 +110,9 @@ export function FilePreviewModal({ target, onClose }: FilePreviewModalProps) {
         <div className="flex items-center gap-2">
           <Tooltip content={t('preview.download')}>
             <button
+              aria-label={t('preview.download')}
               className="p-1.5 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
-              onClick={handleDownload}
+              onClick={() => { if (info) void download(info.url, info.filename) }}
             >
               <svg className="w-4 h-4" fill="none" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M8 2v8m0 0l-3-3m3 3l3-3M3 12h10" />
@@ -140,6 +121,7 @@ export function FilePreviewModal({ target, onClose }: FilePreviewModalProps) {
           </Tooltip>
           <Tooltip content={t('preview.close')}>
             <button
+              aria-label={t('preview.close')}
               className="p-1.5 text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
               onClick={onClose}
             >
@@ -150,6 +132,10 @@ export function FilePreviewModal({ target, onClose }: FilePreviewModalProps) {
           </Tooltip>
         </div>
       </div>
+
+      {failedDownload && failedDownload.url === info?.url && (
+        <p role="alert" className="px-4 pt-3 text-sm text-red-600 dark:text-red-400 break-words">{t('attachments.downloadFailed', { filename: failedDownload.filename })}</p>
+      )}
 
       {/* Content */}
       <div className="flex-1 overflow-auto flex items-center justify-center p-4">

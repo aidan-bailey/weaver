@@ -33,8 +33,8 @@ has to travel in its text and be recognised there again.
 - `/` at the start of the box lists the session's slash commands, and a picked one runs.
 - A pasted, dropped or picked file goes to the agent with the message and stays on the item.
 - Every place that shows a sent message (transcript, waiting rows, "read mid-turn" blocks,
-  archived chats) shows the person's words first, tags as links, files as chips or thumbnails,
-  and the details folded away.
+  archived chats) shows the person's words first, tags as links and files as chips or
+  thumbnails. Where the text is loom's, the details are there too, folded away.
 - Batch 1's rules still hold for a message with tags or files: shown at once, never twice, Retry
   never sends a second copy.
 
@@ -132,9 +132,16 @@ Cost if wrong: the agent reads the details after the request, not before.
   upload fails, nothing is sent: the text and chips stay, the failed chip says so, and the files
   already uploaded are not uploaded again on the next try.
 - **A slash command** takes no tags and no files: with `/name` in front, the `@` picker does not
-  open and the paperclip is off. The Send menu shows no modes for it, only "runs when the agent
-  is free", and Ctrl+Enter sends it plainly.
-- A waiting row, a "read mid-turn" block and an archived chat draw a message the same way.
+  open and the paperclip is off. If the box already holds picks or files when the text becomes a
+  command, they stay, Send is off, and a line says a command takes neither. The Send menu shows
+  no modes for a command, only "runs when the agent is free", and Ctrl+Enter sends it plainly.
+- A waiting row, a "read mid-turn" block and an archived chat draw a message the same way. A row
+  drawn from the browser's own record (still sending, handed over, read mid-turn) has the links
+  and the chips but no details to unfold: the browser never holds the composed block.
+- The agent's box is one component with three hosts: the item's agent pane and the dock chat,
+  the Inbox's answer box, and the dock's pin. **Call:** all three get tags, commands and files,
+  since each already knows its item and namespace. Cost: the two small boxes gain a paperclip
+  and chips; E2E covers the dock chat only.
 
 ## The text Weaver sends
 
@@ -161,28 +168,53 @@ Tags: [{"kind":"work_item","label":"ADEVT-12","path":"/d/projects/ADEVT/items/12
 - The attachments block comes before the tag block, being short. Its lines are written from the
   attachment rows (file name, stored content type, size), not from what the browser says.
 - A message may be files only: no words, then the block.
-- **The reader** (`web/src/utils/agentMessage.ts`, pure): text in, `{said, files, tags, details,
-  cut}` out. It accepts the blocks only at the end of the text, in this order, and takes a block
-  with no end marker as cut. Text typed by a person that looks like a block in the middle of a
-  message stays words. A `path` is used as a link only when it is an in-app path.
+- **The reader** (`web/src/utils/agentMessage.ts`, pure): text in, a list of parts out, each
+  `{said, files, tags, details, cut}`: some words and the blocks that follow them. A plain
+  message is one part. Claude merges the messages queued during one turn into the next turn
+  (loom `core/mod.go`, `ModEvent`), so one turn's text can hold several messages and a block can
+  sit in the middle of it; the reader therefore finds a block wherever it starts a line.
+- A block counts only when it is well formed: the exact opening line, then for attachments
+  nothing but file lines of the exact shape, for tags a `Tags:` line that parses. Anything else
+  stays words. A block with no end marker at the end of a cut text is taken as cut.
+- A person can type a well-formed block by hand. It is then drawn as chips and links, which
+  gives them nothing: a `path` is used as a link only when it is an in-app path, and an
+  attachment id opens only through the item's own download route, so an id from elsewhere shows
+  as a file that is gone.
 - **One format, two languages.** Fixture files under `api/internal/service/testdata/` hold
   composed texts; the Go composer's test writes them and a Vitest reads the same files. A change
   to one side that the other does not follow fails a test.
 
 ### Matching, with the reader
 
-Every comparison batch 1 makes on a message's text is made on `said`:
+Every comparison batch 1 makes on a message's text is made on the parts' `said`:
 
-- `mayBe`: `said(entry.text)` equals the send's typed text, and the same attachment ids.
-- `carries`: `said(turn.text)` contains the typed text, or a cut turn's `said` is its start.
-- **Call:** a send with files is matched by its attachment ids when the turn or entry shows
-  them, before any text rule: ids are unique, and a files-only message has no words to match.
-  Cost if wrong: none found; the text rule remains for a turn cut before the block.
+- `mayBe`: the entry's text is one part, whose `said` equals the send's typed text, with the
+  same attachment ids.
+- `carries`: some part's `said` contains the typed text, or a cut turn's last `said` is its
+  start. An empty typed text (a files-only message) never matches by text: today's
+  `includes('')` would match every turn.
+- **Call:** a send with files is matched by its attachment ids when a part of the turn or the
+  entry shows them, before any text rule: ids are unique, and a files-only message has no words
+  to match. Cost if wrong: none found; the text rule remains for a turn cut before the block. A
+  files-only message whose turn is cut before its block matches nothing and ends as batch 1's
+  rules end a send that no turn carries.
 - The browser's send (`LocalSend`) and its "read mid-turn" record keep the typed text, the tag
   refs with their labels and paths, and the attachment ids and names, so a waiting row draws
   chips and links before loom has the message, and Retry resends the same body.
-- Retry of a row restored from loom's list resends `said`, the refs from the `Tags:` line and
-  the ids from the file lines; the API renders the details afresh.
+- Retry stays where batch 1 put it: only on a failed send of this browser, and it resends the
+  record's body, so the API renders the details afresh. A row this browser did not send has no
+  Retry; its Cancel and Send now act on loom's message id and never resend text.
+
+### A refusal the person must fix
+
+Four refusals cannot be retried as they are: `agent_message_too_long`,
+`assistant_tag_unavailable`, `assistant_tag_invalid` and `agent_attachment_unavailable`. The box
+has cleared by then, as batch 1 clears it at once. **Call:** such a row shows the refusal's
+words with **Edit** in place of Retry, beside Dismiss. Edit moves the words, the picks and the
+uploaded files (as chips that keep their attachment ids, so nothing uploads twice) back into the
+box and removes the row; it is off, with a hint, while the box holds something. Cost: one click
+more than putting it back unasked, which would have to overwrite or merge with whatever the
+person typed meanwhile. ADEVT-623 (recall and edit, batch 5) can build on the same move.
 
 ## The API
 
@@ -225,9 +257,10 @@ viewer of the item's project can read. That is the sender's choice, like pasting
 `MessageBox` gains what both chats could use; `ReplyBox` turns it on for the agent.
 
 - **Tags:** `tagPicker` takes the search to use, so the agent chat calls its own route. The
-  draft a box keeps across a dock switch holds the picks as well as the text. **Call:** today a
-  pick is lost on a remount while its `@label` stays in the text, and the message would then go
-  without details and without a word. Cost: the draft's shape changes for both chats.
+  draft the agent's box keeps across a dock switch holds the picks as well as the text. **Call:**
+  without that a pick is lost on a remount while its `@label` stays in the text, and the message
+  would go without details and without a word. Cost: the draft's shape changes (the assistant's
+  box keeps no draft, so nothing changes there); a host that keeps no draft keeps no picks.
 - **Commands:** `skillPicker` becomes a picker of entries the host passes (`command`,
   `description`, optional group and note), with the characters a name may hold as a prop: the
   agent's allows `_`, which loom does. The list is drawn in a popover placed like the Send menu,
@@ -286,13 +319,15 @@ itself, for sessions started before this change.
   that leave the session row live.
 - **Go and Vitest on the shared fixtures:** the composer writes them, the reader reads them,
   including a text cut inside each block and a person's own text that imitates a marker.
-- **Vitest:** matching on `said` and on attachment ids; the command rule against the API's
-  cases; picker entries from loom's list; the staging rules.
+- **Vitest:** matching on `said` and on attachment ids, with two messages merged into one turn
+  and with a files-only message; the command rule against the API's cases; picker entries from
+  loom's list; the staging rules; which refusals offer Edit.
 - **E2E, against the stub:** a member with the assistant off tags an item and the stub's text
   holds the block while the transcript shows the link and the folded details; a command picked
   from the list reaches the stub with no mode; a pasted image and a picked file reach the item's
   attachments and the stub's text names them, and the transcript shows both; a failed upload
-  keeps the text and the chips and sends nothing; an older loom has no command picker.
+  keeps the text and the chips and sends nothing; a refused tag's row offers Edit, and Edit
+  brings the message back to the box; an older loom has no command picker.
 - **The stub** gains the commands route (a list a spec can set, a 409, a 404 for a legacy
   session) and loom's rules for a `/name` text: never listed, a mode refused, an unknown name
   refused, and a `command` turn.

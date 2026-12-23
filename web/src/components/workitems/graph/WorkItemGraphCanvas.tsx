@@ -43,8 +43,8 @@ export interface GraphCanvasControls {
   wheel(e: WheelEvent): void
   /** A left press over a card: Sigma's own press, so a drag from it pans the canvas. */
   press(e: PointerEvent): void
-  /** A plain click on a node's card: a second click on the canvas within the double-click window opens that node. */
-  noteClick(nodeId: string, clientX: number, clientY: number): void
+  /** A plain click on a node's card, `at` its `timeStamp`: a second click within the double-click window opens that node. */
+  noteClick(nodeId: string, clientX: number, clientY: number, at: number): void
 }
 
 export interface WorkItemGraphCanvasProps {
@@ -606,7 +606,7 @@ export default function WorkItemGraphCanvas({
           }),
         )
       },
-      noteClick: (nodeId, clientX, clientY) => noteClickRef.current?.(nodeId, clientX, clientY),
+      noteClick: (nodeId, clientX, clientY, at) => noteClickRef.current?.(nodeId, clientX, clientY, at),
     }),
     [],
   )
@@ -724,10 +724,10 @@ export default function WorkItemGraphCanvas({
     let cardsShown = false
     let reportedCards = NO_CARDS
     /**
-     * Decides this frame's cards (`cardsShow`), switches Sigma's labels at a change of answer, and
-     * reports the set when it differs. Arithmetic and style writes only: the nodes in view are
-     * collected only when they could change the answer or the set (`needsInView`), and the canvas's
-     * size is Sigma's cached one.
+     * Decides this frame's cards (`cardsShow`), switches Sigma's labels at a change of answer (and draws
+     * then), and reports the set when it differs. Otherwise arithmetic and style writes only: the nodes
+     * in view are collected only when they could change the answer or the set (`needsInView`), and the
+     * canvas's size is Sigma's cached one.
      */
     const judgeCards = (hold: boolean) => {
       const fit = fitRatioRef.current
@@ -750,6 +750,10 @@ export default function WorkItemGraphCanvas({
       if (showing !== cardsShown) {
         cardsShown = showing
         renderer.setSetting('renderLabels', !showing)
+        // A changed setting reloads every node at its raw coordinates and frames them only at the next
+        // draw. This frame, and the commit that mounts the cards, read positions before that, and when a
+        // zoom ends here nothing places them again: draw now.
+        renderer.refresh()
         if (showing) {
           // A card replaces the hovered dot's tooltip and highlight.
           focusRef.current.hovered = null
@@ -794,10 +798,11 @@ export default function WorkItemGraphCanvas({
     // narrows the canvas and moves every node before the second click of a double-click lands, so
     // Sigma resolves that click against the new positions (empty canvas, or another node). A second
     // click on the first one's screen point within the window opens the node the first one hit. A
-    // click on a node's card, which Sigma never sees, is recorded here too (`noteClick`).
-    let lastClick: { node: string; x: number; y: number; at: number } | null = null
-    noteClickRef.current = (node, x, y) => {
-      lastClick = { node, x, y, at: performance.now() }
+    // click on a node's card, which Sigma never sees, is recorded here too (`noteClick`). `at` is the
+    // click's own `timeStamp`: the page handles the second click late while it opens the dock.
+    let lastClick: { node: string; x: number; y: number; at: number; onCard: boolean } | null = null
+    noteClickRef.current = (node, x, y, at) => {
+      lastClick = { node, x, y, at, onCard: true }
     }
     const pointOf = (original: MouseEvent | TouchEvent) =>
       'clientX' in original ? { x: original.clientX, y: original.clientY } : null
@@ -805,10 +810,28 @@ export default function WorkItemGraphCanvas({
       const first = lastClick
       lastClick = null
       const point = pointOf(original)
-      if (!first || !point || performance.now() - first.at > DOUBLE_CLICK_WINDOW_MS) return null
+      if (!first || !point || original.timeStamp - first.at > DOUBLE_CLICK_WINDOW_MS) return null
       if (Math.hypot(point.x - first.x, point.y - first.y) > DOUBLE_CLICK_SLOP_PX) return null
       return nodeOf(first.node)
     }
+    // The dock also pushes the canvas down (the filters wrap) and covers its end, so the second click of
+    // a double-click can land outside the canvas, where Sigma never sees it: on the filters, on the dock
+    // or on the item's own card. It opens the node and reaches nothing under it. A disabled button sends
+    // no click, only its pointer events, so over one the release counts.
+    const onClickOutside = (e: MouseEvent) => {
+      const target = e.target instanceof Element ? e.target : null
+      if (!target || container.contains(target)) return
+      if (e.type === 'pointerup' ? e.button !== 0 || !target.closest(':disabled') : e.detail === 0) return
+      // The card layer opens a small card's item itself when the second click lands on a card.
+      if (e.type === 'click' && lastClick?.onCard && target.closest('[data-graph-cards]')) return
+      const item = firstClickNode(e)
+      if (!item || e.shiftKey || e.ctrlKey || e.metaKey) return
+      e.stopPropagation()
+      e.preventDefault()
+      handlers.current.onOpen(item, false)
+    }
+    window.addEventListener('click', onClickOutside, true)
+    window.addEventListener('pointerup', onClickOutside, true)
     // A click on the empty canvas clears the selection, unless it is the second half of a double-click
     // on a card that moved away under it (a dot's own first click never arrives here within the window:
     // Sigma reports the second as a double-click; Sigma never sees a card's).
@@ -854,7 +877,7 @@ export default function WorkItemGraphCanvas({
         return
       }
       const point = pointOf(original)
-      if (point) lastClick = { node, ...point, at: performance.now() }
+      if (point) lastClick = { node, ...point, at: original.timeStamp, onCard: false }
       if (original.shiftKey) handlers.current.onPinToggle(item)
       else handlers.current.onSelect(item)
     })
@@ -940,6 +963,8 @@ export default function WorkItemGraphCanvas({
       respawnRef.current = null
       reportFrameRef.current = null
       noteClickRef.current = null
+      window.removeEventListener('click', onClickOutside, true)
+      window.removeEventListener('pointerup', onClickOutside, true)
       handlers.current.onCards(NO_CARDS)
       handlers.current.onFrame(null)
       worker.terminate()

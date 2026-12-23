@@ -107,6 +107,14 @@ The test handle reads attributes, never pixels, so pin a layer with a pointer te
 
 **Rule:** for "either state", nest the conditional: `{ whenState: 'highlighted', then: X, else: { whenState: 'selected', then: X, else: Y } }` (the work item graph's `depth` and `labelDepth` in `web/src/components/workitems/graph/WorkItemGraphCanvas.tsx`).
 
+## Positions read right after a setting changes
+
+**Symptom:** on a slow page, an element placed over a node (a small card, the ring) stands hundreds of pixels from it and stays there until the next pan or zoom.
+
+**Cause:** `setSetting` reloads every node at its raw coordinates at once and frames them only at the next draw. Until then `getNodeDisplayData`, and so everything computed from it (`viewportOf`, and `fitTo` through `@sigma/utils`), answers in the wrong units, with no error. The camera's next frame hides it, unless the setting changed on an animation's last frame.
+
+**Rule:** call `renderer.refresh()` right after `setSetting`, before anything reads a position (`judgeCards` in `web/src/components/workitems/graph/WorkItemGraphCanvas.tsx`). To see such a fault every time, slow the page's frames past the animation's length (`slowFrames` in `test/e2e/tests/workitems/graph-zoom-cards.spec.ts`).
+
 ## Clicks, double-clicks and hovers in an E2E spec
 
 **Symptom:** a spec that clicks a node to select it and then clicks again soon after (the empty canvas, or the node for a double-click) sees no click at all, or a zoom; or an assertion right after `page.mouse.move` sees the old hover.

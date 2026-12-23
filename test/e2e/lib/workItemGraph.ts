@@ -167,6 +167,43 @@ export async function emptyCanvasPoint(page: Page, avoid: string[]) {
   return candidates[0];
 }
 
+/**
+ * Pans the canvas until the node is `to` pixels from its top-left, by a drag that starts on the empty canvas
+ * away from `avoid`. The pointer rests before the release, so Sigma adds no inertia; Sigma counts that release
+ * as a click, so the pan waits out the double-click window after it.
+ */
+export async function panNodeTo(page: Page, displayId: string, to: { x: number; y: number }, avoid: string[]) {
+  const from = (await viewportPoint(page, displayId))!;
+  const start = await emptyCanvasPoint(page, avoid);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + to.x - from.x, start.y + to.y - from.y, { steps: 8 });
+  await page.waitForTimeout(250);
+  await page.mouse.up();
+  await page.waitForTimeout(DOUBLE_CLICK_WINDOW_MS);
+  await expect
+    .poll(async () => {
+      const now = (await viewportPoint(page, displayId))!;
+      return Math.hypot(now.x - to.x, now.y - to.y);
+    })
+    .toBeLessThan(6);
+}
+
+/**
+ * Moves the pointer to `at` and returns a click on it that says when it was made, in milliseconds after the
+ * first. `mouse.click` stamps a click when it is sent, so on a busy host two of them drift apart.
+ */
+export async function timedClicks(page: Page, at: { x: number; y: number }) {
+  const cdp = await page.context().newCDPSession(page);
+  await page.mouse.move(at.x, at.y);
+  const start = Date.now();
+  return async (afterMs: number) => {
+    for (const type of ['mousePressed', 'mouseReleased'] as const) {
+      await cdp.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1, timestamp: (start + afterMs) / 1000 });
+    }
+  };
+}
+
 /** A single left click on the empty canvas, which clears the selection; it waits out the double-click window first. */
 export async function clickEmptyCanvas(page: Page, avoid: string[]) {
   const { x, y } = await emptyCanvasPoint(page, avoid);

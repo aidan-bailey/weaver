@@ -514,7 +514,7 @@ export function GraphCardLayer({
       return
     }
     onSelect(node)
-    if (pointer) canvas.current?.noteClick(node.id, e.clientX, e.clientY)
+    if (pointer) canvas.current?.noteClick(node.id, e.clientX, e.clientY, e.timeStamp)
   }
 
   /**
@@ -663,6 +663,7 @@ export function GraphCardLayer({
   return (
     <div
       ref={rootRef}
+      data-graph-cards
       className="pointer-events-none absolute inset-0 z-10"
       onPointerDown={onPointerDown}
       onClickCapture={onClickCapture}

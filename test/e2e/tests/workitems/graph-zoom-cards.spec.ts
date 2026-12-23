@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { setUpAgentItem, startAgentAndWait } from '../../lib/loom';
@@ -22,6 +22,7 @@ import {
   relate,
   selectedNode,
   selectionCard,
+  selectNode,
   viewportPoint,
   waitReady,
   zoomCard,
@@ -144,6 +145,36 @@ function cardHitPoint(page: Page, displayId: string) {
   });
 }
 
+/**
+ * Gives the page one animation frame every `ms` milliseconds, as a busy computer does. Over 250 ms, a wheel's
+ * zoom goes from its first frame straight to its last, and no later frame puts right what that one got wrong.
+ */
+async function slowFrames(page: Page, ms: number) {
+  await page.evaluate((wait) => {
+    const next = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (draw) => window.setTimeout(() => next(draw), wait);
+    window.cancelAnimationFrame = (id) => window.clearTimeout(id);
+  }, ms);
+}
+
+/**
+ * Turns the wheel once over a page point, which zooms in or out past where cards start and stop, and waits for
+ * the switch and the camera. Once only: a second turn's frames would put right what the first got wrong.
+ */
+async function wheelOnce(page: Page, at: { x: number; y: number }, to: 'cards' | 'dots') {
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.wheel(0, to === 'cards' ? -100 : 100);
+  await expect.poll(async () => (await cardIds(page)).length > 0).toBe(to === 'cards');
+  await waitReady(page);
+}
+
+/** How far, in pixels, the middle of `mark` is from the node it belongs to. */
+async function offNode(page: Page, mark: Locator, displayId: string) {
+  const box = (await mark.boundingBox())!;
+  const node = await nodePagePoint(page, displayId);
+  return Math.hypot(box.x + box.width / 2 - node.x, box.y + box.height / 2 - node.y);
+}
+
 /** Clicks Fit and waits until the dots are back. */
 async function fit(page: Page) {
   await page.getByRole('button', { name: 'Fit', exact: true }).click();
@@ -189,6 +220,50 @@ test.describe('Graph cards by zoom', () => {
     await expect(ring).toBeHidden();
     await zoomOutOfCards(page, ids);
     await expect(ring).toBeVisible();
+  });
+
+  test('a zoom whose last frame turns the dots into cards puts the card on its node', async ({
+    request,
+    testUser,
+    testProject,
+    page,
+  }) => {
+    const a = await itemIn(request, testUser, testProject.key, 'Slow A', []);
+    const b = await itemIn(request, testUser, testProject.key, 'Slow B', []);
+    await relate(request, testUser, testProject.key, a, b);
+    await page.goto(`/d/projects/${testProject.key}/graph`);
+    await waitReady(page);
+
+    await slowFrames(page, 300);
+    await wheelOnce(page, await nodePagePoint(page, a.display_id), 'cards');
+    await expect(zoomCard(page, a.display_id)).toBeVisible();
+    await expect.poll(() => offNode(page, zoomCard(page, a.display_id), a.display_id)).toBeLessThan(3);
+  });
+
+  test('a zoom whose last frame turns the cards into dots puts the ring on its node', async ({
+    request,
+    testUser,
+    testProject,
+    page,
+  }) => {
+    const a = await itemIn(request, testUser, testProject.key, 'Slow A', []);
+    const b = await itemIn(request, testUser, testProject.key, 'Slow B', []);
+    await relate(request, testUser, testProject.key, a, b);
+    // Open from the start, so the selection moves nothing.
+    await api.setPreference(request, testUser.token, 'dock_open', true);
+    await page.goto(`/d/projects/${testProject.key}/graph`);
+    await waitReady(page);
+    await expect(page.getByTestId('dock')).toBeVisible();
+    const ring = page.getByTestId('work-item-graph-ring');
+    await selectNode(page, a.display_id);
+    await expect(ring).toBeVisible();
+    await wheelOnce(page, await nodePagePoint(page, a.display_id), 'cards');
+    await expect(ring).toBeHidden();
+
+    await slowFrames(page, 300);
+    await wheelOnce(page, await emptyCanvasPoint(page, [a.display_id, b.display_id]), 'dots');
+    await expect(ring).toBeVisible();
+    await expect.poll(() => offNode(page, ring, a.display_id)).toBeLessThan(3);
   });
 
   test("cards take the place of Sigma's labels and of its hover, and the dots get both back", async ({

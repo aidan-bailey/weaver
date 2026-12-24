@@ -1325,7 +1325,10 @@ one shared set per repository (design: `docs/superpowers/specs/2026-12-03-memory
   version number to the same row and clears it, so history survives.
 - Last write wins per file: `MemoryRepository.Put` locks the file row (`FOR UPDATE`), reads
   the current version's hash in a separate statement after the lock, then numbers the next version, and content equal to the live current version writes
-  nothing (`200` instead of `201`). At most 500 live files per repository.
+  nothing (`200` instead of `201`). At most 2,000 live files per repository
+  (`MemoryMaxLiveFiles`): a write that would add another is `409 memory_file_limit_reached`, while
+  edits and deletes still work. Loom keeps a refused file on disk and sends it again only when its
+  content changes or its daemon restarts, and its one-time import skips a refused file for good.
 - The server sets the author: a write by the `LOOM_AGENT_USER` user is `claude`, anyone else's
   `human`. No route writes `curation`.
 - Reads follow the repository code-access rule (`resolveRepoAccess`,

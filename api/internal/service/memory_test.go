@@ -516,6 +516,20 @@ func TestMemoryPut_CheckOrder(t *testing.T) {
 	}
 }
 
+// A repository worked on daily by agent sessions had 562 topic files within a
+// year. A cap below that refuses every new memory while edits still succeed,
+// and Loom's one-time import drops the files past it.
+func TestMemoryPut_CapHoldsALargeRepository(t *testing.T) {
+	const largestSeen = 562
+	e := newMemEnv("")
+	if _, _, err := e.put("a.md", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.store.lastWrite.MaxLiveFiles; got < 2*largestSeen {
+		t.Errorf("MaxLiveFiles = %d, want at least twice the %d files of the largest repository seen", got, largestSeen)
+	}
+}
+
 func TestMemoryPut_StoreErrorsPassThrough(t *testing.T) {
 	e := newMemEnv("")
 	e.store.err = model.NewKeyedError(model.ErrConflict, "memory_file_limit_reached", "full", nil)

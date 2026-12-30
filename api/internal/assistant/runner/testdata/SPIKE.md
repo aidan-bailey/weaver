@@ -69,7 +69,7 @@ prints `2.1.334 (Claude Code)`.
 ## Mid-turn messages and interrupt (2026-12-22, `2.1.355`)
 
 - **Version:** every run here is on 2.1.355, except those under "On 2.1.334", the version the image pins
-  (`docker/Dockerfile.assistant`). What the runner should do is under "Verdicts".
+  (`docker/Dockerfile.assistant`), and under "Four arrangements for the assistant's send modes" (2.1.358). What the runner should do is under "Verdicts".
 - A script started `claude` with the runner's flags plus `--model haiku --setting-sources ""`, a one-sentence
   `--system-prompt` and `--allowedTools mcp__probe__read_thing`, in an empty directory with a clean environment.
 - It wrote the second stdin line when a named stdout line came, or a set time after `read_thing`'s MCP server logged the
@@ -142,8 +142,8 @@ Give the line a top-level `uuid`. Below, `1111…` is the first line's and `2222
 
 - **With a `uuid`, the CLI reports each line's life**, with no extra flag:
   `{"type":"command_lifecycle","command_uuid":"2222…","state":…}` is `queued` as soon as the line is written, `started` when a
-  turn takes it in, and `completed` when it is answered. A line whose turn `now` or an interrupt stopped ends `cancelled`
-  instead, and one that `cancel_queued` dropped goes from `queued` to `cancelled` with no `started`.
+  turn takes it in, and `completed` when it is answered. A line whose turn `now` or an interrupt
+  stopped, or whose turn failed for want of a credential, ends `cancelled` instead, and one that `cancel_queued` dropped goes from `queued` to `cancelled` with no `started`.
 - **Each `result` lists the lines its turn took in** in `user_message_uuids`, and the first of them in `user_message_uuid`. Those
   are the lines it answers unless the turn was stopped:
 
@@ -194,8 +194,9 @@ answered in every run. The user lines around it carry a `uuid`: `1111…` the fi
   `is_error` true and says the user "doesn't want to proceed with this tool use", then corrects itself: "this call was stopped
   while running, not refused before it ran. It may have run in part or in full". Then "[Request interrupted by user for tool
   use]", and a `result` as above with `terminal_reason` `aborted_tools`.
-- **After an interrupt the model left the stopped request alone.** In all seven runs where F followed an interrupted
-  `read_thing` (after the `result`, or already waiting), F's turn did not call the tool again. After `now` it did, in all five
+- **After an interrupt mid-call the model left the stopped request alone.** In all fifteen runs where a line followed an interrupted
+  `read_thing` (after the `result`, already waiting, or in the interrupt's own write), its turn did not call the tool again. After an
+  interrupt before the first text it did take the request up again (three of three, "Four arrangements"). After `now` it did, in all five
   mid-call runs (one of them on 2.1.334).
 - **It is quick:** the `control_response` came 1 to 18 ms after I and the `result` 3 to 28 ms after it. In two runs that started
   side by side they took 340 and 395 ms, and 349 and 407 ms.
@@ -262,6 +263,71 @@ P, and SIGKILL after the third `text_delta`; then a new process with `--resume <
 - Not run on 2.1.334: a plain interrupt mid-call, with or without a line waiting; an interrupt with no turn running; `now` during
   text or an approval; and kill and resume.
 
+### Four arrangements for the assistant's send modes
+
+Recorded 2026-12-30 on **2.1.358**, with the flags, tools and lines above. The signed-in runs used Haiku. F is written with a `uuid`, as
+is every user line. "Signed out" means an empty `CLAUDE_CONFIG_DIR`, where a turn fails before it reaches a model.
+
+**Stop before the first text** (`turn_interrupt_before_text.jsonl`; a small sum to work out, I 100 ms after the reply's thinking block
+opened, F 1.5 s after the `result`; two runs).
+
+- It is an ordinary stop: the `success` response with `"still_queued":[]`, "[Request interrupted by user]", a `result` with
+  `error_during_execution`, `is_error` true and `aborted_streaming` that lists the first line, then that line's `cancelled` with
+  `"idle":true`. No `assistant` line comes for the stopped turn. The process took F.
+- I written at the `system/status` `requesting` line, before any `message_start`, did the same, with `begun_message_ids` empty (one run,
+  no fixture).
+- **The model then took the stopped request up again.** In all three of these runs the next turn did what the stopped line had asked as
+  well as what the new line asked: it gave the sum and then the capital, or wrote the paragraph and then called the tool. Its `result`
+  lists the new line alone.
+- In one more run I came just after the first `text_delta`, too late for this arrangement. It ended as during text, and F was
+  answered alone.
+
+**Interrupt, then a line** (T, I mid-call).
+
+- **I and F in one write** (`turn_interrupt_then_line.jsonl`; three runs). The response says `"still_queued":[]`, and F's `queued` comes
+  right after it. Then the stopped `result` (`aborted_tools`, the first line only), the first line's `cancelled` without `idle`, and F's
+  `started`, in a turn of its own with its own `result`.
+- **F as soon as the stopped `result` was read** (`turn_interrupt_line_after_result.jsonl`; two runs, one of them the end of the
+  `requesting` run above). F was written before the first line's `cancelled` had been read. The outcome was the same.
+- F was answered in all five, and `read_thing` was not called again in any.
+
+**`cancel_queued`, then the dropped line again** (`turn_interrupt_requeue.jsonl`; T, F mid-call, I with `cancel_queued` 0.5 s after F's
+`queued`, F again after the stopped `result`).
+
+- **With the same `uuid` the line is ignored, with no output at all** (three runs). F was dropped as above. Written again it got no
+  `command_lifecycle`, no turn and no `result` in the 4 s watched, whether it went out at the `result` (two runs) or 1.5 s later (one).
+- **With a new `uuid` it is read once.** The same text under a new `uuid` was answered in a turn of its own: in the same process after
+  the 4 s of silence (two runs; the fixture is one, where nothing between lines 22 and 23 shows the ignored line), and written at the
+  `result` instead of the old one (one run, no fixture).
+- The same signed out, one run each on 2.1.334, 2.1.355 and 2.1.358: a dropped line written again with its `uuid` was ignored, and so was a
+  line whose turn had failed. A new `uuid` was taken each time (no fixtures).
+- **A resumed process knows the old `uuid`s too** (one run, signed out, no fixture). A line whose turn had failed, written with its `uuid` to
+  a new process started with `--resume`, got a single `command_lifecycle` `completed`, with no `queued`, no `started`, no turn and no
+  `result`. That `completed` doesn't mean the line was answered.
+- `cancel_queued` written together with the first line and F drops both: both ended `cancelled` with no `started`, the response lists both
+  in `cancelled`, and no `result` came (signed out, one run on each of the three versions, no fixture).
+
+**A line whose turn fails** (`turn_uuid_not_signed_in.jsonl`; signed out, F 1.5 s after the first `result`; three runs, and the same in one
+run on 2.1.334 and three on 2.1.355).
+
+- The line is `queued`, `started`, and after the `result` **`cancelled`** with `"idle":true`: the state a stopped line ends in. The
+  `result` has `subtype` `success`, `is_error` true, `terminal_reason` `api_error`, `api_error` `no_credential`, and lists the line in
+  `user_message_uuids`. So `terminal_reason`, not the lifecycle, tells a failed turn from a stopped one.
+- The process took F, which failed the same way. With F already waiting when the first turn failed, F started by itself (one run on
+  2.1.355, one on 2.1.358, no fixture).
+- The process exited with code 1 when stdin was closed after a turn that had failed or been stopped, and 0 after one that had completed.
+
+**Timing:** in the twelve signed-in runs the `control_response` came 1 to 7 ms after I, and the `result` 3 to 13 ms after it.
+
+**Not confirmed:**
+
+- The signed-in arrangements on 2.1.334, the version the image pins: only the signed-out runs named above used it.
+- Whether the runner's own model also takes a request stopped before its first text up again.
+- Other failures than a missing credential: a usage limit, an overload, a dropped connection.
+- A line that had `completed`, written again with its `uuid`; and a resumed process given the `uuid` of a line dropped by `cancel_queued`.
+- How long a process remembers a `uuid`.
+- An interrupt before the opening line has `started`, without `cancel_queued`.
+
 ### Verdicts
 
 All four are a **go, and the pin need not move**: each mode's line and both interrupt lines behaved on 2.1.334 as on 2.1.355, in one
@@ -272,16 +338,17 @@ not run.
 **For all four:**
 
 - Write every user line with a `uuid` that Weaver keeps with the message, and follow each line by its `command_lifecycle`:
-  `queued`, `started`, then `completed` or `cancelled`. A line dropped by `cancel_queued` gets no `started`.
+  `queued`, `started`, then `completed` or `cancelled`. A line dropped by `cancel_queued` gets no `started`. A line written again needs
+  a new `uuid`: one the conversation has seen is ignored without a word, or, in a resumed process, reported `completed` with no turn.
 - A `result` ends one turn, not the conversation's work: another line may be waiting, and `queued_turn_count` doesn't say so.
   `Manager`'s single `inFlight` flag, cleared on the first `result`, can't carry this.
 - Inferred: the process is free when every line written has reached `completed` or `cancelled`. Every line with a `uuid` did in these
-  runs, except where the process was killed. But no run with a `uuid` had a failed turn (an API error, a usage limit, not
-  signed in), so what such a turn's line reports is unknown. Don't rely on every line reaching one of the two states: a runner that
+  runs, except where the process was killed. With a `uuid` and no credential, a failed turn's line ended `cancelled`
+  after its `result` (`turn_uuid_not_signed_in.jsonl`); what it reports after a usage limit or another API error is unknown. Don't rely on every line reaching one of the two states: a runner that
   waits only for them could stay busy forever.
 - Inferred, a likely way out: also release a line on the `result` that lists it in `user_message_uuids`. Every line that was
-  `started` here was listed in one, except where the process was killed, and the older `turn_not_signed_in.jsonl` (no `uuid`) shows a
-  failed turn that does end with a `result` (`is_error` true, `terminal_reason` `api_error`).
+  `started` here was listed in one, except where the process was killed, and
+  `turn_uuid_not_signed_in.jsonl` shows a failed turn whose `result` lists its line (`is_error` true, `terminal_reason` `api_error`).
 - Read `terminal_reason` before `is_error`. `aborted_streaming` and `aborted_tools` are stops, whatever `subtype` and `is_error`
   say; today's `Parser` would report an interrupt's `result` as `turn_failed`.
 - **Close the waiting approval card yourself** on Stop and on `now`. The CLI cancels its `approve` call, but `mcp-go` v0.44.0, which
@@ -350,15 +417,15 @@ not run.
   `aborted_tools`, and the `cancelled` of the one line that turn had taken in. In the one run where the turn had already ended (a
   plain interrupt, 0.5 s after the `result`), the response came and **no `result` followed**: don't wait for one without a limit.
 - Weaver: show the turn as stopped, not failed; keep the partial text; give the dropped messages back to the user or mark them
-  not sent. The process and the session stay, so the next message needs no resume.
+  not sent, and write one again only under a new `uuid`. The process and the session stay, so the next message needs no resume.
 - Keep the kill as the fallback when no `control_response` comes within a few seconds (the slowest took 395 ms). After it, the
   resumed model no longer knew the cut text (three runs).
 - `now` can't be Stop: it needs a message, and it started a turn in every run.
 - Not confirmed: `cancel_queued` with nothing waiting, during text, while an approval waits, or with no turn running. A Stop can meet
   the first when the waiting message starts just before it. Also a Stop while a write runs, and with two or more messages waiting.
-- Not confirmed either, and likely to be common: a Stop before the turn's first text (the model thinking, or a new process
-  starting), as every Stop during text came after the third `text_delta`; and a Stop after a waiting line has joined the turn, where
-  it is unknown whether both lines end `cancelled`.
+- A Stop before the turn's first text works as one during text ("Four arrangements"), but the next turn may also do what the stopped
+  message asked. Not confirmed: a Stop while a new process is still starting; and a Stop after a waiting line has joined the turn,
+  where it is unknown whether both lines end `cancelled`.
 
 ### For the runner's design (read from the code, not run)
 
@@ -407,3 +474,8 @@ Read in `manager.go`, as it is on 2026-12-22:
 | `turn_midturn_uuid_later_2_1_334.jsonl` | as `turn_midturn_uuid_later.jsonl`, on 2.1.334 |
 | `turn_midturn_uuid_now_2_1_334.jsonl` | as `turn_midturn_uuid_now.jsonl`, on 2.1.334 |
 | `turn_interrupt_cancel_queued_2_1_334.jsonl` | as `turn_interrupt_cancel_queued.jsonl`, on 2.1.334 |
+| `turn_interrupt_before_text.jsonl` | an interrupt while the model is thinking, before any text, then a new line (2.1.358) |
+| `turn_interrupt_then_line.jsonl` | an interrupt mid-call and a new line in one write (2.1.358) |
+| `turn_interrupt_line_after_result.jsonl` | an interrupt mid-call, then a new line at the stopped `result` (2.1.358) |
+| `turn_interrupt_requeue.jsonl` | `cancel_queued` drops a waiting line; it is written again with its `uuid` (ignored), then with a new one (2.1.358) |
+| `turn_uuid_not_signed_in.jsonl` | two lines with a `uuid`, no credential (2.1.358) |

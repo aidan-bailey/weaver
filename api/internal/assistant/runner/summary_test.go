@@ -26,6 +26,12 @@ func TestSummarize(t *testing.T) {
 		{"get_symbols", `{"repository":"weaver","paths":["a.go"]}`, "get_symbols weaver: path → a.go"},
 		{"find_symbols", `{"project":"TF","names":["Total"]}`, "find_symbols TF: name → Total"},
 		{"find_references", `{"repository":"weaver","symbols":[{"name":"Total","path":"a.go"}]}`, "find_references weaver: name → Total, path → a.go"},
+		{"search_graph", `{"repository":"weaver","questions":["how is a mirror synced"]}`, "search_graph weaver: question → how is a mirror synced"},
+		{"search_graph", `{"repository":"weaver","questions":["a","b"],"max_nodes":10}`, "search_graph weaver: 2 questions, max_nodes"},
+		{"find_graph_paths", `{"repository":"weaver","paths":[{"from":"A","to":"B"}]}`, "find_graph_paths weaver: from → A, to → B"},
+		{"find_graph_paths", `{"repository":"weaver","paths":[{"from":"A","to":"B"},{"from":"A","to":"C"}]}`, "find_graph_paths weaver: 2 paths"},
+		{"get_graph", `{"repositories":["weaver"]}`, "get_graph weaver"},
+		{"get_graph", `{"repositories":["weaver","loom"]}`, "get_graph: 2 repositories"},
 		{"update_project", `{"project":"TF","members":[{"user":"ann@x.io","role":"admin"}]}`, "update_project TF: role → admin, user → ann@x.io"},
 		// Several targets: how many, and the fields set, without values.
 		{"update_items", `{"updates":[{"items":["TF-1","TF-2"],"parent":"TF-9"},{"items":["TF-3"],"parent":"TF-9"}]}`, "update_items: 3 items, parent"},

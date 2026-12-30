@@ -117,7 +117,8 @@ const ToolShowScreen = "show_screen"
 var readTools = []Tool{
 	{"get_items", ToolRead}, {"find_items", ToolRead}, {"get_projects", ToolRead},
 	{"read_code", ToolRead}, {"search_code", ToolRead}, {"get_symbols", ToolRead},
-	{"find_symbols", ToolRead}, {"find_references", ToolRead}, {"find_memories", ToolRead},
+	{"find_symbols", ToolRead}, {"find_references", ToolRead}, {"search_graph", ToolRead},
+	{"find_graph_paths", ToolRead}, {"get_graph", ToolRead}, {"find_memories", ToolRead},
 	{"get_workflows", ToolRead}, {"find_users", ToolRead}, {"find_ci_runs", ToolRead},
 }
 

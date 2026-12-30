@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -14,27 +15,33 @@ import (
 const maxSymbolTargets = 20
 
 // checkSymbolTargets refuses no targets and more than maxSymbolTargets,
-// before any request. what names the targets ("paths").
+// before any request. what names the targets ("paths"). The graph tools, which
+// ask one after another too, use it.
 func checkSymbolTargets(n int, what string) error {
 	if n == 0 {
 		return fmt.Errorf("nothing to do: give at least one of %s", what)
 	}
 	if n > maxSymbolTargets {
-		return fmt.Errorf("%d %s in one call; the symbol tools take at most %d, asked one after another. Split it into several calls", n, what, maxSymbolTargets)
+		return fmt.Errorf("%d %s in one call; this tool takes at most %d, asked one after another. Split it into several calls", n, what, maxSymbolTargets)
 	}
 	return nil
 }
 
 // apiErrorKeyPattern is the suffix formatAPIError writes after a keyed
-// error's message, "(HTTP 409, error_key symbol_ambiguous, ...)". It is
-// anchored to that suffix, so a message that mentions "error_key" is not read.
+// error's message, "(HTTP 409, error_key symbol_ambiguous, ...)", for an error
+// that is only its text. It is anchored to that suffix, so a message that
+// mentions "error_key" is not read.
 var apiErrorKeyPattern = regexp.MustCompile(`\(HTTP \d+, error_key ([A-Za-z0-9_]+)`)
 
-// apiErrorKey returns the key of an error formatAPIError wrote
-// ("(HTTP <status>, error_key <key>"), "" when it has none.
+// apiErrorKey returns the key of an API error, "" when it has none. An
+// APIError says it itself, so nothing its message quotes can pose as one.
 func apiErrorKey(err error) string {
 	if err == nil {
 		return ""
+	}
+	var api *APIError
+	if errors.As(err, &api) {
+		return api.Key
 	}
 	if m := apiErrorKeyPattern.FindStringSubmatch(err.Error()); m != nil {
 		return m[1]
@@ -70,16 +77,22 @@ type symbolAnswer[T any] struct {
 	asked bool
 }
 
-// runSymbolTargets calls fn for targets 0..n-1 of one repository, in order,
-// one at a time. It stops at the first error that is not a target failure and
-// returns it as stop; that target's answer holds the error, and the targets
-// after it have asked == false.
+// runSymbolTargets calls fn for targets 0..n-1 of one repository, stopping at
+// the first error that is not a symbol target's failure.
 func runSymbolTargets[T any](n int, fn func(i int) (T, error)) (answers []symbolAnswer[T], stop error) {
+	return runTargets(n, symbolTargetFailure, fn)
+}
+
+// runTargets calls fn for targets 0..n-1 of one repository, in order, one at a
+// time. It stops at the first error that aboutTarget does not take as the
+// target's own and returns it as stop; that target's answer holds the error,
+// and the targets after it have asked == false.
+func runTargets[T any](n int, aboutTarget func(error) bool, fn func(i int) (T, error)) (answers []symbolAnswer[T], stop error) {
 	answers = make([]symbolAnswer[T], n)
 	for i := 0; i < n; i++ {
 		res, err := fn(i)
 		answers[i] = symbolAnswer[T]{res: res, err: err, asked: true}
-		if err != nil && !symbolTargetFailure(err) {
+		if err != nil && !aboutTarget(err) {
 			return answers, err
 		}
 	}

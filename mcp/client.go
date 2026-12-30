@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -327,12 +326,27 @@ func (c *Client) doRequestContext(ctx context.Context, method, path string, body
 	if resp.StatusCode >= 400 {
 		var apiErr apiError
 		if json.Unmarshal(respBody, &apiErr) == nil && apiErr.Error.Message != "" {
-			return nil, errors.New(formatAPIError(apiErr, resp.StatusCode))
+			return nil, newAPIError(apiErr, resp.StatusCode)
 		}
 		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(respBody))
 	}
 
 	return respBody, nil
+}
+
+// APIError is an error the API answered with: its status, and the key and
+// message of its body. Error is formatAPIError's line.
+type APIError struct {
+	Status  int
+	Key     string // "" for an error without one
+	Message string
+	line    string
+}
+
+func (e *APIError) Error() string { return e.line }
+
+func newAPIError(body apiError, status int) *APIError {
+	return &APIError{Status: status, Key: body.Error.ErrorKey, Message: body.Error.Message, line: formatAPIError(body, status)}
 }
 
 // formatAPIError renders an API error as "<message> (HTTP <code>)". A keyed
@@ -597,7 +611,7 @@ func (c *Client) uploadAttachment(projectKey string, itemNumber int, filename, c
 	if resp.StatusCode >= 400 {
 		var apiErr apiError
 		if json.Unmarshal(respBody, &apiErr) == nil && apiErr.Error.Message != "" {
-			return nil, errors.New(formatAPIError(apiErr, resp.StatusCode))
+			return nil, newAPIError(apiErr, resp.StatusCode)
 		}
 		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(respBody))
 	}
@@ -1694,4 +1708,154 @@ func (c *Client) GetCIRun(repoID string, runID int64) (*ciRunDetail, error) {
 		return nil, fmt.Errorf("decode CI run: %w", err)
 	}
 	return &detail, nil
+}
+
+// --- Code graphs ---
+
+// The answers of a repository's code graph routes, as far as the graph tools
+// read them (the response structs of api/internal/handler/code_graph.go).
+// Nodes and Links of an answer refer to places in its own Nodes.
+
+// CodeGraphMeta is what an answer was read from.
+type CodeGraphMeta struct {
+	Commit     string            `json:"commit"`
+	BuiltAt    string            `json:"built_at"`
+	HeadCommit string            `json:"head_commit"`
+	Behind     bool              `json:"behind"`
+	Files      int               `json:"files"`
+	FilesRead  int               `json:"files_read"`
+	LastError  *CodeGraphFailure `json:"last_error"`
+}
+
+// CodeGraphFailure is why a newer graph could not be built.
+type CodeGraphFailure struct {
+	Message string `json:"message"`
+}
+
+// CodeGraphGroupRef names a group.
+type CodeGraphGroupRef struct {
+	Name  string `json:"name"`
+	Place string `json:"place"`
+}
+
+// CodeGraphNode is a file, function or definition. A file has no line, and
+// only some answers give a comment and a group.
+type CodeGraphNode struct {
+	Name    string             `json:"name"`
+	Path    string             `json:"path"`
+	Line    int                `json:"line"`
+	Links   int                `json:"links"`
+	Comment string             `json:"comment"`
+	Group   *CodeGraphGroupRef `json:"group"`
+}
+
+// CodeGraphLink says how one node of an answer uses another.
+type CodeGraphLink struct {
+	From     int    `json:"from"`
+	To       int    `json:"to"`
+	Relation string `json:"relation"`
+	Guess    bool   `json:"guess"`
+}
+
+// CodeGraphCounts is how much a graph holds.
+type CodeGraphCounts struct {
+	Files       int `json:"files"`
+	Functions   int `json:"functions"`
+	Definitions int `json:"definitions"`
+	Links       int `json:"links"`
+	Guesses     int `json:"guesses"`
+	Groups      int `json:"groups"`
+}
+
+// CodeGraphSizedGroup is a group of an outline, with its most linked members.
+type CodeGraphSizedGroup struct {
+	CodeGraphGroupRef
+	Size int      `json:"size"`
+	Top  []string `json:"top"`
+}
+
+// CodeGraphOutline is a graph as a whole. Truncated says a list was cut.
+type CodeGraphOutline struct {
+	CodeGraphMeta
+	Counts     CodeGraphCounts       `json:"counts"`
+	Groups     []CodeGraphSizedGroup `json:"groups"`
+	MostLinked []CodeGraphNode       `json:"most_linked"`
+	Truncated  bool                  `json:"truncated"`
+}
+
+// CodeGraphGroup is one group and its members, the most linked first. Size is
+// the group's, which is more than the members sent when the API cut them.
+type CodeGraphGroup struct {
+	CodeGraphMeta
+	Group struct {
+		CodeGraphGroupRef
+		Size int `json:"size"`
+	} `json:"group"`
+	Nodes     []CodeGraphNode `json:"nodes"`
+	Truncated bool            `json:"truncated"`
+}
+
+// CodeGraphAnswer is a question's nodes, best first, and the links among them.
+type CodeGraphAnswer struct {
+	CodeGraphMeta
+	Nodes   []CodeGraphNode `json:"nodes"`
+	Links   []CodeGraphLink `json:"links"`
+	Unknown []string        `json:"unknown"`
+}
+
+// CodeGraphRoute is a way through the graph: Links[i] joins Nodes[i] and
+// Nodes[i+1], whichever way it points.
+type CodeGraphRoute struct {
+	Nodes []int           `json:"nodes"`
+	Links []CodeGraphLink `json:"links"`
+}
+
+// CodeGraphRoutes is what two names fit, and the routes between them.
+type CodeGraphRoutes struct {
+	CodeGraphMeta
+	Nodes  []CodeGraphNode  `json:"nodes"`
+	From   []int            `json:"from"`
+	To     []int            `json:"to"`
+	Routes []CodeGraphRoute `json:"routes"`
+}
+
+// CodeGraph gets the outline of a repository's code graph.
+func (c *Client) CodeGraph(repoID string) (*CodeGraphOutline, error) {
+	var out CodeGraphOutline
+	if err := c.repoGet(repoID, "graph", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CodeGraphGroup gets one group, by its name or "name · place".
+func (c *Client) CodeGraphGroup(repoID, name string) (*CodeGraphGroup, error) {
+	var out CodeGraphGroup
+	if err := c.repoGet(repoID, "graph/group", url.Values{"name": {name}}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SearchCodeGraph asks a question of a repository's code graph, for at most
+// limit nodes; 0 leaves the number to the API.
+func (c *Client) SearchCodeGraph(repoID, question string, limit int) (*CodeGraphAnswer, error) {
+	q := url.Values{"q": {question}}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	var out CodeGraphAnswer
+	if err := c.repoGet(repoID, "graph/search", q, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CodeGraphPaths gets the routes between what two names fit.
+func (c *Client) CodeGraphPaths(repoID, from, to string) (*CodeGraphRoutes, error) {
+	var out CodeGraphRoutes
+	if err := c.repoGet(repoID, "graph/paths", url.Values{"from": {from}, "to": {to}}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }

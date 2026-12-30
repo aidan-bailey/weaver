@@ -185,8 +185,8 @@ fact read.
 
 ## The runner
 
-- **Lines carry a `uuid`** (the waiting message's id, or the transcript row's for a plain send),
-  and the runner follows each by Claude Code's `command_lifecycle` (`queued`, `started`,
+- **Lines carry a `uuid`** (the transcript row's id for a plain send; for a waiting message one
+  made at each hand-over, see "What the probe changed"), and the runner follows each by Claude Code's `command_lifecycle` (`queued`, `started`,
   `completed`, `cancelled`). The process is busy while any line it wrote has not ended. A line is
   also released by the `result` that lists it in `user_message_uuids`, and by the process
   ending, so a failed turn cannot leave the conversation busy for ever.
@@ -299,6 +299,22 @@ Haiku turns on the owner's account, and adds what it finds to `SPIKE.md`:
 
 If one of them behaves otherwise, the runner section changes before it is built, and the owner
 hears of it if it changes what the person sees.
+
+### What the probe changed (2026-12-30)
+
+All four ran, on Claude Code 2.1.358 (24 Haiku turns); the record is in `SPIKE.md`, "Four
+arrangements for the assistant's send modes". Three of the design's assumptions held: a line after
+an interrupt runs in its own turn and the stopped tool is not called again; a failed turn's `result`
+lists its line; `cancel_queued` together with an opening line drops both, so waiting for the opening
+line to start is right. Two things are new:
+
+- **A line written again needs a new `uuid`.** Claude Code ignores one it has seen, with no output,
+  so a message taken back by a now and written again under its own id would wait for ever. The
+  table keeps a line id beside the message's id, made anew at each hand-over, and kept only while
+  it is unknown whether the last write arrived. Nothing the person sees changes.
+- **After a Stop before the first word, the next turn may also do what the stopped message asked**
+  (three of three runs, Haiku). The stopped message stays in Claude Code's conversation. This is
+  Claude Code's own behaviour and is built as it is; the owner is told, since the person sees it.
 
 ## Left to the builder
 

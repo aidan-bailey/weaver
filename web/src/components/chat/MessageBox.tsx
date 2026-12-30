@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent, ReactElement, ReactNode } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { KeyboardEvent, ReactElement, ReactNode, Ref } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SendHorizontal, Square } from 'lucide-react'
 import type { AssistantSkillsInEffect } from '@/api/assistantSkillTypes'
@@ -67,7 +67,17 @@ export type MessageBoxLook = keyof typeof LOOKS
 
 const NO_TAG_CONTEXT: TagContext = {}
 
+/** What a chat asks of its message box. */
+export interface MessageBoxHandle {
+  /**
+   * Takes the focus from a button that goes, or turns off, with its press, or it would be the page's. Not on a touch
+   * device, where that raises the keyboard over the transcript.
+   */
+  takeFocus(): void
+}
+
 export interface MessageBoxProps {
+  ref?: Ref<MessageBoxHandle>
   look: MessageBoxLook
   /** The field's accessible name. */
   label: string
@@ -132,6 +142,7 @@ export interface MessageBoxProps {
  * `sendMenu` or `stop`. The text field sits behind `MessageField`.
  */
 export function MessageBox({
+  ref,
   look,
   label,
   placeholder,
@@ -165,6 +176,10 @@ export function MessageBox({
   const [picks, setPicks] = useState<AssistantTagResult[]>([])
   const field = useRef<MessageFieldHandle | null>(null)
   const pickerBox = useRef<HTMLDivElement | null>(null)
+  const takeFocus = useCallback(() => {
+    if (window.matchMedia(FINE_HOVER_MEDIA_QUERY).matches) field.current?.focusEnd()
+  }, [])
+  useImperativeHandle(ref, () => ({ takeFocus }), [takeFocus])
   const pendingCaret = useRef<number | null>(null)
   // The ref stops a second send in the same tick; the state disables the button while one is out.
   const sendingNow = useRef(false)
@@ -411,6 +426,11 @@ export function MessageBox({
       if (!stop.busy && !e.repeat) stop.onStop()
       return
     }
+    // A held key repeats: the press of a button that gave the box the focus must not send what the box holds.
+    if (e.key === 'Enter' && !e.shiftKey && e.repeat) {
+      e.preventDefault()
+      return
+    }
     if (sendMenu) {
       const mode = sendModeForKey(e, sendMenu.defaultMode, sendMenu.modes)
       if (mode === null) return
@@ -424,11 +444,10 @@ export function MessageBox({
     }
   }
 
-  // The button goes disabled and then away with the turn: focus moves to the field rather than the page. Not on a
-  // touch device, where that raises the keyboard over the transcript.
+  // The button goes disabled and then away with the turn.
   const stopFromButton = () => {
     stop?.onStop()
-    if (window.matchMedia(FINE_HOVER_MEDIA_QUERY).matches) field.current?.focusEnd()
+    takeFocus()
   }
 
   const status = holdsBack(sending, text) ? t('chat.waiting.sending') : notice

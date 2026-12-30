@@ -1,12 +1,13 @@
-import type { ReactElement, ReactNode } from 'react'
+import type { ReactElement, ReactNode, Ref } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AssistantSkillsInEffect } from '@/api/assistantSkillTypes'
 import type { AssistantStoredTag } from '@/api/assistantTypes'
-import { MessageBox, type MessageBoxProps, type TagContext } from '@/components/chat/MessageBox'
+import { MessageBox, type MessageBoxHandle, type MessageBoxProps, type TagContext } from '@/components/chat/MessageBox'
 import type { AssistantPrefill } from '@/contexts/dockContext'
 import type { ChatSendMode } from '@/utils/sendMode'
 
 interface AssistantInputProps {
+  boxRef?: Ref<MessageBoxHandle>
   /** The box is locked: a turn runs in a chat that takes no message meanwhile, or the chat is being made. */
   busy: boolean
   /** The assistant cannot take messages (not signed in, unreachable). */
@@ -44,6 +45,7 @@ interface AssistantInputProps {
 
 /** The assistant's message box (the panel's and the temp chat's): the shared box with the `/` and `@` pickers. */
 export function AssistantInput({
+  boxRef,
   busy,
   disabled,
   onSend,
@@ -65,6 +67,7 @@ export function AssistantInput({
   const working = agentName === undefined ? t('assistant.thinking') : t('assistant.agentThinking', { agent: agentName })
   return (
     <MessageBox
+      ref={boxRef}
       look="assistant"
       label={idle}
       placeholder={busy ? working : idle}

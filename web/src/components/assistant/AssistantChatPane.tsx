@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation } from 'react-router-dom'
@@ -11,6 +11,7 @@ import {
   type AssistantStoredTag,
   type AssistantTab,
 } from '@/api/assistantTypes'
+import type { MessageBoxHandle } from '@/components/chat/MessageBox'
 import { WaitingRows } from '@/components/chat/WaitingRows'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
@@ -114,6 +115,7 @@ export function AssistantChatPane({ active, onLiveBusy, pin, screens }: Assistan
   )
   const waits = useAssistantWaiting(conversationId, state, sends, reload)
   const box = useAssistantBox(state, waits)
+  const boxRef = useRef<MessageBoxHandle>(null)
   const send = useSendAssistantMessage()
   const createItemChat = useCreateItemConversation()
   const answer = useAnswerAssistantApproval()
@@ -346,6 +348,7 @@ export function AssistantChatPane({ active, onLiveBusy, pin, screens }: Assistan
                 working={turnInFlight && state.canSteer}
                 acting={waits.acting}
                 errorFallback="assistant.sendFailed"
+                takeFocus={() => boxRef.current?.takeFocus()}
               />
             }
             waitingRows={waits.rows}
@@ -389,6 +392,7 @@ export function AssistantChatPane({ active, onLiveBusy, pin, screens }: Assistan
             </button>
           </div>
           <AssistantInput
+            boxRef={boxRef}
             {...box}
             disabled={!state || waitingForTabs || signedOut || unreachable}
             onSend={doSend}

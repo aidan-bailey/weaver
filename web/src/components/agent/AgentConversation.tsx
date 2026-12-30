@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, type ReactElement, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Session } from '@/api/loomTypes'
+import type { MessageBoxHandle } from '@/components/chat/MessageBox'
 import { WaitingRows } from '@/components/chat/WaitingRows'
 import { Button } from '@/components/ui/Button'
 import { useAgentSends } from '@/hooks/useAgentSends'
@@ -57,6 +58,7 @@ export function AgentConversation({ sessionKey, projectKey, itemNumber, namespac
   const refresh = useCallback(() => load('refresh'), [load])
   const sends = useAgentSends({ sessionKey, projectKey, itemNumber, namespace, session, turns: { held, readAt, refresh } })
   const home = { projectKey, itemNumber, namespace }
+  const box = useRef<MessageBoxHandle>(null)
 
   // A change of status or last message reads the newest turn again (never on mount).
   const signature = `${session.status}\n${session.last_message}`
@@ -176,6 +178,7 @@ export function AgentConversation({ sessionKey, projectKey, itemNumber, namespac
           acting={sends.acting}
           errorFallback="agent.reply.failed"
           home={home}
+          takeFocus={() => box.current?.takeFocus()}
         />
         {held !== undefined && error != null && (
           <p className={`text-xs ${MUTED}`}>
@@ -195,7 +198,7 @@ export function AgentConversation({ sessionKey, projectKey, itemNumber, namespac
           </div>
         )}
         {canAnswer ? (
-          <ReplyBox sessionKey={sessionKey} session={session} sends={sends} draft={replyDraft} />
+          <ReplyBox boxRef={box} sessionKey={sessionKey} session={session} sends={sends} draft={replyDraft} />
         ) : (
           <p className={`text-xs ${MUTED}`}>{t('feed.needsYou.readOnly')}</p>
         )}

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { X } from 'lucide-react'
 import { AssistantStreamError, closeAssistantConversation } from '@/api/assistant'
 import type { AssistantStoredTag } from '@/api/assistantTypes'
+import type { MessageBoxHandle } from '@/components/chat/MessageBox'
 import { WaitingRows } from '@/components/chat/WaitingRows'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
@@ -65,6 +66,7 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
   const createTemp = useCreateTempConversation()
   const waits = useAssistantWaiting(conversationId, state, sends, reload)
   const box = useAssistantBox(state, waits, createTemp.isPending)
+  const boxRef = useRef<MessageBoxHandle>(null)
   const send = useSendAssistantMessage()
   const answer = useAnswerAssistantApproval()
   // No page context: only global and personal skills apply.
@@ -235,6 +237,7 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
                 working={turnInFlight && state.canSteer}
                 acting={waits.acting}
                 errorFallback="assistant.sendFailed"
+                takeFocus={() => boxRef.current?.takeFocus()}
               />
             }
             waitingRows={waits.rows}
@@ -250,6 +253,7 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
         <footer className="space-y-2 border-t border-gray-200 px-4 py-3 dark:border-gray-700">
           {actionError && <p className="text-xs text-red-600 dark:text-red-400" role="alert">{actionError}</p>}
           <AssistantInput
+            boxRef={boxRef}
             {...box}
             disabled={!state}
             onSend={doSend}

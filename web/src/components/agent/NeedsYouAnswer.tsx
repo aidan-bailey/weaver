@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Check } from 'lucide-react'
 import type { AgentSessionView, NeedsYouSession } from '@/api/agentSessions'
 import type { Session } from '@/api/loomTypes'
+import type { MessageBoxHandle } from '@/components/chat/MessageBox'
 import { WaitingRows } from '@/components/chat/WaitingRows'
 import { Button } from '@/components/ui/Button'
 import { useAgentSends } from '@/hooks/useAgentSends'
@@ -45,6 +46,7 @@ interface ReplyWithRowsProps {
 /** The reply box of an answer, with the rows of its sends above it: there is no transcript to draw them in. */
 function ReplyWithRows({ sessionKey, projectKey, itemNumber, namespace, session, draft }: ReplyWithRowsProps): ReactElement {
   const sends = useAgentSends({ sessionKey, projectKey, itemNumber, namespace, session })
+  const box = useRef<MessageBoxHandle>(null)
   return (
     <>
       <WaitingRows
@@ -54,8 +56,9 @@ function ReplyWithRows({ sessionKey, projectKey, itemNumber, namespace, session,
         acting={sends.acting}
         errorFallback="agent.reply.failed"
         home={{ projectKey, itemNumber, namespace }}
+        takeFocus={() => box.current?.takeFocus()}
       />
-      <ReplyBox sessionKey={sessionKey} session={session} sends={sends} draft={draft} />
+      <ReplyBox boxRef={box} sessionKey={sessionKey} session={session} sends={sends} draft={draft} />
     </>
   )
 }

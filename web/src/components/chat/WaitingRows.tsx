@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from 'react'
+import { useId, useState, type ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { PickChips } from '@/components/assistant/PickChips'
 import { Button } from '@/components/ui/Button'
@@ -29,16 +29,19 @@ interface WaitingRowsProps {
   errorFallback: string
   /** Where the files of the rows' messages live. */
   home?: MessageHome
+  /** Gives the focus to the chat's box: a pressed button turns off, or goes with its row. */
+  takeFocus: () => void
 }
 
-type RowProps = Pick<WaitingRowsProps, 'actions' | 'working' | 'disabled' | 'errorFallback' | 'home'> & {
+type RowProps = Pick<WaitingRowsProps, 'actions' | 'working' | 'disabled' | 'errorFallback' | 'home' | 'takeFocus'> & {
   row: WaitingRow
   /** An action is out. */
   busy: boolean
 }
 
-function Row({ row, actions, working, disabled, busy, errorFallback, home }: RowProps): ReactElement {
+function Row({ row, actions, working, disabled, busy, errorFallback, home, takeFocus }: RowProps): ReactElement {
   const { t } = useTranslation()
+  const textId = useId()
   const [open, setOpen] = useState(false)
   const lines = row.text.split('\n')
   const folded = lines.length > FOLD_LINES && !open
@@ -49,6 +52,15 @@ function Row({ row, actions, working, disabled, busy, errorFallback, home }: Row
   const acts = waits && !row.pending
   const sendNow = acts && working ? actions?.onSendNow : undefined
   const cancel = acts && row.held ? actions?.onCancel : undefined
+
+  // Every row's buttons have the same names: the description says which message each is for.
+  const press = (action: (row: WaitingRow) => void) => ({
+    'aria-describedby': textId,
+    onClick: () => {
+      action(row)
+      takeFocus()
+    },
+  })
 
   let status = ''
   if (row.kind === 'sending') status = t('chat.waiting.sending')
@@ -62,7 +74,7 @@ function Row({ row, actions, working, disabled, busy, errorFallback, home }: Row
 
   return (
     <div data-testid="waiting-row" className={`flex flex-wrap items-start gap-x-3 gap-y-1 rounded-lg border ${BORDER} px-3 py-2`}>
-      <div className="min-w-48 flex-1">
+      <div id={textId} className="min-w-48 flex-1">
         {row.parts ? (
           <SentMessage parts={row.parts} home={home} />
         ) : (
@@ -96,23 +108,23 @@ function Row({ row, actions, working, disabled, busy, errorFallback, home }: Row
             {status}
           </span>
           {sendNow && (
-            <Button variant="ghost" size="sm" disabled={disabled || busy} onClick={() => sendNow(row)}>
+            <Button variant="ghost" size="sm" disabled={disabled || busy} {...press(sendNow)}>
               {t('chat.waiting.sendNow')}
             </Button>
           )}
           {cancel && (
-            <Button variant="ghost" size="sm" disabled={disabled || busy} onClick={() => cancel(row)}>
+            <Button variant="ghost" size="sm" disabled={disabled || busy} {...press(cancel)}>
               {t('chat.waiting.cancel')}
             </Button>
           )}
           {failed && actions && (
             <>
               {row.retry !== null && (
-                <Button variant="ghost" size="sm" disabled={disabled} onClick={() => actions.onRetry(row)}>
+                <Button variant="ghost" size="sm" disabled={disabled} {...press(actions.onRetry)}>
                   {t(row.retry === 'when_finished' ? 'chat.waiting.sendWhenFinished' : 'chat.waiting.retry')}
                 </Button>
               )}
-              <Button variant="ghost" size="sm" disabled={disabled} onClick={() => actions.onDismiss(row)}>
+              <Button variant="ghost" size="sm" disabled={disabled} {...press(actions.onDismiss)}>
                 {t('chat.waiting.dismiss')}
               </Button>
             </>
@@ -124,7 +136,7 @@ function Row({ row, actions, working, disabled, busy, errorFallback, home }: Row
 }
 
 /** The messages a chat has sent that its transcript does not show yet, oldest first. */
-export function WaitingRows({ rows, actions, working, disabled, acting = null, errorFallback, home }: WaitingRowsProps): ReactElement | null {
+export function WaitingRows({ rows, actions, working, disabled, acting = null, errorFallback, home, takeFocus }: WaitingRowsProps): ReactElement | null {
   if (rows.length === 0) return null
   return (
     <div data-testid="waiting-rows" className="space-y-2">
@@ -138,6 +150,7 @@ export function WaitingRows({ rows, actions, working, disabled, acting = null, e
           busy={acting !== null}
           errorFallback={errorFallback}
           home={home}
+          takeFocus={takeFocus}
         />
       ))}
     </div>

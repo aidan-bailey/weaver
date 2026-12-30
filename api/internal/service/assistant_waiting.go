@@ -58,9 +58,6 @@ var (
 	errAssistantChatRestarted = errors.New("the assistant chat started over")
 	// errAssistantAnswerOutdated never leaves the service either.
 	errAssistantAnswerOutdated = errors.New("the assistant runner's answers were older than its events")
-	// errAssistantExitUntold says the runner lists no process for a chat whose
-	// events, still followed, have not said that it ended. Nor does it.
-	errAssistantExitUntold = errors.New("the assistant's process is gone and its last events are not here yet")
 )
 
 // AssistantWaitingView is a waiting message as the panel shows it. State is
@@ -314,9 +311,9 @@ type waitingStep struct {
 }
 
 // stepWaiting applies ev to conv's waiting messages. opening says ev is about
-// the line a plain send opened its turn with, and procFree is the state's
-// before ev. Call it holding conv's view lock and not s.mu.
-func (s *AssistantService) stepWaiting(ctx context.Context, conv uuid.UUID, ev assistant.Event, opening, procFree bool) waitingStep {
+// the line a plain send opened its turn with. A process's exit is processGone's
+// to follow. Call it holding conv's view lock and not s.mu.
+func (s *AssistantService) stepWaiting(ctx context.Context, conv uuid.UUID, ev assistant.Event, opening bool) waitingStep {
 	var step waitingStep
 	var err error
 	switch ev.Type {
@@ -344,13 +341,6 @@ func (s *AssistantService) stepWaiting(ctx context.Context, conv uuid.UUID, ev a
 		rows, err = s.repo.ListWaiting(ctx, conv)
 		step.keeps = err != nil || keepsTurn(rows)
 		step.next = step.keeps
-	case assistant.EventProcessExited:
-		// A process ends its turn before it exits. One that exits while the
-		// state has a turn running is the process before this turn's, and what
-		// waits is not for it.
-		if procFree {
-			step.changed, err = s.repo.FailWaiting(ctx, conv, uuid.Nil)
-		}
 	}
 	if err != nil {
 		step.next, step.recheck = true, true
@@ -478,28 +468,9 @@ func (s *AssistantService) startDeliver(conv uuid.UUID) {
 // after any failure that can leave a message unmoved.
 func (s *AssistantService) deliverLater(conv uuid.UUID) {
 	s.mu.Lock()
-	s.state(conv).recheck = true
-	s.mu.Unlock()
-	s.armRetry(conv)
-}
-
-// awaitExit gives the events of a process the runner no longer lists
-// assistantDeliverRetry to arrive: they may still tell that a message was read.
-// Only the delivery after that is a recheck, which fails what they left; one
-// that another accept starts sooner is not.
-func (s *AssistantService) awaitExit(conv uuid.UUID) {
-	s.mu.Lock()
-	s.state(conv).exitUntold = true
-	s.mu.Unlock()
-	s.armRetry(conv)
-}
-
-// armRetry sets the one timer of deliverLater and awaitExit.
-func (s *AssistantService) armRetry(conv uuid.UUID) {
-	s.mu.Lock()
 	st := s.state(conv)
 	armed := st.retryArmed
-	st.retryArmed = true
+	st.retryArmed, st.recheck = true, true
 	s.mu.Unlock()
 	if armed {
 		return
@@ -507,8 +478,7 @@ func (s *AssistantService) armRetry(conv uuid.UUID) {
 	s.afterFunc(assistantDeliverRetry, func() {
 		s.mu.Lock()
 		if st := s.states[conv]; st != nil {
-			st.recheck = st.recheck || st.exitUntold
-			st.retryArmed, st.exitUntold = false, false
+			st.retryArmed = false
 		}
 		s.mu.Unlock()
 		s.deliver(s.bg, conv)
@@ -570,14 +540,18 @@ func (s *AssistantService) knowsProcess(ctx context.Context, conv uuid.UUID) boo
 		}
 		return false
 	}
-	lc, err := s.askProcess(ctx, conv, running, recheck)
-	if errors.Is(err, errAssistantExitUntold) {
-		s.awaitExit(conv)
-		return false
-	}
+	lc, followed, err := s.askProcess(ctx, conv, running)
 	if err != nil {
 		log.Ctx(ctx).Warn().Err(err).Str("conversation_id", conv.String()).Msg("asking the runner before a waiting message goes")
 		s.deliverLater(conv)
+		return false
+	}
+	if lc == nil && followed {
+		// Its last events are on their way and may still tell that a message
+		// was read, however long they take. The consumer fails what they leave.
+		if recheck {
+			s.republishWaiting(ctx, conv)
+		}
 		return false
 	}
 	coming, err := s.settleWaiting(ctx, conv, lc)
@@ -595,45 +569,61 @@ func (s *AssistantService) knowsProcess(ctx context.Context, conv uuid.UUID) boo
 }
 
 // askProcess is conv's process as the runner tells it, nil when it is gone or is
-// not followed. One that is gone while its events are still followed is
-// errAssistantExitUntold, except on a recheck, which waited for them or follows
-// a failure. Unless a turn is running, which the events follow, it notes
-// whether the process is free. Events handled since the runner answered make the
-// answer out of date, so it asks again, assistantLiveAsks times at most.
-func (s *AssistantService) askProcess(ctx context.Context, conv uuid.UUID, running, recheck bool) (*assistant.LiveConversation, error) {
+// not followed. followed says that a consumer still reads the chat's events, and
+// so will tell of the end. Unless a turn is running, which the events follow, it
+// notes whether the process is free. Events handled since the runner answered
+// make the answer out of date, so it asks again, assistantLiveAsks times at most.
+func (s *AssistantService) askProcess(ctx context.Context, conv uuid.UUID, running bool) (lc *assistant.LiveConversation, followed bool, err error) {
 	for range assistantLiveAsks {
 		live, err := s.runner.Live(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("listing the runner's conversations: %w", err)
+			return nil, false, fmt.Errorf("listing the runner's conversations: %w", err)
 		}
 		lc := liveConversation(live, conv)
 		s.mu.Lock()
 		st := s.states[conv]
-		if lc == nil || !st.follows(live.Epoch) {
-			untold := st.follows(live.Epoch) && !recheck
+		if followed := st.follows(live.Epoch); lc == nil || !followed {
 			s.mu.Unlock()
-			if untold {
-				return nil, errAssistantExitUntold
-			}
-			return nil, nil
+			return nil, followed, nil
 		}
-		st.exitUntold = false
 		current := running || st.lastSeq <= lc.LastSeq
 		if current && !running {
 			st.procFree = !lc.TurnInFlight
 		}
 		s.mu.Unlock()
 		if current {
-			return lc, nil
+			return lc, true, nil
 		}
 	}
-	return nil, errAssistantAnswerOutdated
+	return nil, false, errAssistantAnswerOutdated
 }
 
 // follows is whether the events of a process of the runner's epoch are being
 // read. Call it holding AssistantService.mu; st may be nil.
 func (st *assistantState) follows(epoch string) bool {
 	return st != nil && st.consumer != nil && st.epoch == epoch
+}
+
+// settleGone fails what a lost process left of conv's waiting messages, when
+// processGone could not. A send does it before it starts a new process, which
+// would be given a message the old one may have read. Call it holding the conv
+// lock.
+func (s *AssistantService) settleGone(ctx context.Context, conv uuid.UUID) error {
+	s.mu.Lock()
+	st := s.states[conv]
+	unsettled := st != nil && st.consumer == nil && st.recheck
+	if unsettled {
+		st.recheck = false
+	}
+	s.mu.Unlock()
+	if !unsettled {
+		return nil
+	}
+	if _, err := s.settleWaiting(ctx, conv, nil); err != nil {
+		s.deliverLater(conv)
+		return err
+	}
+	return nil
 }
 
 // republishWaiting is publishWaiting for a caller without the view lock.
@@ -724,11 +714,10 @@ func (s *AssistantService) writeFailed(ctx context.Context, conv uuid.UUID, m *m
 			keep = m.LineID
 		case lc == nil:
 			s.mu.Lock()
-			untold := s.states[conv].follows(live.Epoch)
+			followed := s.states[conv].follows(live.Epoch)
 			s.mu.Unlock()
-			if untold {
-				s.awaitExit(conv) // it may have been read before the exit
-				return
+			if followed {
+				return // it may have been read before the exit: the consumer tells
 			}
 			gone = true
 		case lineState(lc, m.LineID.String()) != "":

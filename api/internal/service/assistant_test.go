@@ -4951,6 +4951,7 @@ func TestAssistant_CrashClearsTheTurnsState(t *testing.T) {
 	e.emit(assistant.Event{Seq: 1, Type: assistant.EventToolStarted, ToolUseID: "t1", Tool: "get_item", Summary: "s"})
 	eventually(t, "the tool", func() bool { return e.turnState(t, conv).tools == 1 })
 	e.runner.mu.Lock()
+	e.runner.epoch = "e2"
 	e.runner.live = map[uuid.UUID]bool{}
 	e.runner.streamErr = assistant.ErrRunnerUnreachable
 	close(e.runner.stream)

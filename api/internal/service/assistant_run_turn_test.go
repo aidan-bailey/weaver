@@ -316,12 +316,13 @@ func TestStartRun_OldProcessEndDoesNotEndTheRun(t *testing.T) {
 
 	oldStream := e.runner.streams[e.conv]
 	e.runner.onStop = func(conv uuid.UUID) {
-		// The old stream breaks before its process_exited arrives, and the
-		// old consumer reaches its cleanup while the run's send holds the
-		// conversation lock.
+		// The old stream breaks before its process_exited arrives, which the
+		// next read brings, and the old consumer reaches its cleanup while the
+		// run's send holds the conversation lock.
 		e.runner.mu.Lock()
 		e.runner.streamErr = assistant.ErrRunnerUnreachable
 		e.runner.streams[conv] = make(chan assistant.Event, 64)
+		e.runner.streams[conv] <- assistant.Event{Seq: 2, Type: assistant.EventProcessExited}
 		e.runner.mu.Unlock()
 		close(oldStream)
 		eventually(t, "old consumer ended", func() bool {
@@ -332,13 +333,13 @@ func TestStartRun_OldProcessEndDoesNotEndTheRun(t *testing.T) {
 		})
 		e.runner.mu.Lock()
 		e.runner.streamErr = nil
-		e.runner.after = 1
+		e.runner.after = 2
 		e.runner.mu.Unlock()
 	}
 	if err := e.svc.StartRun(ctx, e.conv, e.turn); err != nil {
 		t.Fatal(err)
 	}
-	e.feed(assistant.Event{Seq: 2, Type: assistant.EventTextDone, Text: "triaged"})
+	e.feed(assistant.Event{Seq: 3, Type: assistant.EventTextDone, Text: "triaged"})
 	eventually(t, "run's answer stored", func() bool {
 		for _, m := range e.repo.messages() {
 			if m.Role == model.AssistantRoleAssistant && content(t, m)["text"] == "triaged" {
@@ -359,7 +360,7 @@ func TestStartRun_OldProcessEndDoesNotEndTheRun(t *testing.T) {
 	if got := e.hooks.endedCopy(); len(got) != 0 {
 		t.Fatalf("hook called before the run's turn ended: %+v", got)
 	}
-	e.feed(assistant.Event{Seq: 3, Type: assistant.EventTurnDone})
+	e.feed(assistant.Event{Seq: 4, Type: assistant.EventTurnDone})
 	eventually(t, "run ended", func() bool { return len(e.hooks.endedCopy()) == 1 })
 	if got := e.hooks.endedCopy()[0]; got != (runEnd{e.turn.RunID, e.conv, ""}) {
 		t.Fatalf("hook %+v", got)
@@ -445,6 +446,7 @@ func TestRunTurn_CrashCallsHook(t *testing.T) {
 	// The runner loses the process mid-turn: the stream breaks and the
 	// conversation is no longer live.
 	e.runner.mu.Lock()
+	e.runner.epoch = "e2"
 	e.runner.live = map[uuid.UUID]bool{}
 	e.runner.streamErr = assistant.ErrRunnerUnreachable
 	close(e.runner.streams[e.conv])

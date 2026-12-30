@@ -378,10 +378,10 @@ func TestAssistant_OneRetryTimer(t *testing.T) {
 }
 
 // The process ends while the write is out; whatever the write then answers,
-// the message has failed and is not written again.
+// the message fails and is not written again.
 func TestAssistant_FailedWriteAfterTheExit(t *testing.T) {
 	for name, answer := range map[string]error{"unreachable": assistant.ErrRunnerUnreachable, "no conversation": assistant.ErrNoConversation} {
-		for _, live := range []string{"gone", "unknown", "still listed"} {
+		for _, live := range []string{"gone", "unknown"} {
 			t.Run(name+", "+live, func(t *testing.T) {
 				e := newAsvEnv(t)
 				timers := &apTimers{}
@@ -389,26 +389,30 @@ func TestAssistant_FailedWriteAfterTheExit(t *testing.T) {
 				conv := e.admin.UserID
 				e.midTurn(t, conv)
 				e.setOnSend(func(assistant.TurnRequest) error {
+					e.runner.setLive(conv, false)
 					e.emit(assistant.Event{Seq: 2, Type: assistant.EventTurnDone}, assistant.Event{Seq: 3, Type: assistant.EventProcessExited})
-					e.waitRows(t, conv, "then this failed")
-					e.runner.mu.Lock()
-					defer e.runner.mu.Unlock()
-					switch live {
-					case "gone":
-						delete(e.runner.live, conv)
-					case "unknown":
+					e.waitPublished(t, conv, 3)
+					if live == "unknown" {
+						e.runner.mu.Lock()
 						e.runner.liveErr = assistant.ErrRunnerUnreachable
+						e.runner.mu.Unlock()
 					}
 					return answer
 				})
 				e.wait(t, conv, awtStep, "then this")
 				e.waitRows(t, conv, "then this failed")
-				e.svc.delivering.Wait()
+				e.waitFree(t, conv)
+				e.runner.mu.Lock()
+				e.runner.liveErr = nil
+				e.runner.mu.Unlock()
+				for n := range timers.count() {
+					timers.fire(t, n+1)
+				}
 				if got := e.rows(conv); !slices.Equal(got, []string{"then this failed"}) || e.lineOf(conv, 0) != "" {
 					t.Fatalf("rows %q, line %q", got, e.lineOf(conv, 0))
 				}
-				if n := len(e.runner.turnsCopy()); n != 1 || timers.count() != 0 {
-					t.Fatalf("%d turns, %d timers", n, timers.count())
+				if n := len(e.runner.turnsCopy()); n != 1 {
+					t.Fatalf("%d turns", n)
 				}
 			})
 		}
@@ -491,8 +495,8 @@ func TestAssistant_WhenFinishedAfterARefusedSend(t *testing.T) {
 }
 
 // Nothing runs and the runner has no process: no line can follow, so the
-// message fails instead of waiting for ever. While the process's events are
-// followed that is on the retry; a runner that started over sends none.
+// message fails instead of waiting for ever: with the exit, while the process's
+// events are followed, and at once when the runner started over.
 func TestAssistant_WaitingWithNoProcessFails(t *testing.T) {
 	for _, restarted := range []bool{false, true} {
 		t.Run(fmt.Sprintf("the runner restarted %v", restarted), func(t *testing.T) {
@@ -519,10 +523,10 @@ func TestAssistant_WaitingWithNoProcessFails(t *testing.T) {
 				if got := e.rows(conv); !slices.Equal(got, []string{"then this held"}) {
 					t.Fatalf("rows %q", got)
 				}
-				timers.fire(t, 1)
+				e.emit(assistant.Event{Seq: 2, Type: assistant.EventProcessExited})
 			}
 			e.waitRows(t, conv, "then this failed")
-			if n := len(e.runner.turnsCopy()); n != 1 || restarted && timers.count() != 0 {
+			if n := len(e.runner.turnsCopy()); n != 1 || timers.count() != 0 {
 				t.Fatalf("%d turns, %d timers", n, timers.count())
 			}
 		})
@@ -832,8 +836,15 @@ func handedEnv(t *testing.T) (e *asvEnv, repo *waitingFailRepo, timers *apTimers
 // The process exits, and failing its messages, or reading the list to publish
 // that, fails.
 func TestAssistant_FailWaitingFailsOnTheExit(t *testing.T) {
-	check := func(t *testing.T, e *asvEnv, repo *waitingFailRepo, conv uuid.UUID, turns int) {
+	check := func(t *testing.T, e *asvEnv, repo *waitingFailRepo, timers *apTimers, conv uuid.UUID, turns int) {
 		t.Helper()
+		eventually(t, "the failure", func() bool {
+			repo.mu.Lock()
+			defer repo.mu.Unlock()
+			return repo.fail["fail"] == 0 && repo.fail["list"] == 0
+		})
+		eventually(t, "the timer", func() bool { return timers.count() == 1 })
+		timers.fire(t, 1)
 		e.waitRows(t, conv, "then this failed")
 		e.waitFree(t, conv)
 		repo.used(t)
@@ -848,7 +859,7 @@ func TestAssistant_FailWaitingFailsOnTheExit(t *testing.T) {
 		// A crash with the message handed over, before the turn's end has begun
 		// its delivery.
 		t.Run(method+", crashed", func(t *testing.T) {
-			e, repo, _, conv := handedEnv(t)
+			e, repo, timers, conv := handedEnv(t)
 			lock := e.svc.convLock(conv)
 			lock.Lock()
 			e.runner.setLive(conv, false)
@@ -859,7 +870,7 @@ func TestAssistant_FailWaitingFailsOnTheExit(t *testing.T) {
 			e.emit(assistant.Event{Seq: 4, Type: assistant.EventProcessExited})
 			e.waitPublished(t, conv, 4)
 			lock.Unlock()
-			check(t, e, repo, conv, 2)
+			check(t, e, repo, timers, conv, 2)
 		})
 		// An idle process ends while the message, which could not be written,
 		// waits for the next try.
@@ -878,10 +889,7 @@ func TestAssistant_FailWaitingFailsOnTheExit(t *testing.T) {
 			e.runner.setLive(conv, false)
 			e.emit(assistant.Event{Seq: 3, Type: assistant.EventProcessExited})
 			e.waitPublished(t, conv, 3)
-			if method == "list" {
-				timers.fire(t, 1)
-			}
-			check(t, e, repo, conv, 1)
+			check(t, e, repo, timers, conv, 1)
 		})
 	}
 }
@@ -945,10 +953,12 @@ func TestAssistant_FailWaitingFailsAfterTheWrite(t *testing.T) {
 	e.wait(t, conv, awtStep, "then this")
 	eventually(t, "the timer", func() bool { return timers.count() == 1 })
 	timers.fire(t, 1)
-	e.waitRows(t, conv, "then this failed")
 	repo.used(t)
-	e.emit(assistant.Event{Seq: 2, Type: assistant.EventTurnDone})
-	e.waitPublished(t, conv, 2)
+	if got := e.rows(conv); !slices.Equal(got, []string{"then this handed"}) || timers.count() != 1 {
+		t.Fatalf("rows %q, %d timers, want the message left to the exit", got, timers.count())
+	}
+	e.emit(assistant.Event{Seq: 2, Type: assistant.EventTurnDone}, assistant.Event{Seq: 3, Type: assistant.EventProcessExited})
+	e.waitRows(t, conv, "then this failed")
 	e.waitFree(t, conv)
 }
 
@@ -1313,55 +1323,117 @@ func (e *asvEnv) everFailed(t *testing.T, conv uuid.UUID, text string) bool {
 	return false
 }
 
-// The process reads the message it was handed and dies while its events lag,
-// and more messages are accepted meanwhile. The runner lists no process then,
-// which must not fail a message whose start is still to be told: a Retry would
-// send it twice. When the events never come, the retry fails it.
-func TestAssistant_ProcessGoneBeforeItsEvents(t *testing.T) {
-	for _, come := range []bool{true, false} {
-		t.Run(fmt.Sprintf("events come %v", come), func(t *testing.T) {
-			e, timers := newAsvEnv(t), &apTimers{}
-			e.svc.afterFunc = timers.after
-			conv := e.admin.UserID
-			e.midTurn(t, conv)
-			e.wait(t, conv, awtAfter, "then this")
-			e.svc.delivering.Wait() // so that only the turn's end starts one
-			e.emit(assistant.Event{Seq: 2, Type: assistant.EventTurnDone})
-			line := e.waitTurns(t, 2)[1].LineID
-			e.svc.delivering.Wait()
+// lose breaks conv's event stream for good: the runner started over, or says
+// that it knows no such conversation.
+func (e *asvEnv) lose(conv uuid.UUID, restarted bool) {
+	ch := e.streamOf(conv)
+	e.runner.mu.Lock()
+	defer e.runner.mu.Unlock()
+	e.runner.live[conv] = false
+	e.runner.streamErr = assistant.ErrNoConversation
+	if restarted {
+		e.runner.epoch, e.runner.streamErr = "e2", assistant.ErrRunnerUnreachable
+	}
+	close(ch)
+}
 
+// newStream has the next read of the runner's events find evs.
+func (e *asvEnv) newStream(evs ...assistant.Event) {
+	e.runner.mu.Lock()
+	defer e.runner.mu.Unlock()
+	e.runner.stream, e.runner.streamErr = make(chan assistant.Event, 64), nil
+	for _, ev := range evs {
+		e.runner.stream <- ev
+	}
+}
+
+// crashes counts the crash errors of the transcript.
+func (e *asvEnv) crashes(t *testing.T) int {
+	t.Helper()
+	n := 0
+	for _, m := range e.repo.messages() {
+		if m.Role == model.AssistantRoleError && content(t, m)["code"] == assistant.ErrCodeClaudeCrashed {
+			n++
+		}
+	}
+	return n
+}
+
+// keptEnv is a chat whose turn is only kept for "then this", which its free
+// process was handed as the returned line. It has no events left to come.
+func keptEnv(t *testing.T) (e *asvEnv, repo *waitingFailRepo, timers *apTimers, conv uuid.UUID, line string) {
+	t.Helper()
+	e, timers = newAsvEnv(t), &apTimers{}
+	repo = e.failingRepo()
+	e.svc.afterFunc = timers.after
+	conv = e.admin.UserID
+	e.midTurn(t, conv)
+	e.wait(t, conv, awtAfter, "then this")
+	e.svc.delivering.Wait() // so that only the turn's end starts one
+	e.emit(assistant.Event{Seq: 2, Type: assistant.EventTurnDone})
+	line = e.waitTurns(t, 2)[1].LineID
+	e.svc.delivering.Wait()
+	return e, repo, timers, conv, line
+}
+
+// The process reads the message it was handed and dies while its events lag,
+// and more messages are accepted meanwhile, the first with the runner out of
+// reach. However long the events take, no delivery fails the message: a Retry
+// would send it twice. The consumer's end does, when the process is lost.
+func TestAssistant_ProcessGoneBeforeItsEvents(t *testing.T) {
+	for _, end := range []string{"the events come", "the runner restarted", "the runner knows nothing"} {
+		t.Run(end, func(t *testing.T) {
+			e, _, timers, conv, line := keptEnv(t)
 			e.runner.setLive(conv, false)
 			e.setOnSend(func(assistant.TurnRequest) error { return assistant.ErrNoConversation })
-			// The second is accepted while the first one's retry is still to come.
+			asks := 0
+			e.runner.mu.Lock()
+			e.runner.onLive = func() {
+				e.runner.mu.Lock()
+				defer e.runner.mu.Unlock()
+				if asks++; asks == 2 { // the first is the accept's own
+					e.runner.liveErr = assistant.ErrRunnerUnreachable
+				} else {
+					e.runner.liveErr = nil
+				}
+			}
+			e.runner.mu.Unlock()
+			left := []string{"then this handed"}
 			for _, text := range []string{"more", "still more"} {
 				e.wait(t, conv, awtStep, text)
 				e.svc.delivering.Wait()
+				left = append(left, text+" held")
 			}
-			if got := e.rows(conv); !slices.Equal(got, []string{"then this handed", "more held", "still more held"}) || timers.count() != 1 {
-				t.Fatalf("rows %q, %d timers", got, timers.count())
+			if timers.count() != 1 {
+				t.Fatalf("%d timers, want the one of the runner out of reach", timers.count())
 			}
-			want := []string{"more failed", "still more failed"}
-			if come {
+			timers.fire(t, 1)
+			e.svc.deliver(context.Background(), conv)
+			if got := e.rows(conv); !slices.Equal(got, left) || timers.count() != 1 || !e.turnState(t, conv).inFlight {
+				t.Fatalf("rows %q, %d timers, state %+v", got, timers.count(), e.turnState(t, conv))
+			}
+			texts, rows := "first", []string{"then this failed", "more failed", "still more failed"}
+			if end == "the events come" {
 				e.emit(started(3, line), assistant.Event{Seq: 4, Type: assistant.EventError, Code: assistant.ErrCodeClaudeCrashed},
 					assistant.Event{Seq: 5, Type: assistant.EventTurnDone}, assistant.Event{Seq: 6, Type: assistant.EventProcessExited})
+				texts, rows = "first, then this", rows[1:]
 			} else {
-				timers.fire(t, 1)
-				want = append([]string{"then this failed"}, want...)
+				e.lose(conv, end == "the runner restarted")
 			}
-			e.waitRows(t, conv, want...)
+			e.waitRows(t, conv, rows...)
 			e.waitFree(t, conv)
-			texts := "first"
-			if come {
-				texts = "first, then this"
+			if got := e.texts(t); got != texts || e.everFailed(t, conv, "then this") == (len(rows) == 2) {
+				t.Fatalf("transcript %q, ever failed %v", got, e.everFailed(t, conv, "then this"))
 			}
-			if got := e.texts(t); got != texts || e.everFailed(t, conv, "then this") == come || len(e.runner.turnsCopy()) != 2 {
-				t.Fatalf("transcript %q, ever failed %v, %d turns", got, e.everFailed(t, conv, "then this"), len(e.runner.turnsCopy()))
+			if n := len(e.runner.turnsCopy()); n != 2 || e.crashes(t) != 1 {
+				t.Fatalf("%d turns, %d crash errors", n, e.crashes(t))
 			}
 		})
 	}
 }
 
-// The same, with the answer to the write lost: the message was read all the same.
+// The answer to the write is lost and the process gone: the message may have
+// been read, which only the consumer can tell.
 func TestAssistant_ProcessGoneAfterALostAnswer(t *testing.T) {
 	for _, come := range []bool{true, false} {
 		t.Run(fmt.Sprintf("events come %v", come), func(t *testing.T) {
@@ -1374,25 +1446,142 @@ func TestAssistant_ProcessGoneAfterALostAnswer(t *testing.T) {
 				return assistant.ErrRunnerUnreachable
 			})
 			e.wait(t, conv, awtStep, "then this")
-			eventually(t, "the timer", func() bool { return timers.count() == 1 })
+			e.waitRows(t, conv, "then this handed")
 			e.svc.delivering.Wait()
-			if got := e.rows(conv); !slices.Equal(got, []string{"then this handed"}) {
-				t.Fatalf("rows %q", got)
+			if got := e.rows(conv); !slices.Equal(got, []string{"then this handed"}) || timers.count() != 0 {
+				t.Fatalf("rows %q, %d timers", got, timers.count())
 			}
-			end := []assistant.Event{{Seq: 3, Type: assistant.EventTurnDone}, {Seq: 4, Type: assistant.EventProcessExited}}
-			if come {
-				e.emit(append([]assistant.Event{started(2, e.lineOf(conv, 0))}, end...)...)
-				e.waitRows(t, conv)
+			if !come {
+				e.lose(conv, true)
+				e.waitRows(t, conv, "then this failed")
 				e.waitFree(t, conv)
-				if got := e.texts(t); got != "first, then this" || e.everFailed(t, conv, "then this") {
-					t.Fatalf("transcript %q, ever failed %v", got, e.everFailed(t, conv, "then this"))
-				}
 				return
 			}
-			timers.fire(t, 1)
-			e.waitRows(t, conv, "then this failed")
-			e.emit(end...) // the turn's own end is no waiting message's to tell
+			e.emit(started(2, e.lineOf(conv, 0)), assistant.Event{Seq: 3, Type: assistant.EventTurnDone},
+				assistant.Event{Seq: 4, Type: assistant.EventProcessExited})
+			e.waitRows(t, conv)
 			e.waitFree(t, conv)
+			if got := e.texts(t); got != "first, then this" || e.everFailed(t, conv, "then this") {
+				t.Fatalf("transcript %q, ever failed %v", got, e.everFailed(t, conv, "then this"))
+			}
 		})
+	}
+}
+
+// A plain send right after a crash starts a new process, which must not be
+// given the message the lost one had.
+func TestAssistant_PlainSendAfterACrash(t *testing.T) {
+	e, _, timers, conv, _ := keptEnv(t)
+	e.lose(conv, true)
+	eventually(t, "the chat idle", func() bool { return !e.turnState(t, conv).inFlight })
+	if got := e.rows(conv); !slices.Equal(got, []string{"then this failed"}) {
+		t.Fatalf("the chat reads idle with rows %q", got)
+	}
+	e.newStream()
+	m := e.send(t, conv, "again")
+	e.emit(started(1, m.ID.String()), assistant.Event{Seq: 2, Type: assistant.EventTurnDone})
+	e.waitFree(t, conv)
+	e.svc.deliver(context.Background(), conv)
+	turns := e.waitTurns(t, 3)
+	if turns[2].Text != "again" || timers.count() != 0 || e.crashes(t) != 1 {
+		t.Fatalf("turns %+v, %d timers, %d crash errors", turns, timers.count(), e.crashes(t))
+	}
+}
+
+// The stream breaks and the process ends before it is read again: the runner
+// still has the last events, so nothing crashed.
+func TestAssistant_StreamBreaksBeforeTheExit(t *testing.T) {
+	for _, more := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the next read breaks too %v", more), func(t *testing.T) {
+			e, _, _, conv, line := keptEnv(t)
+			rest := []assistant.Event{started(3, line), {Seq: 4, Type: assistant.EventTextDone, Text: "the reply"},
+				{Seq: 5, Type: assistant.EventTurnDone}, {Seq: 6, Type: assistant.EventProcessExited}}
+			e.runner.setLive(conv, false)
+			old := e.streamOf(conv)
+			if more {
+				e.runner.mu.Lock()
+				e.runner.streamErr = assistant.ErrRunnerUnreachable
+				e.runner.mu.Unlock()
+				close(old)
+				eventually(t, "more reads", func() bool {
+					e.runner.mu.Lock()
+					defer e.runner.mu.Unlock()
+					return len(e.runner.afters) >= 4
+				})
+				e.newStream(rest...)
+			} else {
+				e.newStream(rest...)
+				close(old)
+			}
+			e.waitRows(t, conv)
+			e.waitFree(t, conv)
+			if got := e.texts(t); got != "first, then this" || e.everFailed(t, conv, "then this") || e.crashes(t) != 0 {
+				t.Fatalf("transcript %q, ever failed %v, %d crash errors", got, e.everFailed(t, conv, "then this"), e.crashes(t))
+			}
+			msgs := e.repo.messages()
+			if last := msgs[len(msgs)-1]; content(t, last)["text"] != "the reply" {
+				t.Fatalf("the transcript ends in %s", last.Content)
+			}
+		})
+	}
+}
+
+// A runner that ends the stream each time without the exit has lost it.
+func TestAssistant_StreamEndsWithNothing(t *testing.T) {
+	e, _, _, conv, _ := keptEnv(t)
+	e.runner.setLive(conv, false)
+	close(e.streamOf(conv))
+	e.waitRows(t, conv, "then this failed")
+	e.waitFree(t, conv)
+	if n := e.crashes(t); n != 1 {
+		t.Fatalf("%d crash errors", n)
+	}
+}
+
+// Failing the messages of an ended process fails, and a plain send comes before
+// the retry: it settles them first, or a new process would be given a message
+// the old one may have read.
+func TestAssistant_PlainSendBeforeTheRetry(t *testing.T) {
+	for _, crashed := range []bool{true, false} {
+		for _, again := range []bool{false, true} { // whether the send's own try fails
+			t.Run(fmt.Sprintf("crashed %v, again %v", crashed, again), func(t *testing.T) {
+				e, repo, timers, conv, _ := keptEnv(t)
+				repo.set("fail", 1)
+				if crashed {
+					e.lose(conv, true)
+				} else {
+					e.runner.setLive(conv, false)
+					e.emit(assistant.Event{Seq: 3, Type: assistant.EventProcessExited})
+				}
+				eventually(t, "the timer", func() bool { return timers.count() == 1 })
+				e.waitFree(t, conv)
+				if got := e.rows(conv); !slices.Equal(got, []string{"then this handed"}) {
+					t.Fatalf("rows %q", got)
+				}
+				e.newStream()
+				turns := 3
+				if again {
+					turns = 2
+					repo.set("fail", 1)
+					if _, err := e.svc.Send(context.Background(), e.admin, conv, "again", nil); err == nil {
+						t.Fatal("a send went out with a message unsettled")
+					}
+					if got := e.texts(t); got != "first" || e.turnState(t, conv).inFlight {
+						t.Fatalf("transcript %q, state %+v", got, e.turnState(t, conv))
+					}
+				} else {
+					e.send(t, conv, "again")
+					if got := e.rows(conv); !slices.Equal(got, []string{"then this failed"}) {
+						t.Fatalf("rows %q after the send", got)
+					}
+				}
+				timers.fire(t, 1)
+				e.waitRows(t, conv, "then this failed")
+				repo.used(t)
+				if got := e.runner.turnsCopy(); len(got) != turns || got[len(got)-1].Text == "then this" && turns == 3 {
+					t.Fatalf("turns %+v", got)
+				}
+			})
+		}
 	}
 }

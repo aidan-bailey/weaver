@@ -305,7 +305,6 @@ type assistantState struct {
 	run        *assistantRunMark // the run whose turn this is, if any
 	retryArmed bool              // a timer will run deliver again
 	recheck    bool              // the next delivery asks the runner what became of the waiting messages
-	exitUntold bool              // the runner lists no process and no event has said so: the retry is a recheck
 
 	// approvalNotified says this stretch of pending approvals (from the first
 	// request to the list emptying) has already buzzed the owner.
@@ -1055,6 +1054,9 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 // holding the conv lock.
 func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo, c *assistantConv, turn *renderedTurn, run *assistantRunMark) (*model.AssistantMessage, error) {
 	id, user := c.id, c.user
+	if err := s.settleGone(ctx, id); err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	st := s.state(id)
 	if st.turnInFlight {
@@ -2167,17 +2169,20 @@ func (s *AssistantService) startConsumer(conv uuid.UUID, replace, newProcess boo
 var errProcessExited = errors.New("assistant process exited")
 
 // consume follows the conversation's runner events until the process exits,
-// the runner loses it, or ctx ends.
+// the runner loses it, or ctx ends. A process that is gone when the stream
+// breaks has not crashed yet: its last events, the exit among them, are still
+// the runner's to give, unless it started over or knows no such conversation.
 func (s *AssistantService) consume(ctx context.Context, conv uuid.UUID, gen int, epoch string, from int64) {
 	last := from
 	backoff := s.retryBase
+	reread := false // the runner was asked for a gone process's last events
 	for {
 		err := s.runner.Events(ctx, conv, last, func(ev assistant.Event) error {
 			if ev.Seq <= last || ctx.Err() != nil {
 				return nil // replayed after a reconnect, or this consumer is done
 			}
 			last = ev.Seq
-			backoff = s.retryBase
+			backoff, reread = s.retryBase, false
 			s.handle(ctx, conv, gen, epoch, ev)
 			if ev.Type == assistant.EventProcessExited {
 				return errProcessExited
@@ -2190,7 +2195,13 @@ func (s *AssistantService) consume(ctx context.Context, conv uuid.UUID, gen int,
 		crashed := false
 		if !errors.Is(err, errProcessExited) {
 			live, lerr := s.runner.Live(ctx)
-			if lerr != nil || (live.Epoch == epoch && isLive(live, conv)) {
+			gone := lerr == nil && !(live.Epoch == epoch && isLive(live, conv))
+			crashed = gone && (live.Epoch != epoch || errors.Is(err, assistant.ErrNoConversation) || reread && err == nil)
+			if gone && !crashed && !reread {
+				reread = true
+				continue
+			}
+			if !crashed {
 				// Still live, or the runner cannot say yet: reconnect after a pause.
 				select {
 				case <-ctx.Done():
@@ -2200,7 +2211,6 @@ func (s *AssistantService) consume(ctx context.Context, conv uuid.UUID, gen int,
 				backoff = min(backoff*2, assistantMaxRetry)
 				continue
 			}
-			crashed = true
 		}
 
 		s.mu.Lock()
@@ -2262,7 +2272,7 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 		s.mu.Unlock()
 		return
 	}
-	user, procFree := st.user, st.procFree
+	user := st.user
 	aboutOpening := st.opening != nil && ev.LineID == st.opening.line.String()
 	opened := st.openedBy(ev)
 	var msg *model.AssistantMessage
@@ -2344,7 +2354,7 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 			log.Ctx(ctx).Error().Err(err).Msg("storing approval outcome")
 		}
 	}
-	step = s.stepWaiting(ctx, conv, ev, aboutOpening, procFree)
+	step = s.stepWaiting(ctx, conv, ev, aboutOpening)
 
 	free := false // ev leaves the process with nothing to do
 	s.mu.Lock()
@@ -2418,7 +2428,10 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 	}
 }
 
-// processGone cleans up after a process ends. When the runner lost it
+// processGone cleans up after a process ends. The waiting messages it did not
+// read fail before the chat is free, so no send comes between. If that query
+// fails the chat is freed all the same, and the retry or the next send, which
+// settles first (settleGone), fails them. When the runner lost the process
 // (crashed) with this process's turn still in flight, it closes the turn with
 // a claude_crashed error, ending a run's turn as well. It revokes the stored
 // key unless the conversation is live again, which only a later Send can
@@ -2439,7 +2452,16 @@ func (s *AssistantService) processGone(ctx context.Context, conv uuid.UUID, cras
 		view.Unlock()
 		return
 	}
+	s.mu.Unlock()
+	failed, ferr := false, error(nil)
+	if st != nil {
+		if failed, ferr = s.repo.FailWaiting(ctx, conv, uuid.Nil); ferr != nil {
+			log.Ctx(ctx).Error().Err(ferr).Str("conversation_id", conv.String()).Msg("failing an ended process's waiting assistant messages")
+		}
+	}
+	s.mu.Lock()
 	crash := crashed && inFlight && st != nil && st.turnGen == turnGen && st.turnInFlight
+	var judge *attentionJob
 	var user uuid.UUID
 	var ended *assistantRunMark
 	if st != nil {
@@ -2449,8 +2471,14 @@ func (s *AssistantService) processGone(ctx context.Context, conv uuid.UUID, cras
 		st.clearTurn()
 		user = st.user
 		ended, _ = st.freeProcess()
+	} else if ferr != nil && st.turnInFlight { // kept for a message this fails to end
+		_, judge = s.freeProcess(conv, st)
 	}
+	tell := failed || ferr != nil || st != nil && st.turnInFlight
 	s.mu.Unlock()
+	if judge != nil {
+		go s.judgeTurn(s.bg, *judge)
+	}
 	if crash {
 		code := assistant.ErrCodeClaudeCrashed
 		m := &model.AssistantMessage{ConversationID: conv, UserID: user, Role: model.AssistantRoleError, Content: mustJSON(map[string]any{"code": code})}
@@ -2460,6 +2488,12 @@ func (s *AssistantService) processGone(ctx context.Context, conv uuid.UUID, cras
 		at := s.now().UTC()
 		s.hub.publish(conv, assistant.Event{Seq: last + 1, Type: assistant.EventError, At: at, Code: code})
 		s.hub.publish(conv, assistant.Event{Seq: last + 2, Type: assistant.EventTurnDone, At: at})
+	}
+	if tell {
+		s.publishWaiting(ctx, conv) // a turn kept for one of them ends here
+	}
+	if ferr != nil {
+		s.deliverLater(conv)
 	}
 	view.Unlock()
 	s.runTurnEnded(conv, ended, assistant.ErrCodeClaudeCrashed)

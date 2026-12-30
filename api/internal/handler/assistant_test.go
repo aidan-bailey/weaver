@@ -2915,14 +2915,14 @@ func TestAssistantHandler_ProcessExitFailsWaiting(t *testing.T) {
 	delete(e.runner.procs, e.admin.UserID)
 	e.runner.mu.Unlock()
 	e.runner.stream <- assistant.Event{Seq: 3, Type: assistant.EventError, Code: assistant.ErrCodeClaudeCrashed}
-	v := e.feed(t, assistant.Event{Seq: 4, Type: assistant.EventTurnDone}, assistant.Event{Seq: 5, Type: assistant.EventProcessExited})
-	if got := waitingStates(v.Waiting); got != "one failed, two failed" || v.TurnInFlight {
-		t.Fatalf("waiting %q, in flight %v", got, v.TurnInFlight)
+	e.feed(t, assistant.Event{Seq: 4, Type: assistant.EventTurnDone}, assistant.Event{Seq: 5, Type: assistant.EventProcessExited})
+	if v := e.waitStates(t, "one failed, two failed"); v.TurnInFlight {
+		t.Fatal("the chat stays busy for failed messages")
 	}
-	evs := eventsUntil(t, tab, 5)
-	ws := waitingEvents(t, evs)
-	if ws[len(ws)-1] != "one failed, two failed" {
-		t.Fatalf("lists %q", ws)
+	eventsUntil(t, tab, 5)
+	last := eventsUntil(t, tab, 0) // the list, which follows the exit
+	if ws := waitingEvents(t, last); !slices.Equal(ws, []string{"one failed, two failed"}) || last[0].Busy {
+		t.Fatalf("after the exit %+v, lists %q", last, ws)
 	}
 	e.waitTurns(t, 1)
 	// The chat goes on: the next send starts a process, and the rows stay.

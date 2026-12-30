@@ -38,6 +38,7 @@ func NewServer(m *Manager, token string, heartbeat time.Duration, status func(co
 	r.Route("/v1/conversations/{conv}", func(r chi.Router) {
 		r.Post("/turns", s.turn)
 		r.Get("/events", s.events)
+		r.Get("/lines/{line}", s.line)
 		r.Post("/approvals/{approval}", s.answer)
 		r.Post("/interrupt", s.interrupt)
 		r.Delete("/", s.stop)
@@ -119,7 +120,7 @@ func (s *runnerServer) turn(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "bad_body")
 		return
 	}
-	after, err := s.m.Send(r.Context(), conv, req)
+	acc, err := s.m.Send(r.Context(), conv, req)
 	switch {
 	case errors.Is(err, ErrTurnInFlight):
 		writeJSONError(w, http.StatusConflict, "turn_in_flight")
@@ -138,8 +139,27 @@ func (s *runnerServer) turn(w http.ResponseWriter, r *http.Request) {
 		log.Ctx(r.Context()).Error().Err(err).Msg("starting an assistant turn")
 		writeJSONError(w, http.StatusInternalServerError, "internal")
 	default:
-		writeJSON(w, http.StatusAccepted, assistant.TurnAccepted{Epoch: s.m.Epoch(), After: after})
+		writeJSON(w, http.StatusAccepted, acc)
 	}
+}
+
+// line answers what became of one line of a chat.
+func (s *runnerServer) line(w http.ResponseWriter, r *http.Request) {
+	conv, ok := convParam(w, r)
+	if !ok {
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "line"))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "bad_line")
+		return
+	}
+	ans, err := s.m.Line(r.Context(), conv, id.String())
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	writeJSON(w, http.StatusOK, ans)
 }
 
 func writeEvent(w io.Writer, ev assistant.Event) error {

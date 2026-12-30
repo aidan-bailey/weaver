@@ -63,6 +63,34 @@ func TestClient_Live(t *testing.T) {
 	}
 }
 
+func TestClient_Line(t *testing.T) {
+	conv, line := uuid.New(), uuid.New()
+	answer := func(w http.ResponseWriter) {
+		_, _ = io.WriteString(w, `{"epoch":"e1","last_seq":9,"state":"ended","after":4}`)
+	}
+	c := fakeRunner(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/conversations/"+conv.String()+"/lines/"+line.String() {
+			t.Errorf("%s %s", r.Method, r.URL.Path)
+		}
+		answer(w)
+	})
+	ans, err := c.Line(context.Background(), conv, line)
+	if want := (LineAnswer{Epoch: "e1", LastSeq: 9, State: LineEnded, After: 4}); err != nil || ans != want {
+		t.Fatalf("%+v %v, want %+v", ans, err, want)
+	}
+	// Whatever else comes back is an error, so it never reads as "never given".
+	for name, bad := range map[string]func(w http.ResponseWriter){
+		"no such route": func(w http.ResponseWriter) { http.Error(w, "404 page not found", http.StatusNotFound) },
+		"in pain":       func(w http.ResponseWriter) { w.WriteHeader(http.StatusBadGateway) },
+		"unreadable":    func(w http.ResponseWriter) { _, _ = io.WriteString(w, "nope") },
+	} {
+		answer = bad
+		if _, err := c.Line(context.Background(), conv, line); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
 func TestClient_SendTurn(t *testing.T) {
 	u := uuid.New()
 	c := fakeRunner(t, func(w http.ResponseWriter, r *http.Request) {

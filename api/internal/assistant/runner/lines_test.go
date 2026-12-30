@@ -54,10 +54,10 @@ func TestLineList(t *testing.T) {
 			want: []assistant.LiveLine{{ID: "a", State: assistant.LineEnded}, {ID: "b", State: assistant.LineCancelled}},
 		},
 		{
-			name:  "completed with no started was never read",
+			name:  "completed with no started was read by an earlier process",
 			add:   []string{"a"},
-			steps: []lineStep{{id: "a", state: "completed", announce: assistant.LineCancelled}},
-			want:  []assistant.LiveLine{{ID: "a", State: assistant.LineCancelled}},
+			steps: []lineStep{{id: "a", state: "completed", announce: assistant.LineStarted}},
+			want:  []assistant.LiveLine{{ID: "a", State: assistant.LineEnded}},
 		},
 		{
 			name:  "a listed line that never reported started was taken in",
@@ -96,7 +96,7 @@ func TestLineList(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var l lineList
 			for _, id := range tc.add {
-				l.add(id)
+				l.add(id, 0)
 			}
 			for i, s := range tc.steps {
 				if s.id != "" {
@@ -107,8 +107,8 @@ func TestLineList(t *testing.T) {
 					t.Fatalf("step %d: a result listing %v took in %v, want %v", i, s.listed, got, s.takenIn)
 				}
 			}
-			if l.busy() != tc.busy || !slices.Equal(l.lines, tc.want) {
-				t.Fatalf("busy %t (want %t), lines %v, want %v", l.busy(), tc.busy, l.lines, tc.want)
+			if l.busy() != tc.busy || !slices.Equal(l.live(), tc.want) {
+				t.Fatalf("busy %t (want %t), lines %v, want %v", l.busy(), tc.busy, l.live(), tc.want)
 			}
 		})
 	}
@@ -117,10 +117,10 @@ func TestLineList(t *testing.T) {
 // The list keeps the last 50 lines that are over, and every line that is not.
 func TestLineList_KeepsFiftyEnded(t *testing.T) {
 	var l lineList
-	l.add("open")
+	l.add("open", 0)
 	for i := range 51 {
 		id := fmt.Sprint(i)
-		l.add(id)
+		l.add(id, 0)
 		l.apply(id, "started")
 		l.apply(id, "completed")
 		if i == 49 && !l.known("0") {
@@ -137,8 +137,8 @@ func TestLineList_KeepsFiftyEnded(t *testing.T) {
 
 func TestLineList_Remove(t *testing.T) {
 	var l lineList
-	l.add("a")
-	l.add("b")
+	l.add("a", 0)
+	l.add("b", 0)
 	l.remove("a")
 	l.remove("x")
 	if l.known("a") || !l.known("b") {

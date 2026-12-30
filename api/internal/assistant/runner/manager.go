@@ -87,6 +87,8 @@ type process struct {
 	// goroutine writes to stdin without it.
 	lines   lineList
 	writing bool
+	// newLine is the id of the line whose first write is under way.
+	newLine string
 	// ended and freed count the turns that ended and the times the process
 	// became free.
 	ended, freed int
@@ -121,6 +123,7 @@ func normAuth(auth string) string {
 type conversation struct {
 	conv       uuid.UUID
 	proc       *process
+	past       lineList // the lines of the processes before proc
 	seq        int64
 	events     []assistant.Event
 	turnStarts []int64 // seq of the first event of each buffered turn
@@ -133,6 +136,23 @@ type conversation struct {
 	// (Manager.until) has changed: a line, a turn's end, a write's end, a control
 	// answer, a kill, an exit.
 	changed chan struct{}
+}
+
+// line is the line id, if the chat was given it, by whichever process. Caller
+// holds Manager.mu.
+func (c *conversation) line(id string) (givenLine, bool) {
+	if c.proc != nil {
+		if l, ok := c.proc.lines.get(id); ok {
+			return l, true
+		}
+	}
+	return c.past.get(id)
+}
+
+// writing is whether the first write of the line id is under way. Caller holds
+// Manager.mu.
+func (c *conversation) writing(id string) bool {
+	return c.proc != nil && c.proc.newLine == id
 }
 
 // signal wakes everyone who waits in Manager.until. Caller holds Manager.mu.
@@ -205,47 +225,54 @@ func (m *Manager) startTurn(c *conversation) {
 	}
 }
 
-// Send delivers one user line and returns the sequence number its events come
-// after. A plain turn starts the conversation's process when none runs, or when
+// Send delivers one user line and says after which sequence number its events
+// come. A plain turn starts the conversation's process when none runs, or when
 // the running one is on the other credential, Context7 value or tool set, and
 // is ErrTurnInFlight while the process is busy. A steer goes to the running
 // process as it is, mid-turn too, and is ErrNoConversation with none, or with
-// one that has been killed. A line the process was already given is accepted
-// and not written again, once its first write has ended well; the number is
-// then the current one, not the first send's, so the line's events may already
-// be behind it. A tool set the runner does not know is
+// one that has been killed. A line the process was already given, or for a plain
+// turn the chat, by whichever process, is accepted and not written again, once
+// its first write has ended well: the answer is then Line's, so its events may
+// already be behind LastSeq. A tool set the runner does not know is
 // assistant.ErrUnknownToolSet.
-func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRequest) (int64, error) {
+func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRequest) (assistant.TurnAccepted, error) {
+	var none assistant.TurnAccepted
 	set, ok := assistant.ToolSetByName(normToolSet(req.ToolSet))
 	if !ok {
-		return 0, assistant.ErrUnknownToolSet
+		return none, assistant.ErrUnknownToolSet
 	}
 	if req.LineID == "" {
 		req.LineID = uuid.NewString()
 	}
 	if !req.Steer {
 		if err := m.retireStale(ctx, conv, req, set); err != nil {
-			return 0, err
+			return none, err
 		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c := m.conv(conv)
 	// Waiting for a write or an exit lets go of m.mu, so each round looks again.
-	for c.proc != nil {
+	for {
+		if _, given := c.line(req.LineID); given && !req.Steer && !c.writing(req.LineID) {
+			return assistant.TurnAccepted(m.answer(c, req.LineID)), nil
+		}
+		if c.proc == nil {
+			break
+		}
 		p := c.proc
 		known := p.lines.known(req.LineID)
 		switch {
 		case known && !p.writing:
-			return c.seq, nil
+			return assistant.TurnAccepted(m.answer(c, req.LineID)), nil
 		case !known && p.busy() && !req.Steer:
-			return 0, ErrTurnInFlight
+			return none, ErrTurnInFlight
 		case !known && p.ending && req.Steer:
-			return 0, ErrNoConversation
+			return none, ErrNoConversation
 		case p.writing || p.ending:
 			// The write may be this line's own first one, which may fail.
 			if _, err := m.until(ctx, c, 0, func() bool { return c.proc != p || (!p.writing && !p.ending) }); err != nil {
-				return 0, err
+				return none, err
 			}
 			continue
 		}
@@ -253,14 +280,14 @@ func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRe
 	}
 	if c.proc == nil {
 		if req.Steer {
-			return 0, ErrNoConversation
+			return none, ErrNoConversation
 		}
 		if req.WeaverAPIKey == "" {
-			return 0, ErrKeyRequired
+			return none, ErrKeyRequired
 		}
 		p, err := m.start(ctx, c, req, set)
 		if err != nil {
-			return 0, err
+			return none, err
 		}
 		c.proc = p
 	}
@@ -273,12 +300,37 @@ func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRe
 	if !p.busy() {
 		m.startTurn(c)
 	}
-	p.lines.add(req.LineID)
-	if err := m.write(c, p, UserLine(req.LineID, req.Text)); err != nil {
+	p.lines.add(req.LineID, after)
+	p.newLine = req.LineID
+	err := m.write(c, p, UserLine(req.LineID, req.Text))
+	p.newLine = ""
+	if err != nil {
 		p.lines.remove(req.LineID)
-		return 0, fmt.Errorf("writing the turn to claude: %w", err)
+		return none, fmt.Errorf("writing the turn to claude: %w", err)
 	}
-	return after, nil
+	return assistant.TurnAccepted{Epoch: m.epoch, After: after}, nil
+}
+
+// Line says what became of a line of the chat, whichever process it was given
+// to. It waits for a write of the line that is under way. A chat or a line this
+// manager was never given has no State.
+func (m *Manager) Line(ctx context.Context, conv uuid.UUID, id string) (assistant.LineAnswer, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := m.convs[conv]
+	if c == nil {
+		return assistant.LineAnswer{Epoch: m.epoch}, nil
+	}
+	if _, err := m.until(ctx, c, 0, func() bool { return !c.writing(id) }); err != nil {
+		return assistant.LineAnswer{}, err
+	}
+	return m.answer(c, id), nil
+}
+
+// answer is what c knows of the line id now. Caller holds m.mu.
+func (m *Manager) answer(c *conversation, id string) assistant.LineAnswer {
+	l, _ := c.line(id)
+	return assistant.LineAnswer{Epoch: m.epoch, LastSeq: c.seq, State: l.State, After: l.after}
 }
 
 // write gives p one stdin line, and kills p when that fails: part of the line
@@ -306,14 +358,18 @@ func (m *Manager) write(c *conversation, p *process, line []byte) error {
 // wasn't asked for, whatever became of the API's stop on a settings change.
 // Without a Weaver key to start one with it is ErrKeyRequired, which the API
 // answers by minting a key and sending again; a switch to key mode with no key
-// leaves the process running and refuses the turn. A line the process already
-// has is no new turn, so it stops nothing.
+// leaves the process running and refuses the turn. A line the chat was already
+// given is no new turn, so it stops nothing.
 func (m *Manager) retireStale(ctx context.Context, conv uuid.UUID, req assistant.TurnRequest, set assistant.ToolSet) error {
 	want := normAuth(req.Auth)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c := m.convs[conv]
-	if c == nil || c.proc == nil || c.proc.busy() || c.proc.lines.known(req.LineID) || (c.proc.auth == want && c.proc.context7 == req.Context7 && c.proc.toolSet.Name == set.Name) {
+	if c == nil {
+		return nil
+	}
+	_, given := c.line(req.LineID)
+	if c.proc == nil || c.proc.busy() || given || (c.proc.auth == want && c.proc.context7 == req.Context7 && c.proc.toolSet.Name == set.Name) {
 		return nil
 	}
 	if c.proc.auth != want && want == assistant.AuthAPIKey && m.cfg.APIKey == "" {
@@ -426,6 +482,7 @@ func (m *Manager) read(c *conversation, p *process, stdout io.Reader) {
 	if c.proc == p {
 		c.proc = nil
 	}
+	c.past.adopt(p.lines)
 	m.emit(c, assistant.Event{Type: assistant.EventProcessExited})
 	c.signal()
 	m.mu.Unlock()
@@ -708,7 +765,7 @@ func (m *Manager) Live() assistant.LiveList {
 		if c.proc != nil {
 			out.Conversations = append(out.Conversations, assistant.LiveConversation{
 				ConversationID: c.conv, LastSeq: c.seq, TurnInFlight: c.proc.busy(),
-				Lines: slices.Clone(c.proc.lines.lines),
+				Lines: c.proc.lines.live(),
 			})
 		}
 	}

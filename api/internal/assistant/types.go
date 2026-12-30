@@ -38,7 +38,7 @@ const (
 	LineQueued    = "queued"
 	LineStarted   = "started"
 	LineCancelled = "cancelled"
-	LineEnded     = "ended" // LiveLine only
+	LineEnded     = "ended" // LiveLine, LineAnswer and TurnAccepted only
 )
 
 // Approval outcomes, carried by EventApprovalResolved.
@@ -123,10 +123,26 @@ type TurnRequest struct {
 
 // TurnAccepted is the runner's answer to a turn: the epoch its event
 // sequence numbers belong to, and the sequence number after which the turn's
-// events start (a consumer starting fresh reads from there).
+// events start (a consumer starting fresh reads from there). For a line the chat
+// had been given before, which is not written again, LastSeq and State are a
+// LineAnswer's; State is empty for a line just written.
 type TurnAccepted struct {
+	Epoch   string `json:"epoch"`
+	LastSeq int64  `json:"last_seq,omitempty"`
+	State   string `json:"state,omitempty"`
+	After   int64  `json:"after"`
+}
+
+// LineAnswer is what the runner knows of one line of a chat, whichever process
+// it was given to.
+type LineAnswer struct {
 	Epoch string `json:"epoch"`
-	After int64  `json:"after"`
+	// LastSeq is the chat's last event so far.
+	LastSeq int64 `json:"last_seq"`
+	// State is a Line constant, or empty for a line this runner was never given.
+	State string `json:"state"`
+	// After is the sequence number the line's events come after.
+	After int64 `json:"after"`
 }
 
 // ApprovalAnswer answers one approval request; ForChat with Allow approves

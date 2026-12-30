@@ -782,16 +782,16 @@ func TestManager_SecondTurnReusesProcess(t *testing.T) {
 	h.send(t, "one", "")
 	r := h.record(t, 0)
 	first := r.waitFor(t, assistant.EventTurnDone, 1)
-	after, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{Text: "two"})
+	acc, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{Text: "two"})
 	if err != nil {
 		t.Fatalf("second turn on a live process needs no key: %v", err)
 	}
-	if want := first[len(first)-1].Seq; after != want {
-		t.Fatalf("second turn's after = %d, want %d (the last event of turn one)", after, want)
+	if want := first[len(first)-1].Seq; acc.After != want {
+		t.Fatalf("second turn's after = %d, want %d (the last event of turn one)", acc.After, want)
 	}
 	for _, ev := range r.waitFor(t, assistant.EventTurnDone, 2)[len(first):] {
-		if ev.Seq <= after {
-			t.Fatalf("turn two event %+v is not after %d", ev, after)
+		if ev.Seq <= acc.After {
+			t.Fatalf("turn two event %+v is not after %d", ev, acc.After)
 		}
 	}
 	if n := len(h.starts(t)); n != 1 {
@@ -1705,14 +1705,13 @@ func TestManager_SameLineTwice(t *testing.T) {
 	h.sendLine(t, lineTwo, "also", true) // waiting
 	h.sendLine(t, lineThree, "go", true)
 	r.waitFor(t, assistant.EventTurnDone, 1)
-	// Ended, on a free process whose settings the request no longer names. The
-	// number is the current one, not the first send's.
-	after, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{Text: "also", LineID: lineTwo, Context7: true})
+	// Ended, on a free process whose settings the request no longer names.
+	acc, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{Text: "also", LineID: lineTwo, Context7: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if last := h.m.Live().Conversations[0].LastSeq; after != last {
-		t.Fatalf("a repeated line's after = %d, want the current %d", after, last)
+	if want := h.line(t, lineTwo); assistant.LineAnswer(acc) != want || want.State != assistant.LineEnded || want.LastSeq != h.m.Live().Conversations[0].LastSeq {
+		t.Fatalf("a repeated line was answered %+v, want %+v", acc, want)
 	}
 	h.sendLine(t, "", "done", false)
 	evs := r.waitFor(t, assistant.EventTurnDone, 2)
@@ -1724,6 +1723,111 @@ func TestManager_SameLineTwice(t *testing.T) {
 	}
 	if n := len(h.starts(t)); n != 1 {
 		t.Fatalf("process starts %d, want 1", n)
+	}
+}
+
+// line is what the runner knows of a line of the chat.
+func (h *harness) line(t *testing.T, id string) assistant.LineAnswer {
+	t.Helper()
+	ans, err := h.m.Line(context.Background(), h.conv, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ans
+}
+
+// A chat knows what became of each line, whichever process had it, and a plain
+// send of one writes nothing and starts nothing.
+func TestManager_LineAcrossProcesses(t *testing.T) {
+	h := newHarness(t, nil)
+	if got := h.line(t, lineOne); got != (assistant.LineAnswer{Epoch: h.m.Epoch()}) {
+		t.Fatalf("a line of an unknown chat: %+v", got)
+	}
+	h.sendLine(t, lineOne, "hello", false)
+	r := h.record(t, 0)
+	r.waitFor(t, assistant.EventTurnDone, 1)
+	first := h.line(t, lineOne)
+	if first.State != assistant.LineEnded || first.After != 0 || first.LastSeq == 0 {
+		t.Fatalf("the first line: %+v", first)
+	}
+	// The second line's turn runs and the third waits when the process is killed.
+	h.sendLine(t, lineTwo, "hold", false)
+	r.waitFor(t, assistant.EventToolStarted, 1)
+	h.sendLine(t, lineThree, "also", true)
+	want := map[string]string{lineOne: assistant.LineEnded, lineTwo: assistant.LineStarted, lineThree: assistant.LineQueued}
+	for id, state := range want {
+		if got := h.line(t, id); got.State != state {
+			t.Fatalf("%s: %+v, want %s", id, got, state)
+		}
+	}
+	h.waitTexts(t, "hello", "hold", "also")
+	afters := map[string]int64{lineOne: 0, lineTwo: first.LastSeq, lineThree: h.line(t, lineThree).After}
+	if afters[lineThree] <= first.LastSeq {
+		t.Fatalf("the third line's events come after %d", afters[lineThree])
+	}
+	if err := h.m.Stop(context.Background(), h.conv); err != nil {
+		t.Fatal(err)
+	}
+	last := lastOf(r.waitFor(t, assistant.EventProcessExited, 1), assistant.EventProcessExited).Seq
+	check := func(when string) {
+		t.Helper()
+		for id, state := range map[string]string{lineOne: assistant.LineEnded, lineTwo: assistant.LineEnded, lineThree: assistant.LineCancelled} {
+			want := assistant.LineAnswer{Epoch: h.m.Epoch(), LastSeq: last, State: state, After: afters[id]}
+			if got := h.line(t, id); got != want {
+				t.Fatalf("%s, %s: %+v, want %+v", when, id, got, want)
+			}
+			acc, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{Text: "again", LineID: id})
+			if err != nil || assistant.LineAnswer(acc) != want {
+				t.Fatalf("%s, %s sent again: %+v %v, want %+v", when, id, acc, err, want)
+			}
+		}
+	}
+	check("with no process")
+	if n := len(h.starts(t)); n != 1 {
+		t.Fatalf("%d processes, want 1", n)
+	}
+	h.sendLine(t, "", "hello again", false)
+	last = r.waitFor(t, assistant.EventTurnDone, 3)[len(r.snapshot())-1].Seq
+	check("with the next process")
+	if got := h.texts(t); !slices.Equal(got, []string{"hello", "hold", "also", "hello again"}) {
+		t.Fatalf("claude read %q", got)
+	}
+}
+
+// A line whose write is under way is asked about once that has ended: here it
+// fails, so the chat was never given it.
+func TestManager_LineDuringItsWrite(t *testing.T) {
+	h := newHarness(t, nil)
+	h.sendLine(t, lineOne, "deaf hold", false)
+	h.record(t, 0).waitFor(t, assistant.EventToolStarted, 1)
+	sent := make(chan error, 1)
+	go func() {
+		_, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{Text: strings.Repeat("x", 1<<20), LineID: lineTwo, Steer: true})
+		sent <- err
+	}()
+	h.waitLines(t, assistant.LiveLine{ID: lineOne, State: assistant.LineStarted}, assistant.LiveLine{ID: lineTwo, State: assistant.LineQueued})
+	if got := h.line(t, lineOne); got.State != assistant.LineStarted {
+		t.Fatalf("another line meanwhile: %+v", got)
+	}
+	ctx := newWatchedContext()
+	asked := make(chan assistant.LineAnswer, 1)
+	go func() {
+		ans, _ := h.m.Line(ctx, h.conv, lineTwo)
+		asked <- ans
+	}()
+	select {
+	case ans := <-asked:
+		t.Fatalf("answered %+v with the write still out", ans)
+	case <-ctx.waits:
+	}
+	if err := h.m.Stop(context.Background(), h.conv); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-sent; err == nil {
+		t.Fatal("the cut write was accepted")
+	}
+	if ans := <-asked; ans.State != "" || ans.LastSeq == 0 {
+		t.Fatalf("a line whose write failed: %+v", ans)
 	}
 }
 
@@ -1749,12 +1853,16 @@ func TestManager_LiveLines(t *testing.T) {
 	}
 }
 
-// A line Claude Code drops with no turn and no result still frees the process.
-func TestManager_DroppedLineFreesTheProcess(t *testing.T) {
+// A line that an earlier process had finished: Claude Code runs no turn for it,
+// and it still frees the process. It was read.
+func TestManager_LineReadByAnEarlierProcess(t *testing.T) {
 	h := newHarness(t, nil)
 	h.sendLine(t, lineOne, "seen", false)
 	r := h.record(t, 0)
-	wantSteps(t, r.waitFor(t, assistant.EventIdle, 1), "cancelled "+lineOne, "idle")
+	wantSteps(t, r.waitFor(t, assistant.EventIdle, 1), "started "+lineOne, "idle")
+	if got := h.line(t, lineOne).State; got != assistant.LineEnded {
+		t.Fatalf("the line is %q", got)
+	}
 	if !h.idleArmed() {
 		t.Fatal("the idle timer is not armed")
 	}

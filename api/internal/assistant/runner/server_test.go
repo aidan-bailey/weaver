@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -409,6 +410,38 @@ func TestServer_StatusSteer(t *testing.T) {
 		if !strings.Contains(string(b), `"steer":true`) {
 			t.Fatalf("%s does not say steer: %s", path, b)
 		}
+	}
+}
+
+func TestServer_Line(t *testing.T) {
+	h, srv := newServerHarness(t, time.Second, 0)
+	path := "/v1/conversations/" + h.conv.String() + "/lines/"
+	get := func(path string, status int) string {
+		t.Helper()
+		resp := do(t, srv, "GET", path, testToken, "")
+		b, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != status {
+			t.Fatalf("%s: %d %s %v, want %d", path, resp.StatusCode, b, err, status)
+		}
+		return strings.TrimSpace(string(b))
+	}
+	if got, want := get(path+lineOne, http.StatusOK), `{"epoch":"`+h.m.Epoch()+`","last_seq":0,"state":"","after":0}`; got != want {
+		t.Fatalf("a line never given: %s, want %s", got, want)
+	}
+	h.sendLine(t, lineOne, "hello", false)
+	last := waitIdle(t, h)
+	want := fmt.Sprintf(`{"epoch":%q,"last_seq":%d,"state":"ended","after":0}`, h.m.Epoch(), last)
+	if got := get(path+lineOne, http.StatusOK); got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+	// A send of a line the chat has says the same.
+	resp := do(t, srv, "POST", "/v1/conversations/"+h.conv.String()+"/turns", testToken, `{"text":"hello","line_id":"`+lineOne+`"}`)
+	b, _ := io.ReadAll(resp.Body)
+	if got := strings.TrimSpace(string(b)); resp.StatusCode != http.StatusAccepted || got != want {
+		t.Fatalf("sent again: %d %s, want %s", resp.StatusCode, got, want)
+	}
+	if got := get(path+"x", http.StatusBadRequest); got != `{"error":"bad_line"}` {
+		t.Fatalf("got %s", got)
 	}
 }
 

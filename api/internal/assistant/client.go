@@ -208,6 +208,14 @@ func (c *Client) SendTurn(ctx context.Context, conv uuid.UUID, req TurnRequest) 
 	return acc, err
 }
 
+// Line asks what became of one line of the conversation, whichever process it
+// was given to.
+func (c *Client) Line(ctx context.Context, conv, line uuid.UUID) (LineAnswer, error) {
+	var ans LineAnswer
+	err := c.do(ctx, http.MethodGet, convPath(conv, "/lines/"+line.String()), nil, &ans)
+	return ans, err
+}
+
 // Answer answers one pending approval.
 func (c *Client) Answer(ctx context.Context, conv uuid.UUID, approvalID string, a ApprovalAnswer) error {
 	return c.do(ctx, http.MethodPost, convPath(conv, "/approvals/"+approvalID), a, nil)

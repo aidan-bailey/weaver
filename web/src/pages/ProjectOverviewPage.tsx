@@ -206,7 +206,7 @@ export function ProjectOverviewPage() {
                   <div className="min-w-0">
                     <p className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">
                       <UserName name={member.display_name} user={member} />
-                      {member.user_id === user?.id && <span className="ml-1 text-xs text-gray-400">({t('common.you')})</span>}
+                      {member.user_id === user?.id && <span className="ms-1 text-xs text-gray-400">({t('common.you')})</span>}
                     </p>
                     <p className="text-xs text-gray-500 dark:text-gray-400">{t(`projects.settings.roles.${member.role}`)}</p>
                   </div>

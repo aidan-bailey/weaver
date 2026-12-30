@@ -492,11 +492,11 @@ export function ProjectSettingsPage() {
       {effectiveTab === 'general' && (
         <div className="space-y-8">
           <form onSubmit={handleSave} className="space-y-4">
-            <div className="flex gap-4">
-              <div className="w-[30%]">
+            <div className="flex flex-col gap-4 sm:flex-row">
+              <div className="sm:w-[30%]">
                 <Input label={t('projects.settings.projectKey')} value={project.key} disabled className="bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400 cursor-not-allowed" />
               </div>
-              <div className="w-[70%]">
+              <div className="sm:w-[70%]">
                 <Input
                   label={t('projects.settings.projectName')}
                   value={currentName}
@@ -661,7 +661,7 @@ export function ProjectSettingsPage() {
                       <div className="min-w-0">
                         <p className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">
                           <UserName name={member.display_name} user={member} />
-                          {isSelf && <span className="ml-1 text-xs text-gray-400">({t('common.you')})</span>}
+                          {isSelf && <span className="ms-1 text-xs text-gray-400">({t('common.you')})</span>}
                         </p>
                         {!isAgent(member) && <p className="text-xs text-gray-500 dark:text-gray-400 truncate">{member.email}</p>}
                       </div>

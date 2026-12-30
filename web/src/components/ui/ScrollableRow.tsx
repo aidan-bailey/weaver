@@ -1,5 +1,6 @@
 import { useRef, useState, useEffect, useCallback, forwardRef, type ReactNode } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { hiddenSides } from '@/utils/sidewaysScroll'
 
 interface ScrollableRowProps {
   children: ReactNode
@@ -27,13 +28,9 @@ export const ScrollableRow = forwardRef<HTMLDivElement, ScrollableRowProps>(func
   const checkScroll = useCallback(() => {
     const el = ref.current
     if (!el) return
-    // Right to left, the row starts at its right end and scrollLeft runs from 0 to negative.
-    const rtl = getComputedStyle(el).direction === 'rtl'
-    const done = Math.abs(el.scrollLeft)
-    const before = done > 1
-    const after = done + el.clientWidth < el.scrollWidth - 1
-    setCanScrollLeft(rtl ? after : before)
-    setCanScrollRight(rtl ? before : after)
+    const { left, right } = hiddenSides(el)
+    setCanScrollLeft(left)
+    setCanScrollRight(right)
   }, [])
 
   // What the row holds can outgrow it while the row's own box stays the same: a count that loads late, a new tab.

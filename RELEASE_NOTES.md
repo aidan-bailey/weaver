@@ -110,6 +110,8 @@ Weaver forked from Taskwondo at `ac6bd4d` (2026-11-08); see `NOTICE.md`. The rel
 
 ## Bug Fixes
 
+- **The Activity chart counts tickets and feedback** — the chart on a project's overview left out every item whose type follows a workflow other than the project's default, such as tickets and feedback, so it disagreed with the cards above it. It counts them from the upgrade on; counts already recorded stay as they are, so the chart of a project that has such items steps up on that day.
+- **Arrows on Arabic pages** — with more columns than fit, the item board and the Issues board show their arrow on the side where the next column is, and it moves the board; the arrows beside a long row of escalation recipients, or beside a date cut short, do the same.
 - **A copy that failed no longer shows a tick** — copying a clone URL shows one tick and announces "Copied" only when the copy worked, and a failed copy shows no tick on any copy button (API keys pages, file view, item page).
 - **A chat-only item's description opens again** — in the Agents workspace, switching to another chat-only item and back opens its description.
 - **A merge whose last read fails still answers** — when the merge and its item moves happened but the final read of the pull request failed, the call answers success with the pull request marked merged (with `merged_at` set) and its `item_moves`, where it used to answer an error for a merge that had landed.

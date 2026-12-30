@@ -1013,8 +1013,9 @@ func checkReadArgs(args []string) error {
 // wait for the slot this call holds.
 //
 // When read returns before git has ended its output, git's process group is
-// killed and read's error is returned. Otherwise a failure of git with a
-// content read is the error, with the end of its stderr. The error wraps
+// killed and read's error is returned. A failure of git's own is reported with
+// the end of its stderr: alone when read was content, and beside read's error,
+// which stays the one wrapped, when read failed. The error wraps
 // ErrSubcommandNotAllowed or, when ctx ended, the context's error.
 func (r *readRunner) stream(ctx context.Context, dir string, stdin io.Reader, read func(io.Reader) error, args ...string) error {
 	if err := checkReadArgs(args); err != nil {
@@ -1058,21 +1059,20 @@ func (r *readRunner) stream(ctx context.Context, dir string, stdin io.Reader, re
 	if ctx.Err() != nil && (readErr != nil || waitErr != nil) {
 		return fmt.Errorf("git %s: %w", args[0], ctx.Err())
 	}
-	if readErr != nil || waitErr == nil {
+	// The failure is git's own when git had ended its output, which a kill
+	// after that cannot change, or when it exited with a code, which a killed
+	// process has not.
+	var exitErr *exec.ExitError
+	own := errors.As(waitErr, &exitErr) && (stdout.eof || exitErr.ExitCode() > 0)
+	// Without a kill, anything Wait says counts.
+	if !own && (waitErr == nil || readErr != nil || !stdout.eof) {
 		return readErr
 	}
-	// A git that was killed here has no exit code; one that failed by itself
-	// before that does.
-	var exitErr *exec.ExitError
-	failed := errors.As(waitErr, &exitErr) && exitErr.ExitCode() > 0
-	if !stdout.eof && !failed {
-		return nil
+	gitErr := fmt.Errorf("git %s: %v: %s", args[0], waitErr, strings.TrimSpace(string(stderr.buf)))
+	if readErr != nil {
+		return fmt.Errorf("%w (%v)", readErr, gitErr)
 	}
-	msg := strings.TrimSpace(string(stderr.buf))
-	if exitErr != nil {
-		return fmt.Errorf("git %s: exit status %d: %s", args[0], exitErr.ExitCode(), msg)
-	}
-	return fmt.Errorf("git %s: %w: %s", args[0], waitErr, msg)
+	return gitErr
 }
 
 // eofReader records that r reached its end.

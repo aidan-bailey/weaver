@@ -3,8 +3,11 @@
 package gitmirror
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -376,6 +379,246 @@ func TestReader_Export_StopsWithItsContext(t *testing.T) {
 		t.Errorf("took %v, want the caller's 2s deadline", took)
 	}
 	waitGone(t, pidFile)
+}
+
+// When git dies in the middle of an object, the error says what git said as
+// well as what the read saw.
+func TestReader_Export_KeepsGitsReasonWhenItDies(t *testing.T) {
+	root, id := newMirror(t)
+	_, _, commit := readerFor(t, root, id)
+	const cut = `read id; printf '%s blob 12\npack' "$id"; echo 'fatal: loose object is corrupt' >&2; `
+	for _, tc := range []struct{ name, body, status string }{
+		{"exit", cut + "exit 128", "exit status 128"},
+		{"killed from outside", cut + "kill -KILL $$", "signal: killed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewReader(ReaderOptions{Root: root, GitPath: catFileGit(t, tc.body)})
+			_, dst := exportDir(t)
+			_, err := r.Export(context.Background(), id, commit, dst, exportOptions(func(p string) bool { return p == "src/a.go" }))
+			if !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("Export = %v, want it to wrap the read's unexpected EOF", err)
+			}
+			want := "git cat-file: " + tc.status + ": fatal: loose object is corrupt"
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("Export = %v, want it to hold %q", err, want)
+			}
+		})
+	}
+}
+
+// deepCommitT commits files of 12 bytes, a00, a01 and so on, each under its
+// own name and then depth directories named d. The directories share their
+// tree objects, so the repository stays small however many files there are.
+func deepCommitT(t *testing.T, gitDir string, files, depth int) string {
+	t.Helper()
+	blob := gitT(t, gitDir, "rev-parse", "refs/heads/main:src/a.go")
+	var in strings.Builder
+	in.WriteString("commit refs/heads/deep\ncommitter T <t@example.com> 0 +0000\ndata 0\n\n")
+	for i := range files {
+		fmt.Fprintf(&in, "M 100644 %s a%02d/%sf.go\n", blob, i, strings.Repeat("d/", depth))
+	}
+	cmd := exec.Command("git", "fast-import", "--quiet")
+	cmd.Dir = gitDir
+	cmd.Stdin = strings.NewReader(in.String())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git fast-import: %v\n%s", err, out)
+	}
+	return gitT(t, gitDir, "rev-parse", "refs/heads/deep")
+}
+
+func assertEmpty(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		t.Errorf("the directory holds %d entries (%v), want nothing made", len(entries), err)
+	}
+}
+
+// The directories to make count against MaxFiles: a small repository can name
+// hundreds of thousands of them.
+func TestReader_Export_TooManyDirectories(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		files, depth int
+		maxFiles     int
+		tooLarge     bool
+	}{
+		{name: "at the limit", files: 1, depth: 3, maxFiles: 4},
+		{name: "one over", files: 1, depth: 3, maxFiles: 3, tooLarge: true},
+		{name: "a shared directory counts once", files: 1, depth: 0, maxFiles: 1},
+		{name: "a deep shared tree", files: 60, depth: 500, maxFiles: 60, tooLarge: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, id := newMirror(t)
+			commit := deepCommitT(t, filepath.Join(root, id.String()+".git"), tc.files, tc.depth)
+			r := NewReader(ReaderOptions{Root: root})
+			dir, dst := exportDir(t)
+			opts := exportOptions(keepGo)
+			opts.MaxFiles, opts.MaxBytes = tc.maxFiles, int64(12*tc.files)
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+
+			got, err := r.Export(ctx, id, commit, dst, opts)
+			if !tc.tooLarge {
+				if err != nil || len(got.Paths) != tc.files {
+					t.Errorf("Export = %d paths, %v; want %d", len(got.Paths), err, tc.files)
+				}
+				return
+			}
+			if !errors.Is(err, ErrExportTooLarge) {
+				t.Errorf("Export = %v, want ErrExportTooLarge", err)
+			}
+			assertEmpty(t, dir)
+		})
+	}
+}
+
+// A path over 1,024 bytes is skipped, so its directories are neither counted
+// nor made.
+func TestReader_Export_SkipsADeepTree(t *testing.T) {
+	root, id := newMirror(t)
+	commit := deepCommitT(t, filepath.Join(root, id.String()+".git"), 60, 1000)
+	r := NewReader(ReaderOptions{Root: root})
+	dir, dst := exportDir(t)
+	opts := exportOptions(keepGo)
+	opts.MaxFiles = 100_000
+
+	got, err := r.Export(context.Background(), id, commit, dst, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Skipped) != 60 || len(got.Paths) != 0 || got.Bytes != 0 {
+		t.Errorf("Skipped %d, Paths %d, Bytes %d; want 60, 0, 0", len(got.Skipped), len(got.Paths), got.Bytes)
+	}
+	assertEmpty(t, dir)
+}
+
+// rawTreeT writes a tree object holding exactly these entries in this order,
+// which git mktree would sort. Each is "<mode> <name>" and an object ID.
+func rawTreeT(t *testing.T, gitDir string, entries ...[2]string) string {
+	t.Helper()
+	var body bytes.Buffer
+	for _, e := range entries {
+		id, err := hex.DecodeString(e[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		body.WriteString(e[0] + "\x00")
+		body.Write(id)
+	}
+	cmd := exec.Command("git", "hash-object", "-t", "tree", "--literally", "-w", "--stdin")
+	cmd.Dir = gitDir
+	cmd.Stdin = &body
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git hash-object: %v", err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// One rule says which paths are written, whatever a crafted tree holds: a path
+// that can't be written loses that file, not the export.
+func TestReader_Export_SkipsAPathItCannotWrite(t *testing.T) {
+	root, id := newMirror(t)
+	gitDir := filepath.Join(root, id.String()+".git")
+	a := gitT(t, gitDir, "rev-parse", "refs/heads/main:src/a.go") // 12 bytes
+	b := gitT(t, gitDir, "rev-parse", "refs/heads/main:src/b.go") // 25 bytes
+	file := func(name, blob string) [2]string { return [2]string{"100644 " + name, blob} }
+	sub := func(name, tree string) [2]string { return [2]string{"40000 " + name, tree} }
+	tree := func(entries ...[2]string) string { return rawTreeT(t, gitDir, entries...) }
+	// Four directories of 250 bytes are 1,004 bytes with their slashes.
+	deep := tree(file(strings.Repeat("f", 17)+".go", a), file(strings.Repeat("g", 18)+".go", a))
+	for _, c := range "4321" {
+		deep = tree(sub(strings.Repeat(string(c), 250), deep))
+	}
+	long := strings.Repeat("1", 250) + "/" + strings.Repeat("2", 250) + "/" + strings.Repeat("3", 250) + "/" + strings.Repeat("4", 250) + "/"
+	name255 := strings.Repeat("n", 252) + ".go"
+	name256 := strings.Repeat("o", 253) + ".go"
+	inner := tree(file("x.go", a))
+
+	for _, tc := range []struct {
+		name           string
+		tree           string
+		paths, skipped []string
+		bytes          int64
+	}{
+		{name: "a file twice", tree: tree(file("d.go", a), file("d.go", b)),
+			paths: []string{"d.go"}, skipped: []string{"d.go"}, bytes: 12},
+		{name: "a file, then a path through it", tree: tree(file("a", a), sub("a", inner)),
+			paths: []string{"a"}, skipped: []string{"a/x.go"}, bytes: 12},
+		{name: "a path, then a file where its directory is", tree: tree(sub("a", inner), file("a", b)),
+			paths: []string{"a/x.go"}, skipped: []string{"a"}, bytes: 12},
+		{name: "a file, then a deeper path through it", tree: tree(file("a", a), sub("a", tree(sub("c", inner)))),
+			paths: []string{"a"}, skipped: []string{"a/c/x.go"}, bytes: 12},
+		{name: "a deeper path, then a file where its first directory is", tree: tree(sub("a", tree(sub("c", inner))), file("a", b)),
+			paths: []string{"a/c/x.go"}, skipped: []string{"a"}, bytes: 12},
+		{name: "a name of 255 and one of 256 bytes", tree: tree(file(name255, a), file(name256, a)),
+			paths: []string{name255}, skipped: []string{name256}, bytes: 12},
+		{name: "a path of 1,024 and one of 1,025 bytes", tree: deep,
+			paths: []string{long + strings.Repeat("f", 17) + ".go"}, skipped: []string{long + strings.Repeat("g", 18) + ".go"}, bytes: 12},
+		{name: "git's own directory, in any case", tree: tree(sub(".GIT", inner), sub(".git", inner), file("ok.go", a), sub("v", tree(file(".Git", a)))),
+			paths: []string{"ok.go"}, skipped: []string{".GIT/x.go", ".git/x.go", "v/.Git"}, bytes: 12},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewReader(ReaderOptions{Root: root})
+			dir, dst := exportDir(t)
+			got, err := r.Export(context.Background(), id, commitTreeT(t, gitDir, tc.tree), dst, exportOptions(keepAll))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got.Paths, tc.paths) || !reflect.DeepEqual(got.Skipped, tc.skipped) || got.Bytes != tc.bytes {
+				t.Errorf("Paths %q Skipped %q Bytes %d\nwant %q, %q, %d", got.Paths, got.Skipped, got.Bytes, tc.paths, tc.skipped, tc.bytes)
+			}
+			files := filesUnder(t, dir)
+			var onDisk int64
+			for _, body := range files {
+				onDisk += int64(len(body))
+			}
+			if len(files) != len(tc.paths) || onDisk != tc.bytes {
+				t.Errorf("the directory holds %d files of %d bytes, want %d of %d", len(files), onDisk, len(tc.paths), tc.bytes)
+			}
+		})
+	}
+}
+
+// cancelOnRead ends a context at the first read.
+type cancelOnRead struct {
+	r      io.Reader
+	cancel context.CancelFunc
+}
+
+func (c cancelOnRead) Read(p []byte) (int, error) {
+	c.cancel()
+	return c.r.Read(p)
+}
+
+// Killing git does not stop the writing: the answers already read from the
+// pipe are still there.
+func TestWriteBlobs_StopsWithItsContext(t *testing.T) {
+	object := strings.Repeat("1", 40)
+	answer := object + " blob 2\nhi\n"
+	files := []exportFile{
+		{path: "a.go", object: object, size: 2},
+		{path: "b.go", object: object, size: 2},
+		{path: "c/d.go", object: object, size: 2},
+	}
+	dir, dst := exportDir(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	err := writeBlobs(ctx, cancelOnRead{strings.NewReader(strings.Repeat(answer, 3)), cancel}, dst, files)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("writeBlobs = %v, want context.Canceled", err)
+	}
+	if got := filesUnder(t, dir); !reflect.DeepEqual(got, map[string]string{"a.go": "hi"}) {
+		t.Errorf("the directory holds %q, want only the file being written", got)
+	}
+	if err := makeDirs(ctx, dst, "e/f", map[string]bool{".": true}); !errors.Is(err, context.Canceled) {
+		t.Errorf("makeDirs = %v, want context.Canceled", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "e")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Stat(e) = %v, want no directory made", err)
+	}
 }
 
 // waitGone waits for the process whose ID pidFile holds to end.

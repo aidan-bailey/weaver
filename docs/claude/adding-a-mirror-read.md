@@ -12,7 +12,7 @@
 
 ## Writing files
 
-A reader writes files only through an `os.Root` its caller opens, never by joining a path to a directory: a tree can be crafted to name `..`. `os.Root` refuses to leave its directory, and `Export` also skips the paths `filepath.IsLocal` or `fs.ValidPath` refuses, so that the rest of the commit is still written.
+A reader writes files only through an `os.Root` its caller opens, never by joining a path to a directory: a tree can be crafted to name `..`. `os.Root` refuses to leave its directory, and `Export` decides on the listing, before it writes anything, which paths it takes: it skips one that `filepath.IsLocal` or `fs.ValidPath` refuses, one that is `.`, over 1,024 bytes or with a name over 255, one through `.git` in any case, and one an earlier path has taken as a file or a directory, so that the rest of the commit is still written. A small repository can name millions of directories by sharing tree objects, so the directories count against `MaxFiles` too. And a loop that writes what it reads looks at its context itself: killing git leaves the answers already in the pipe.
 
 ## Measuring what a parse allocates
 

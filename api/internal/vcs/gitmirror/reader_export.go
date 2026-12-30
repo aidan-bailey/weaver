@@ -16,19 +16,25 @@ import (
 	"github.com/google/uuid"
 )
 
+// The longest path Export writes, and the longest name in one, in bytes.
+const (
+	maxExportPath = 1024
+	maxExportName = 255
+)
+
 // ExportOptions says which of a commit's files Export writes. The limits mean
 // what they say: 0 is a limit of 0.
 type ExportOptions struct {
 	Keep     func(path string) bool // asked for each regular file, by its path in the repository
 	MaxFile  int64                  // a larger file is skipped, not written
-	MaxFiles int                    // more files to write than this is ErrExportTooLarge
+	MaxFiles int                    // more files to write than this, or directories to make for them, is ErrExportTooLarge
 	MaxBytes int64                  // and so are more bytes in all
 }
 
 // Exported is what Export did.
 type Exported struct {
 	Paths   []string // written, in git's order
-	Skipped []string // wanted by Keep, but over MaxFile or with a path that is not local
+	Skipped []string // wanted by Keep, but over MaxFile or with a path that is not written
 	Bytes   int64
 }
 
@@ -42,13 +48,14 @@ type exportFile struct {
 	size         int64
 }
 
-// Export writes the files of commit that opts.Keep wants into dst, which
-// should be empty. Symbolic links and submodules are left out. A tree can be
-// crafted, so a path that would leave dst, or that an fs.FS can't open, is
+// Export writes the files of commit that opts.Keep wants into dst, which must
+// be empty. Symbolic links and submodules are left out. A tree can be crafted,
+// so a path that writablePath refuses, or that an earlier one has taken, is
 // skipped. The limits are checked on the listing, before anything is written.
 //
-// The listing is read under the reader's deadline, the contents under ctx
-// alone. After any other error dst may hold part of the files.
+// The listing is read under the reader's deadline, the contents and the
+// writing of them under ctx alone. After an error in either, dst may hold part
+// of the files.
 func (r *Reader) Export(ctx context.Context, repoID uuid.UUID, commit string, dst *os.Root, opts ExportOptions) (Exported, error) {
 	dir, _, err := r.readTarget(repoID, commit, "")
 	if err != nil {
@@ -62,7 +69,7 @@ func (r *Reader) Export(ctx context.Context, repoID uuid.UUID, commit string, ds
 	for _, f := range files {
 		objects.WriteString(f.object + "\n")
 	}
-	read := func(stdout io.Reader) error { return writeBlobs(stdout, dst, files) }
+	read := func(stdout io.Reader) error { return writeBlobs(ctx, stdout, dst, files) }
 	if err := r.runner.stream(ctx, dir, strings.NewReader(objects.String()), read, "cat-file", "--batch"); err != nil {
 		return Exported{}, fmt.Errorf("exporting files: %w", err)
 	}
@@ -89,6 +96,7 @@ func (r *Reader) exportList(ctx context.Context, dir, commit string, opts Export
 	var files []exportFile
 	var out Exported
 	var total int64
+	taken := exportPaths{files: map[string]bool{}, dirs: map[string]bool{}}
 	for rec := range bytes.SplitSeq(listing, []byte{0}) {
 		if len(rec) == 0 {
 			continue
@@ -101,13 +109,15 @@ func (r *Reader) exportList(ctx context.Context, dir, commit string, opts Export
 		if (tr.mode != "100644" && tr.mode != "100755") || !opts.Keep(tr.name) {
 			continue
 		}
-		// "." is a valid fs.FS path, but names the directory itself.
-		if !filepath.IsLocal(tr.name) || !fs.ValidPath(tr.name) || tr.name == "." || tr.size > opts.MaxFile {
+		if tr.size > opts.MaxFile || !writablePath(tr.name) || !taken.take(tr.name) {
 			out.Skipped = append(out.Skipped, tr.name)
 			continue
 		}
 		if len(files) >= opts.MaxFiles {
 			return nil, Exported{}, fmt.Errorf("%w: more than %d files", ErrExportTooLarge, opts.MaxFiles)
+		}
+		if len(taken.dirs) > opts.MaxFiles {
+			return nil, Exported{}, fmt.Errorf("%w: more than %d directories", ErrExportTooLarge, opts.MaxFiles)
 		}
 		if tr.size > opts.MaxBytes-total {
 			return nil, Exported{}, fmt.Errorf("%w: more than %d bytes", ErrExportTooLarge, opts.MaxBytes)
@@ -118,14 +128,64 @@ func (r *Reader) exportList(ctx context.Context, dir, commit string, opts Export
 	return files, out, nil
 }
 
+// writablePath reports whether a file at p may be written: p stays inside the
+// directory, an fs.FS can open it, a filesystem can hold it and none of it is
+// git's own directory.
+func writablePath(p string) bool {
+	// "." is a valid fs.FS path, but names the directory itself.
+	if len(p) > maxExportPath || p == "." || !filepath.IsLocal(p) || !fs.ValidPath(p) {
+		return false
+	}
+	for name := range strings.SplitSeq(p, "/") {
+		if len(name) > maxExportName || strings.EqualFold(name, ".git") {
+			return false
+		}
+	}
+	return true
+}
+
+// exportPaths is what an export has taken so far: the files to write, and the
+// directories to make for them.
+type exportPaths struct{ files, dirs map[string]bool }
+
+// take claims the writable path p for a file, and its parents as directories.
+// It reports false, and claims nothing, when an earlier path has p as a file
+// or a directory, or has one of p's parents as a file.
+func (t exportPaths) take(p string) bool {
+	if t.files[p] || t.dirs[p] {
+		return false
+	}
+	var parents []string
+	for i := strings.LastIndexByte(p, '/'); i > 0; i = strings.LastIndexByte(p[:i], '/') {
+		parent := p[:i]
+		// The parents of a claimed directory are claimed directories too.
+		if t.dirs[parent] {
+			break
+		}
+		if t.files[parent] {
+			return false
+		}
+		parents = append(parents, parent)
+	}
+	for _, parent := range parents {
+		t.dirs[parent] = true
+	}
+	t.files[p] = true
+	return true
+}
+
 // writeBlobs copies the answer of `cat-file --batch`, asked for each file's
-// object in turn, into dst. It reads to the end of the answer.
-func writeBlobs(stdout io.Reader, dst *os.Root, files []exportFile) error {
+// object in turn, into dst. It reads to the end of the answer. It looks at ctx
+// itself: ending git leaves the answers already read from it.
+func writeBlobs(ctx context.Context, stdout io.Reader, dst *os.Root, files []exportFile) error {
 	answer := bufio.NewReader(stdout)
 	made := map[string]bool{".": true}
 	for _, f := range files {
-		if err := makeDirs(dst, path.Dir(f.path), made); err != nil {
+		if err := makeDirs(ctx, dst, path.Dir(f.path), made); err != nil {
 			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("writing %q: %w", f.path, err)
 		}
 		if err := writeBlob(answer, dst, f); err != nil {
 			return fmt.Errorf("writing %q: %w", f.path, err)
@@ -152,7 +212,7 @@ func writeBlob(answer *bufio.Reader, dst *os.Root, f exportFile) error {
 	if want := fmt.Sprintf("%s blob %d\n", f.object, f.size); string(header) != want {
 		return fmt.Errorf("git answered %q, want a blob of %d bytes", strings.TrimSuffix(string(header), "\n"), f.size)
 	}
-	file, err := dst.OpenFile(f.path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	file, err := dst.OpenFile(f.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return err
 	}
@@ -174,12 +234,15 @@ func writeBlob(answer *bufio.Reader, dst *os.Root, f exportFile) error {
 
 // makeDirs creates dir and its parents in dst with mode 0755, whatever the
 // umask. made remembers the ones already there.
-func makeDirs(dst *os.Root, dir string, made map[string]bool) error {
+func makeDirs(ctx context.Context, dst *os.Root, dir string, made map[string]bool) error {
 	if made[dir] {
 		return nil
 	}
-	if err := makeDirs(dst, path.Dir(dir), made); err != nil {
+	if err := makeDirs(ctx, dst, path.Dir(dir), made); err != nil {
 		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("making %q: %w", dir, err)
 	}
 	switch err := dst.Mkdir(dir, 0o755); {
 	case err == nil:

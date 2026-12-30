@@ -329,6 +329,9 @@ type assistantState struct {
 	stopping   bool      // a Stop's interrupt is out
 	nowID      uuid.UUID // the waiting message a now's interrupt is out for (claimNow), else uuid.Nil
 	takingBack uuid.UUID // the line that the last now's interrupt may have dropped: its message is held again, not failed
+	// untaken is the last line that has started without its waiting message getting
+	// into the transcript, since the query failed: that message was read.
+	untaken uuid.UUID
 	// exited hears from processGone, for a now, that the process is gone, and
 	// whether every event of it was handled. Its buffer holds the one report.
 	exited chan<- bool
@@ -1257,7 +1260,9 @@ func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo,
 	}
 	if err != nil {
 		sendErr = err
-		if minted != nil {
+		// With no answer a process may be running with the key. It stays recorded:
+		// the next send, or the sweep, revokes it when no process is listed.
+		if minted != nil && assistant.Answered(err) {
 			s.revoke(ctx, id, minted)
 		}
 		return nil, runnerError("sending assistant turn", err)
@@ -2423,6 +2428,9 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 	s.mu.Lock()
 	st.lastSeq = ev.Seq
 	st.recheck = st.recheck || step.recheck
+	if step.untaken != uuid.Nil {
+		st.untaken = step.untaken
+	}
 	switch ev.Type {
 	case assistant.EventTextDelta:
 		st.partial.WriteString(ev.Text)

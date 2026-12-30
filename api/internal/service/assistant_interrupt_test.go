@@ -402,6 +402,10 @@ func TestAssistant_SendNowKillsTheProcess(t *testing.T) {
 		{"read just before", read, func(e *asvEnv, _ *waitingFailRepo, conv uuid.UUID, line string) {
 			e.kill(conv, 2, started(2, line))
 		}},
+		{"read just before, and storing that fails", failed, func(e *asvEnv, repo *waitingFailRepo, conv uuid.UUID, line string) {
+			repo.set("take", 1)
+			e.kill(conv, 2, started(2, line))
+		}},
 		{"the runner lost it, so nobody can tell", failed, func(e *asvEnv, _ *waitingFailRepo, conv uuid.UUID, _ string) {
 			e.lose(conv, true)
 		}},
@@ -595,6 +599,45 @@ func TestAssistant_NowAfterAKillCannotRender(t *testing.T) {
 	e.waitFree(t, conv)
 	if got := out.String(); !strings.Contains(got, "after a kill") || strings.Contains(got, "secretplan") || strings.Contains(got, "words") {
 		t.Fatalf("log = %s", got)
+	}
+}
+
+// --- a send that got no answer ---
+
+// A process that a send with no answer may have started runs with the key that
+// send minted, so the key stays, recorded for the next send or the sweep to
+// revoke. A refused send's goes at once.
+func TestAssistant_KeyOfASendInDoubt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		kept bool
+	}{
+		{"no answer", assistant.ErrRunnerUnreachable, true},
+		{"refused", assistant.ErrAPIKeyMissing, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAsvEnv(t)
+			conv := e.admin.UserID
+			e.setOnSend(func(assistant.TurnRequest) error { return tc.err })
+			if _, err := e.svc.Send(context.Background(), e.admin, conv, "first", nil); err == nil {
+				t.Fatal("sent")
+			}
+			key := e.keys.minted[0]
+			row, err := e.repo.GetConversation(context.Background(), conv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stored := row.APIKeyID != nil && *row.APIKeyID == key; stored != tc.kept || e.keys.wasRevoked(key) == tc.kept {
+				t.Fatalf("recorded %v, revoked %v", stored, e.keys.wasRevoked(key))
+			}
+			// Nothing runs with it: the next send, which needs a key, revokes it.
+			e.setOnSend(nil)
+			e.send(t, conv, "second")
+			if minted, revoked := e.keys.counts(); minted != 2 || revoked != 1 || !e.keys.wasRevoked(key) {
+				t.Fatalf("minted %d, revoked %d", minted, revoked)
+			}
+		})
 	}
 }
 

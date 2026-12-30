@@ -375,9 +375,9 @@ func (s *AssistantService) takeBack(ctx context.Context, conv uuid.UUID, lines [
 }
 
 // sendAfterKill sends the waiting message id as a turn of its own, once the
-// process that was killed for it is gone and every event of it handled: only then
-// is it sure that the message was not read. exit reports that. When it can't be
-// sure, or the send fails, the message fails. It returns the stored message, nil
+// process that was killed for it is gone. exit reports that, and whether every
+// event of it was handled: if so, and none started the message's line, it was not
+// read. When that isn't sure, or the send fails, the message fails. It returns the stored message, nil
 // when there is none. Call it with id claimed on st and without the conv lock.
 func (s *AssistantService) sendAfterKill(ctx context.Context, info *model.AuthInfo, c *assistantConv, st *assistantState, id uuid.UUID, exit <-chan bool) *model.AssistantMessage {
 	defer s.startDeliver(c.id) // for a message that came meanwhile
@@ -404,7 +404,7 @@ func (s *AssistantService) sendAfterKill(ctx context.Context, info *model.AuthIn
 		}
 	}
 	s.mu.Lock()
-	restarted := s.states[c.id] != st
+	restarted, untaken := s.states[c.id] != st, st.untaken
 	s.mu.Unlock()
 	if restarted {
 		return nil // New chat or a close: the message went with the chat
@@ -415,9 +415,10 @@ func (s *AssistantService) sendAfterKill(ctx context.Context, info *model.AuthIn
 	}
 	var m *model.AssistantMessage
 	if err == nil {
-		// A handed line was unread when the last event was handled. One whose write
-		// got no answer may still arrive.
-		if row.LineID != nil && !(allRead && isHanded(*row)) {
+		// A handed line was unread when the last event was handled, unless it is the
+		// one whose start could not be stored. One whose write got no answer may
+		// still arrive.
+		if row.LineID != nil && (!allRead || !isHanded(*row) || *row.LineID == untaken) {
 			err = errors.New("the message may have been read")
 		}
 	}

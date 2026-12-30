@@ -358,6 +358,8 @@ type waitingStep struct {
 	// recheck says a query failed, so the next delivery must ask the runner what
 	// became of the messages: no later event may tell.
 	recheck bool
+	// untaken is the line the event started, when taking its message failed.
+	untaken uuid.UUID
 }
 
 // stepWaiting applies ev to conv's waiting messages. opening says ev is about
@@ -377,6 +379,9 @@ func (s *AssistantService) stepWaiting(ctx context.Context, conv uuid.UUID, ev a
 		case assistant.LineStarted:
 			step.taken, step.takenID, err = s.repo.TakeWaiting(ctx, conv, line)
 			step.changed = step.taken != nil
+			if err != nil {
+				step.untaken = line
+			}
 		case assistant.LineCancelled:
 			step.changed, err = s.dropLine(ctx, conv, line)
 		}

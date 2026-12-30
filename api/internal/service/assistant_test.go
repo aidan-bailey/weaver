@@ -1432,18 +1432,19 @@ func TestAssistant_SendRemintsWhenNotLive(t *testing.T) {
 	}
 }
 
-func TestAssistant_SendRunnerErrorRevokes(t *testing.T) {
+func TestAssistant_SendWithNoAnswer(t *testing.T) {
 	e := newAsvEnv(t)
 	e.runner.sendErrs = []error{assistant.ErrRunnerUnreachable}
 	_, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "hi", nil)
 	if errKey(err) != "assistant_runner_unreachable" || !errors.Is(err, model.ErrUnavailable) {
 		t.Fatalf("got %v", err)
 	}
-	if minted, revoked := e.keys.counts(); minted != 1 || revoked != 1 {
+	// A process may run with the key, so it stays recorded.
+	if minted, revoked := e.keys.counts(); minted != 1 || revoked != 0 {
 		t.Fatalf("minted %d revoked %d", minted, revoked)
 	}
-	if c := e.repo.conv(e.admin.UserID); c.APIKeyID != nil {
-		t.Fatal("api_key_id not cleared")
+	if c := e.repo.conv(e.admin.UserID); c.APIKeyID == nil {
+		t.Fatal("api_key_id cleared")
 	}
 	if len(e.repo.messages()) != 0 {
 		t.Fatal("user message stored for a failed send")

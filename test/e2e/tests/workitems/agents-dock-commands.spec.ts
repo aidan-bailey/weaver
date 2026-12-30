@@ -1,12 +1,10 @@
 import type { Locator, Page } from '@playwright/test';
 import { test, expect } from '../../lib/fixtures';
 import {
-  createTagTarget, dockOf, menuOf, openChat, pickTag, replyOf, rowsOf, stubSession, tagChipsOf, turnsOf, withAgent, WORKING,
+  createTagTarget, dockOf, IDLE, menuOf, openChat, pickTag, replyOf, rowsOf, stubSession, tagChipsOf, turnsOf, withAgent, WORKING,
 } from '../../lib/agentChat';
 import { setStubCommands, setStubState } from '../../lib/loom';
 
-/** For `setStubState`: the agent is free, so a command runs at once. A new session has its question open, and one waits. */
-const IDLE = { status: 'Ready', group: 'your_turn', ask: false };
 const RUNS_LATER = 'Runs when the agent is free';
 /** A bounded wait for a request that must not go out. */
 const NO_REQUEST_MS = 2000;

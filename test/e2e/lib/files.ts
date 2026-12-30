@@ -7,24 +7,25 @@ export interface TestFile {
   buffer: Buffer;
 }
 
-function transferOf(target: Locator, files: TestFile[]): Promise<JSHandle<DataTransfer>> {
+function transferOf(target: Locator, files: TestFile[], text = ''): Promise<JSHandle<DataTransfer>> {
   const sent = files.map(({ name, mimeType, buffer }) => ({ name, mimeType, base64: buffer.toString('base64') }));
-  return target.page().evaluateHandle((list) => {
+  return target.page().evaluateHandle(({ list, text }) => {
     const transfer = new DataTransfer();
+    if (text !== '') transfer.setData('text/plain', text);
     for (const { name, mimeType, base64 } of list) {
       const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
       transfer.items.add(new File([bytes], name, { type: mimeType }));
     }
     return transfer;
-  }, sent);
+  }, { list: sent, text });
 }
 
 /**
- * Pastes files into `field`. Resolves to whether the app took them: a paste it leaves to the browser is false, and
+ * Pastes files into `field`, with `text` beside them on the clipboard. Resolves to whether the app took them: a paste it leaves to the browser is false, and
  * puts nothing in the field, since the event is made here.
  */
-export async function pasteFiles(field: Locator, files: TestFile[]): Promise<boolean> {
-  const transfer = await transferOf(field, files);
+export async function pasteFiles(field: Locator, files: TestFile[], text?: string): Promise<boolean> {
+  const transfer = await transferOf(field, files, text);
   // Not `dispatchEvent`, which makes a plain Event of a paste, with no clipboard on it.
   return field.evaluate(
     (el, clipboardData) => !el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true, composed: true })),

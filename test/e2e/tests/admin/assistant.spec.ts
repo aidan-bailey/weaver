@@ -3,6 +3,7 @@ import type { APIRequestContext, Page, Route } from '@playwright/test';
 import { test as base, expect, getAdminToken, type TestUser } from '../../lib/fixtures';
 import { createTagTarget, expectTagged, tagChipsOf, tagPickerOf } from '../../lib/agentChat';
 import * as api from '../../lib/api';
+import { dropFiles, pasteFiles } from '../../lib/files';
 import {
   answerAgentQuestion,
   createLoggedInUser,
@@ -2477,6 +2478,19 @@ test.describe('AI assistant (admin)', () => {
     } finally {
       await deleteSkillsNamed(request, '/user/assistant-skills', n);
     }
+  });
+
+  test("the assistant's box takes no files: a paste and a drop stay the browser's", async ({ page, request }) => {
+    await freshChat(request);
+    await page.goto('/admin/integrations');
+    const panel = await openPanel(page);
+    const input = panel.getByTestId('assistant-input');
+    await expect(input).toBeEnabled({ timeout: 15000 });
+    const file = { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('notes') };
+    expect(await pasteFiles(input, [file])).toBe(false);
+    expect(await dropFiles(input, [file])).toBe(false);
+    await expect(panel.getByTestId('file-chip')).toHaveCount(0);
+    await expect(panel.getByRole('button', { name: 'Attach files', exact: true })).toHaveCount(0);
   });
 
   test('closing the temp chat while its first message is still sending deletes it', async ({ page, request }) => {

@@ -9,6 +9,8 @@ export const FIRST_TURN = 'I read the item and have a question before I start.';
 export const SEND_ROUTE = '**/agent-session/send';
 /** For `setStubState`: a turn is running, and loom holds what is sent. */
 export const WORKING = { status: 'Running', group: 'working', ask: false, hold: true };
+/** For `setStubState`: the agent is free, so a command runs at once. A new session has its question open, and one waits. */
+export const IDLE = { status: 'Ready', group: 'your_turn', ask: false };
 
 export const dockOf = (page: Page) => page.getByRole('complementary', { name: 'Agents', exact: true });
 export const rowsOf = (dock: Locator) => dock.getByTestId('waiting-row');
@@ -42,6 +44,25 @@ export async function withAgent(
   } finally {
     await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
   }
+}
+
+/** Starts an agent on a second item in the repository `withAgent` made, and gives that item's display ID. */
+export async function startOtherAgent(request: APIRequestContext, testUser: TestUser, projectKey: string, repoId: string): Promise<string> {
+  const { item_number: number } = await api.createWorkItem(request, testUser.token, projectKey, {
+    title: 'Second agent item', type: 'task', repository_ids: [repoId], assignee_id: testUser.id,
+  });
+  await startAgentAndWait(request, testUser, projectKey, number);
+  return `${projectKey}-${number}`;
+}
+
+/** Shows another agent in the dock from its list; a pick never navigates. */
+export async function pickAgent(dock: Locator, displayId: string): Promise<void> {
+  const line = dock.getByTestId('dock-top-line');
+  const list = dock.getByTestId('dock-list');
+  await line.click();
+  await list.locator(`[data-row-key="default/${displayId}"]`).click();
+  await expect(list).toBeHidden();
+  await expect(line).toHaveText(new RegExp(`^${displayId}( |$)`));
 }
 
 /** What loom holds for the session and what it was sent. */

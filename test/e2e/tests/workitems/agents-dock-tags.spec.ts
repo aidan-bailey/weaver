@@ -2,11 +2,11 @@ import { randomUUID } from 'crypto';
 import type { Locator, Page } from '@playwright/test';
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import {
-  createTagTarget, dockOf, expectTagged, openChat, pickTag, replyOf, rowsOf, SEND_ROUTE, sendTypedAs, stubSession,
-  tagChipsOf, tagPickerOf, turnsOf, withAgent, WORKING,
+  createTagTarget, dockOf, expectTagged, openChat, pickAgent, pickTag, replyOf, rowsOf, SEND_ROUTE, sendTypedAs,
+  startOtherAgent, stubSession, tagChipsOf, tagPickerOf, turnsOf, withAgent, WORKING,
 } from '../../lib/agentChat';
 import * as api from '../../lib/api';
-import { createLoggedInUser, deliverStubMessage, setStubState, startAgentAndWait } from '../../lib/loom';
+import { createLoggedInUser, deliverStubMessage, setStubState } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 const UNANSWERED = { status: 502, contentType: 'application/json', body: '{"error":{"code":"loom_unreachable","message":"x"}}' };
@@ -22,16 +22,6 @@ function tagSearches(page: Page): string[] {
     if (new URL(r.url()).pathname.endsWith('/agent-session/tags')) sent.push(r.url());
   });
   return sent;
-}
-
-/** Shows another agent in the dock from its list; a pick never navigates. */
-async function pickAgent(dock: Locator, displayId: string): Promise<void> {
-  const line = dock.getByTestId('dock-top-line');
-  const list = dock.getByTestId('dock-list');
-  await line.click();
-  await list.locator(`[data-row-key="default/${displayId}"]`).click();
-  await expect(list).toBeHidden();
-  await expect(line).toHaveText(new RegExp(`^${displayId}( |$)`));
 }
 
 test.describe('Tags in the agent chat', () => {
@@ -150,16 +140,13 @@ test.describe('Tags in the agent chat', () => {
     test.setTimeout(90_000);
     await withAgent(request, testUser, testProject, async ({ itemNumber, id, repoId }) => {
       const target = await createTagTarget(request, testUser.token, testProject.key);
-      const other = await api.createWorkItem(request, testUser.token, testProject.key, {
-        title: 'Second agent item', type: 'task', repository_ids: [repoId], assignee_id: testUser.id,
-      });
-      await startAgentAndWait(request, testUser, testProject.key, other.item_number);
+      const other = await startOtherAgent(request, testUser, testProject.key, repoId);
       await openChat(page, testProject.key, itemNumber);
       const dock = dockOf(page);
       await pickTag(page, replyOf(dock), target);
       await replyOf(dock).pressSequentially('stays');
 
-      await pickAgent(dock, `${testProject.key}-${other.item_number}`);
+      await pickAgent(dock, other);
       await expect(replyOf(dock)).toHaveValue('');
       await expect(tagChipsOf(dock)).toHaveCount(0);
       await pickAgent(dock, `${testProject.key}-${itemNumber}`);

@@ -47,7 +47,7 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
   const [sendError, setSendError] = useState<string | null>(null)
   // Each send bumps it, so the transcript scrolls to the message.
   const [sentCount, setSentCount] = useState(0)
-  const { state: loadedState, error: loadError, reload, loadOlder, olderStatus, beginSend, confirmSend, dropSend } =
+  const { state: loadedState, error: loadError, reload, loadOlder, olderStatus, beginSend, acceptSend, dropSend } =
     useAssistantConversation(true, conversationId)
   const state = useMemo(
     () => (loadedState && pending !== null ? drawSend(loadedState, pending) : loadedState),
@@ -124,8 +124,8 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
       const key = beginSend(id, text, tagged)
       let sent = true
       try {
-        const m = await send.mutateAsync({ conversationId: id, text, context: null, tags })
-        confirmSend(key, m.id)
+        const answered = await send.mutateAsync({ conversationId: id, text, context: null, tags })
+        acceptSend(key, answered)
       } catch (err) {
         sent = false
         dropSend(key)
@@ -139,8 +139,8 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
     }
     const key = beginSend(conversationId, text, tagged)
     try {
-      const m = await send.mutateAsync({ conversationId, text, context: null, tags })
-      confirmSend(key, m.id)
+      const answered = await send.mutateAsync({ conversationId, text, context: null, tags })
+      acceptSend(key, answered)
       return true
     } catch (err) {
       dropSend(key)

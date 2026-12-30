@@ -193,6 +193,9 @@ export interface AssistantWaitingMessage {
   picks?: AssistantStoredPick[]
 }
 
+/** What a send, or a retry, answers: the stored message (201), or one that waits, since a turn runs (202). */
+export type AssistantSendAnswer = { message: AssistantMessage } | { waiting: AssistantWaitingMessage }
+
 export interface AssistantConversationView {
   messages: AssistantMessage[]
   next_cursor?: string

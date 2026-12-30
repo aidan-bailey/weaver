@@ -17,6 +17,7 @@ import type {
   AssistantItemRef,
   AssistantPageContext,
   AssistantPickRef,
+  AssistantSendAnswer,
   AssistantStoredPick,
   AssistantStoredTag,
   AssistantTab,
@@ -28,19 +29,21 @@ import { finishedChats, waitingChats } from '@/utils/needsYou'
 import { assistantScreensKey } from '@/hooks/useAssistantScreens'
 import { assistantEventChangesData, bareToolName } from '@/utils/assistantRefresh'
 import {
-  adoptUserMessage,
+  acceptAnswer,
   answeredSends,
-  answerSend,
-  applyAssistantEvent,
-  drawSend,
+  EMPTY_TRANSCRIPT,
   loadTranscript,
-  newestStoredId,
   newSendKey,
   prependOlder,
+  receiveEvent,
   rereadAfter,
+  startSend,
+  unloadedTranscript,
+  type AcceptedSend,
   type PendingSend,
   type TranscriptState,
 } from '@/utils/assistantTranscript'
+import type { ChatSendMode } from '@/utils/sendMode'
 
 /** Pause before reconnecting after a failed load or stream. */
 const RETRY_MS = 2000
@@ -156,17 +159,6 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
-/** What a draft tab shows: nothing yet. */
-const EMPTY_TRANSCRIPT: TranscriptState = {
-  items: [],
-  partial: '',
-  turnInFlight: false,
-  lastSeq: 0,
-  tools: [],
-  waiting: [],
-  canSteer: false,
-}
-
 /** The loaded transcript and the conversation it is of. */
 type Loaded = { id: string; state: TranscriptState } | null
 
@@ -177,7 +169,7 @@ type Loaded = { id: string; state: TranscriptState } | null
  * sequence numbers start again) and reconnects. A null id (a draft tab) has
  * an empty transcript and no load or stream; a new id aborts the old loop.
  *
- * Sends go through beginSend, then confirmSend or dropSend. Each reload
+ * Sends go through beginSend, then acceptSend or dropSend. Each reload
  * replaces the whole transcript, and may read it before or after the server
  * stored a message that is still being sent, so the unsettled sends are kept
  * apart, for every chat, and drawn into each load that does not hold their
@@ -185,6 +177,11 @@ type Loaded = { id: string; state: TranscriptState } | null
  * also announces a stored message to every tab, which settles the send here
  * when that comes before its answer. A message whose send failed is taken out
  * by the server with no word of it, so after a failed send call reload.
+ *
+ * A message sent while a turn runs waits: `state.waiting` is the server's list
+ * of those, and `sends` this chat's unsettled sends, which
+ * `assistantWaitingRows` draws together. A send is a row or a message of the
+ * transcript, and changes from one to the other as the server decides.
  */
 export function useAssistantConversation(open: boolean, conversationId: string | null) {
   // Both are tagged with the conversation they belong to, so switching tabs
@@ -206,6 +203,8 @@ export function useAssistantConversation(open: boolean, conversationId: string |
     sendsRef.current = update(sendsRef.current)
     setSends(sendsRef.current)
   }, [])
+  // The sends answered with a waiting message while a view is being read, which may be too old to list them.
+  const acceptedRef = useRef<AcceptedSend[]>([])
   // The turn ends whose view was read again, so one that every reload streams again is followed once.
   const rereadRef = useRef<string[]>([])
   const qc = useQueryClient()
@@ -223,6 +222,7 @@ export function useAssistantConversation(open: boolean, conversationId: string |
         let wait = RECONNECT_MS
         try {
           const answered = answeredSends(sendsRef.current, id)
+          acceptedRef.current = []
           const view = await getAssistantConversation(id)
           if (ctrl.signal.aborted) return
           // A stream that ended and came back (a new chat, a runner restart) may have missed a show_screen
@@ -234,7 +234,7 @@ export function useAssistantConversation(open: boolean, conversationId: string |
           // switch back from the agent view (which pauses this loop) drops them and loses the
           // user's place in the transcript. The unsettled sends go on after them, at the end.
           const before = loadedRef.current
-          const next = loadTranscript(before?.id === id ? before.state : null, view, sendsRef.current, id, answered)
+          const next = loadTranscript(before?.id === id ? before.state : null, view, sendsRef.current, id, answered, acceptedRef.current)
           updateLoaded(() => ({ id, state: next.state }))
           updateSends(() => next.sends)
           setFailed(null)
@@ -244,13 +244,9 @@ export function useAssistantConversation(open: boolean, conversationId: string |
             (e) => {
               const now = loadedRef.current
               if (now?.id === id) {
-                if (e.type === 'user_message' && e.message) {
-                  const adopted = adoptUserMessage(now.state, sendsRef.current, id, e.message)
-                  updateLoaded(() => ({ id, state: adopted.state }))
-                  updateSends(() => adopted.sends)
-                } else {
-                  updateLoaded(() => ({ id, state: applyAssistantEvent(now.state, e) }))
-                }
+                const received = receiveEvent(now.state, sendsRef.current, id, e)
+                updateLoaded(() => ({ id, state: received.state }))
+                updateSends(() => received.sends)
                 const reread = rereadAfter(now.state, id, e, rereadRef.current)
                 if (reread) {
                   rereadRef.current = reread
@@ -284,35 +280,38 @@ export function useAssistantConversation(open: boolean, conversationId: string |
     return () => ctrl.abort()
   }, [open, conversationId, generation, qc, updateLoaded, updateSends, reload])
 
+  const mine = useMemo(() => sends.filter((x) => x.chat === conversationId), [conversationId, sends])
   const state = useMemo(() => {
     if (conversationId === null) return EMPTY_TRANSCRIPT
     if (loaded?.id === conversationId) return loaded.state
     // Still loading: a chat with sends out shows them, not the spinner (a draft's takeover, a switch back mid-send).
-    const mine = sends.filter((x) => x.chat === conversationId)
-    return mine.length > 0 ? mine.reduce<TranscriptState>((s, x) => drawSend(s, x), EMPTY_TRANSCRIPT) : null
-  }, [conversationId, loaded, sends])
+    return unloadedTranscript(mine)
+  }, [conversationId, loaded, mine])
   const error = failed?.id === conversationId ? failed.err : null
 
-  /** Records a send to `chat` and draws it at once if that chat's transcript is loaded; returns its key. */
+  /** Records a send to `chat` and shows it at once if that chat's transcript is loaded, as `startSend` says; returns its key. */
   const beginSend = useCallback(
-    (chat: string, text: string, tags: AssistantStoredTag[], picks: AssistantStoredPick[] = []) => {
+    (chat: string, text: string, tags: AssistantStoredTag[], picks: AssistantStoredPick[] = [], mode: ChatSendMode | null = null): string => {
+      const key = newSendKey()
       const now = loadedRef.current
-      const send: PendingSend = { key: newSendKey(), chat, text, tags, picks, after: now?.id === chat ? newestStoredId(now.state.items) : '' }
-      updateSends((l) => [...l, send])
-      updateLoaded((l) => (l && l.id === chat ? { id: chat, state: drawSend(l.state, send) } : l))
-      return send.key
+      const next = startSend(now?.id === chat ? now.state : null, sendsRef.current, { key, chat, text, tags, picks, mode })
+      updateSends(() => next.sends)
+      updateLoaded((l) => (next.state ? { id: chat, state: next.state } : l))
+      return key
     },
     [updateLoaded, updateSends],
   )
 
-  /** The send was stored as `messageId`: `answerSend` says what is left to do. */
-  const confirmSend = useCallback(
-    (key: string, messageId: string) => {
-      const chat = sendsRef.current.find((x) => x.key === key)?.chat
+  /** The send was answered: stored, or put on the waiting list. `acceptAnswer` says what is left to do. */
+  const acceptSend = useCallback(
+    (key: string, answer: AssistantSendAnswer): void => {
+      const send = sendsRef.current.find((x) => x.key === key)
+      if (!send) return // an event or a load settled it first
       const now = loadedRef.current
-      const next = answerSend(now && now.id === chat ? now.state : null, sendsRef.current, key, messageId)
+      const next = acceptAnswer(now?.id === send.chat ? now.state : null, sendsRef.current, key, answer)
+      if ('waiting' in answer) acceptedRef.current = [...acceptedRef.current, { send, entry: answer.waiting }]
       updateSends(() => next.sends)
-      updateLoaded((l) => (l && next.state ? { id: l.id, state: next.state } : l))
+      updateLoaded((l) => (next.state ? { id: send.chat, state: next.state } : l))
     },
     [updateLoaded, updateSends],
   )
@@ -352,7 +351,7 @@ export function useAssistantConversation(open: boolean, conversationId: string |
     }
   }, [conversationId, olderCursor, updateLoaded])
 
-  return { state, error, reload, loadOlder, olderStatus, beginSend, confirmSend, dropSend }
+  return { state, sends: mine, error, reload, loadOlder, olderStatus, beginSend, acceptSend, dropSend }
 }
 
 /** Sends a message, then refreshes the tab list so the chat shows as working. */
@@ -365,13 +364,15 @@ export function useSendAssistantMessage() {
       context,
       tags,
       picks,
+      mode,
     }: {
       conversationId: string
       text: string
       context: AssistantPageContext | null
       tags: AssistantTagRef[]
       picks?: AssistantPickRef[]
-    }) => sendAssistantMessage(conversationId, text, context, tags, picks),
+      mode?: ChatSendMode | null
+    }) => sendAssistantMessage(conversationId, text, context, tags, picks, mode),
     // Not awaited: the send's own answer never waits on the tab list's refetch.
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY })

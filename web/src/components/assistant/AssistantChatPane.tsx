@@ -90,7 +90,7 @@ export function AssistantChatPane({ active, onLiveBusy, pin, screens }: Assistan
   const agentName = agentKey === ASSISTANT_AGENT_KEY ? undefined : agentLabel(agentRef, t('assistant.title'))
   // Only an item tab carries an item, so General and the temp chat pin nothing.
   const pinnedItem = shownRef ? `${shownRef.project_key}-${shownRef.number}` : shownTab?.item?.display_id
-  const { state: loadedState, error: loadError, reload, loadOlder, olderStatus, beginSend, confirmSend, dropSend } =
+  const { state: loadedState, error: loadError, reload, loadOlder, olderStatus, beginSend, acceptSend, dropSend } =
     useAssistantConversation(active, conversationId)
   // The draft's first message is on screen from the send until its real tab
   // takes over (where it is a send of that chat), and only on the draft of the
@@ -208,8 +208,8 @@ export function AssistantChatPane({ active, onLiveBusy, pin, screens }: Assistan
       const key = beginSend(tab.id, text, tagged)
       let sent = true
       try {
-        const m = await send.mutateAsync({ conversationId: tab.id, text, context: null, tags })
-        confirmSend(key, m.id)
+        const answered = await send.mutateAsync({ conversationId: tab.id, text, context: null, tags })
+        acceptSend(key, answered)
       } catch (err) {
         sent = false
         dropSend(key)
@@ -230,8 +230,8 @@ export function AssistantChatPane({ active, onLiveBusy, pin, screens }: Assistan
     const key = beginSend(conversationId, text, tagged, storedPicks(sentPicks))
     sendingFor(conversationId, sentPicks)
     try {
-      const m = await send.mutateAsync({ conversationId, text, context, tags, picks: picksForSend(sentPicks) })
-      confirmSend(key, m.id)
+      const answered = await send.mutateAsync({ conversationId, text, context, tags, picks: picksForSend(sentPicks) })
+      acceptSend(key, answered)
       dropSentFor(conversationId, sentPicks)
       return true
     } catch (err) {

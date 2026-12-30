@@ -3,11 +3,13 @@ import type {
   AssistantConversationView,
   AssistantEvent,
   AssistantMessage,
+  AssistantSendAnswer,
   AssistantStoredPick,
   AssistantStoredTag,
   AssistantWaitingMessage,
 } from '@/api/assistantTypes'
 import {
+  acceptAnswer,
   adoptUserMessage,
   answeredSends,
   applyAssistantEvent,
@@ -19,13 +21,18 @@ import {
   newestStoredId,
   newSendKey,
   prependOlder,
+  receiveEvent,
   rereadAfter,
+  startSend,
   transcriptFromView,
+  unloadedTranscript,
   waitsForApproval,
   withUnconfirmed,
+  type AcceptedSend,
   type PendingSend,
   type TranscriptState,
 } from './assistantTranscript'
+import { assistantWaitingRows } from './assistantWaiting'
 
 const view: AssistantConversationView = {
   messages: [
@@ -840,5 +847,221 @@ describe('keepOlder after a turn longer than a page', () => {
   it('takes a page with nothing before it as it is', () => {
     const fresh = transcriptFromView(page([tool('m4', 'get_items'), reply('m5', 'two')]))
     expect(keepOlder(prev, fresh)).toBe(fresh)
+  })
+})
+
+describe('a message sent while a turn runs', () => {
+  type Both = { state: TranscriptState; sends: PendingSend[] }
+  const view = (over: Partial<AssistantConversationView> = {}): AssistantConversationView => ({
+    messages: [userMessage('m1', 'hi')], turn_in_flight: true, partial_text: '', pending_approvals: [], last_seq: 9, can_steer: true, ...over,
+  })
+  const entry = (id: string, over: Partial<AssistantWaitingMessage> = {}): AssistantWaitingMessage => ({ id, text: 'next', mode: 'next_step', state: 'held', ...over })
+  const start = (over: Partial<AssistantConversationView> = {}): Both => ({ state: transcriptFromView(view(over)), sends: [] })
+  const sent = (b: Both, key = 'send-1', mode: PendingSend['mode'] = 'next_step', text = 'next'): Both => {
+    const next = startSend(b.state, b.sends, { key, chat: 'c', text, tags: [], mode })
+    return { state: next.state!, sends: next.sends }
+  }
+
+  // What can happen to the chat, each as the hook applies it.
+  type Step = (b: Both) => Both
+  const listed = (...waiting: AssistantWaitingMessage[]): Step => (b) => receiveEvent(b.state, b.sends, 'c', ev({ seq: 0, type: 'waiting', waiting, busy: true }))
+  const stored = (id: string, text = 'next'): Step => (b) => receiveEvent(b.state, b.sends, 'c', ev({ seq: 0, type: 'user_message', message: userMessage(id, text) }))
+  const answered = (key: string, answer: AssistantSendAnswer): Step => (b) => {
+    const next = acceptAnswer(b.state, b.sends, key, answer)
+    return { state: next.state!, sends: next.sends }
+  }
+  const read = (over: Partial<AssistantConversationView> = {}, accepted: AcceptedSend[] = []): Step => (b) =>
+    loadTranscript(b.state, view(over), b.sends, 'c', [], accepted)
+
+  /** Where the text is on screen: the keys of its bubbles and of its rows. */
+  const shown = (b: Both, text = 'next') => ({
+    bubbles: b.state.items.filter((i) => i.role === 'user' && i.text === text).map((i) => i.key),
+    rows: assistantWaitingRows(b.state.waiting, b.sends, false, '').filter((r) => r.text === text).map((r) => r.key),
+  })
+  const count = (b: Both, text = 'next') => shown(b, text).bubbles.length + shown(b, text).rows.length
+
+  /** Takes the steps in turn; the message is on screen `times` times after each. */
+  const walk = (b: Both, steps: [string, Step][], times = 1): Both => {
+    expect(count(b), 'sent').toBe(times)
+    return steps.reduce((now, [name, step]) => {
+      const next = step(now)
+      expect(count(next), `after ${name}`).toBe(times)
+      return next
+    }, b)
+  }
+
+  it('is a row, while one the server will not keep waiting is a bubble', () => {
+    const row = sent(start())
+    expect(shown(row)).toEqual({ bubbles: [], rows: ['send-1'] })
+    expect(row.state.items).toEqual(start().state.items)
+    expect(shown(sent(start({ turn_in_flight: false })))).toEqual({ bubbles: ['send-1'], rows: [] })
+    expect(shown(sent(start({ can_steer: false })))).toEqual({ bubbles: ['send-1'], rows: [] })
+    // Another chat's transcript is loaded: nothing is known of its turn.
+    const away = startSend(null, [], { key: 'send-1', chat: 'other', text: 'next', tags: [], mode: 'next_step' })
+    expect(away.state).toBeNull()
+    expect(away.sends[0]).toMatchObject({ row: false, after: '' })
+  })
+
+  it('is not drawn as a bubble by a load, nor taken for a settled message', () => {
+    const [row] = sent(start()).sends
+    const s = transcriptFromView(view({ messages: [userMessage('m1', 'hi'), userMessage('m2', 'next')], turn_in_flight: false }))
+    // The stored message stands for the bubble, not for the row before it.
+    expect(withUnconfirmed(s, [row, { ...row, key: 'send-2', row: false }])).toEqual({ state: s, held: [] })
+    expect(drawSend(s, row).items).toBe(s.items)
+  })
+
+  it('is on screen once when it waits, whichever of the answer, the events and a load comes first', () => {
+    const waits: [string, Step] = ['the list', listed(entry('w1'))]
+    const answer: [string, Step] = ['the answer', answered('send-1', { waiting: entry('w1') })]
+    const load: [string, Step] = ['a load', read({ waiting: [entry('w1')] })]
+    const handed: [string, Step] = ['the hand-over', listed(entry('w1', { state: 'handed' }))]
+    const readLoad: [string, Step] = ['a load after it was read', read({ messages: [userMessage('m1', 'hi'), userMessage('m2', 'next')] })]
+    const taken: [string, Step][] = [['its message', stored('m2')], ['the list without it', listed()]]
+    const orders: [string, Step][][] = [
+      [waits, answer, handed, ...taken],
+      [answer, waits, handed, ...taken],
+      [answer, load, handed, ...taken],
+      [waits, load, answer, handed, ...taken],
+      [load, answer, waits, handed, ...taken],
+      [load, waits, handed, answer, ...taken],
+      [handed, ...taken, answer],
+      [waits, handed, taken[0], answer, taken[1]],
+      [answer, ...taken],
+      [readLoad, answer, ...taken],
+      [waits, readLoad, answer, ...taken],
+      [answer, readLoad, ...taken],
+    ]
+    for (const order of orders) {
+      const end = walk(sent(start()), order)
+      expect(shown(end)).toEqual({ bubbles: ['m2'], rows: [] })
+      expect(end.sends).toEqual([])
+      expect(end.state.waiting).toEqual([])
+    }
+  })
+
+  it('is on screen once when the turn ended first and it was stored', () => {
+    const answer: [string, Step] = ['the answer', answered('send-1', { message: userMessage('m2', 'next') })]
+    const event: [string, Step] = ['its message', stored('m2')]
+    const load: [string, Step] = ['a load', read({ messages: [userMessage('m1', 'hi'), userMessage('m2', 'next')] })]
+    const early: [string, Step] = ['a load from before it', read()]
+    for (const order of [
+      [answer, event], [event, answer], [load, answer, event], [load, event, answer], [answer, load, event], [early, event, answer],
+      [answer, early, event], [early, answer, load],
+    ]) {
+      const end = walk(sent(start()), order)
+      expect(shown(end)).toEqual({ bubbles: ['m2'], rows: [] })
+      expect(end.sends).toEqual([])
+    }
+  })
+
+  it('is on screen once when it was drawn as a bubble and waits after all', () => {
+    const waits: [string, Step] = ['the list', listed(entry('w1'))]
+    const answer: [string, Step] = ['the answer', answered('send-1', { waiting: entry('w1') })]
+    const load: [string, Step] = ['a load', read({ waiting: [entry('w1')] })]
+    for (const order of [[waits, answer], [answer, waits], [load, answer], [answer, load]]) {
+      const end = walk(sent(start({ turn_in_flight: false })), order)
+      expect(shown(end)).toEqual({ bubbles: [], rows: ['w1'] })
+      expect(end.sends).toEqual([])
+    }
+  })
+
+  it('is not lost by a load that was read before it was accepted, and not brought back by one read after it went', () => {
+    const before = sent(start())
+    const accepted: AcceptedSend[] = [{ send: before.sends[0], entry: entry('w1') }]
+    const answer: [string, Step] = ['the answer', answered('send-1', { waiting: entry('w1') })]
+    const old = walk(before, [answer, ['the old view', read({}, accepted)], ['the list', listed(entry('w1'))]])
+    expect(shown(old).rows).toEqual(['w1'])
+    const late = walk(before, [answer, ['the view after it was read', read({ messages: [userMessage('m1', 'hi'), userMessage('m2', 'next')] }, accepted)]])
+    expect(shown(late).bubbles).toEqual(['m2'])
+    // Listed before its answer, so a view without it was read after it was taken back.
+    const claimed = listed(entry('w1'))(before)
+    expect(count(read({}, [{ send: claimed.sends[0], entry: entry('w1') }])(answer[1](claimed)))).toBe(0)
+    // Another chat's.
+    expect(count(read({}, [{ send: { ...before.sends[0], chat: 'other' }, entry: entry('w1') }])(start()))).toBe(0)
+  })
+
+  it('stays gone when it was taken back before the answer', () => {
+    const gone = listed()(listed(entry('w1'))(sent(start())))
+    expect(count(gone)).toBe(0)
+    expect(gone.sends).toEqual([])
+    expect(count(answered('send-1', { waiting: entry('w1') })(gone))).toBe(0)
+  })
+
+  it('two equal ones are two at every moment, also when their answers come the other way round', () => {
+    const a = entry('w1')
+    const b = entry('w2')
+    const one: [string, Step] = ["the first's answer", answered('send-1', { waiting: a })]
+    const two: [string, Step] = ["the second's answer", answered('send-2', { waiting: b })]
+    const swapped: [string, Step][] = [["the first's answer", answered('send-1', { waiting: b })], ["the second's answer", answered('send-2', { waiting: a })]]
+    const first: [string, Step] = ['the first listed', listed(a)]
+    const both: [string, Step] = ['both listed', listed(a, b)]
+    for (const order of [
+      [first, one, both, two], [first, one, two, both], [one, first, both, two], [both, two, one], [first, two, one, both],
+      [first, swapped[1], both, swapped[0]], [swapped[1], first, swapped[0], both], [first, swapped[0], swapped[1], both],
+    ]) {
+      const end = walk(sent(sent(start()), 'send-2'), order, 2)
+      expect(shown(end)).toEqual({ bubbles: [], rows: ['w1', 'w2'] })
+      expect(end.sends).toEqual([])
+    }
+  })
+
+  it('goes from the list with the message that was given to Claude Code, not with an equal one behind it', () => {
+    const now = sent(sent(start()), 'send-2', 'now')
+    const list = listed(entry('w2', { mode: 'now', state: 'handed' }), entry('w1'))(now)
+    const next = stored('m2')(list)
+    expect(shown(next)).toEqual({ bubbles: ['m2'], rows: ['w1'] })
+    expect(next.sends.map((x) => x.key)).toEqual(['send-1'])
+  })
+
+  it("leaves this tab's send when the message is another tab's", () => {
+    const b = sent(start({ waiting: [entry('w1', { state: 'handed' })] }))
+    expect(shown(b).rows).toEqual(['w1', 'send-1'])
+    expect(shown(stored('m2')(b))).toEqual({ bubbles: ['m2'], rows: ['send-1'] })
+  })
+
+  it('takes the place of the failed row it is a retry of, but the same words sent anew do not', () => {
+    const failed = start({ turn_in_flight: false, waiting: [entry('w1', { state: 'failed' })] })
+    walk(failed, [['its message', stored('m2')], ['the list without it', listed()]])
+    expect(shown(stored('m2')(sent(failed)))).toEqual({ bubbles: ['m2'], rows: ['w1'] })
+    // Sent anew while a turn runs: a row beside the failed one until the list holds both.
+    const again = sent(start({ waiting: [entry('w1', { state: 'failed' })] }))
+    expect(shown(again).rows).toEqual(['w1', 'send-1'])
+    expect(shown(listed(entry('w1', { state: 'failed' }))(again)).rows).toEqual(['w1', 'send-1'])
+  })
+
+  it('a now message whose stop ended the process leaves the list for its bubble', () => {
+    const now = listed(entry('w1', { mode: 'now' }))(sent(start(), 'send-1', 'now'))
+    const answer: [string, Step] = ['the answer', answered('send-1', { message: userMessage('m2', 'next') })]
+    walk(now, [answer, ['its message', stored('m2')], ['the list without it', listed()]])
+    walk(now, [['its message', stored('m2')], answer, ['the list without it', listed()]])
+  })
+
+  it('goes on the list where the server puts it', () => {
+    const b = sent(sent(start({ waiting: [entry('w0', { text: 'a' })] })), 'send-2', 'now', 'b')
+    const next = answered('send-2', { waiting: entry('w2', { text: 'b', mode: 'now' }) })(answered('send-1', { waiting: entry('w1') })(b))
+    expect(next.state.waiting.map((w) => w.id)).toEqual(['w2', 'w0', 'w1'])
+  })
+
+  it('is settled without its transcript, and an answer to a settled send changes nothing', () => {
+    const b = sent(start())
+    expect(acceptAnswer(null, b.sends, 'send-1', { waiting: entry('w1') })).toEqual({ state: null, sends: [] })
+    const away = acceptAnswer(null, b.sends, 'send-1', { message: userMessage('m2', 'next') })
+    expect(shown(read()({ state: b.state, sends: away.sends }))).toEqual({ bubbles: ['send-1'], rows: [] })
+    expect(acceptAnswer(b.state, [], 'send-1', { waiting: entry('w1') })).toEqual({ state: b.state, sends: [] })
+  })
+
+  it("leaves another chat's sends alone", () => {
+    const other: PendingSend = { key: 'send-9', chat: 'other', text: 'next', tags: [], after: '', mode: 'next_step', row: true, waitingId: 'w1' }
+    const next = listed(entry('w1'))({ ...start(), sends: [other] })
+    expect(next.sends).toEqual([other])
+    expect(listed()(next).sends).toEqual([other])
+    expect(loadTranscript(null, view(), [other], 'c', []).sends).toEqual([other])
+  })
+
+  it('shows a chat still being loaded with the bubbles of its sends, as busy', () => {
+    const { sends } = sent(sent(start()), 'send-2', 'now', 'b')
+    expect(unloadedTranscript([])).toBeNull()
+    expect(unloadedTranscript(sends)).toMatchObject({ items: [], turnInFlight: true })
+    expect(unloadedTranscript([{ ...sends[0], row: false }])?.items.map((i) => i.key)).toEqual(['send-1'])
   })
 })

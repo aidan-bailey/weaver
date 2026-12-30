@@ -1,4 +1,4 @@
-import { isAxiosError } from 'axios'
+import { isAxiosError, type AxiosResponse } from 'axios'
 import { api, getToken } from './client'
 import type {
   AssistantAgent,
@@ -8,12 +8,17 @@ import type {
   AssistantMessage,
   AssistantPageContext,
   AssistantPickRef,
+  AssistantSendAnswer,
   AssistantStatusView,
   AssistantTab,
   AssistantTagRef,
   AssistantTagResult,
+  AssistantWaitingMessage,
 } from './assistantTypes'
+import type { ChatSendMode } from '@/utils/sendMode'
 import { createSSEParser } from '@/utils/sseParser'
+
+export type { AssistantSendAnswer }
 
 interface DataResponse<T> {
   data: T
@@ -37,21 +42,59 @@ export async function getAssistantConversation(id: string, before?: string): Pro
   return res.data.data
 }
 
-/** POST /assistant/conversations/:id/messages: sends one message (with the page context, in General, its @ tags and its screen picks). */
+function sendAnswer(res: AxiosResponse<DataResponse<AssistantMessage | AssistantWaitingMessage>>): AssistantSendAnswer {
+  return res.status === 202
+    ? { waiting: res.data.data as AssistantWaitingMessage }
+    : { message: res.data.data as AssistantMessage }
+}
+
+/**
+ * POST /assistant/conversations/:id/messages: sends one message (with the page context, in General, its @ tags and its
+ * screen picks). With a `mode` it waits while a turn runs; without one it is refused then.
+ */
 export async function sendAssistantMessage(
   id: string,
   text: string,
   context: AssistantPageContext | null,
   tags: AssistantTagRef[] = [],
   picks: AssistantPickRef[] = [],
-): Promise<AssistantMessage> {
-  const res = await api.post<DataResponse<AssistantMessage>>(`${conversationPath(id)}/messages`, {
+  mode: ChatSendMode | null = null,
+): Promise<AssistantSendAnswer> {
+  const res = await api.post<DataResponse<AssistantMessage | AssistantWaitingMessage>>(`${conversationPath(id)}/messages`, {
     text,
     context: context ?? undefined,
     tags: tags.length > 0 ? tags : undefined,
     picks: picks.length > 0 ? picks : undefined,
+    mode: mode ?? undefined,
   })
-  return res.data.data
+  return sendAnswer(res)
+}
+
+/** POST /assistant/conversations/:id/interrupt: stops the turn; false when none runs. */
+export async function interruptAssistant(id: string): Promise<boolean> {
+  const res = await api.post<DataResponse<{ interrupted: boolean }>>(`${conversationPath(id)}/interrupt`)
+  return res.data.data.interrupted
+}
+
+function waitingPath(id: string, waitingId: string): string {
+  return `${conversationPath(id)}/waiting/${encodeURIComponent(waitingId)}`
+}
+
+/** POST /assistant/conversations/:id/waiting/:waitingId/cancel: takes back a held message, or forgets a failed one. */
+export async function cancelWaitingMessage(id: string, waitingId: string): Promise<void> {
+  await api.post(`${waitingPath(id, waitingId)}/cancel`)
+}
+
+/** POST /assistant/conversations/:id/waiting/:waitingId/now: stops the turn, and the message goes in first. */
+export async function sendWaitingNow(id: string, waitingId: string): Promise<void> {
+  await api.post(`${waitingPath(id, waitingId)}/now`)
+}
+
+/** POST /assistant/conversations/:id/waiting/:waitingId/retry: sends a failed message again. */
+export async function retryWaitingMessage(id: string, waitingId: string): Promise<AssistantSendAnswer> {
+  return sendAnswer(
+    await api.post<DataResponse<AssistantMessage | AssistantWaitingMessage>>(`${waitingPath(id, waitingId)}/retry`),
+  )
 }
 
 /** GET /assistant/tags: what the @ popup offers for `q`, scoped to the page's namespace and project. */

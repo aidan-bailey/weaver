@@ -5,10 +5,13 @@ import type {
   AssistantMessage,
   AssistantRunningTool,
   AssistantRunRef,
+  AssistantSendAnswer,
   AssistantStoredPick,
   AssistantStoredTag,
   AssistantWaitingMessage,
 } from '@/api/assistantTypes'
+import { listWaiting, sameText } from './assistantWaiting'
+import type { ChatSendMode } from './sendMode'
 
 export interface TranscriptItem {
   key: string
@@ -53,6 +56,17 @@ export interface TranscriptState {
   canSteer: boolean
   /** The cursor for the messages before the first item, when there are more. */
   olderCursor?: string
+}
+
+/** A chat with nothing said in it, or nothing read of it yet. */
+export const EMPTY_TRANSCRIPT: TranscriptState = {
+  items: [],
+  partial: '',
+  turnInFlight: false,
+  lastSeq: 0,
+  tools: [],
+  waiting: [],
+  canSteer: false,
 }
 
 /** An auto approval is decided from the start: allowed unless the rule gave a reason. */
@@ -177,12 +191,12 @@ export function keepOlder(prev: TranscriptState | null, fresh: TranscriptState):
 
 /**
  * Applies one streamed event; events at or before lastSeq are ignored, but for the API's snapshots
- * (user_message, waiting), which have no sequence number and may come twice. A tab with sends out gives
- * a user_message to `adoptUserMessage` itself, with those sends.
+ * (user_message, waiting), which have no sequence number and may come twice. `receiveEvent` is this for
+ * a tab with sends out.
  */
 export function applyAssistantEvent(s: TranscriptState, e: AssistantEvent): TranscriptState {
   if (e.type === 'user_message') return e.message ? adoptUserMessage(s, [], '', e.message).state : s
-  if (e.type === 'waiting') return { ...s, waiting: e.waiting ?? [], turnInFlight: e.busy === true }
+  if (e.type === 'waiting') return { ...listWaiting(s, [], '', e.waiting ?? []).state, turnInFlight: e.busy === true }
   if (e.seq <= s.lastSeq) return s
   const next: TranscriptState = { ...s, lastSeq: e.seq }
   const key = `ev-${e.seq}`
@@ -261,11 +275,6 @@ export function newestStoredId(items: TranscriptItem[]): string {
   return items.reduce((max, i) => (isStored(i) && i.key > max ? i.key : max), '')
 }
 
-/** Whether a stored message's text is the send's: the server trims it. */
-function sameText(send: PendingSend, text: string | undefined): boolean {
-  return send.text.trim() === (text ?? '').trim()
-}
-
 /**
  * A message this browser sent and has not settled. The server stores a message
  * before its turn starts and takes it out again when the send fails, and a
@@ -285,6 +294,14 @@ export interface PendingSend {
   id?: string
   /** The newest stored message the transcript held when it was sent, so an earlier one with the same text is not taken for it; empty when none was loaded. */
   after: string
+  /** The mode it was sent in; none for a send that is refused while a turn runs. */
+  mode?: ChatSendMode | null
+  /** It is drawn as a waiting row, not as a message of the transcript. */
+  row?: boolean
+  /** The waiting message the server listed it as, before its answer. */
+  waitingId?: string
+  /** The waiting messages it is not: those listed when it was sent, and those that proved to be another send's. */
+  known?: string[]
 }
 
 let sendSeq = 0
@@ -295,8 +312,9 @@ export function newSendKey(): string {
   return `send-${sendSeq}`
 }
 
-/** Draws a send at the end of the transcript and marks the turn in flight. */
-export function drawSend(s: TranscriptState, send: Pick<PendingSend, 'key' | 'text' | 'tags' | 'picks'>): TranscriptState {
+/** Draws a send at the end of the transcript and marks the turn in flight; a send that is a row is not drawn here. */
+export function drawSend(s: TranscriptState, send: Pick<PendingSend, 'key' | 'text' | 'tags' | 'picks' | 'row'>): TranscriptState {
+  if (send.row) return { ...s, turnInFlight: true }
   const item: TranscriptItem = {
     key: send.key,
     role: 'user',
@@ -307,12 +325,59 @@ export function drawSend(s: TranscriptState, send: Pick<PendingSend, 'key' | 'te
   return { ...s, turnInFlight: true, items: [...s.items, item] }
 }
 
+/** What a chat still being loaded shows: its sends, or null (nothing, so the spinner) without any. */
+export function unloadedTranscript(sends: PendingSend[]): TranscriptState | null {
+  return sends.length > 0 ? sends.reduce(drawSend, EMPTY_TRANSCRIPT) : null
+}
+
+/**
+ * A new send, its POST about to go out. `s` is its chat's transcript, null when that is not the one loaded. While a
+ * turn runs that takes messages it will most likely wait, so it is a row; else it is drawn as a message. What the
+ * server makes of it decides in the end (`receiveEvent`, `loadTranscript`, `acceptAnswer`).
+ */
+export function startSend(
+  s: TranscriptState | null,
+  sends: PendingSend[],
+  send: Omit<PendingSend, 'id' | 'after' | 'row' | 'waitingId' | 'known'>,
+): { state: TranscriptState | null; sends: PendingSend[] } {
+  const started: PendingSend = {
+    ...send,
+    after: s ? newestStoredId(s.items) : '',
+    row: s !== null && s.turnInFlight && s.canSteer,
+    known: s?.waiting.map((w) => w.id),
+  }
+  return { state: s && drawSend(s, started), sends: [...sends, started] }
+}
+
+/**
+ * The waiting message a stored one was, and the send of either. The stored message has an id of its own, and the
+ * list without the waiting one comes just after it, so they are matched by text: the entry given to Claude Code
+ * first, then a send not listed, then any other entry (a failed message sent again).
+ */
+function settledBy(
+  waiting: AssistantWaitingMessage[],
+  mine: PendingSend[],
+  m: AssistantMessage,
+): { send?: PendingSend; entry?: AssistantWaitingMessage } {
+  const answered = mine.find((x) => x.id === m.id)
+  if (answered) return { send: answered }
+  const same = waiting.filter((w) => w.text.trim() === (m.content.text ?? '').trim())
+  let entry = same.find((w) => w.state === 'handed')
+  if (!entry) {
+    const send = mine.find((x) => x.id === undefined && x.waitingId === undefined && sameText(x, m.content.text))
+    if (send) return { send }
+    entry = same[0]
+  }
+  return { entry, send: entry && mine.find((x) => x.waitingId === entry.id) }
+}
+
 /**
  * A user message the server announced as stored. One already shown changes
  * nothing (the server may announce it twice). Else it takes the place of the
  * send of `chat` it is, by id, or by text while the send has no id yet; that
- * send is settled and leaves the list. With no such send (another tab's
- * message) it goes at the end. Its turn is running.
+ * send is settled and leaves the list. So does the waiting message it was.
+ * With no such send (another tab's message, one that waited) it goes at the
+ * end. Its turn is running.
  */
 export function adoptUserMessage(
   s: TranscriptState,
@@ -321,12 +386,34 @@ export function adoptUserMessage(
   m: AssistantMessage,
 ): { state: TranscriptState; sends: PendingSend[] } {
   if (s.items.some((i) => i.key === m.id)) return { state: s, sends }
-  const mine = sends.filter((x) => x.chat === chat)
-  const send = mine.find((x) => x.id === m.id) ?? mine.find((x) => x.id === undefined && sameText(x, m.content.text))
+  const { send, entry } = settledBy(s.waiting, sends.filter((x) => x.chat === chat), m)
   const item = itemFromMessage(m)
   const drawn = send !== undefined && s.items.some((i) => i.key === send.key)
   const items = drawn ? s.items.map((i) => (i.key === send.key ? item : i)) : [...s.items, item]
-  return { state: { ...s, items, turnInFlight: true }, sends: send ? sends.filter((x) => x !== send) : sends }
+  return {
+    state: { ...s, items, waiting: entry ? s.waiting.filter((w) => w !== entry) : s.waiting, turnInFlight: true },
+    sends: send ? sends.filter((x) => x !== send) : sends,
+  }
+}
+
+/** One streamed event of `chat`, for a tab that may have sends out to it. */
+export function receiveEvent(
+  s: TranscriptState,
+  sends: PendingSend[],
+  chat: string,
+  e: AssistantEvent,
+): { state: TranscriptState; sends: PendingSend[] } {
+  if (e.type === 'user_message' && e.message) return adoptUserMessage(s, sends, chat, e.message)
+  if (e.type === 'waiting') {
+    const next = listWaiting(s, sends, chat, e.waiting ?? [])
+    return { state: { ...next.state, turnInFlight: e.busy === true }, sends: next.sends }
+  }
+  return { state: applyAssistantEvent(s, e), sends }
+}
+
+/** The stored message among `items` that a send with no answer may be: a later one than those before it, with its text. */
+function storedAs(items: TranscriptItem[], send: PendingSend, taken: Set<string | undefined>): TranscriptItem | undefined {
+  return items.find((i) => i.role === 'user' && isStored(i) && i.key > send.after && !taken.has(i.key) && sameText(send, i.text))
 }
 
 /**
@@ -337,7 +424,8 @@ export function adoptUserMessage(
  * with a later message was read after the send was stored, and the send is on
  * the page or above it (a long turn pushed it off). A send with no id yet may
  * be stored already: it is not drawn beside a message newer than itself with
- * its text, but stays in the list, since only its answer settles it.
+ * its text, but stays in the list, since only its answer settles it. A send
+ * that is a row is not looked at.
  */
 export function withUnconfirmed(loaded: TranscriptState, sends: PendingSend[]): { state: TranscriptState; held: string[] } {
   const ids = new Set(loaded.items.map((i) => i.key))
@@ -346,14 +434,13 @@ export function withUnconfirmed(loaded: TranscriptState, sends: PendingSend[]): 
   const held: string[] = []
   let state = loaded
   for (const send of sends) {
+    if (send.row) continue
     if (send.id !== undefined) {
       if (ids.has(send.id) || send.id < newest) held.push(send.key)
       else state = drawSend(state, send)
       continue
     }
-    const stored = loaded.items.find(
-      (i) => i.role === 'user' && isStored(i) && i.key > send.after && !taken.has(i.key) && sameText(send, i.text),
-    )
+    const stored = storedAs(loaded.items, send, taken)
     if (stored) taken.add(stored.key)
     else state = drawSend(state, send)
   }
@@ -365,11 +452,51 @@ export function answeredSends(sends: PendingSend[], chat: string): string[] {
   return sends.filter((x) => x.chat === chat && x.id !== undefined).map((x) => x.key)
 }
 
+/** A send that was answered with a waiting message, as it was before its answer. */
+export interface AcceptedSend {
+  send: PendingSend
+  entry: AssistantWaitingMessage
+}
+
+/** `entry` on the list, where the server puts a new one: a `now` message first, any other last. */
+function withEntry(waiting: AssistantWaitingMessage[], entry: AssistantWaitingMessage): AssistantWaitingMessage[] {
+  if (waiting.some((w) => w.id === entry.id)) return waiting
+  return entry.mode === 'now' ? [entry, ...waiting] : [...waiting, entry]
+}
+
+/**
+ * The view's waiting list, with the messages accepted while the view was read that it is too old to have. One listed
+ * before its answer, or stored by now, is not missing: it was read or taken back.
+ */
+function waitingWith(page: TranscriptState, accepted: AcceptedSend[], chat: string): AssistantWaitingMessage[] {
+  const taken = new Set<string | undefined>()
+  return accepted.reduce((list, { send, entry }) => {
+    if (send.chat !== chat || send.waitingId === entry.id) return list
+    const stored = storedAs(page.items, send, taken)
+    if (!stored) return withEntry(list, entry)
+    taken.add(stored.key)
+    return list
+  }, page.waiting)
+}
+
+/** The row sends whose message the page already holds are rows no more: nothing draws them until their answer. */
+function unrowStored(page: TranscriptState, sends: PendingSend[]): PendingSend[] {
+  const taken = new Set(sends.map((x) => x.id))
+  return sends.map((x) => {
+    const stored = x.row && x.waitingId === undefined ? storedAs(page.items, x, taken) : undefined
+    if (!stored) return x
+    taken.add(stored.key)
+    return { ...x, row: false }
+  })
+}
+
 /**
  * `chat`'s transcript from a view just read, with the earlier messages `prev` holds of it and the
  * sends the view lacks, and the sends still to settle. `answered` names the sends that had their
  * answer before the view was asked for. They are settled whatever it holds: their messages were
- * stored by then, so one it lacks is above the page, or the chat was emptied since.
+ * stored by then, so one it lacks is above the page, or the chat was emptied since. `accepted` holds
+ * the sends answered with a waiting message since the view was asked for: they are listed no more, and
+ * the view may not have their messages yet.
  */
 export function loadTranscript(
   prev: TranscriptState | null,
@@ -377,14 +504,23 @@ export function loadTranscript(
   sends: PendingSend[],
   chat: string,
   answered: string[],
+  accepted: AcceptedSend[] = [],
 ): { state: TranscriptState; sends: PendingSend[] } {
   const page = transcriptFromView(view)
-  const mine = sends.filter((x) => x.chat === chat && !answered.includes(x.key))
+  const listed = listWaiting(
+    page,
+    sends.filter((x) => x.chat === chat && !answered.includes(x.key)),
+    chat,
+    waitingWith(page, accepted, chat),
+  )
+  const mine = unrowStored(page, listed.sends)
   // A kept message is older than the whole page, so the page alone settles what is held.
-  const settled = new Set([...answered, ...withUnconfirmed(page, mine).held])
+  const held = new Set(withUnconfirmed(page, mine).held)
+  const left = new Map(mine.filter((x) => !held.has(x.key)).map((x) => [x.key, x]))
+  const next = sends.flatMap((x) => (x.chat === chat ? (left.get(x.key) ?? []) : x))
   return {
-    state: withUnconfirmed(keepOlder(prev, page), mine).state,
-    sends: sends.some((x) => settled.has(x.key)) ? sends.filter((x) => !settled.has(x.key)) : sends,
+    state: withUnconfirmed(keepOlder(prev, listed.state), mine).state,
+    sends: next.length === sends.length && next.every((x, n) => x === sends[n]) ? sends : next,
   }
 }
 
@@ -393,7 +529,8 @@ export function loadTranscript(
  * the one loaded. A transcript that already holds the message (it was read after the store) loses the
  * drawn copy, and the send is settled. One that shows neither (an older message with the same text was
  * taken for it) gets it drawn. Until its announcement or a load settles it, the send stays listed with
- * its id. Nothing changes when the announcement settled it first.
+ * its id. Nothing changes when the announcement settled it first. A send that was a row becomes a
+ * message: the turn had ended when the server got it.
  */
 export function answerSend(
   s: TranscriptState | null,
@@ -406,8 +543,49 @@ export function answerSend(
   if (s?.items.some((i) => i.key === messageId)) {
     return { state: { ...s, items: s.items.filter((i) => i.key !== key) }, sends: sends.filter((x) => x !== send) }
   }
+  const stored: PendingSend = { ...send, id: messageId, row: undefined, waitingId: undefined }
   const shown = s === null || s.items.some((i) => i.key === key)
-  return { state: shown ? s : drawSend(s, send), sends: sends.map((x) => (x === send ? { ...x, id: messageId } : x)) }
+  return { state: shown ? s : drawSend(s, stored), sends: sends.map((x) => (x === send ? stored : x)) }
+}
+
+/**
+ * The send `key` was answered. With a stored message it is as `answerSend` says, and the waiting message it was
+ * listed as, if any, gives way to it (a `now` message whose stop ended the process is sent as a turn of its own).
+ * With a waiting message the send is settled: the list has the message from here on, added now when it was not
+ * listed yet. A send that is not shown was read already, and adds nothing. Nothing changes when an event or a load
+ * settled it first.
+ */
+export function acceptAnswer(
+  s: TranscriptState | null,
+  sends: PendingSend[],
+  key: string,
+  answer: AssistantSendAnswer,
+): { state: TranscriptState | null; sends: PendingSend[] } {
+  const send = sends.find((x) => x.key === key)
+  if (!send) return { state: s, sends }
+  if ('message' in answer) {
+    const given = s && send.waitingId !== undefined ? { ...s, waiting: s.waiting.filter((w) => w.id !== send.waitingId) } : s
+    return answerSend(given, sends, key, answer.message.id)
+  }
+  const { waiting: entry } = answer
+  const rest = sends
+    .filter((x) => x !== send)
+    .map((x): PendingSend => {
+      if (x.chat !== send.chat || x.id !== undefined) return x
+      // An equal send that was given this one's entry takes the one this was given, if any.
+      const waitingId = x.waitingId === entry.id ? send.waitingId : x.waitingId
+      return { ...x, waitingId, known: [...(x.known ?? []), entry.id] }
+    })
+  if (s === null) return { state: s, sends: rest }
+  const shown = send.row === true || s.items.some((i) => i.key === key)
+  return {
+    state: {
+      ...s,
+      items: s.items.filter((i) => i.key !== key),
+      waiting: shown ? withEntry(s.waiting, entry) : s.waiting,
+    },
+    sends: rest,
+  }
 }
 
 /** The last user message with its tags, which Retry sends again; null when there is none. */

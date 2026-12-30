@@ -2,9 +2,9 @@ import { useState, type ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/Button'
 import { BORDER, ERROR_TEXT, MUTED } from '@/components/ui/styles'
-import type { WaitingRow } from '@/utils/agentSends'
 import { getLocalizedError } from '@/utils/apiError'
 import { CHAT_SEND_MODES } from '@/utils/sendMode'
+import type { WaitingRow } from '@/utils/waitingRow'
 
 // A message longer than this folds, as a turn's prompt does.
 const FOLD_LINES = 12
@@ -54,7 +54,8 @@ function Row({ row, actions, working, disabled, busy, errorFallback }: RowProps)
   else if (row.kind === 'waiting') {
     // Loom holds a message whose mode it doesn't name until the turn ends.
     const mode = CHAT_SEND_MODES.find((m) => m === row.mode) ?? 'when_finished'
-    status = failed ? t('chat.waiting.failed', { why: row.why }) : t(`chat.send.mode.${mode}`)
+    if (failed) status = t('chat.waiting.failed', { why: row.why })
+    else status = row.forApproval ? t('chat.waiting.forApproval') : t(`chat.send.mode.${mode}`)
   }
 
   return (

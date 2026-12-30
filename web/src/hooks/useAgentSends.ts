@@ -36,7 +36,6 @@ import {
   rows as waitingRows,
   settle,
   type SendsState,
-  type WaitingRow,
 } from '@/utils/agentSends'
 import {
   followSteered,
@@ -53,6 +52,7 @@ import {
 import { getLocalizedError } from '@/utils/apiError'
 import type { HeldTurns } from '@/utils/loomTurns'
 import type { ChatSendMode } from '@/utils/sendMode'
+import type { WaitingRow } from '@/utils/waitingRow'
 
 /** The longest a POST waits for the transcript's first page. */
 const FIRST_PAGE_WAIT_MS = 3000

@@ -3,6 +3,7 @@
 // docs/superpowers/specs/2026-12-22-agent-chat-sends-stop-modes-design.md, "The message's life".
 import type { Turn, Undelivered } from '@/api/loomTypes'
 import type { ChatSendMode } from './sendMode'
+import type { WaitingRow } from './waitingRow'
 
 /** How long after a message left loom's list a turns read may still be without its turn. */
 export const HANDED_WAIT_MS = 5000
@@ -54,27 +55,6 @@ export interface SendsState {
 }
 
 export const NO_SENDS: SendsState = { sends: [], hidden: [], conversation: '' }
-
-/** One row under the transcript. */
-export interface WaitingRow {
-  key: string
-  kind: 'sending' | 'failed' | 'waiting' | 'handed'
-  text: string
-  /** For 'waiting': loom's mode, or 'now' when this browser sent it as now. */
-  mode: ChatSendMode | null
-  /** Loom's id, '' for none. */
-  id: string
-  held: boolean
-  /** Why the POST failed, for 'failed'. */
-  error: unknown
-  /** Loom's reason a waiting message failed, '' for none. */
-  why: string
-  retry: 'same' | 'when_finished' | null
-  /** This browser sent it. */
-  mine: boolean
-  /** Its POST is unanswered, so nothing may act on the message yet, though loom may already list it. */
-  pending: boolean
-}
 
 /** Whether the session's loom has send modes: an older loom leaves the key out. */
 export function hasSendModes(session: { undelivered?: unknown }): boolean {

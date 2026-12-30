@@ -32,6 +32,9 @@ const (
 	// minted, before the runner lists its process.
 	assistantSweepGrace = 2 * time.Minute
 	assistantMaxRetry   = 30 * time.Second
+	// assistantMaxRereads is how many reads in a row for a gone process's last
+	// events may bring none before it counts as crashed.
+	assistantMaxRereads = 5
 	assistantPageLimit  = 200
 	// assistantTempIdle is how long a temp chat with no live process may sit
 	// untouched before the sweep deletes it (its browser closed without
@@ -2172,17 +2175,19 @@ var errProcessExited = errors.New("assistant process exited")
 // the runner loses it, or ctx ends. A process that is gone when the stream
 // breaks has not crashed yet: its last events, the exit among them, are still
 // the runner's to give, unless it started over or knows no such conversation.
+// Reading them is not tried for ever: one of them may be an event this can't
+// decode.
 func (s *AssistantService) consume(ctx context.Context, conv uuid.UUID, gen int, epoch string, from int64) {
 	last := from
 	backoff := s.retryBase
-	reread := false // the runner was asked for a gone process's last events
+	rereads := 0 // reads for a gone process's last events since the last event
 	for {
 		err := s.runner.Events(ctx, conv, last, func(ev assistant.Event) error {
 			if ev.Seq <= last || ctx.Err() != nil {
 				return nil // replayed after a reconnect, or this consumer is done
 			}
 			last = ev.Seq
-			backoff, reread = s.retryBase, false
+			backoff, rereads = s.retryBase, 0
 			s.handle(ctx, conv, gen, epoch, ev)
 			if ev.Type == assistant.EventProcessExited {
 				return errProcessExited
@@ -2196,10 +2201,15 @@ func (s *AssistantService) consume(ctx context.Context, conv uuid.UUID, gen int,
 		if !errors.Is(err, errProcessExited) {
 			live, lerr := s.runner.Live(ctx)
 			gone := lerr == nil && !(live.Epoch == epoch && isLive(live, conv))
-			crashed = gone && (live.Epoch != epoch || errors.Is(err, assistant.ErrNoConversation) || reread && err == nil)
-			if gone && !crashed && !reread {
-				reread = true
-				continue
+			crashed = gone && (live.Epoch != epoch || errors.Is(err, assistant.ErrNoConversation) ||
+				rereads > 0 && err == nil || rereads >= assistantMaxRereads)
+			switch {
+			case gone && !crashed:
+				if rereads++; rereads == 1 {
+					continue
+				}
+			case lerr == nil && !gone:
+				rereads = 0 // a later send's process
 			}
 			if !crashed {
 				// Still live, or the runner cannot say yet: reconnect after a pause.
@@ -2220,7 +2230,7 @@ func (s *AssistantService) consume(ctx context.Context, conv uuid.UUID, gen int,
 			return // dropped by a new chat or replaced
 		}
 		if st.restart { // a Send arrived as the process ended: its events follow
-			st.restart = false
+			st.restart, rereads = false, 0
 			s.mu.Unlock()
 			continue
 		}

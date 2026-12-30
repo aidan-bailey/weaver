@@ -697,7 +697,9 @@ func (s *AssistantService) markHanded(ctx context.Context, conv uuid.UUID) (m *m
 // writeFailed decides what becomes of m, whose write answered err: on doubt it
 // is never written a second time under another line id, and one the runner would
 // refuse again fails, so the next can go. The process may have read or lost m
-// meanwhile, and then its row is left alone. Call it holding the conv lock.
+// meanwhile, and then its row is left alone. err alone never says that nothing
+// read m: m may have been written before, to a process that read it and died. So
+// the runner is asked whatever err is. Call it holding the conv lock.
 func (s *AssistantService) writeFailed(ctx context.Context, conv uuid.UUID, m *model.AssistantWaitingMessage, err error) {
 	if ctx.Err() != nil {
 		return // the API stops: the row stays handed for the next start to sort out
@@ -705,34 +707,30 @@ func (s *AssistantService) writeFailed(ctx context.Context, conv uuid.UUID, m *m
 	log.Ctx(ctx).Warn().Err(err).Str("conversation_id", conv.String()).Msg("handing a waiting message to the assistant runner")
 	state := model.AssistantWaitingHeld
 	var keep *uuid.UUID // the line id the row keeps
-	gone := errors.Is(err, assistant.ErrNoConversation)
-	if !gone {
-		live, lerr := s.runner.Live(ctx)
-		lc := liveConversation(live, conv)
-		switch {
-		case lerr != nil:
-			keep = m.LineID
-		case lc == nil:
-			s.mu.Lock()
-			followed := s.states[conv].follows(live.Epoch)
-			s.mu.Unlock()
-			if followed {
-				return // it may have been read before the exit: the consumer tells
-			}
-			gone = true
-		case lineState(lc, m.LineID.String()) != "":
-			return // it arrived: its events follow
-		case assistant.IsRefusal(err):
-			state = model.AssistantWaitingFailed
+	live, lerr := s.runner.Live(ctx)
+	lc := liveConversation(live, conv)
+	switch {
+	case lerr != nil:
+		keep = m.LineID
+	case lc == nil:
+		s.mu.Lock()
+		followed := s.states[conv].follows(live.Epoch)
+		s.mu.Unlock()
+		if followed {
+			return // it may have been read before the exit: the consumer tells
 		}
-	}
-	if gone {
 		if _, err := s.settleWaiting(ctx, conv, nil); err != nil {
 			log.Ctx(ctx).Error().Err(err).Str("conversation_id", conv.String()).Msg("settling the waiting assistant messages")
 			s.deliverLater(conv)
 		}
 		return
+	case lineState(lc, m.LineID.String()) != "":
+		return // it arrived: its events follow
+	case assistant.IsRefusal(err):
+		state = model.AssistantWaitingFailed
 	}
+	// Left: the process runs without the line. With ErrNoConversation it has been
+	// killed and is still listed: m is held, and the exit fails it.
 	view := s.viewLock(conv)
 	view.Lock()
 	defer view.Unlock()

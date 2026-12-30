@@ -1,4 +1,6 @@
-// What an assistant chat's message box offers at a moment, and when a stop is over, as pure rules over the transcript.
+// What an assistant chat's message box offers at a moment, and when a stop or a notice is over, as pure rules over the
+// transcript.
+import type { AssistantWaitingMessage } from '@/api/assistantTypes'
 import { isStored, newestStoredId, type TranscriptItem, type TranscriptState } from './assistantTranscript'
 
 export interface AssistantBox {
@@ -51,6 +53,29 @@ export function stopEnded(mark: StopMark, s: TranscriptState): boolean {
   if (s.lastEnd !== undefined && s.lastEnd !== mark.lastEnd) return true
   const left = (i: TranscriptItem) => i.stopped === true && isStored(i) && i.key > mark.after
   return s.items.filter(left).length > mark.streamed
+}
+
+/** What a notice under the box is about: the stop of a turn, or an action on a waiting message as it stood when that failed. */
+export type NoticeSubject = { stop: StopMark } | { row: string; state: AssistantWaitingMessage['state'] | undefined }
+
+function rowState(s: TranscriptState, id: string): AssistantWaitingMessage['state'] | undefined {
+  return s.waiting.find((w) => w.id === id)?.state
+}
+
+/** The subject of a notice that an action on the waiting message `id` failed; `s` is the chat at that moment. */
+export function rowNotice(s: TranscriptState, id: string): NoticeSubject {
+  return { row: id, state: rowState(s, id) }
+}
+
+/**
+ * Whether a notice is out of date: its message left the list or stands otherwise than when the action failed (a retry
+ * whose answer was lost may have sent it), or its stop's turn has ended. A chat that is not read tells nothing.
+ */
+export function noticeOver(about: NoticeSubject, s: TranscriptState | null): boolean {
+  if (s === null) return false
+  if ('stop' in about) return stopEnded(about.stop, s)
+  const now = rowState(s, about.row)
+  return now === undefined || now !== about.state
 }
 
 /**

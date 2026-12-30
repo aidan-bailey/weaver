@@ -18,7 +18,7 @@ import { addTagPick, applyTagPick, countedTags, orderTagResults, storedFromResul
 import { utf8Length } from '@/utils/loomAsks'
 import { holdsBack, putBack, takesFocusBack } from '@/utils/messageBox'
 import { sendModeForKey, type ChatSendMode } from '@/utils/sendMode'
-import { MessageField, type MessageFieldHandle } from './MessageField'
+import { BeforeLock, MessageField, type MessageFieldHandle } from './MessageField'
 import { SendMenu } from './SendMenu'
 
 /** The namespace and project an `@` search is scoped to. */
@@ -267,15 +267,14 @@ export function MessageBox({
   // A box that offers send modes stays open, but the first message of a new chat locks it until the chat is read. The
   // field had the focus and loses it by being disabled: it has it again once the box opens, as `takesFocusBack` says.
   const lockedWithFocus = useRef(false)
+  const noteFocus = () => {
+    lockedWithFocus.current = field.current?.element()?.contains(document.activeElement) ?? false
+  }
   const modes = sendMenu !== undefined
   useLayoutEffect(() => {
-    const el = field.current?.element()
-    if (blocked) {
-      if (el?.contains(document.activeElement)) lockedWithFocus.current = true
-      return
-    }
-    if (!lockedWithFocus.current) return
+    if (blocked || !lockedWithFocus.current) return
     lockedWithFocus.current = false
+    const el = field.current?.element()
     const now = document.activeElement
     const back = takesFocusBack({
       modes,
@@ -473,6 +472,7 @@ export function MessageBox({
               )}
             </div>
           )}
+          <BeforeLock locked={blocked} onLock={noteFocus} />
           <MessageField
             ref={field}
             value={text}

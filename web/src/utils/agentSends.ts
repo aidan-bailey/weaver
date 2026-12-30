@@ -285,13 +285,22 @@ function cutInWords(text: string, words: string): boolean {
   return words.startsWith(end) && !text.endsWith(`\n\n${end}`)
 }
 
+/** Whether a line that starts at `at` is inside a block: only then does cutting the text there leave a piece of one. */
+function insideBlock(text: string, at: number): boolean {
+  const before = text.slice(0, at)
+  return readAgentMessage(before, true).at(-1)?.said !== readAgentMessage(before).at(-1)?.said
+}
+
 /**
  * Whether a cut turn ends behind the message's words, before its file block names a file whole. The block comes first
- * behind the words, so a tag block there is another message's, and Claude starts each message on a line of its own.
+ * behind the words, so a tag block there is another message's. Claude starts each message on a line of its own, but a
+ * line of a block, as of a tag's details, starts none.
  */
 function cutInFiles(text: string, words: string, files: MessageFile[]): boolean {
   const starts = [0, ...Array.from(text.matchAll(/\n/g), (match) => match.index + 1)]
-  return starts.some((at) => text.startsWith(words, at) && mayStartFiles(text.slice(at + words.length), files))
+  return starts.some(
+    (at) => text.startsWith(words, at) && mayStartFiles(text.slice(at + words.length), files) && !insideBlock(text, at),
+  )
 }
 
 /** Whether a part holds the message's file block, or what loom's cut left of it. */

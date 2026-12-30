@@ -743,7 +743,7 @@ const file = (n: number): MessageFile => ({ id: `01a2b3c4-0000-7000-8000-0000000
 const tag = { kind: 'project' as const, label: '@WEB', path: '/d/projects/WEB', ref: { kind: 'project' as const, project_key: 'WEB' } }
 
 /** A message as the API composes it. */
-function composed(text: string, { files = [], tags = [] }: Partial<SendExtras>): string {
+function composed(text: string, { files = [], tags = [] }: Partial<SendExtras>, details = 'Status: open'): string {
   const blocks = [text]
   if (files.length > 0) {
     const lines = files.map((f) => `- ${f.name} (${f.contentType}, ${f.size} bytes) attachment_id ${f.id}`)
@@ -753,7 +753,7 @@ function composed(text: string, { files = [], tags = [] }: Partial<SendExtras>):
   }
   if (tags.length > 0) {
     const opening = '[Weaver tagged context: entities the user tagged in this message]'
-    blocks.push([opening, `Tags: ${JSON.stringify(tags)}`, '### Project WEB', 'Status: open', '[End tagged context]'].join('\n'))
+    blocks.push([opening, `Tags: ${JSON.stringify(tags)}`, '### Project WEB', details, '[End tagged context]'].join('\n'))
   }
   return blocks.filter((block) => block !== '').join('\n\n')
 }
@@ -956,6 +956,31 @@ describe('a turn loom cut', () => {
     const merged = `First.\n${composed('too', { files: [file(3)] })}`
     for (let n = 'First.\ntoo'.length; n <= merged.length; n++) {
       expect(carries(cutAt(merged.slice(0, n)), message('too', { files: [file(3)] })), `cut at ${n}`).toBe(true)
+    }
+  })
+
+  it("carries no message with files whose words start a line of a tag's details", () => {
+    const others = ['Look', 'Look at the login page', 'Look\n[1] a list', 'Status: open']
+    const details = ['Look at the login page', '', ...others, '', 'Done'].join('\n')
+    const tagged = composed('Please do this', { tags: [tag] }, details)
+    const only = composed('', { files: [file(1)], tags: [tag] }, details)
+    for (const whole of [tagged, only, `First.\n${tagged}`, `${tagged}\n${tagged}`]) {
+      for (let n = whole.lastIndexOf('[Weaver tagged') + '[Weaver t'.length; n <= whole.length; n++) {
+        for (const other of others) {
+          expect(carries(cutAt(whole.slice(0, n)), message(other, { files: [file(3)] })), `${other} cut at ${n}`).toBe(false)
+        }
+      }
+    }
+  })
+
+  it('carries a message with files behind one whose tag details hold its words', () => {
+    const before = composed('Please do this', { tags: [tag] }, 'Look at the login page\nLook')
+    const pasted = `Why this?\n\n${before}`
+    for (const words of ['Look', pasted]) {
+      const whole = `${before}\n${composed(words, { files: [file(3)] })}`
+      for (let n = `${before}\n${words}`.length; n <= whole.length; n++) {
+        expect(carries(cutAt(whole.slice(0, n)), message(words, { files: [file(3)] })), `cut at ${n}`).toBe(true)
+      }
     }
   })
 

@@ -1013,7 +1013,10 @@ func (s *AgentSessionService) planStartFor(ctx context.Context, info *model.Auth
 			data.PullRequestURL = weburl.PullRequest(s.baseURL, slug, project.Key, pr.RepositoryID, pr.Number)
 		}
 	}
-	data.SymbolRepos, data.SymbolWorktree = agentSymbolRepos(repo, picked.Linked)
+	data.GraphRepos, data.GraphWorktree = agentReposWith(repo, picked.Linked,
+		func(r *model.SourceRepo) bool { return r.CodeGraph })
+	data.SymbolRepos, data.SymbolWorktree = agentReposWith(repo, picked.Linked,
+		func(r *model.SourceRepo) bool { return r.CodeIntelligence })
 	data.EnvList, data.EnvMore = agentEnvPromptList(envNames)
 	if repo.DefaultBranch != nil {
 		data.DefaultBranch = *repo.DefaultBranch
@@ -1362,15 +1365,15 @@ func (s *AgentSessionService) pickRepo(ctx context.Context, project *model.Proje
 	return out, nil
 }
 
-// agentSymbolRepos names the session's repository and then the linked ones whose
-// code intelligence switch is on, each once, and says whether the session's own
+// agentReposWith names the session's repository and then the linked ones for
+// which on reports a switch on, each once, and says whether the session's own
 // repository is among them. The worktree holds only the session's repository, so
 // the linked ones are read through Weaver alone.
-func agentSymbolRepos(repo *model.SourceRepo, linked []model.SourceRepo) (names []string, worktree bool) {
+func agentReposWith(repo *model.SourceRepo, linked []model.SourceRepo, on func(*model.SourceRepo) bool) (names []string, worktree bool) {
 	seen := map[string]bool{}
 	add := func(r *model.SourceRepo) bool {
 		name := agentRepoName(r)
-		if !r.CodeIntelligence || seen[name] {
+		if !on(r) || seen[name] {
 			return false
 		}
 		seen[name] = true

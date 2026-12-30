@@ -3874,6 +3874,104 @@ func TestAgentStart_PromptNamesSymbolRepos(t *testing.T) {
 	}
 }
 
+func TestAgentStart_PromptNamesGraphRepos(t *testing.T) {
+	// The session's own repository has the graph on and code intelligence off.
+	e := newASEnv(t)
+	e.links.links[0].SourceRepo.CodeGraph = true
+	e.start(t)
+	p := e.loom.created[0].Prompt
+	for _, want := range []string{
+		"\n\n## Finding code\n\nWeaver's code graph tools answer for acme/weaver; pass a name as repository, or in repositories for get_graph.",
+		"For exact definitions and callers use grep.",
+		"For acme/weaver that is the default branch, not your worktree",
+	} {
+		if !strings.Contains(p, want) {
+			t.Errorf("graph on: lacks %q:\n%s", want, p)
+		}
+	}
+	if strings.Contains(p, "symbol tools") {
+		t.Errorf("graph on, code intelligence off: the prompt names the symbol tools:\n%s", p)
+	}
+
+	// Code intelligence alone says nothing of the graph.
+	e = newASEnv(t)
+	e.links.links[0].SourceRepo.CodeIntelligence = true
+	e.start(t)
+	if p := e.loom.created[0].Prompt; strings.Contains(p, "code graph") {
+		t.Errorf("graph off: the prompt names the code graph:\n%s", p)
+	}
+
+	// The two lists are independent: each paragraph names its own repositories
+	// and knows whether the session's is one of them.
+	startHome := func(t *testing.T, e *asEnv) string {
+		t.Helper()
+		if _, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{AllowHomeRepo: true}); err != nil {
+			t.Fatal(err)
+		}
+		return e.loom.created[0].Prompt
+	}
+	e = newASEnv(t)
+	e.linkRepos(2)
+	e.links.links[1].SourceRepo.CodeIntelligence = true
+	home := e.homeRepo(true)
+	home.CodeGraph = true
+	e.home.repo = home
+	p = startHome(t, e)
+	for _, want := range []string{
+		"Weaver's code graph tools answer for acme/home; pass",
+		"For exact definitions and callers use the symbol tools.",
+		"For acme/home that is the default branch, not your worktree",
+		"\n\nWeaver's symbol tools answer for repo1; pass",
+		"use search_code instead.",
+	} {
+		if !strings.Contains(p, want) {
+			t.Errorf("graph on home, symbols on a linked one: lacks %q:\n%s", want, p)
+		}
+	}
+	if strings.Contains(p, "that is not your worktree") {
+		t.Errorf("code intelligence is off for the session's repository:\n%s", p)
+	}
+
+	e = newASEnv(t)
+	e.linkRepos(2)
+	e.links.links[1].SourceRepo.CodeGraph = true
+	home = e.homeRepo(true)
+	home.CodeIntelligence = true
+	e.home.repo = home
+	p = startHome(t, e)
+	for _, want := range []string{
+		"Weaver's code graph tools answer for repo1; pass",
+		"\n\nWeaver's symbol tools answer for acme/home; pass",
+		"For acme/home that is not your worktree",
+	} {
+		if !strings.Contains(p, want) {
+			t.Errorf("symbols on home, graph on a linked one: lacks %q:\n%s", want, p)
+		}
+	}
+	if strings.Contains(p, "that is the default branch") {
+		t.Errorf("the graph is off for the session's repository:\n%s", p)
+	}
+
+	// A repository linked twice, and the home repository linked too, are each
+	// named once in each list.
+	e = newASEnv(t)
+	e.linkRepos(2)
+	home = e.homeRepo(true)
+	home.CodeGraph, home.CodeIntelligence = true, true
+	e.home.repo = home
+	e.links.links[0].SourceRepo.CodeGraph, e.links.links[0].SourceRepo.CodeIntelligence = true, true
+	e.links.links = append(e.links.links, e.links.links[0], model.WorkItemSourceRepo{SourceRepo: *home, Assigned: true})
+	p = startHome(t, e)
+	for _, want := range []string{
+		"code graph tools answer for acme/home, repo0; pass",
+		"symbol tools answer for acme/home, repo0; pass",
+	} {
+		if !strings.Contains(p, want) {
+			t.Errorf("repeated links: lacks %q:\n%s", want, p)
+		}
+	}
+}
+
 // --- the view's pull request ---
 
 func TestAgentSessionService_Get_CarriesThePullRequest(t *testing.T) {

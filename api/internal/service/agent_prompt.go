@@ -79,9 +79,12 @@ type agentPromptData struct {
 	// names the list leaves out. Never values.
 	EnvList string
 	EnvMore int
-	// SymbolRepos names the session's repository and the linked repositories, in
-	// that order and each once, whose code intelligence switch is on; SymbolWorktree
-	// says the session's own repository is one of them.
+	// GraphRepos and SymbolRepos each name the session's repository and then the
+	// linked repositories, each once, whose code graph switch (GraphRepos) or
+	// code intelligence switch (SymbolRepos) is on; GraphWorktree and
+	// SymbolWorktree say the session's own repository is in that list.
+	GraphRepos     []string
+	GraphWorktree  bool
 	SymbolRepos    []string
 	SymbolWorktree bool
 	// ContinueBranch is the earlier branch the session starts on, "" for a new

@@ -1594,12 +1594,14 @@ mutation, asking to confirm first as the pane does) in place of the reply, and o
   workflow that can't be read leaves the section out rather than fail the start. The API and the
   worker both build the resolver (`AgentSessionDeps.Workflows`), since the worker starts queued
   sessions.
-- The prompt gains a "Finding code" section when the session's repository or a linked one has code
-  intelligence on (`agentSymbolRepos`, `api/internal/service/agent_session.go`). It names those
-  repositories and tells the agent to use the symbol tools before grep; for the session's own
-  repository it adds that the tools read the default branch, not the worktree. The section's
-  fallback is `grep` when the session's own repository is among those named, `search_code`
-  otherwise.
+- The prompt gains a "Finding code" section when the session's repository or a linked one has the
+  code graph or code intelligence on (`agentReposWith`, `api/internal/service/agent_session.go`,
+  once per switch). It has a paragraph for the code graph tools, then one for the symbol tools,
+  each naming only the repositories with its own switch on; the symbol tools' paragraph says to use
+  them before grep. A paragraph that names the session's own repository adds that its tools read
+  the default branch, not the worktree, and falls back to `grep`; one that doesn't falls back to
+  `search_code`. With the symbol tools' paragraph there, the graph's sends the agent to them for
+  exact definitions and callers instead.
 - Memory sync: at each start the API alone (`LoomWeaverConnector`,
   `api/internal/service/loom_weaver.go`, started from `api/cmd/server/main.go` beside
   the HTTP server) mints the bot a read+write key with no expiry, named `loom memory sync`, and sends it

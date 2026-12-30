@@ -503,6 +503,103 @@ func TestRenderAgentPrompt_FindingCode(t *testing.T) {
 	if got = render(t, d); strings.Contains(got, "\n\n\n") || !strings.Contains(got, "grep instead.\n\n## How to work\n") {
 		t.Errorf("no labels: blank lines around the section:\n%s", got)
 	}
+
+	// The section, byte for byte, for each mix of the two lists and whatever
+	// follows it: taking it out gives back the prompt of no list at all.
+	graph := func(repos, exact, own string) string {
+		p := "Weaver's code graph tools answer for " + repos + "; pass a name as repository, or in repositories for get_graph. " +
+			"Use them to find your way around: search_graph takes questions in plain English and gives the functions, types and files that match, with what they call and use; " +
+			"find_graph_paths shows how two of them connect; get_graph outlines a repository's groups of closely linked code. " +
+			"For exact definitions and callers use " + exact + ". The graph leaves out tests and configuration files, and each answer names its commit."
+		if own != "" {
+			p += " For " + own + " that is the default branch, not your worktree: grep for anything your branch changed."
+		}
+		return p
+	}
+	symbols := func(repos, own string) string {
+		worktree, fallback := "", "use search_code"
+		if own != "" {
+			worktree = " For " + own + " that is not your worktree: read and edit the lines in your worktree, and grep for anything your branch changed."
+			fallback = "grep"
+		}
+		return "Weaver's symbol tools answer for " + repos + "; pass a name as repository, or in repositories for find_symbols. " +
+			"get_symbols outlines a file, find_symbols finds where a function, type or method is defined (body: true adds its source), " +
+			"and find_references lists every use of a symbol, exact, from a language server. " +
+			"Use them before grep when you look for a definition, a file's shape or a symbol's callers; one call takes several files or names. " +
+			"They answer from the default branch as Weaver last mirrored it, at the commit each answer prints." + worktree +
+			" When a tool says code intelligence is off, not ready or still working, " + fallback + " instead."
+	}
+	const own = "acme/weaver"
+	linked := []string{"acme/a", "acme/b"}
+	cases := []struct {
+		name           string
+		graphRepos     []string
+		graphWorktree  bool
+		symbolRepos    []string
+		symbolWorktree bool
+		paragraphs     []string
+	}{
+		{name: "neither"},
+		{name: "graph, own repository", graphRepos: []string{own}, graphWorktree: true,
+			paragraphs: []string{graph(own, "grep", own)}},
+		{name: "graph, own and linked", graphRepos: []string{own, "acme/a"}, graphWorktree: true,
+			paragraphs: []string{graph(own+", acme/a", "grep", own)}},
+		{name: "graph, linked only", graphRepos: linked,
+			paragraphs: []string{graph("acme/a, acme/b", "search_code", "")}},
+		{name: "symbols, own repository", symbolRepos: []string{own}, symbolWorktree: true,
+			paragraphs: []string{symbols(own, own)}},
+		{name: "symbols, linked only", symbolRepos: linked,
+			paragraphs: []string{symbols("acme/a, acme/b", "")}},
+		{name: "both, own repository", graphRepos: []string{own}, graphWorktree: true, symbolRepos: []string{own}, symbolWorktree: true,
+			paragraphs: []string{graph(own, "the symbol tools", own), symbols(own, own)}},
+		{name: "both, linked only", graphRepos: linked, symbolRepos: linked,
+			paragraphs: []string{graph("acme/a, acme/b", "the symbol tools", ""), symbols("acme/a, acme/b", "")}},
+		{name: "graph on the own repository, symbols on a linked one", graphRepos: []string{own}, graphWorktree: true, symbolRepos: []string{"acme/a"},
+			paragraphs: []string{graph(own, "the symbol tools", own), symbols("acme/a", "")}},
+		{name: "symbols on the own repository, graph on a linked one", graphRepos: []string{"acme/a"}, symbolRepos: []string{own}, symbolWorktree: true,
+			paragraphs: []string{graph("acme/a", "the symbol tools", ""), symbols(own, own)}},
+	}
+	after := []struct {
+		next string
+		set  func(*agentPromptData)
+	}{
+		{"## Labels\n", func(*agentPromptData) {}},
+		{"## Possible problems\n", func(d *agentPromptData) { d.Labels = nil }},
+		{"## How to work\n", func(d *agentPromptData) { d.Labels, d.Findings = nil, nil }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, a := range after {
+				// Whatever precedes the section: the description, or the
+				// home repository's list of linked repositories.
+				for _, home := range []bool{false, true} {
+					d := goldenPromptData()
+					if home {
+						d.HomeRepo, d.LinkedRepos = true, []agentPromptRepo{{Name: "acme/a"}, {Name: "acme/b"}}
+					}
+					a.set(&d)
+					base := render(t, d)
+					d.GraphRepos, d.GraphWorktree = tc.graphRepos, tc.graphWorktree
+					d.SymbolRepos, d.SymbolWorktree = tc.symbolRepos, tc.symbolWorktree
+					want := base
+					if len(tc.paragraphs) > 0 {
+						section := "\n\n## Finding code\n\n" + strings.Join(tc.paragraphs, "\n\n")
+						want = strings.Replace(base, "\n\n"+a.next, section+"\n\n"+a.next, 1)
+						if want == base {
+							t.Fatalf("the prompt has no %q to put the section before:\n%s", a.next, base)
+						}
+					}
+					got := render(t, d)
+					if got != want {
+						t.Errorf("before %q, home %t:\n--- got ---\n%s\n--- want ---\n%s", a.next, home, got, want)
+					}
+					if strings.Contains(got, "\n\n\n") {
+						t.Errorf("before %q, home %t: two blank lines in a row:\n%s", a.next, home, got)
+					}
+				}
+			}
+		})
+	}
 }
 
 func findingOf(kind, confidence, otherID, otherTitle, explanation string) model.ItemFinding {

@@ -1,6 +1,8 @@
 package codegraph
 
 import (
+	"math"
+	"math/rand/v2"
 	"runtime"
 	"slices"
 	"strconv"
@@ -357,27 +359,282 @@ func TestRoutes_ManyStartsAndGoals(t *testing.T) {
 	}
 }
 
-// A search keeps something for each node and nothing for each link: every node of this graph
-// calls every later one.
-func TestRoutes_NothingPerLink(t *testing.T) {
-	const nodes = 200
+// The costs of design section 5, written out here so that the reference takes none from the code
+// it checks.
+func priceOf(l Link) float64 {
+	price := 1.0
+	switch l.Relation {
+	case "contains":
+		price = 1.6
+	case "imports", "imports_from":
+		price = 1.4
+	}
+	if l.Guess {
+		price += 0.4
+	}
+	return price
+}
+
+func passing(x *Index, node int) float64 { return math.Log2(float64(1+x.Degree(node))) / 4 }
+
+// Two sums of the same costs in another order differ by less than this.
+const sameCost = 1e-9
+
+// way is the cheapest way to somewhere: its cost, and the fewest and the most steps of the ways
+// that cost that much.
+type way struct {
+	cost         float64
+	fewest, most int
+}
+
+var noWay = way{cost: math.Inf(1)}
+
+// offer keeps the cheaper of the two, and says whether that changed anything.
+func (w *way) offer(o way) bool {
+	switch {
+	case o.cost < w.cost-sameCost:
+		*w = o
+		return true
+	case o.cost > w.cost+sameCost || (o.fewest >= w.fewest && o.most <= w.most):
+		return false
+	}
+	w.fewest, w.most = min(w.fewest, o.fewest), max(w.most, o.most)
+	return true
+}
+
+// routeRules is what a route must keep to: where it starts and ends, and what the routes before
+// it have taken away.
+type routeRules struct {
+	from, goal, avoid map[int]bool
+	noDirect          bool
+}
+
+// cheapestWay finds the cheapest way under the rules with no queue: every link is taken both ways,
+// from every state, until nothing gets cheaper. A state is a node and the direction of the step
+// that reached it: against its link, along it, or, for a start, neither.
+func cheapestWay(x *Index, rules routeRules) way {
+	const against, along, atStart = 0, 1, 2
+	states := make([][3]way, len(x.Graph().Nodes))
+	for n := range states {
+		states[n] = [3]way{noWay, noWay, noWay}
+		if rules.from[n] {
+			states[n][atStart] = way{}
+		}
+	}
+	changed := true
+	step := func(l Link, a, b, direction int) {
+		if rules.from[b] || rules.avoid[b] || rules.goal[a] {
+			return
+		}
+		for before, here := range states[a] {
+			if math.IsInf(here.cost, 1) || (before == atStart && rules.goal[b] && rules.noDirect) {
+				continue
+			}
+			cost := here.cost + priceOf(l)
+			if !rules.goal[b] {
+				cost += passing(x, b)
+			}
+			if before != atStart && before != direction {
+				cost++
+			}
+			if states[b][direction].offer(way{cost, here.fewest + 1, here.most + 1}) {
+				changed = true
+			}
+		}
+	}
+	for changed {
+		changed = false
+		for _, l := range x.Graph().Links {
+			step(l, l.From, l.To, along)
+			step(l, l.To, l.From, against)
+		}
+	}
+	best := noWay
+	for n := range rules.goal {
+		best.offer(states[n][against])
+		best.offer(states[n][along])
+	}
+	return best
+}
+
+// costOf is what a route costs, after checking that it keeps to the rules.
+func costOf(t *testing.T, x *Index, r Route, rules routeRules) float64 {
+	t.Helper()
+	steps := len(r.Links)
+	if steps < 1 || steps > 8 || len(r.Nodes) != steps+1 || (steps == 1 && rules.noDirect) ||
+		!rules.from[r.Nodes[0]] || !rules.goal[r.Nodes[steps]] {
+		t.Fatalf("no route: %+v", r)
+	}
+	cost, direction := 0.0, false
+	for i, at := range r.Links {
+		a, b, l := r.Nodes[i], r.Nodes[i+1], x.Graph().Links[at]
+		along := l.From == a && l.To == b
+		if !along && !(l.From == b && l.To == a) {
+			t.Fatalf("link %d does not join %d and %d: %+v", at, a, b, r)
+		}
+		if i < steps-1 {
+			if rules.from[b] || rules.goal[b] || rules.avoid[b] {
+				t.Fatalf("node %d may not be in the middle of %+v", b, r)
+			}
+			cost += passing(x, b)
+		}
+		cost += priceOf(l)
+		if i > 0 && along != direction {
+			cost++
+		}
+		direction = along
+	}
+	return cost
+}
+
+// randomRoutes is a graph made from the seed, and nodes to find routes between. Every fourth is
+// long and thin, where the cheapest way is often more than eight steps.
+func randomRoutes(t *testing.T, seed uint64) (x *Index, from, to []int) {
+	t.Helper()
+	rnd := rand.New(rand.NewPCG(seed, 2079))
+	n := 30 + rnd.IntN(31)
+	relations := []string{"calls", "contains", "imports", "imports_from", "references"}
 	var links []Link
-	for a := range nodes {
-		for b := a + 1; b < nodes; b++ {
+	linked := make(map[[2]int]bool)
+	add := func(a, b int) {
+		if a == b || linked[[2]int{min(a, b), max(a, b)}] {
+			return
+		}
+		linked[[2]int{min(a, b), max(a, b)}] = true
+		if rnd.IntN(2) == 0 {
+			a, b = b, a
+		}
+		links = append(links, Link{From: a, To: b, Relation: relations[rnd.IntN(len(relations))], Guess: rnd.IntN(4) == 0})
+	}
+	if seed%4 == 0 {
+		for i := 1; i < n; i++ {
+			add(i-1-rnd.IntN(min(i, 2)), i)
+		}
+		for range n / 8 {
+			add(rnd.IntN(n), rnd.IntN(n))
+		}
+	} else {
+		for range n * (1 + rnd.IntN(4)) {
+			add(rnd.IntN(n), rnd.IntN(n))
+		}
+	}
+	for range 1 + rnd.IntN(3) {
+		from = append(from, rnd.IntN(n))
+	}
+	for range 1 + rnd.IntN(3) {
+		to = append(to, rnd.IntN(n))
+	}
+	return routed(t, numbered("n", n), links...), from, to
+}
+
+// Each route costs what the cheapest way costs that a search without a queue finds, under the
+// same rules, and there are no fewer routes than it finds.
+func TestRoutes_AgainstASearchWithoutAQueue(t *testing.T) {
+	// How often the graphs reach each rule, so that they cannot stop reaching one unnoticed.
+	var three, afterADirectLink, tooLong, none int
+	for seed := range uint64(2000) {
+		t.Run("seed "+strconv.FormatUint(seed, 10), func(t *testing.T) {
+			x, from, to := randomRoutes(t, seed)
+			rules := routeRules{from: map[int]bool{}, goal: map[int]bool{}, avoid: map[int]bool{}}
+			for _, n := range from {
+				rules.from[n] = true
+			}
+			for _, n := range to {
+				if !rules.from[n] {
+					rules.goal[n] = true
+				}
+			}
+
+			routes := x.Routes(from, to)
+			if len(routes) > 3 {
+				t.Fatalf("%d routes from %v to %v", len(routes), from, to)
+			}
+			for i, r := range routes {
+				cost, want := costOf(t, x, r, rules), cheapestWay(x, rules)
+				if math.Abs(cost-want.cost) > sameCost {
+					t.Fatalf("route %d from %v to %v is %v and costs %v; the cheapest way costs %v",
+						i+1, from, to, r.Nodes, cost, want.cost)
+				}
+				for _, n := range r.Nodes[1 : len(r.Nodes)-1] {
+					rules.avoid[n] = true
+				}
+				if rules.noDirect {
+					afterADirectLink++
+				}
+				rules.noDirect = rules.noDirect || len(r.Links) == 1
+			}
+			if len(routes) == 3 {
+				three++
+				return
+			}
+			// When ways of eight steps and of more cost the same, the tie rules say which is taken,
+			// and either answer is right here.
+			switch left := cheapestWay(x, rules); {
+			case math.IsInf(left.cost, 1):
+				none++
+			case left.most <= 8:
+				t.Fatalf("%d routes from %v to %v; there is another of %d steps", len(routes), from, to, left.most)
+			default:
+				tooLong++
+			}
+		})
+	}
+	if three == 0 || afterADirectLink == 0 || tooLong == 0 || none == 0 {
+		t.Errorf("the graphs gave three routes %d times, a route after a direct link %d, a way too long %d and none %d; want each",
+			three, afterADirectLink, tooLong, none)
+	}
+}
+
+// A search keeps something for each node and nothing for each link, and holds a state once
+// however often its cost gets better. Every one of 200 targets calls every later one, and 18
+// sources, all as cheap to reach as each other, lead to every target, each cheaper than the one
+// before: a target's cost gets better eight times in each direction.
+func TestRoutes_NothingPerLink(t *testing.T) {
+	const start, sources, targets = 0, 18, 200
+	// The sources of one half call the targets, those of the other half are called by them. The
+	// first four of a half are reached the other way round from how they lead on, which costs a
+	// change of direction. So the steps cost 3, 2.8, 2.6, 2.4 and then 2, 1.8, 1.6, 1.4, 1.
+	steps := []Link{
+		{Relation: "contains", Guess: true}, {Relation: "imports", Guess: true}, {Relation: "contains"}, {Relation: "imports"},
+		{Relation: "contains", Guess: true}, {Relation: "imports", Guess: true}, {Relation: "contains"}, {Relation: "imports"},
+		{Relation: "calls"},
+	}
+	var links []Link
+	for i := range sources {
+		source, called, turns := 1+i, i >= len(steps), i%len(steps) < 4
+		if called == turns { // reached along the link from the start
+			links = append(links, calls(start, source))
+		} else {
+			links = append(links, calls(source, start))
+		}
+		for target := 1 + sources; target <= sources+targets; target++ {
+			l := steps[i%len(steps)]
+			l.From, l.To = source, target
+			if called {
+				l.From, l.To = target, source
+			}
+			links = append(links, l)
+		}
+	}
+	for a := 1 + sources; a <= sources+targets; a++ {
+		for b := a + 1; b <= sources+targets; b++ {
 			links = append(links, calls(a, b))
 		}
 	}
+	const nodes = 1 + sources + targets
 	x := routed(t, numbered("n", nodes), links...)
 
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	got := x.Routes([]int{0}, []int{nodes - 1})
+	got := x.Routes([]int{start}, []int{nodes - 1})
 	runtime.ReadMemStats(&after)
 	if len(got) != 3 {
 		t.Fatalf("%d routes, want 3", len(got))
 	}
-	// 19,900 links: eight bytes for each would be 160 kB.
-	if bytes := after.TotalAlloc - before.TotalAlloc; bytes > 64<<10 {
-		t.Errorf("allocated %d bytes, want at most 64 kB", bytes)
+	// Two states and a mark for a node, and a queue of them, come to some 50 bytes. A queue that
+	// takes a state again at each improvement would hold nine times as many, and 23,000 links of
+	// eight bytes each would be 180 kB.
+	if bytes := after.TotalAlloc - before.TotalAlloc; bytes > 100*nodes {
+		t.Errorf("allocated %d bytes for %d nodes, want at most %d", bytes, nodes, 100*nodes)
 	}
 }

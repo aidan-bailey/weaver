@@ -628,6 +628,22 @@ func TestIndex_GivesSlicesOfTheCallersOwn(t *testing.T) {
 	}
 }
 
+// What the package reads without a copy has no room behind it, where an append would write over
+// the index.
+func TestIndex_SharedSlicesHaveNoSpareRoom(t *testing.T) {
+	x := sampleIndex(t)
+	for n := range x.Graph().Nodes {
+		if s := x.neighboursOf(n); cap(s) != len(s) {
+			t.Errorf("neighboursOf(%d) has room for %d more", n, cap(s)-len(s))
+		}
+	}
+	for g := range x.Graph().Groups {
+		if s := x.membersOf(g); cap(s) != len(s) {
+			t.Errorf("membersOf(%d) has room for %d more", g, cap(s)-len(s))
+		}
+	}
+}
+
 func TestIndex_ManyAtOnce(t *testing.T) {
 	x := sampleIndex(t)
 	questions := []string{"how is an order's price worked out?", "who calls SaveOrder?", "order", "OrderService.Place"}

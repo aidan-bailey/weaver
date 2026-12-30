@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"math"
 	"slices"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 )
@@ -38,8 +39,9 @@ func (p posting) place() int { return int(p & (1<<placeBits - 1)) }
 // Neighbour is a node linked with another, either way, and the link's index into Graph.Links.
 type Neighbour struct{ Node, Link int }
 
-// Index answers questions about one graph and finds its nodes and groups by name. It is not
-// changed once made, so it is safe for concurrent use.
+// Index answers questions about one graph, finds its nodes and groups by name, finds routes and
+// outlines it. All but the outline, which is worked out at the first asking, is made with it and
+// not changed, so it is safe for concurrent use.
 type Index struct {
 	g *Graph
 
@@ -60,6 +62,8 @@ type Index struct {
 	nameWeight []float64 // of all the indexed words of a node's name
 
 	names nameTables
+
+	outline func() Outline // worked out once
 }
 
 // NewIndex makes the index of a graph, which must not change afterwards. repository is the
@@ -73,6 +77,7 @@ func newIndex(g *Graph, repository string, maxWords int) *Index {
 	x.indexGroups()
 	x.indexWords(maxWords)
 	x.indexNames()
+	x.outline = sync.OnceValue(x.countOutline)
 	return x
 }
 
@@ -86,17 +91,20 @@ func (x *Index) Degree(node int) int { return x.nearFrom[node+1] - x.nearFrom[no
 // then by ID.
 func (x *Index) Neighbours(node int) []Neighbour { return slices.Clone(x.neighboursOf(node)) }
 
-// neighboursOf is Neighbours without the copy, for the package to read and not to change.
+// neighboursOf is Neighbours without the copy, for the package to read and not to change. It has
+// no room to append into, which would write over the next node's.
 func (x *Index) neighboursOf(node int) []Neighbour {
-	return x.near[x.nearFrom[node]:x.nearFrom[node+1]]
+	from, to := x.nearFrom[node], x.nearFrom[node+1]
+	return x.near[from:to:to]
 }
 
 // Members lists a group's nodes: the most links inside the group first, then the most in all,
 // then by ID.
 func (x *Index) Members(group int) []int { return slices.Clone(x.membersOf(group)) }
 
-// membersOf is Members without the copy, for the package to read and not to change.
-func (x *Index) membersOf(group int) []int { return x.members[group] }
+// membersOf is Members without the copy, for the package to read and not to change. An append to
+// it copies.
+func (x *Index) membersOf(group int) []int { return slices.Clip(x.members[group]) }
 
 // LinksAmong gives the links between the nodes, as indexes into Graph.Links, in its order.
 func (x *Index) LinksAmong(nodes []int) []int {

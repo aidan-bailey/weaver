@@ -772,7 +772,14 @@ func (r *ahtRunner) Interrupt(_ context.Context, conv uuid.UUID, cancelQueued bo
 	return stopTurn(r.procs[conv].Lines, cancelQueued), nil
 }
 
-func (r *ahtRunner) Stop(context.Context, uuid.UUID) error { return nil }
+// Stop ends conv's process: the real runner waits for its exit, so Live no
+// longer lists it. A test that sets live by hand keeps what it set.
+func (r *ahtRunner) Stop(_ context.Context, conv uuid.UUID) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.procs, conv)
+	return nil
+}
 
 func (r *ahtRunner) Events(ctx context.Context, conv uuid.UUID, _ int64, fn func(assistant.Event) error) error {
 	r.mu.Lock()

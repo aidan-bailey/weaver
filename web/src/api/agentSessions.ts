@@ -2,7 +2,7 @@ import { isAxiosError } from 'axios'
 import { api, getToken, nsPrefix } from './client'
 import { AGENT_STREAM_IDLE_MS } from '@/utils/agentLive'
 import { createSSEParser, type SSEFrame } from '@/utils/sseParser'
-import type { AnswerBody, JobLog, Landed, MdNode, Patch, Pushed, Session, Turn, Turns, TurnsParams } from './loomTypes'
+import type { AnswerBody, JobLog, Landed, LoomCommands, MdNode, Patch, Pushed, Session, Turn, Turns, TurnsParams } from './loomTypes'
 import type { DocumentKind } from '@/utils/agentDocuments'
 import type { AgentEnvOption } from './agentEnvTypes'
 import type { AssistantAgentRef, AssistantTagRef, AssistantTagResult } from './assistantTypes'
@@ -636,6 +636,17 @@ export async function searchAgentTags(
     params: { q },
     signal,
   })
+  return res.data.data
+}
+
+/** The session's slash commands; an older loom, or one that has no list now, is a 409. */
+export async function getAgentCommands(
+  projectKey: string,
+  itemNumber: number,
+  namespace: string | undefined,
+  signal: AbortSignal,
+): Promise<LoomCommands> {
+  const res = await api.get<DataResponse<LoomCommands>>(`${sessionPath(projectKey, itemNumber, namespace)}/commands`, { signal })
   return res.data.data
 }
 

@@ -14,6 +14,8 @@ interface SendMenuProps {
   onDefaultChange: (mode: ChatSendMode) => void
   /** No turn runs, so every mode sends at once. */
   idle: boolean
+  /** The box holds a command, which goes without a mode: the menu says when it runs, and offers none. */
+  command: boolean
   /** The chat cannot take messages: the menu stays shut. */
   disabled: boolean
   /** The box holds something to send. */
@@ -32,6 +34,7 @@ export function SendMenu({
   defaultMode,
   onDefaultChange,
   idle,
+  command,
   disabled,
   canSend,
   onPick,
@@ -136,63 +139,72 @@ export function SendMenu({
             style={placement ?? { top: 0, left: 0 }}
             className={`fixed z-[60] w-72 overflow-y-auto overscroll-contain rounded-md border ${BORDER} bg-white py-1 shadow-lg focus:outline-none dark:bg-gray-900`}
           >
-            {idle && <p className={`px-3 py-1 text-xs ${MUTED}`}>{t('chat.send.idle')}</p>}
-            {modes.map((mode) => {
-              const nameId = `${baseId}-${mode}-name`
-              const hintId = `${baseId}-${mode}-hint`
-              const keyId = `${baseId}-${mode}-key`
-              const keys = mode === defaultMode ? 'Enter' : mode === 'now' ? ctrlEnter : null
-              return (
-                <button
-                  key={mode}
-                  type="button"
-                  role="menuitem"
-                  tabIndex={-1}
-                  disabled={!canSend}
-                  aria-labelledby={nameId}
-                  aria-describedby={keys ? `${hintId} ${keyId}` : hintId}
-                  onClick={() => pick(mode)}
-                  className={`${ITEM} flex items-start gap-3 py-1.5 disabled:opacity-50`}
-                >
-                  <span className="min-w-0 flex-1">
-                    <span id={nameId} className="block text-sm font-medium text-gray-800 dark:text-gray-100">
-                      {t(`chat.send.mode.${mode}`)}
-                    </span>
-                    <span id={hintId} className={`block text-xs ${MUTED}`}>
-                      {t(`chat.send.hint.${mode}`)}
-                    </span>
-                  </span>
-                  {keys && (
-                    <kbd id={keyId} className={`shrink-0 font-sans text-xs ${MUTED}`}>
-                      {keys}
-                    </kbd>
-                  )}
-                </button>
-              )
-            })}
-            <div role="separator" className={`my-1 border-t ${BORDER}`} />
-            <div role="group" aria-labelledby={enterId}>
-              <p id={enterId} aria-hidden className={`px-3 py-1 text-xs font-medium ${MUTED}`}>
-                {t('chat.send.enterSends')}
+            {command ? (
+              // An item, though it does nothing: the focus goes to it, and a screen reader reads it.
+              <p role="menuitem" aria-disabled tabIndex={-1} className={`px-3 py-1 text-xs focus:outline-none ${MUTED}`}>
+                {t('chat.send.command')}
               </p>
-              {modes.map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={mode === defaultMode}
-                  tabIndex={-1}
-                  onClick={() => onDefaultChange(mode)}
-                  className={`${ITEM} flex items-center gap-2 py-1 text-sm text-gray-800 dark:text-gray-100`}
-                >
-                  <Check
-                    className={`h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400 ${mode === defaultMode ? '' : 'invisible'}`}
-                    aria-hidden
-                  />
-                  {t(`chat.send.mode.${mode}`)}
-                </button>
-              ))}
-            </div>
+            ) : (
+              <>
+                {idle && <p className={`px-3 py-1 text-xs ${MUTED}`}>{t('chat.send.idle')}</p>}
+                {modes.map((mode) => {
+                  const nameId = `${baseId}-${mode}-name`
+                  const hintId = `${baseId}-${mode}-hint`
+                  const keyId = `${baseId}-${mode}-key`
+                  const keys = mode === defaultMode ? 'Enter' : mode === 'now' ? ctrlEnter : null
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      role="menuitem"
+                      tabIndex={-1}
+                      disabled={!canSend}
+                      aria-labelledby={nameId}
+                      aria-describedby={keys ? `${hintId} ${keyId}` : hintId}
+                      onClick={() => pick(mode)}
+                      className={`${ITEM} flex items-start gap-3 py-1.5 disabled:opacity-50`}
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span id={nameId} className="block text-sm font-medium text-gray-800 dark:text-gray-100">
+                          {t(`chat.send.mode.${mode}`)}
+                        </span>
+                        <span id={hintId} className={`block text-xs ${MUTED}`}>
+                          {t(`chat.send.hint.${mode}`)}
+                        </span>
+                      </span>
+                      {keys && (
+                        <kbd id={keyId} className={`shrink-0 font-sans text-xs ${MUTED}`}>
+                          {keys}
+                        </kbd>
+                      )}
+                    </button>
+                  )
+                })}
+                <div role="separator" className={`my-1 border-t ${BORDER}`} />
+                <div role="group" aria-labelledby={enterId}>
+                  <p id={enterId} aria-hidden className={`px-3 py-1 text-xs font-medium ${MUTED}`}>
+                    {t('chat.send.enterSends')}
+                  </p>
+                  {modes.map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={mode === defaultMode}
+                      tabIndex={-1}
+                      onClick={() => onDefaultChange(mode)}
+                      className={`${ITEM} flex items-center gap-2 py-1 text-sm text-gray-800 dark:text-gray-100`}
+                    >
+                      <Check
+                        className={`h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400 ${mode === defaultMode ? '' : 'invisible'}`}
+                        aria-hidden
+                      />
+                      {t(`chat.send.mode.${mode}`)}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
           </div>,
           document.body,
         )}

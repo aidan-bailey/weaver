@@ -306,6 +306,8 @@ describe('followSteered', () => {
       sent({ state: 'sending', id: '' }),
       sent({ state: 'failed', failure: 'unanswered', id: '' }),
       sent({ id: '' }),
+      // A command: nobody may be told Claude read it.
+      sent({ state: 'queued_command' }),
     ]
     expect(followSteered(list, others, 'c1', NOW)).toBe(list)
   })

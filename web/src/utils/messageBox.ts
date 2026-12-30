@@ -12,6 +12,11 @@ export function holdsBack(sending: boolean, text: string): boolean {
   return sending && text.trim() !== ''
 }
 
+/** Whether the text is a command that can't go for what the box holds beside it: a command takes no tags and no files. */
+export function commandHeld(box: { command: boolean; tags: number; files: boolean }): boolean {
+  return box.command && (box.tags > 0 || box.files)
+}
+
 /**
  * Whether a field that had the focus when its box locked takes it back as the box opens. `modes`: the box offers send
  * modes, so it is open while a turn runs and locks only for a new chat. `elsewhere`: something else has the focus now.

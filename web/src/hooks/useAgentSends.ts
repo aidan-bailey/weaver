@@ -12,6 +12,7 @@ import {
   interruptAgent,
   sendAgentMessageNow,
   sendAgentReply,
+  type AgentSessionView,
 } from '@/api/agentSessions'
 import { getNamespaceSlug } from '@/api/client'
 import type { Session } from '@/api/loomTypes'
@@ -26,6 +27,7 @@ import {
   cancelled,
   carries,
   drop,
+  endCommands,
   fail,
   HANDED_WAIT_MS,
   hasSendModes,
@@ -36,6 +38,7 @@ import {
   observe,
   rows as waitingRows,
   settle,
+  turnUnderWay,
   type SendsState,
 } from '@/utils/agentSends'
 import {
@@ -211,8 +214,8 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
   useLayoutEffect(() => {
     if (!follow) apply(sessionKey, (s) => adopt(s, undelivered, Date.now()))
     else if (view?.loom) {
-      const listed = view.loom.undelivered
-      apply(sessionKey, (s) => observe(s, listed, Date.now(), viewAt))
+      const { undelivered: listed, status } = view.loom
+      apply(sessionKey, (s) => endCommands(observe(s, listed, Date.now(), viewAt), status, viewAt))
     }
   }, [sessionKey, follow, view, viewAt, undelivered, changes])
 
@@ -274,7 +277,10 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
         attachments: extras.files.map((file) => file.id),
       })
       const out = getSends(sessionKey).sends.find((s) => s.key === key)
-      apply(sessionKey, (s) => accept(s, key, answer, { follow, modes }, Date.now()))
+      // Of now, not of the send: the turn a command waits out may have begun or ended since.
+      const now = qc.getQueryData<AgentSessionView | null>(agentSessionQueryKey(projectKey, itemNumber, namespace))
+      const working = turnUnderWay(now?.loom?.status)
+      apply(sessionKey, (s) => accept(s, key, answer, { follow, modes, working }, Date.now()))
       if (!follow) record(sessionKey, (list) => recordAfterAnswer(list, out, answer, session.status, Date.now()))
       if (answer.refused) {
         const why = t(`errors.${answer.refused.key}`, { message: answer.refused.message })
@@ -379,8 +385,8 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
 
   const all = waitingRows(state, undelivered, held?.turns ?? [], held?.earlier ?? null)
   return {
-    // With no transcript there is no turn for a handed message to give way to, so it has no row.
-    rows: follow ? all : all.filter((row) => row.kind !== 'handed'),
+    // With no transcript there is no turn for a handed message or a command to give way to, so it has no row.
+    rows: follow ? all : all.filter((row) => row.kind !== 'handed' && row.kind !== 'command'),
     modes,
     sent,
     send,

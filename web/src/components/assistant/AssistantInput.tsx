@@ -1,10 +1,13 @@
+import { useCallback } from 'react'
 import type { ReactElement, ReactNode, Ref } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AssistantSkillsInEffect } from '@/api/assistantSkillTypes'
 import type { AssistantStoredTag } from '@/api/assistantTypes'
 import { searchAssistantTags } from '@/api/assistant'
+import type { CommandEntry } from '@/components/chat/CommandPicker'
 import { MessageBox, type MessageBoxHandle, type MessageBoxProps } from '@/components/chat/MessageBox'
 import type { AssistantPrefill } from '@/contexts/dockContext'
+import { pickerEntries, SKILL_CHARS } from '@/utils/assistantSkills'
 import type { ChatSendMode } from '@/utils/sendMode'
 
 /** The namespace and project an `@` search is scoped to. */
@@ -72,6 +75,26 @@ export function AssistantInput({
   const { t } = useTranslation()
   const idle = agentName === undefined ? t('assistant.placeholder') : t('assistant.agentPlaceholder', { agent: agentName })
   const working = agentName === undefined ? t('assistant.thinking') : t('assistant.agentThinking', { agent: agentName })
+  // Shared before personal, each under its heading. While the skills load, the picker says that none match.
+  const commands = useCallback(
+    (query: string): CommandEntry[] => {
+      const all = pickerEntries(skills ?? { shared: [], personal: [] }, query)
+      return [
+        ...all
+          .filter((e) => e.group === 'shared')
+          .map(({ command, description, scope }) => ({
+            command,
+            description,
+            group: t('assistant.skills.shared'),
+            badge: t(`assistantSkills.scope.${scope}`),
+          })),
+        ...all
+          .filter((e) => e.group === 'personal')
+          .map(({ command, description }) => ({ command, description, group: t('assistant.skills.personal') })),
+      ]
+    },
+    [skills, t],
+  )
   return (
     <MessageBox
       ref={boxRef}
@@ -87,7 +110,12 @@ export function AssistantInput({
       error={error}
       notice={notice}
       onEdit={onEdit}
-      skillPicker={{ skills }}
+      commandPicker={{
+        entries: commands,
+        chars: SKILL_CHARS,
+        label: t('assistant.skills.picker'),
+        none: t('assistant.skills.none'),
+      }}
       tagPicker={{
         search: (q, signal) => searchAssistantTags(q, tagContext, signal),
         searchKey: (q) => ['assistant-tags', q, tagContext.namespace ?? '', tagContext.projectKey ?? ''],

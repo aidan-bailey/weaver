@@ -3,10 +3,8 @@ import type { FocusEvent, KeyboardEvent, ReactElement, ReactNode, Ref } from 're
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { SendHorizontal, Square } from 'lucide-react'
-import type { AssistantSkillsInEffect } from '@/api/assistantSkillTypes'
 import type { AssistantStoredTag, AssistantTagResult } from '@/api/assistantTypes'
 import { ERROR_TEXT, MUTED, TEXT_INPUT } from '@/components/ui/styles'
-import { SkillPicker } from '@/components/assistant/SkillPicker'
 import { TagChips } from '@/components/assistant/TagChips'
 import { TagPicker } from '@/components/assistant/TagPicker'
 import { Button } from '@/components/ui/Button'
@@ -15,12 +13,13 @@ import { useTagSearch, type TagSource } from '@/hooks/useAssistantTags'
 import { FINE_HOVER_MEDIA_QUERY } from '@/hooks/useMediaQuery'
 import type { BoxRestore } from '@/hooks/useReplyDraft'
 import { getLocalizedError } from '@/utils/apiError'
-import { applySkillPick, pickerEntries, pickerQuery, type PickerEntry } from '@/utils/assistantSkills'
+import { applySkillPick, pickerQuery } from '@/utils/assistantSkills'
 import { addTagPick, applyTagPick, countedTags, orderTagResults, storedFromResult, tagKeyAction, tagQuery, tagResultsCurrent } from '@/utils/assistantTags'
 import { EMPTY_DRAFT, type BoxDraft, type MessageDraft } from '@/utils/boxDraft'
 import { utf8Length } from '@/utils/loomAsks'
-import { holdsBack, putBack, takesFocusBack } from '@/utils/messageBox'
+import { commandHeld, holdsBack, putBack, takesFocusBack } from '@/utils/messageBox'
 import { sendModeForKey, type ChatSendMode } from '@/utils/sendMode'
+import { CommandPicker, type CommandEntry } from './CommandPicker'
 import { BeforeLock, MessageField, type MessageFieldHandle } from './MessageField'
 import { SendMenu } from './SendMenu'
 
@@ -30,7 +29,7 @@ interface Look {
   error: string
   errorIsAlert: boolean
   send: 'icon' | 'button'
-  /** The `@` picker is drawn outside the box, which may sit in a scroller (the dock's pin) that would clip it. */
+  /** The pickers are drawn outside the box, which may sit in a scroller (the dock's pin) that would clip it. */
   pickerFloats: boolean
   testIds?: { field: string; send: string; error: string }
 }
@@ -83,7 +82,7 @@ export interface MessageBoxProps {
   disabled?: boolean
   /**
    * Resolves true once the message was accepted; on false the box keeps its text (with `clearOnSend`, puts it back).
-   * `tags` is empty without the tag picker, and `mode` is null without `sendMenu`.
+   * `tags` is empty without the tag picker, and `mode` is null without `sendMenu` and for a `plainCommand`.
    */
   onSend: (text: string, tags: AssistantStoredTag[], mode: ChatSendMode | null) => Promise<boolean>
   /** Offers the send modes in a menu beside Send; Send and Enter use `defaultMode`, Ctrl+Enter `now`. */
@@ -106,11 +105,22 @@ export interface MessageBoxProps {
   notice?: string | null
   /** The text changed (typed, picked or prefilled). */
   onEdit?: () => void
-  /** Offers the `/` skill picker; its skills are undefined while they load. */
-  skillPicker?: { skills: AssistantSkillsInEffect | undefined }
+  /** Offers the `/` command picker. */
+  commandPicker?: {
+    /** The entries for what is typed of a name, as they are drawn; undefined for no picker. The same function until they change. */
+    entries: (query: string) => CommandEntry[] | undefined
+    /** Matches a character a name may hold. */
+    chars: RegExp
+    /** The list's accessible name. */
+    label: string
+    /** What the picker says when nothing matches; without it, it shuts. */
+    none?: string
+    /** The text begins with `/`: a host that reads its commands only when asked reads them now. The same function on each render. */
+    onOpen?: () => void
+  }
   /** Offers the `@` tag picker, with what it searches. */
   tagPicker?: TagSource
-  /** Whether a text is a command, which takes no tags: the `@` picker stays shut. */
+  /** Whether a text is a command that goes without a mode, tags or files: the `@` picker stays shut. */
   plainCommand?: (text: string) => boolean
   /** The most a message may hold, in UTF-8 bytes of its trimmed text, and what the box says past it. */
   limit?: { bytes: number; message: string }
@@ -137,7 +147,7 @@ export interface MessageBoxProps {
 
 /**
  * The message box both dock chats render: Enter sends and Shift+Enter starts a new line; with the pickers on,
- * `/` at the start opens the skill picker and `@` the tag picker. A host that offers send modes or Stop passes
+ * `/` at the start opens the command picker and `@` the tag picker. A host that offers send modes or Stop passes
  * `sendMenu` or `stop`. The text field sits behind `MessageField`.
  */
 export function MessageBox({
@@ -154,7 +164,7 @@ export function MessageBox({
   error = null,
   notice = null,
   onEdit,
-  skillPicker,
+  commandPicker,
   tagPicker,
   plainCommand,
   limit,
@@ -213,17 +223,18 @@ export function MessageBox({
     [draft],
   )
 
-  const skills = skillPicker?.skills
-  const query = skillPicker ? pickerQuery(text, caret) : null
-  const open = !blocked && !dismissed && query !== null
-  // Shared before personal, so the arrow keys walk the rows in the order the picker draws them.
-  const entries = useMemo<PickerEntry[]>(() => {
-    if (query === null) return []
-    const all = pickerEntries(skills ?? { shared: [], personal: [] }, query)
-    return [...all.filter((e) => e.group === 'shared'), ...all.filter((e) => e.group === 'personal')]
-  }, [skills, query])
-  // The tag query is null whenever the skill query is not, so at most one popup is open.
-  const tq = query === null && tagPicker && !plainCommand?.(text) ? tagQuery(text, caret) : null
+  const query = commandPicker ? pickerQuery(text, caret, commandPicker.chars) : null
+  const entriesFor = commandPicker?.entries
+  // The same list while nothing changed: the picker scrolls to its active row for a new one.
+  const offered = useMemo(() => (query === null ? undefined : entriesFor?.(query)), [entriesFor, query])
+  const entries = offered ?? []
+  const open =
+    !blocked && !dismissed && offered !== undefined && (offered.length > 0 || commandPicker?.none !== undefined)
+  const asksCommands = text.startsWith('/') ? commandPicker?.onOpen : undefined
+  useEffect(() => asksCommands?.(), [asksCommands])
+  const command = plainCommand?.(text) ?? false
+  // The tag query is null whenever the command query is not, so at most one popup is open.
+  const tq = query === null && tagPicker && !command ? tagQuery(text, caret) : null
   const tagOpen = !blocked && !dismissed && tq !== null
   const tagSearch = useTagSearch(tagOpen ? tq.query : null, tagPicker)
   // Ordered against the query the rows were searched for, not the text typed since.
@@ -278,7 +289,7 @@ export function MessageBox({
 
   // The box may mount together with the prefill (the panel was closed), and
   // nothing restores an older draft over it. The text has no space-free
-  // `/token` at the caret, so the skill picker stays shut.
+  // `/token` at the caret, so the command picker stays shut.
   useEffect(() => {
     if (!prefill || appliedSeq.current === prefill.seq) return
     appliedSeq.current = prefill.seq
@@ -333,16 +344,20 @@ export function MessageBox({
   }, [blocked, modes])
 
   const over = limit !== undefined && utf8Length(text.trim()) > limit.bytes
-  const sendOff = blocked || sending || over || (!text.trim() && !allowEmpty)
+  const tagged = countedTags(text, picks)
+  // The box takes no files yet (ADEVT-626).
+  const heldCommand = commandHeld({ command, tags: tagged.length, files: false })
+  const sendOff = blocked || sending || over || heldCommand || (!text.trim() && !allowEmpty)
 
-  const submit = async (mode: ChatSendMode | null = sendMenu?.defaultMode ?? null) => {
+  const submit = async (asked: ChatSendMode | null = sendMenu?.defaultMode ?? null) => {
+    const mode = command ? null : asked
     const raw = text
     const trimmed = raw.trim()
-    if ((!trimmed && !allowEmpty) || blocked || over || sendingNow.current) return
+    if ((!trimmed && !allowEmpty) || blocked || over || heldCommand || sendingNow.current) return
     sendingNow.current = true
     setSending(true)
     const sentPicks = picks
-    const tags = countedTags(raw, picks).map(storedFromResult)
+    const tags = tagged.map(storedFromResult)
     if (clearOnSend) {
       write('', [])
       setCaret(0)
@@ -377,9 +392,9 @@ export function MessageBox({
     return off
   }
 
-  const pick = (entry: PickerEntry) => {
+  const pick = (entry: CommandEntry) => {
     if (shutUnderPicker()) return
-    const next = applySkillPick(text, entry.command)
+    const next = applySkillPick(text, entry.command, commandPicker?.chars)
     pendingCaret.current = next.caret
     write(next.text)
     setCaret(next.caret)
@@ -428,7 +443,7 @@ export function MessageBox({
       }
       if (e.key === 'Escape') {
         e.preventDefault()
-        // As for the skill picker below: a <Modal> around the box must not close on it.
+        // As for the command picker below: a <Modal> around the box must not close on it.
         e.stopPropagation()
         setDismissed(true)
         return
@@ -442,7 +457,7 @@ export function MessageBox({
         setActive((activeRow + step + entries.length) % entries.length)
         return
       }
-      // With nothing to pick, Enter sends as usual: the server names an unknown skill.
+      // With nothing to pick, Enter sends as usual: the server names an unknown command.
       const picks = (e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey
       if (picks && entries.length > 0) {
         e.preventDefault()
@@ -485,11 +500,20 @@ export function MessageBox({
     takeFocus()
   }
 
+  const pickerAnchor = styles.pickerFloats ? fieldRow : undefined
   const picker = anyOpen && (
     // A press on a heading or the scrollbar must not take the focus from the field either: that would close the picker.
     <div ref={pickerBox} className="contents" onMouseDown={(e) => e.preventDefault()}>
       {open ? (
-        <SkillPicker entries={entries} active={activeRow} onPick={pick} />
+        <CommandPicker
+          entries={entries}
+          active={activeRow}
+          label={commandPicker?.label ?? ''}
+          none={commandPicker?.none}
+          onPick={pick}
+          anchor={pickerAnchor}
+          onHidden={() => setDismissed(true)}
+        />
       ) : (
         <TagPicker
           results={tagResults}
@@ -497,7 +521,7 @@ export function MessageBox({
           loading={!tagCurrent}
           error={tagError}
           onPick={pickTag}
-          anchor={styles.pickerFloats ? fieldRow : undefined}
+          anchor={pickerAnchor}
           onHidden={() => setDismissed(true)}
         />
       )}
@@ -527,10 +551,10 @@ export function MessageBox({
   return (
     <div>
       <div className={styles.box}>
-        <TagChips tags={countedTags(text, picks)} />
+        <TagChips tags={tagged} />
         {extraChips}
         <div ref={fieldRow} onBlur={onFieldBlur} className="relative flex items-end gap-2">
-          {picker && tagOpen && styles.pickerFloats ? createPortal(picker, document.body) : picker}
+          {picker && styles.pickerFloats ? createPortal(picker, document.body) : picker}
           <BeforeLock locked={blocked} onLock={noteFocus} />
           <MessageField
             ref={field}
@@ -572,6 +596,7 @@ export function MessageBox({
               {sendButton}
               <SendMenu
                 {...sendMenu}
+                command={command}
                 disabled={blocked}
                 canSend={!sendOff}
                 onPick={(mode) => void submit(mode)}
@@ -584,6 +609,11 @@ export function MessageBox({
         {over && (
           <p role="alert" className={`text-xs ${ERROR_TEXT}`}>
             {limit.message}
+          </p>
+        )}
+        {heldCommand && (
+          <p role="alert" className={`text-xs ${ERROR_TEXT}`}>
+            {t('chat.command.noExtras')}
           </p>
         )}
         {error && (

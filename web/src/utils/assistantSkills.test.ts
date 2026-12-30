@@ -103,6 +103,12 @@ describe('pickerQuery', () => {
   it('opens while a request is already typed after the caret', () => {
     expect(pickerQuery('/ne fix it', 3)).toBe('ne')
   })
+
+  it("goes by the characters another chat's names may hold", () => {
+    expect(pickerQuery('/my_c', 5)).toBeNull()
+    expect(pickerQuery('/my_c', 5, /[A-Za-z0-9_:-]/)).toBe('my_c')
+    expect(pickerQuery('/my.c', 5, /[A-Za-z0-9_:-]/)).toBeNull()
+  })
 })
 
 describe('pickerEntries', () => {
@@ -183,6 +189,10 @@ describe('applySkillPick', () => {
   it('gives the command and a space, caret at the end, for an empty rest', () => {
     expect(applySkillPick('/', '/me:notes')).toEqual({ text: '/me:notes ', caret: 10 })
     expect(applySkillPick('/me:no ', '/me:notes')).toEqual({ text: '/me:notes ', caret: 10 })
+  })
+
+  it("replaces the whole name in another chat's characters", () => {
+    expect(applySkillPick('/my_co now', '/my_command', /[A-Za-z0-9_:-]/)).toEqual({ text: '/my_command now', caret: 12 })
   })
 })
 

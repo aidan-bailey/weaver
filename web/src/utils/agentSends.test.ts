@@ -10,6 +10,7 @@ import {
   cancelled,
   carries,
   drop,
+  endCommands,
   fail,
   HANDED_WAIT_MS,
   hasSendModes,
@@ -1067,5 +1068,122 @@ describe('a refusal the person must fix', () => {
     expect(drawn(refusal(409, 'agent_session_starting'))).toMatchObject({ retry: 'when_finished' })
     expect(drawn(httpError(503))).toMatchObject({ retry: 'same' })
     for (const error of [refusal(400, 'agent_send_mode_invalid'), httpError(503)]) expect(drawn(error).edit).toBeUndefined()
+  })
+})
+
+describe('a command sent while the agent works', () => {
+  const RAN = { command: true }
+  const ran = (id: number, text = '/compact', extra: Partial<Turn> = {}): Turn => ({ ...turn(id, AFTER, text), ...RAN, ...extra })
+  const answer = (state: SendsState, key: string, opts: { working?: boolean; follow?: boolean } = {}) =>
+    accept(state, key, { id: `id-${key}`, command: true }, { follow: true, modes: true, working: true, ...opts }, 1000)
+  const command = (key = 'k', text = '/compact', state: SendsState = NO_SENDS, sinceTurn = 5) =>
+    send({ key, text, mode: null, sinceTurn }, state)
+  const keys = (state: SendsState) => state.sends.map((s) => s.key)
+  const drawn = (state: SendsState, turns: Turn[] = []) => rows(state, [], turns).map((r) => `${r.key} ${r.kind}`)
+
+  it('keeps a row that takes no action', () => {
+    expect(rows(answer(command(), 'k'), [], [])).toMatchObject([
+      { key: 'k', kind: 'command', text: '/compact', mode: null, held: false, retry: null, pending: false },
+    ])
+  })
+
+  it('keeps none when no turn runs, or where there is no transcript to end it', () => {
+    expect(answer(command(), 'k', { working: false }).sends).toEqual([])
+    expect(answer(command(), 'k', { follow: false }).sends).toEqual([])
+  })
+
+  it('goes once its turn arrives', () => {
+    const state = answer(command('k', '/review  the\n diff'), 'k')
+    const turns = [ran(6, '/review the diff')]
+    expect(drawn(state, turns)).toEqual([])
+    expect(settle(state, turns, 0, true)).toMatchObject({ state: { sends: [] }, steered: [] })
+  })
+
+  it('goes with a turn loom cut', () => {
+    const state = answer(command('k', '/review the long diff'), 'k')
+    expect(settle(state, [ran(6, '/review the lo', { cut: true })], 0, true).state.sends).toEqual([])
+    expect(settle(state, [ran(6, '/review the lo')], 0, true).state).toBe(state)
+  })
+
+  it('stays for any other turn', () => {
+    const state = answer(command(), 'k')
+    const others = [
+      ran(5),
+      ran(6, '/compact now'),
+      ran(7, '/compact', { command: false }),
+      ran(8, '/compact', { from: 'plugin' }),
+      ran(9, 'then /compact', { command: false }),
+    ]
+    expect(settle(state, others, 1e9, true).state).toBe(state)
+    expect(drawn(state, others)).toEqual(['k command'])
+  })
+
+  it('goes when a view read after it was accepted shows the agent idle, or gone', () => {
+    const state = answer(command(), 'k')
+    for (const status of ['Ready', 'Paused', 'Recoverable'] as const) expect(endCommands(state, status, 1001).sends).toEqual([])
+    expect(endCommands(state, 'Ready', 1000)).toBe(state)
+    expect(endCommands(state, 'Ready', 900)).toBe(state)
+  })
+
+  it('stays while a turn runs or waits at a dialog', () => {
+    const state = answer(command(), 'k')
+    expect(endCommands(state, 'Running', 2000)).toBe(state)
+    expect(endCommands(state, 'Prompting', 2000)).toBe(state)
+  })
+
+  it('leaves the other sends to their own rules on an idle view', () => {
+    const state = accepted()
+    expect(endCommands(state, 'Ready', 1e9)).toBe(state)
+  })
+
+  it('is never drawn beside its turn when that arrives before the answer', () => {
+    const turns = [ran(6)]
+    const out = settle(command(), turns, 0, true).state
+    expect(drawn(out, turns)).toEqual([])
+    const state = answer(out, 'k')
+    expect(drawn(state, turns)).toEqual([])
+    expect(settle(state, turns, 0, true).state.sends).toEqual([])
+  })
+
+  it('gives one turn to one of two equal commands, the first', () => {
+    const state = answer(answer(command('b', '/compact', command('a')), 'a'), 'b')
+    const first = [ran(6)]
+    expect(drawn(state, first)).toEqual(['b command'])
+    const after = settle(state, first, 0, true).state
+    expect(keys(after)).toEqual(['b'])
+    // The turn that was the first's is still loaded.
+    expect(drawn(after, first)).toEqual(['b command'])
+    expect(settle(after, first, 0, true).state).toBe(after)
+    expect(settle(after, [...first, ran(9)], 0, true).state.sends).toEqual([])
+  })
+
+  it('leaves the turn of a command still out to it, also once that one is gone', () => {
+    const state = answer(command('b', '/compact', command('a')), 'b')
+    const turns = [ran(6)]
+    const after = answer(settle(state, turns, 0, true).state, 'a', { working: false })
+    expect(keys(after)).toEqual(['b'])
+    expect(drawn(after, turns)).toEqual(['b command'])
+  })
+
+  it('goes with its turn in the conversation that /clear begins, whose turn ids start again', () => {
+    const state = inConversation(answer(inConversation(command('k', '/clear'), 'one'), 'k'), 'two')
+    expect(settle(state, [ran(0, '/clear')], 0, true).state.sends).toEqual([])
+  })
+
+  it('keeps the row of a refusal, with the same again and no other mode', () => {
+    expect(rows(fail(command(), 'k', httpError(409)), [], [])).toMatchObject([{ kind: 'failed', retry: 'same' }])
+  })
+
+  it('has no retry once the turn of one that got no answer shows', () => {
+    const state = fail(command(), 'k', httpError(503))
+    expect(drawn(state)).toEqual(['k failed'])
+    expect(drawn(state, [ran(6)])).toEqual([])
+    expect(settle(state, [ran(6)], 0, true).state.sends).toEqual([])
+    expect(drawn(state, [ran(6, '/compact', { command: false })])).toEqual([])
+    expect(drawn(state, [ran(6, 'please /compact', { command: false })])).toEqual(['k failed'])
+  })
+
+  it('owes no turns read', () => {
+    expect(nextRead(answer(command(), 'k').sends, 0)).toBeNull()
   })
 })

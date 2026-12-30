@@ -2,9 +2,10 @@
 // record, loom's `undelivered` list and the loaded turns. Spec:
 // docs/superpowers/specs/2026-12-22-agent-chat-sends-stop-modes-design.md, "The message's life". A text from loom
 // also holds the message's files and tags, so it is only read through `readAgentMessage`.
-import type { Turn, Undelivered } from '@/api/loomTypes'
+import type { SessionStatus, Turn, Undelivered } from '@/api/loomTypes'
 import { mayStartFiles, readAgentMessage, type MessageFile, type MessagePart, type SendExtras } from './agentMessage'
 import { getErrorKey } from './apiError'
+import { isLoomCommand } from './loomCommands'
 import type { ChatSendMode } from './sendMode'
 import type { WaitingRow } from './waitingRow'
 
@@ -37,7 +38,8 @@ export interface LocalSend extends SendExtras {
   text: string
   /** null: sent without a mode. */
   mode: ChatSendMode | null
-  state: 'sending' | 'failed' | 'accepted'
+  /** 'queued_command': a slash command loom took while a turn ran. Loom doesn't list it, so only its turn or an idle agent ends it. */
+  state: 'sending' | 'failed' | 'accepted' | 'queued_command'
   /** Loom's id, '' until accepted or when loom answered none. */
   id: string
   error: unknown
@@ -106,21 +108,29 @@ function change(state: SendsState, key: string, to: Partial<LocalSend>): SendsSt
   return { ...state, sends: state.sends.map((s) => (s.key === key ? { ...s, ...to } : s)) }
 }
 
+/** Whether a turn is under way, one stopped at a dialog included: a command then waits for its end. */
+export function turnUnderWay(status: SessionStatus | undefined): boolean {
+  return status === 'Running' || status === 'Prompting'
+}
+
 /**
- * The POST succeeded. A command is never listed, so its send ends here; so does one of a message cancelled while
- * the POST was out, and one nothing could follow: on a host with no transcript (`follow` false), or with no id from
+ * The POST succeeded. A command's send ends here, unless a turn is under way (`working`), which it waits out; so does
+ * one of a message cancelled while the POST was out, and one nothing could follow: on a host with no transcript (`follow` false), or with no id from
  * a loom that has modes. The id is this send's: a failed one that adopted its entry while the POST was out is dropped.
  */
 export function accept(
   state: SendsState,
   key: string,
   answer: { id: string; command: boolean },
-  opts: { follow: boolean; modes: boolean },
+  opts: { follow: boolean; modes: boolean; working?: boolean },
   now: number,
 ): SendsState {
   const others = answer.id === '' ? [] : state.sends.filter((s) => s.key !== key && s.id === answer.id)
   const own = others.reduce((held, other) => drop(held, other.key), state)
   const unfollowable = !opts.follow || (answer.id === '' && opts.modes)
+  if (answer.command && opts.follow && opts.working) {
+    return change(own, key, { state: 'queued_command', id: answer.id, acceptedAt: now })
+  }
   if (answer.command || unfollowable || own.hidden.includes(answer.id)) return drop(own, key)
   return change(own, key, { state: 'accepted', id: answer.id, acceptedAt: now })
 }
@@ -253,6 +263,16 @@ export function observe(
   return changed ? { ...held, sends } : held
 }
 
+/**
+ * Ends the commands that wait once a view of the session that landed at `viewAt`, read after loom took them, shows no
+ * turn under way: they ran, or the session that held them is gone.
+ */
+export function endCommands(state: SendsState, status: SessionStatus, viewAt: number): SendsState {
+  if (turnUnderWay(status)) return state
+  const sends = state.sends.filter((s) => s.state !== 'queued_command' || viewAt <= s.acceptedAt)
+  return sends.length === state.sends.length ? state : { ...state, sends }
+}
+
 type Matched = Pick<LocalSend, 'sinceTurn' | 'queued' | 'sentAt'>
 
 /**
@@ -264,6 +284,11 @@ function notBefore(send: Matched): number | null {
   // Times are parsed: as strings, '10:00:00.5Z' sorts before '10:00:00Z'.
   if (send.queued !== '') return Date.parse(send.queued)
   return send.sinceTurn === -1 && send.sentAt !== undefined ? send.sentAt - CLOCK_MARGIN_MS : null
+}
+
+function begunAfter(turn: Turn, send: Matched): boolean {
+  const from = notBefore(send)
+  return from === null ? turn.id > send.sinceTurn : Date.parse(turn.at) >= from
 }
 
 /** Whether the reader would take the words apart: they hold a pasted block, or end as a block's opening line begins. */
@@ -318,9 +343,7 @@ function holdsFiles(part: MessagePart, files: MessageFile[]): boolean {
  */
 export function carries(turn: Turn, send: Pick<LocalSend, 'text' | 'files'> & Matched): boolean {
   if (turn.from !== 'you') return false
-  const from = notBefore(send)
-  const after = from === null ? turn.id > send.sinceTurn : Date.parse(turn.at) >= from
-  if (!after) return false
+  if (!begunAfter(turn, send)) return false
   const words = send.text.trim()
   const parts = readAgentMessage(turn.text, turn.cut)
   if (send.files.length > 0) {
@@ -335,6 +358,36 @@ export function carries(turn: Turn, send: Pick<LocalSend, 'text' | 'files'> & Ma
 /** Whether loom may have the message though the POST has given no answer: a turn that carries it shows it did. */
 function unanswered(send: LocalSend): boolean {
   return send.state === 'sending' || (send.state === 'failed' && send.failure === 'unanswered')
+}
+
+/** Whether the send is a command that a turn of its own may end. */
+function awaitsRun(send: LocalSend): boolean {
+  return send.state === 'queued_command' || (unanswered(send) && isLoomCommand(send.text))
+}
+
+/**
+ * Whether `turn` may be the run of the command: it is all the turn holds, but loom writes its spaces its own way. For
+ * one that got no answer the text is enough, or a turn loom doesn't mark as a command would leave it a Retry that runs
+ * it twice.
+ */
+function mayBeRun(turn: Turn, send: LocalSend): boolean {
+  if (turn.from !== 'you' || !begunAfter(turn, send)) return false
+  if (send.state === 'queued_command' && !turn.command) return false
+  const [ran, sent] = [turn.text, send.text].map((text) => text.trim().replace(/\s+/g, ' '))
+  return ran === sent || (turn.cut && sent.startsWith(ran))
+}
+
+/** The turn each command ran as, by the send's key: the oldest that may be it, in the order sent. A turn goes to one send. */
+function runs(sends: LocalSend[], turns: Turn[]): Map<string, number> {
+  const ran = new Map<string, number>()
+  const taken = new Set<number>()
+  for (const send of sends) {
+    const turn = awaitsRun(send) && turns.find((t) => !taken.has(t.id) && mayBeRun(t, send))
+    if (!turn) continue
+    taken.add(turn.id)
+    ran.set(send.key, turn.id)
+  }
+  return ran
 }
 
 /**
@@ -361,6 +414,7 @@ export interface Settled {
  * doesn't. A loom without modes has no list, and every message becomes a turn, so there a send waits for it.
  * A `next_step` message whose turn may be on a page not loaded (`earlier`) is not given up until the pages reach
  * back: marked read mid-turn, it would show beside its turn once that page was loaded.
+ * A command that waits ends with the turn it ran as, and is never one read mid-turn.
  * A send still out is never ended: its POST may yet be refused, and its row is what shows that.
  */
 export function settle(
@@ -371,9 +425,11 @@ export function settle(
   earlier: number | null = null,
 ): Settled {
   const steered: LocalSend[] = []
-  const sends = state.sends.filter((send) => {
-    const carried = () => turns.some((turn) => carries(turn, send))
+  const ran = runs(state.sends, turns)
+  const kept = state.sends.filter((send) => {
+    const carried = () => (awaitsRun(send) ? ran.has(send.key) : turns.some((turn) => carries(turn, send)))
     if (send.state === 'sending') return true
+    if (send.state === 'queued_command') return !carried()
     if (send.state !== 'accepted') return !(unanswered(send) && carried())
     if (modes && send.leftAt === null) return true
     if (carried()) return false
@@ -383,7 +439,13 @@ export function settle(
     steered.push(send)
     return false
   })
-  return { state: sends.length === state.sends.length ? state : { ...state, sends }, steered }
+  // The turns that may be the run of a command and went to others stay loaded once those others are gone.
+  const sends = kept.map((send) => {
+    const last = awaitsRun(send) && !ran.has(send.key) && turns.filter((turn) => mayBeRun(turn, send)).at(-1)
+    return last ? { ...send, sinceTurn: last.id } : send
+  })
+  const same = sends.length === state.sends.length && sends.every((send, i) => send === state.sends[i])
+  return { state: same ? state : { ...state, sends }, steered }
 }
 
 /** When the next turns read is owed: the earliest end of a wait that no landed read has reached, else null. */
@@ -460,8 +522,10 @@ export function rows(
         pending: send?.state === 'sending',
       }
     })
+  const ran = runs(state.sends, turns)
   const local = state.sends.flatMap((send): WaitingRow[] => {
-    if ((send.state === 'accepted' || unanswered(send)) && turns.some((turn) => carries(turn, send))) return []
+    if (ran.has(send.key)) return []
+    if (!awaitsRun(send) && (send.state === 'accepted' || unanswered(send)) && turns.some((turn) => carries(turn, send))) return []
     const row = {
       key: send.key,
       text: send.text,
@@ -484,6 +548,8 @@ export function rows(
         const other = send.failure === 'refused' && send.mode !== null && send.mode !== 'when_finished'
         return [{ ...row, kind: 'failed', error: send.error, retry: other ? 'when_finished' : 'same' }]
       }
+      case 'queued_command':
+        return [{ ...row, kind: 'command' }]
       case 'accepted': {
         const unloaded = send.mode === 'next_step' && !reachesBack(turns, earlier, send)
         return unloaded || listed.some((e) => e.id === send.id) ? [] : [{ ...row, kind: 'handed' }]

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { holdsBack, putBack, takesFocusBack } from './messageBox'
+import { commandHeld, holdsBack, putBack, takesFocusBack } from './messageBox'
 
 describe('putBack', () => {
   it('puts an unsent message back into an empty box as it was', () => {
@@ -46,5 +46,17 @@ describe('takesFocusBack', () => {
   it('is not when the person went elsewhere, or a dialog covers the box', () => {
     expect(takesFocusBack({ ...free, elsewhere: true })).toBe(false)
     expect(takesFocusBack({ ...free, covered: true })).toBe(false)
+  })
+})
+
+describe('commandHeld', () => {
+  it('is a command in a box that also holds a tag or a file', () => {
+    expect(commandHeld({ command: true, tags: 1, files: false })).toBe(true)
+    expect(commandHeld({ command: true, tags: 0, files: true })).toBe(true)
+  })
+
+  it('is no command alone, and no message', () => {
+    expect(commandHeld({ command: true, tags: 0, files: false })).toBe(false)
+    expect(commandHeld({ command: false, tags: 2, files: true })).toBe(false)
   })
 })

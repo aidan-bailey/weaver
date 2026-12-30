@@ -72,6 +72,7 @@ function Row({ row, actions, working, disabled, busy, errorFallback, home, takeF
   let status = ''
   if (row.kind === 'sending') status = t('chat.waiting.sending')
   else if (row.kind === 'failed') status = t('chat.waiting.notSent', { error: getLocalizedError(row.error, t, errorFallback) })
+  else if (row.kind === 'command') status = t('chat.waiting.command')
   else if (row.kind === 'waiting') {
     // Loom holds a message whose mode it doesn't name until the turn ends.
     const mode = CHAT_SEND_MODES.find((m) => m === row.mode) ?? 'when_finished'

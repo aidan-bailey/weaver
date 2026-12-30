@@ -153,6 +153,27 @@ export interface Undelivered {
   failed?: string
 }
 
+/** One slash command of a session, from loom's commandJSON (internal/web/reads.go). Its texts are loom's and its plugins'. */
+export interface LoomCommand {
+  /** Without the slash. */
+  name: string
+  description: string
+  source: 'builtin' | 'plugin' | 'user' | 'project' | 'mcp'
+  /** The plugin it comes from, '' for none. */
+  plugin: string
+  args: 'none' | 'optional' | 'required'
+  /** A chat may run it. */
+  runnable: boolean
+  /** Why a chat may not, '' where it may. */
+  refusal: string
+}
+
+export interface LoomCommands {
+  commands: LoomCommand[] | null
+  /** When the list last changed, RFC 3339. */
+  at: string
+}
+
 /**
  * A session's push state (loom docs/specs/web-api.md, `Push`): whether its workspace pushes on commit, the last head
  * pushed since loom's daemon started and when (`''` for none), and the latest failure (`''` once a push succeeds)

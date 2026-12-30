@@ -27,8 +27,8 @@ const RESERVED_NAME = 'me'
 // Go's \s is ASCII-only (tab, newline, form feed, carriage return, space),
 // unlike JavaScript's, so spell it out: a no-break space does not end a token.
 const TOKEN_PATTERN = /^\/([A-Za-z0-9:-]+)(?:[\t\n\f\r ]|$)/
-const TOKEN_CHARS = /^[A-Za-z0-9:-]*$/
-const LEADING_TOKEN = /^\/[A-Za-z0-9:-]*/
+/** A character an invocation's name may hold. */
+export const SKILL_CHARS = /[A-Za-z0-9:-]/
 
 export function utf8Bytes(s: string): number {
   return new TextEncoder().encode(s).length
@@ -49,12 +49,13 @@ export function parseSkillToken(text: string): { token: string; personal: boolea
  * What the person has typed of a command, for the picker: the text between the
  * leading slash and the caret, or null when the picker should be closed (the
  * slash is not the first character, the caret is before it, or the text up to
- * the caret is not a token the server would read).
+ * the caret is not a token the server would read). `chars` matches a character
+ * a name may hold, here and in `applySkillPick`.
  */
-export function pickerQuery(text: string, caret: number): string | null {
+export function pickerQuery(text: string, caret: number, chars: RegExp = SKILL_CHARS): string | null {
   if (!text.startsWith('/') || caret < 1) return null
   const typed = text.slice(1, caret)
-  return TOKEN_CHARS.test(typed) ? typed : null
+  return Array.from(typed).every((c) => chars.test(c)) ? typed : null
 }
 
 /**
@@ -62,9 +63,10 @@ export function pickerQuery(text: string, caret: number): string | null {
  * typed, one space or tab right after the token is dropped, the rest of the
  * message stays, and the caret lands after the inserted `command `.
  */
-export function applySkillPick(text: string, command: string): { text: string; caret: number } {
-  const token = LEADING_TOKEN.exec(text)?.[0] ?? ''
-  const rest = text.slice(token.length).replace(/^[\t ]/, '')
+export function applySkillPick(text: string, command: string, chars: RegExp = SKILL_CHARS): { text: string; caret: number } {
+  let end = text.startsWith('/') ? 1 : 0
+  while (end > 0 && end < text.length && chars.test(text[end])) end++
+  const rest = text.slice(end).replace(/^[\t ]/, '')
   const inserted = `${command} `
   return { text: inserted + rest, caret: inserted.length }
 }

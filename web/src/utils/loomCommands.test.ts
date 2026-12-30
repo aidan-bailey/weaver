@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { isLoomCommand } from './loomCommands'
+import type { LoomCommand } from '@/api/loomTypes'
+import { commandEntries, isLoomCommand } from './loomCommands'
 
 describe('isLoomCommand', () => {
   // The cases of TestAgentSessionHandler_Send_CommandTakesNoMode (api/internal/handler/agent_session_test.go): the API
@@ -14,7 +15,55 @@ describe('isLoomCommand', () => {
     ['fix /compact', false],
     ['/' + 'a'.repeat(128), true],
     ['/' + 'a'.repeat(129), false],
+    ['/usr/bin', false],
+    ['/a_b:c', true],
+    ['/ x', false],
   ])('%j: %s', (text, command) => {
     expect(isLoomCommand(text)).toBe(command)
+  })
+})
+
+describe('commandEntries', () => {
+  const command = (name: string, extra: Partial<LoomCommand> = {}): LoomCommand => ({
+    name,
+    description: 'd',
+    source: 'user',
+    plugin: '',
+    args: 'optional',
+    runnable: true,
+    refusal: '',
+    ...extra,
+  })
+  const names = (list: LoomCommand[], query = '') => commandEntries(list, query, 'needs an argument').map((e) => e.command)
+
+  it("lists the commands a chat may run, in loom's order", () => {
+    const list = [command('review'), command('help', { runnable: false, refusal: 'no' }), command('compact')]
+    expect(names(list)).toEqual(['/review', '/compact'])
+  })
+
+  it('lists a name once, as its first', () => {
+    const list = [command('review', { description: 'one' }), command('review', { description: 'two' })]
+    expect(commandEntries(list, '', '')).toEqual([{ command: '/review', description: 'one' }])
+  })
+
+  it('puts the names that start with the query before those that hold it, or whose description does', () => {
+    const list = [
+      command('tidy', { description: 'Compact the notes' }),
+      command('plugin:compact'),
+      command('Compact'),
+      command('clear'),
+      command('compare'),
+    ]
+    expect(names(list, 'comp')).toEqual(['/Compact', '/compare', '/tidy', '/plugin:compact'])
+    expect(names(list, 'COMPACT')).toEqual(['/Compact', '/tidy', '/plugin:compact'])
+    expect(names(list, 'zzz')).toEqual([])
+  })
+
+  it('notes a command that needs an argument', () => {
+    const list = [command('model', { args: 'required' }), command('clear', { args: 'none' })]
+    expect(commandEntries(list, '', 'needs an argument')).toEqual([
+      { command: '/model', description: 'd', note: 'needs an argument' },
+      { command: '/clear', description: 'd' },
+    ])
   })
 })

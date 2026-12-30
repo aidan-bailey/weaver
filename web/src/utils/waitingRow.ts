@@ -5,7 +5,8 @@ import type { ChatSendMode } from './sendMode'
 /** One row under a chat's transcript: a message it was sent that the transcript does not show yet. */
 export interface WaitingRow {
   key: string
-  kind: 'sending' | 'failed' | 'waiting' | 'handed'
+  /** 'command': a slash command the server took, which runs once the agent is free; nothing can be done with it. */
+  kind: 'sending' | 'failed' | 'waiting' | 'handed' | 'command'
   text: string
   /** What to draw, for a chat whose texts carry blocks; absent, `text` is drawn as it is. */
   parts?: MessagePart[]

@@ -1,5 +1,5 @@
 // Ported from loom internal/web/ui/src/conversation/ReplyBox.tsx @ e68262ec.
-import type { ReactElement, Ref } from 'react'
+import { useCallback, type ReactElement, type Ref } from 'react'
 import { useTranslation } from 'react-i18next'
 import { searchAgentTags } from '@/api/agentSessions'
 import type { AssistantStoredTag } from '@/api/assistantTypes'
@@ -7,11 +7,12 @@ import { getNamespaceSlug } from '@/api/client'
 import type { Session } from '@/api/loomTypes'
 import { MessageBox, type MessageBoxHandle } from '@/components/chat/MessageBox'
 import type { MessageHome } from '@/components/chat/SentMessage'
+import { useAgentCommands } from '@/hooks/useAgentCommands'
 import type { AgentSends } from '@/hooks/useAgentSends'
 import { useSendMode } from '@/hooks/useSendMode'
 import { canReply } from '@/utils/agentSession'
 import { MAX_MESSAGE_BYTES } from '@/utils/loomAsks'
-import { isLoomCommand } from '@/utils/loomCommands'
+import { commandEntries, isLoomCommand, LOOM_COMMAND_CHARS } from '@/utils/loomCommands'
 import { namespacedKey } from '@/utils/namespacedKey'
 import { CHAT_SEND_MODES, defaultSendMode, type ChatSendMode } from '@/utils/sendMode'
 import { MUTED } from '@/components/ui/styles'
@@ -29,11 +30,19 @@ interface ReplyBoxProps {
 
 /**
  * ReplyBox sends a reply to the session from the shared message box, held to loom's message limit. Where the
- * session's loom has send modes it offers them, and Stop while a turn runs.
+ * session's loom has send modes it offers them, and Stop while a turn runs. `/` offers the session's commands.
  */
 export function ReplyBox({ boxRef, sessionKey, session, sends, home }: ReplyBoxProps): ReactElement | null {
   const { t } = useTranslation()
   const sendMode = useSendMode()
+  const { projectKey, itemNumber } = home
+  // Named also when it is the active one: the keys' roots are none that a switch of namespace resets.
+  const namespace = home.namespace ?? getNamespaceSlug() ?? 'default'
+  const { commands, load: loadCommands } = useAgentCommands({ sessionKey, projectKey, itemNumber, namespace })
+  const entries = useCallback(
+    (query: string) => commands && commandEntries(commands, query, t('agent.commands.needsArgument')),
+    [commands, t],
+  )
   if (!canReply(session)) {
     return session.group === 'paused' ? <p className={`text-xs ${MUTED}`}>{t('agent.reply.paused')}</p> : null
   }
@@ -43,9 +52,6 @@ export function ReplyBox({ boxRef, sessionKey, session, sends, home }: ReplyBoxP
     return true
   }
   const working = session.status === 'Running'
-  const { projectKey, itemNumber } = home
-  // Named also when it is the active one: the key's root is none that a switch of namespace resets.
-  const namespace = home.namespace ?? getNamespaceSlug() ?? 'default'
   return (
     <MessageBox
       key={sessionKey}
@@ -70,6 +76,13 @@ export function ReplyBox({ boxRef, sessionKey, session, sends, home }: ReplyBoxP
       stop={sends.modes && working ? { onStop: sends.stop, busy: sends.stopping } : undefined}
       notice={sends.notice}
       limit={{ bytes: MAX_MESSAGE_BYTES, message: t('agent.reply.tooLong') }}
+      commandPicker={{
+        entries,
+        chars: LOOM_COMMAND_CHARS,
+        label: t('agent.commands.picker'),
+        none: t('agent.commands.none'),
+        onOpen: loadCommands,
+      }}
       tagPicker={{
         search: (q, signal) => searchAgentTags(projectKey, itemNumber, q, namespace, signal),
         searchKey: (q) => namespacedKey(['agent-tags', projectKey, itemNumber, q], namespace),

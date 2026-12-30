@@ -106,6 +106,14 @@ export function AgentConversation({ sessionKey, projectKey, itemNumber, namespac
     el.scrollTop = el.scrollHeight
     metrics.current = measure(el)
   }, [sends.sent, covered])
+  // Opening a fold changes the pane's height with no scroll event, and a reader at the end would still be taken for one
+  // at the next refresh, which scrolls past what they opened. Every fold opens by a click (a key press makes one too),
+  // and has its height by the next frame. A fold's `toggle` event won't do: it also comes when a turn opens or closes
+  // its own folds, and a reader at the end must go on following then.
+  const measureAfterClick = () =>
+    requestAnimationFrame(() => {
+      if (pane.current !== null && !pane.current.hidden) metrics.current = measure(pane.current)
+    })
   // A row grows when its send fails, by the reason and its buttons: a reader at the end stays there.
   // So does the transcript when a message or the stop line is added to it.
   const drawnRows = [
@@ -130,6 +138,7 @@ export function AgentConversation({ sessionKey, projectKey, itemNumber, namespac
         onScroll={() => {
           if (pane.current !== null) metrics.current = measure(pane.current)
         }}
+        onClick={measureAfterClick}
         hidden={covered}
         className="min-h-24 flex-1 overflow-y-auto overscroll-contain pr-1 [@media(max-height:719px)]:min-h-11 [@media(max-height:719px)]:[&_article:last-child]:mb-0"
       >

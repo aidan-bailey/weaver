@@ -2437,6 +2437,48 @@ test.describe('AI assistant (admin)', () => {
     await expect(temp).toBeHidden();
   });
 
+  test('in the temp chat a skill is picked with the mouse, and Escape closes only the list', async ({ page, request }) => {
+    test.setTimeout(60_000);
+    const token = specAdmin().token;
+    const seen = await freshChat(request);
+    const n = `e2e-sk-${randomUUID().slice(0, 8)}`;
+    try {
+      await api.createAssistantSkill(request, token, '/user/assistant-skills', { name: n, description: 'Temp skill', body: 'TEMP BODY' });
+      await page.goto('/admin/integrations');
+      const panel = await openPanel(page);
+      const temp = await openTempChat(page, panel);
+      const input = temp.getByTestId('assistant-input');
+      const listbox = page.getByRole('listbox', { name: 'Skills', exact: true });
+      await expect(input).toBeEnabled({ timeout: 15000 });
+
+      await input.pressSequentially('/');
+      // The click fails if the dialog covers the row.
+      await listbox.getByTestId('assistant-skill-option').filter({ hasText: `/me:${n}` }).click();
+      await expect(input).toHaveValue(`/me:${n} `);
+      await expect(input).toBeFocused();
+      await expect(listbox).toBeHidden();
+      await input.pressSequentially('do Y');
+      await input.press('Enter');
+      await expect(temp.getByText('Stub reply.', { exact: true })).toHaveCount(1, { timeout: 15000 });
+      await untilIdle(temp);
+      const turns = await adminTurns(request, seen);
+      expect(turns).toHaveLength(1);
+      expect(turns[0].text).toContain('TEMP BODY');
+      expect(turns[0].text.endsWith('do Y')).toBe(true);
+
+      await input.pressSequentially('/');
+      await expect(listbox).toBeVisible();
+      await input.press('Escape');
+      await expect(listbox).toBeHidden();
+      await expect(temp).toBeVisible();
+      await expect(input).toHaveValue('/');
+      await temp.getByRole('button', { name: 'Close temp chat', exact: true }).click();
+      await expect(temp).toBeHidden();
+    } finally {
+      await deleteSkillsNamed(request, '/user/assistant-skills', n);
+    }
+  });
+
   test('closing the temp chat while its first message is still sending deletes it', async ({ page, request }) => {
     await freshChat(request);
     await page.goto('/admin/integrations');

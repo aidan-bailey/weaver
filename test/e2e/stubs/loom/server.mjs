@@ -155,10 +155,11 @@
 // session that was killed, and `ping {}` every 20 s. `session` carries the session as GET /sessions/{id} answers it.
 // POST /__stub/sessions/{id}/turns (no auth) with {text} adds a turn "Pushed: <text>" and changes nothing else (not the
 // status, last message or since), so a session waiting on its question gets a turn only the stream announces.
-// PUT /__stub/sessions/{id}/state (no auth) with {status?, group?, verdict?, ask?, hold?, legacy?, interrupt_refuse?} sets
-// whichever of them it names; `ask: true` reopens `ask-1` with the stub's question, `ask: false` clears the asks; `hold`
-// and `legacy` change how a send is taken (see sends above), and `interrupt_refuse` is what an interrupt is refused with
-// ('' for none). 404 for an unknown session.
+// PUT /__stub/sessions/{id}/state (no auth) with {status?, group?, verdict?, ask?, hold?, legacy?, interrupt_refuse?,
+// run_commands?} sets whichever of them it names; `ask: true` reopens `ask-1` with the stub's question, `ask: false`
+// clears the asks; `hold` and `legacy` change how a send is taken (see sends above), and `interrupt_refuse` is what an
+// interrupt is refused with ('' for none). `run_commands: true` makes a turn of each waiting command and leaves the
+// status, as while Claude works on one. 404 for an unknown session.
 // PUT /__stub/sessions/{id}/commands (no auth) with {commands?, refuse?} sets the session's slash commands, changed now:
 // `commands` are {name, description?, source?, plugin?} (source defaults to `user`; the rest of each entry follows from
 // loom's rules) and default to the list above; `refuse` is why loom has no list, and refuses every command sent too.
@@ -1176,7 +1177,7 @@ async function stubState(req, res, id) {
     if (typeof body?.[k] === 'boolean') s[k] = body[k]
   }
   if (typeof body?.interrupt_refuse === 'string') s.interruptRefuse = body.interrupt_refuse
-  if (!commandsWait(s)) runWaitingCommands(s)
+  if (body?.run_commands === true || !commandsWait(s)) runWaitingCommands(s)
   send(res, 200, {})
 }
 

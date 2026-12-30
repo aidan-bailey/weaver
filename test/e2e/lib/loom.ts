@@ -441,11 +441,13 @@ export async function deliverStubMessage(request: APIRequestContext, id: number,
  * send in its undelivered list instead of turning it into a turn, and `legacy: true` makes the session a loom without
  * that list, whose send answers no id and which has neither interrupt nor cancel. `interrupt_refuse` is the text the
  * stub refuses an interrupt with. It also refuses one while an ask is open, whatever the status, as loom does.
+ * `run_commands: true` gives each waiting slash command its turn and leaves the session Running, as while Claude works
+ * on it.
  */
 export async function setStubState(
   request: APIRequestContext,
   id: number,
-  state: { status?: string; group?: string; verdict?: string; ask?: boolean; label?: string | null; hold?: boolean; legacy?: boolean; interrupt_refuse?: string },
+  state: { status?: string; group?: string; verdict?: string; ask?: boolean; label?: string | null; hold?: boolean; legacy?: boolean; interrupt_refuse?: string; run_commands?: boolean },
 ): Promise<void> {
   const res = await request.put(`${LOOM_STUB_URL}/__stub/sessions/${id}/state`, { data: state });
   if (!res.ok()) throw new Error(`Stub state set failed (${res.status()}): ${await res.text()}`);

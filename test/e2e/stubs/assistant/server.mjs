@@ -78,7 +78,7 @@
 // is_error, a waiting approval is cancelled, then text_done and turn_done come with "stopped". The process stays, and a
 // line that still waits runs next.
 //   POST /__stub/steer {on:false} makes this an older runner, which has none of that: no "line" events, no "busy", no
-//   `steer` in the status or the live list, 409 for any turn request while one runs, no interrupt or lines route, and no
+//   `steer` in the live list, 409 for any turn request while one runs, no interrupt or lines route, and no
 //   tool events around an approval. POST /__stub/steer {on:true} or a reset turns it back.
 //   POST /__stub/crash?conversation=<id> ends the chat's process as a crash of Claude Code does: error claude_crashed and
 //   turn_done when a turn ran, then process_exited. The lines it had not read are forgotten.
@@ -845,7 +845,6 @@ const server = http.createServer(async (req, res) => {
         api_key_set: true,
         context7_key_set: true,
         tool_sets: TOOL_SETS,
-        ...(steers && { steer: true }),
       })
     }
     if (req.method === 'GET' && path === '/v1/conversations') {

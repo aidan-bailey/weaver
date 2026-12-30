@@ -3,7 +3,7 @@ import type { APIRequestContext, Page } from '@playwright/test';
 import { test as base, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { withCleanup } from '../../lib/cleanup';
-import { createAssistantAdmin, resetDock, setAssistantEnabled, stubTurns } from '../../lib/assistant';
+import { createAssistantAdmin, releaseStubRuns, resetDock, setAssistantEnabled, stubTurns, untilIdle } from '../../lib/assistant';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -75,11 +75,10 @@ async function backlogItem(request: APIRequestContext, title: string) {
 }
 
 /**
- * Moves the item to the `open` status on its page, through the status control, and waits for the item's PATCH
+ * Moves the item, whose page is open, to the `open` status through the status control, and waits for the item's PATCH
  * (the move's actions run in it; leaving the page first would cancel it). The workflow names `open` "Triaged".
  */
-async function moveToOpen(page: Page, itemNumber: number): Promise<void> {
-  await page.goto(`/d/projects/${proj().key}/items/${itemNumber}`);
+async function moveHereToOpen(page: Page, itemNumber: number): Promise<void> {
   const sidebar = page.getByRole('complementary', { name: 'Properties' });
   const statusSelect = sidebar.locator('div', { has: page.locator('> label', { hasText: /^Status$/ }) }).first().locator('select');
   await expect(statusSelect).toHaveValue('backlog', { timeout: 15000 });
@@ -89,6 +88,12 @@ async function moveToOpen(page: Page, itemNumber: number): Promise<void> {
   await statusSelect.selectOption({ label: 'Triaged' });
   expect((await patched).ok()).toBe(true);
   await expect(statusSelect).toHaveValue('open', { timeout: 15000 });
+}
+
+/** Opens the item's page and moves the item to `open` there. */
+async function moveToOpen(page: Page, itemNumber: number): Promise<void> {
+  await page.goto(`/d/projects/${proj().key}/items/${itemNumber}`);
+  await moveHereToOpen(page, itemNumber);
 }
 
 /** Waits for the stub to receive this item's prompt-only run: the prompt as typed, with no skill block. */
@@ -294,6 +299,61 @@ test.describe('AI assistant: transition action runs a second agent', () => {
           failures.push(e);
         });
         if (failures.length > 0) throw failures[0];
+      },
+    );
+  });
+
+  // A chat's view says whether it takes messages mid-turn, and no event does: a tab that read it before the run
+  // learns of the run from the run's message.
+  test('a run that starts in a chat that is open locks its box until it ends', async ({ page, request }) => {
+    test.setTimeout(120_000);
+    await resetDock(request, specAdmin().token);
+    await withCleanup(
+      'run in an open chat',
+      async () => {
+        await api.updateTransitionAction(request, getAdminToken(), wf().id, transitionId!, actionId!, { prompt: 'hold tool for {{display_id}}' });
+        const item = await backlogItem(request, 'Run the checker in an open chat');
+        await page.goto(`/d/projects/${proj().key}/items/${item.item_number}`);
+        await page.getByTestId('assistant-toggle').click();
+        const panel = page.getByTestId('dock');
+        const tabs = panel.getByTestId('dock-tabs');
+        await tabs.getByRole('button', { name: 'Chat with another agent', exact: true }).click();
+        await page
+          .getByRole('menu', { name: 'Agents to chat with', exact: true })
+          .getByRole('menuitem', { name: new RegExp(`^${AGENT_NAME}`) })
+          .click();
+        await expect(tabs.getByRole('button', { name: AGENT_NAME, exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+        const input = panel.getByTestId('assistant-input');
+        const options = panel.getByRole('button', { name: 'Send options', exact: true });
+        const stop = panel.getByRole('button', { name: 'Stop', exact: true });
+        const replies = panel.getByText('Stub reply.', { exact: true });
+        await expect(input).toBeEnabled({ timeout: 15000 });
+        await input.fill('hello');
+        await input.press('Enter');
+        await expect(replies).toHaveCount(1, { timeout: 15000 });
+        await untilIdle(panel);
+        await expect(options).toBeVisible();
+
+        await moveHereToOpen(page, item.item_number);
+        await expect(panel.getByTestId('assistant-user-run')).toHaveText('Run by moving Backlog → Triaged', { timeout: 60_000 });
+        await expect(panel.getByTestId('assistant-running-tool')).toHaveText('get_items', { timeout: 15000 });
+        await expect(input).toBeDisabled();
+        await expect(options).toHaveCount(0);
+        await expect(stop).toHaveCount(0);
+
+        await expect.poll(() => releaseStubRuns(request), { timeout: 10000 }).toBeGreaterThan(0);
+        await expect(replies).toHaveCount(2, { timeout: 15000 });
+        await untilIdle(panel);
+        await expect(input).toBeEnabled();
+        await expect(options).toBeVisible({ timeout: 15000 });
+        await expect(stop).toHaveCount(0);
+      },
+      async () => {
+        // A test that failed half way may leave its run held; the prompt goes back whether or not the release works.
+        await releaseStubRuns(request).finally(() =>
+          api.updateTransitionAction(request, getAdminToken(), wf().id, transitionId!, actionId!, { prompt: RUN_PROMPT }),
+        );
       },
     );
   });

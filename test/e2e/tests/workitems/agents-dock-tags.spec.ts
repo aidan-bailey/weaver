@@ -269,7 +269,8 @@ test.describe('Tags in the agent chat', () => {
 
       await reply.fill('');
       const searches = tagSearches(page);
-      await reply.pressSequentially(`/compact @${target.word}`);
+      // Not the word searched above: its answer is kept, so a picker would ask for nothing.
+      await reply.pressSequentially(`/compact @${testProject.key}`);
       // A bounded wait, longer than the picker's delay; a stop would have gone out with the key too.
       await page.waitForTimeout(2000);
       expect(searches).toEqual([]);

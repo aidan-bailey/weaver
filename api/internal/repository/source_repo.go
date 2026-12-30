@@ -233,16 +233,25 @@ func (r *SourceRepoRepository) ListAcross(ctx context.Context, catalogNamespaceI
 	return result, hasMore, nil
 }
 
-// updateSourceRepoQuery is SourceRepoRepository.Update's statement.
-const updateSourceRepoQuery = `UPDATE source_repositories
+// updateSourceRepoQuery is SourceRepoRepository.Update's statement. Writing the
+// code graph switch off also deletes the repository's graph, leased or not, in
+// the same statement, so that turning it on again starts afresh, without the old
+// graph or the wait after its last failure.
+const updateSourceRepoQuery = `WITH updated AS (
+	 UPDATE source_repositories
 	 SET name = $2, token_enc = $3, sync_status = $4, sync_error = $5, loom_workspace = $6,
 	     code_intelligence = $7, code_graph = $8, updated_at = now()
 	 WHERE id = $1 AND deleted_at IS NULL
-	 RETURNING updated_at`
+	 RETURNING id, code_graph, updated_at
+	), dropped AS (
+	 DELETE FROM repository_code_graphs AS g USING updated u
+	 WHERE g.source_repository_id = u.id AND NOT u.code_graph
+	)
+	SELECT updated_at FROM updated`
 
 // Update writes the fields a client can change (name, token, loom workspace,
 // code intelligence, code graph) and the sync status the service resets
-// alongside a token change.
+// alongside a token change. With the code graph off, the stored graph is deleted.
 func (r *SourceRepoRepository) Update(ctx context.Context, repo *model.SourceRepo) error {
 	err := r.db.QueryRowContext(ctx, updateSourceRepoQuery,
 		repo.ID, repo.Name, repo.TokenEnc, repo.SyncStatus, repo.SyncError, repo.LoomWorkspace,

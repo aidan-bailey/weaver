@@ -112,3 +112,12 @@ func TestUpdate_WritesCodeGraph(t *testing.T) {
 		t.Errorf("the UPDATE lost its other fields or its guard: %s", updateSourceRepoQuery)
 	}
 }
+
+// TestDB_CodeGraph_OffAndOnStartsAfresh checks what the statement does.
+func TestUpdate_SwitchingCodeGraphOffDeletesTheGraph(t *testing.T) {
+	for _, want := range []string{"DELETE FROM repository_code_graphs", "RETURNING id, code_graph, updated_at", "NOT u.code_graph"} {
+		if !strings.Contains(updateSourceRepoQuery, want) {
+			t.Errorf("the statement lacks %q: %s", want, updateSourceRepoQuery)
+		}
+	}
+}

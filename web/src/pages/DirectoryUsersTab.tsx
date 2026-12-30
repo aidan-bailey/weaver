@@ -473,7 +473,7 @@ export function DirectoryUsersTab() {
                     <div className="min-w-0 flex-1">
                       <p className="text-sm font-medium text-gray-900 dark:text-gray-100 truncate">
                         <UserName name={u.display_name} user={u} />
-                        {isSelf && <span className="ml-1 text-xs text-gray-400">({t('common.you')})</span>}
+                        {isSelf && <span className="ms-1 text-xs text-gray-400">({t('common.you')})</span>}
                       </p>
                       <p className="text-xs text-gray-500 dark:text-gray-400 truncate">{u.email}</p>
                     </div>
@@ -616,7 +616,7 @@ export function DirectoryUsersTab() {
                     <div className="min-w-0 flex-1 overflow-x-auto scrollbar-none">
                       <p className="text-sm whitespace-nowrap">
                         <span className="font-medium text-gray-900 dark:text-gray-100"><UserName name={u.display_name} user={u} /></span>
-                        {isSelf && <span className="ml-1 text-xs text-gray-400">({t('common.you')})</span>}
+                        {isSelf && <span className="ms-1 text-xs text-gray-400">({t('common.you')})</span>}
                         <span className="ml-2 text-xs text-gray-500 dark:text-gray-400">{u.email}</span>
                       </p>
                     </div>

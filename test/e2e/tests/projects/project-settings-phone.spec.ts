@@ -170,6 +170,88 @@ test.describe('Project pages on a phone', () => {
   });
 });
 
+test.describe('Project settings in other languages', () => {
+  /** Where the text itself is drawn, which can be wider than the element that holds it. */
+  const textBox = (target: Locator) =>
+    target.evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const { left, right, top, bottom } = range.getBoundingClientRect();
+      return { left, right, top, bottom };
+    });
+
+  test('on the narrowest phone the German names of the key and the name are drawn apart', async ({ page, testProject }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.addInitScript(() => localStorage.setItem('weaver_language', 'de'));
+    await page.goto(`/d/projects/${testProject.key}/settings`);
+    const key = page.locator('label').filter({ hasText: /^Projektschlüssel$/ });
+    const name = page.locator('label').filter({ hasText: /^Projektname$/ });
+    await expect(name).toBeVisible({ timeout: 15000 });
+    const [a, b] = [await textBox(key), await textBox(name)];
+    expect(a.right <= b.left || a.bottom <= b.top, `the key at ${JSON.stringify(a)}, the name at ${JSON.stringify(b)}`).toBe(true);
+    expect(await sidewaysRange(page)).toBeLessThanOrEqual(0);
+
+    // With room for both, they stand side by side as before.
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await expect.poll(async () => (await textBox(name)).top - (await textBox(key)).top).toBe(0);
+  });
+
+  test('in Arabic the mark that says a row is you stands off your name', async ({ page, testUser, testProject }) => {
+    await page.addInitScript(() => localStorage.setItem('weaver_language', 'ar'));
+    await page.goto(`/d/projects/${testProject.key}/settings?tab=users`);
+    const row = page.getByTestId(`member-row-${testUser.id}`);
+    const mark = row.getByText('(أنت)', { exact: true });
+    await expect(mark).toBeVisible({ timeout: 15000 });
+    // The name is bare text just before the mark.
+    const gap = await mark.evaluate((you) => {
+      const name = document.createRange();
+      name.selectNode(you.previousSibling!);
+      return { name: name.toString(), px: name.getBoundingClientRect().left - you.getBoundingClientRect().right };
+    });
+    expect(gap.name).toBe(testUser.displayName);
+    expect(gap.px).toBeGreaterThanOrEqual(3);
+  });
+
+  test('in Arabic the arrow beside a long row of escalation recipients stands where the row goes on', async ({ page, request, testUser, testProject }) => {
+    const teams = [];
+    for (const team of ['Customer Support', 'Platform Engineering', 'Site Reliability', 'Account Management', 'Incident Response']) {
+      teams.push(await api.createTeam(request, testUser.token, testProject.key, { name: team }));
+    }
+    await api.createEscalationList(request, testUser.token, testProject.key, {
+      name: 'Everyone',
+      levels: [{ threshold_pct: 100, user_ids: [], team_ids: teams.map((team) => team.id) }],
+    });
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.addInitScript(() => localStorage.setItem('weaver_language', 'ar'));
+    await page.goto(`/d/projects/${testProject.key}/workflows`);
+    await page.getByRole('main').getByRole('button', { name: 'التصعيد', exact: true }).click({ timeout: 15000 });
+    await page.getByRole('button', { name: /Everyone/ }).first().click();
+
+    const left = page.getByRole('button', { name: 'التمرير إلى اليسار', exact: true });
+    const right = page.getByRole('button', { name: 'التمرير إلى اليمين', exact: true });
+    await expect(left).toBeVisible();
+    await expect(right).toHaveCount(0);
+    // The row of names stands beside its arrow, and starts at its right end.
+    const names = left.locator('..').locator('> div');
+    const scrolled = () => names.evaluate((row) => Math.round(row.scrollLeft));
+    expect((await box(left)).x).toBeLessThan((await box(names)).x);
+    expect(await scrolled()).toBe(0);
+
+    await left.click();
+    // One press moves it 120 px, and the row, narrower by the arrow that comes, counts that as moved too.
+    await expect.poll(scrolled).toBeLessThanOrEqual(-120);
+    await expect(right).toBeVisible();
+    expect((await box(right)).x).toBeGreaterThan((await box(names)).x);
+
+    // So the way back can take a second press.
+    await expect(async () => {
+      if (await right.isVisible()) await right.click();
+      await expect(right).toHaveCount(0, { timeout: 1000 });
+    }).toPass({ timeout: 10000 });
+    expect(await scrolled()).toBe(0);
+  });
+});
+
 test.describe('The on-call page and the invites at other widths and in other languages', () => {
   /** A team of the test user's with an on-call rotation that started on 1 January 2026. */
   async function teamOnCall(request: APIRequestContext, token: string, projectKey: string, ...userIds: string[]) {

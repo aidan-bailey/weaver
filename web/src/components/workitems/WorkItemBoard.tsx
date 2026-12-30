@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useId, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
+import { BoardScroller } from './BoardScroller'
 import { PriorityBadge } from './PriorityBadge'
 import { ComplexityBadge } from './ComplexityBadge'
 import { isComplexity } from '@/utils/complexity'
@@ -19,8 +20,6 @@ import type { WorkflowStatus } from '@/api/workflows'
 import { isBlocked } from '@/utils/dependencies'
 import { isPlainLeftClick, middleClickProps, openInNewWindow } from '@/utils/middleClick'
 import { descriptionPreview, groupIntoColumns, isClosedCategory, type BoardColumn } from '@/utils/workItemBoard'
-
-const COLUMN_WIDTH = 304 // 288px (w-72) + 16px gap (gap-4 = 1rem)
 
 /**
  * The root of a page that shows a board. From lg up the page is as tall as the window allows and the
@@ -95,7 +94,6 @@ export function WorkItemBoard<T extends WorkItem>({
   isPending,
   banner,
 }: WorkItemBoardProps<T>) {
-  const { t } = useTranslation()
   const idPrefix = useId()
   const [draggedItem, setDraggedItem] = useState<T | null>(null)
   const [hoveredColumn, setHoveredColumn] = useState<string | null>(null)
@@ -143,138 +141,72 @@ export function WorkItemBoard<T extends WorkItem>({
     moves.onMove(draggedItem, key)
   }, [draggedItem, moves, canDropOn])
 
-  const scrollContainerRef = useRef<HTMLDivElement>(null)
-  const [canScrollLeft, setCanScrollLeft] = useState(false)
-  const [canScrollRight, setCanScrollRight] = useState(false)
-
-  const updateScrollIndicators = useCallback(() => {
-    const el = scrollContainerRef.current
-    if (!el) return
-    setCanScrollLeft(el.scrollLeft > 0)
-    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 1)
-  }, [])
-
-  useEffect(() => {
-    const el = scrollContainerRef.current
-    if (!el) return
-    updateScrollIndicators()
-    el.addEventListener('scroll', updateScrollIndicators, { passive: true })
-    const ro = new ResizeObserver(updateScrollIndicators)
-    ro.observe(el)
-    return () => {
-      el.removeEventListener('scroll', updateScrollIndicators)
-      ro.disconnect()
-    }
-  }, [updateScrollIndicators, columns.length])
-
-  const scrollBy = useCallback((direction: 'left' | 'right') => {
-    const el = scrollContainerRef.current
-    if (!el) return
-    const currentScroll = el.scrollLeft
-    if (direction === 'right') {
-      // Snap to the start of the next hidden column
-      const nextColumnStart = (Math.floor(currentScroll / COLUMN_WIDTH) + 1) * COLUMN_WIDTH
-      el.scrollTo({ left: nextColumnStart, behavior: 'smooth' })
-    } else {
-      // Snap to the start of the previous column
-      const prevColumnStart = (Math.ceil(currentScroll / COLUMN_WIDTH) - 1) * COLUMN_WIDTH
-      el.scrollTo({ left: Math.max(0, prevColumnStart), behavior: 'smooth' })
-    }
-  }, [])
-
   return (
     <div className={BOARD_ROOT_CLASS}>
       {banner}
-      {canScrollLeft && (
-        <div className="absolute left-0 top-0 bottom-0 z-20 pointer-events-none" style={{ width: 0 }}>
-          <button
-            type="button"
-            aria-label={t('workitems.board.scrollLeft')}
-            className="pointer-events-auto sticky top-1/2 -translate-y-1/2 ml-1 flex items-center justify-center w-8 h-8 rounded-full bg-white/90 dark:bg-gray-800/90 border border-gray-200 dark:border-gray-600 shadow-md hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300 transition-colors"
-            onClick={() => scrollBy('left')}
-          >
-            <ChevronLeft size={20} />
-          </button>
-        </div>
-      )}
-      {canScrollRight && (
-        <div className="absolute right-0 top-0 bottom-0 z-20 pointer-events-none" style={{ width: 0 }}>
-          <button
-            type="button"
-            aria-label={t('workitems.board.scrollRight')}
-            className="pointer-events-auto sticky top-1/2 -translate-y-1/2 -ml-9 flex items-center justify-center w-8 h-8 rounded-full bg-white/90 dark:bg-gray-800/90 border border-gray-200 dark:border-gray-600 shadow-md hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300 transition-colors"
-            onClick={() => scrollBy('right')}
-          >
-            <ChevronRight size={20} />
-          </button>
-        </div>
-      )}
-      <div ref={scrollContainerRef} className="overflow-x-auto pb-4 lg:min-h-80 lg:grow lg:basis-0">
-        {/* At least as tall as the scrolling box, so a short column is a drop target all the way down. */}
-        <div className="flex min-h-full gap-4">
-          {columns.map((column, index) => {
-            const isValidTarget = draggedItem !== null && canDropOn(column.key)
-            const isHovered = hoveredColumn === column.key
-            const columnClasses = isHovered
-              ? 'border-2 border-dashed border-indigo-400 dark:border-indigo-500 bg-indigo-50/50 dark:bg-indigo-900/20 rounded-lg'
-              : isValidTarget
-                ? 'border-2 border-dashed border-gray-300 dark:border-gray-600 rounded-lg'
-                : draggedItem !== null
-                  ? 'border-2 border-transparent rounded-lg opacity-60'
-                  : ''
-            const headingId = `${idPrefix}-column-${index}`
-            const columnItems = itemsByColumn.get(column.key) ?? []
-            const completed = strikethroughCompleted && isClosedCategory(column.category)
+      <BoardScroller columnCount={columns.length}>
+        {columns.map((column, index) => {
+          const isValidTarget = draggedItem !== null && canDropOn(column.key)
+          const isHovered = hoveredColumn === column.key
+          const columnClasses = isHovered
+            ? 'border-2 border-dashed border-indigo-400 dark:border-indigo-500 bg-indigo-50/50 dark:bg-indigo-900/20 rounded-lg'
+            : isValidTarget
+              ? 'border-2 border-dashed border-gray-300 dark:border-gray-600 rounded-lg'
+              : draggedItem !== null
+                ? 'border-2 border-transparent rounded-lg opacity-60'
+                : ''
+          const headingId = `${idPrefix}-column-${index}`
+          const columnItems = itemsByColumn.get(column.key) ?? []
+          const completed = strikethroughCompleted && isClosedCategory(column.category)
 
-            return (
-              <section
-                key={column.key}
-                aria-labelledby={headingId}
-                className={`min-w-[280px] w-72 shrink-0 p-2 transition-colors ${columnClasses}`}
-                onDragOver={(e) => handleColumnDragOver(e, column.key)}
-                onDragEnter={(e) => handleColumnDragEnter(e, column.key)}
-                onDragLeave={(e) => handleColumnDragLeave(e, column.key)}
-                onDrop={(e) => handleColumnDrop(e, column.key)}
-              >
-                {/* Pinned to the top of the board while its cards scroll under it, on the page's background,
-                    out to the column's padding so no card shows beside or above it. */}
-                <div className="sticky top-0 z-10 -mx-2 -mt-2 mb-1 flex items-center gap-2 bg-gray-50 px-3 pt-2 pb-2 dark:bg-gray-900">
-                  <span className={`w-2.5 h-2.5 rounded-full ${categoryDot[column.category] ?? 'bg-gray-400'}`} />
-                  <h3 id={headingId} className="text-sm font-medium text-gray-700 dark:text-gray-300">{column.label}</h3>
-                  <span className="text-xs text-gray-400 dark:text-gray-500">{columnItems.length}</span>
-                </div>
-                <ul className="space-y-2">
-                  {columnItems.map((item) => (
-                    <li key={item.id}>
-                      <BoardCard
-                        item={item}
-                        href={hrefFor(item)}
-                        idBadge={idBadge}
-                        namespaceSlug={namespaceOf?.(item)}
-                        statuses={statusesFor?.(item)}
-                        showStatus={statusesFor !== undefined}
-                        agentSession={agentSessions?.get(item.id)}
-                        moves={moves}
-                        isDragging={draggedItem?.id === item.id}
-                        isPending={isPending?.(item) ?? false}
-                        isCompleted={completed}
-                        onOpen={() => onOpen(item)}
-                        onMiddleClick={() => openInNewWindow(hrefFor(item))}
-                        onDragStart={() => setDraggedItem(item)}
-                        onDragEnd={() => {
-                          setDraggedItem(null)
-                          setHoveredColumn(null)
-                          dragCounterRef.current.clear()
-                        }}
-                      />
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )
-          })}
-        </div>
-      </div>
+          return (
+            <section
+              key={column.key}
+              aria-labelledby={headingId}
+              className={`min-w-[280px] w-72 shrink-0 p-2 transition-colors ${columnClasses}`}
+              onDragOver={(e) => handleColumnDragOver(e, column.key)}
+              onDragEnter={(e) => handleColumnDragEnter(e, column.key)}
+              onDragLeave={(e) => handleColumnDragLeave(e, column.key)}
+              onDrop={(e) => handleColumnDrop(e, column.key)}
+            >
+              {/* Pinned to the top of the board while its cards scroll under it, on the page's background,
+                  out to the column's padding so no card shows beside or above it. */}
+              <div className="sticky top-0 z-10 -mx-2 -mt-2 mb-1 flex items-center gap-2 bg-gray-50 px-3 pt-2 pb-2 dark:bg-gray-900">
+                <span className={`w-2.5 h-2.5 rounded-full ${categoryDot[column.category] ?? 'bg-gray-400'}`} />
+                <h3 id={headingId} className="text-sm font-medium text-gray-700 dark:text-gray-300">{column.label}</h3>
+                <span className="text-xs text-gray-400 dark:text-gray-500">{columnItems.length}</span>
+              </div>
+              <ul className="space-y-2">
+                {columnItems.map((item) => (
+                  <li key={item.id}>
+                    <BoardCard
+                      item={item}
+                      href={hrefFor(item)}
+                      idBadge={idBadge}
+                      namespaceSlug={namespaceOf?.(item)}
+                      statuses={statusesFor?.(item)}
+                      showStatus={statusesFor !== undefined}
+                      agentSession={agentSessions?.get(item.id)}
+                      moves={moves}
+                      isDragging={draggedItem?.id === item.id}
+                      isPending={isPending?.(item) ?? false}
+                      isCompleted={completed}
+                      onOpen={() => onOpen(item)}
+                      onMiddleClick={() => openInNewWindow(hrefFor(item))}
+                      onDragStart={() => setDraggedItem(item)}
+                      onDragEnd={() => {
+                        setDraggedItem(null)
+                        setHoveredColumn(null)
+                        dragCounterRef.current.clear()
+                      }}
+                    />
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )
+        })}
+      </BoardScroller>
     </div>
   )
 }

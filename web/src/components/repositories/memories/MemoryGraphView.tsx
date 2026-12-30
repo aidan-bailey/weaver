@@ -18,7 +18,7 @@ import {
   type FactStatusLine,
   type GraphFilters,
 } from '@/utils/memoryGraph'
-import type { Focus } from '@/utils/memoryGraphModel'
+import { canvasGraph, type Focus } from '@/utils/memoryGraphModel'
 import type { MemoryFactSource, MemoryFile, MemoryGraphFact } from '@/utils/memoryTypes'
 
 const MemoryGraphCanvas = lazy(() => import('./MemoryGraphCanvas'))
@@ -126,6 +126,8 @@ export function MemoryGraphView({
     () => (graph ? visibleGraph(graph, { file, showInvalid, showOlder }) : null),
     [graph, file, showInvalid, showOlder],
   )
+  // Memoized because the canvas merges its data again whenever this object's identity changes.
+  const drawing = useMemo(() => (graph ? canvasGraph(graph) : null), [graph])
   const paths = useMemo(() => files.map((f) => f.path).sort(), [files])
 
   const selectedFact = selected?.kind === 'fact' ? visible?.facts.find((f) => f.id === selected.id) : undefined
@@ -143,7 +145,7 @@ export function MemoryGraphView({
         <Spinner />
       </div>
     )
-  } else if (!graph || !visible) {
+  } else if (!graph || !drawing || !visible) {
     canvas = null
   } else if (graph.facts.length === 0) {
     canvas = <p className="py-8 text-center text-sm text-gray-500 dark:text-gray-400">{t('memories.graph.empty')}</p>
@@ -160,7 +162,7 @@ export function MemoryGraphView({
           }
         >
           <MemoryGraphCanvas
-            graph={graph}
+            graph={drawing}
             visible={visible}
             colors={colors}
             selected={selected}

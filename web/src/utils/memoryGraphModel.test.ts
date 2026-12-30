@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   activeFocus,
+  canvasGraph,
   diffModels,
   type GraphModel,
   factStatus,
@@ -87,19 +88,37 @@ describe('relationText', () => {
   })
 })
 
+describe('canvasGraph', () => {
+  it("keeps the entities and gives each fact its ends, relation and factStatus's status", () => {
+    const g = canvasGraph({ ...fixture, facts: [...fixture.facts, fact('f6', { valid: false, current_in: [] })] })
+    expect(g.entities).toEqual(entities)
+    expect(g.facts[0]).toEqual({ id: 'f1', source_entity_id: 'E1', target_entity_id: 'E2', relation: 'REL_f1', status: 'current' })
+    expect(g.facts.map((f) => f.status)).toEqual(['current', 'invalid', 'older', 'current', 'current', 'invalid'])
+  })
+})
+
 describe('graphModel', () => {
   it('makes a node per entity, sized by its facts, a self-loop counted once', () => {
-    const m = graphModel(fixture)
+    const m = graphModel(canvasGraph(fixture))
     expect([...m.nodes.keys()]).toEqual(['E1', 'E2', 'E3', 'E4'])
     expect(m.nodes.get('E1')).toEqual({ label: 'name E1', size: nodeRadius(2), labelSize: nodeLabelSize(2), facts: 2 })
     expect(m.nodes.get('E3')).toMatchObject({ facts: 2, size: nodeRadius(2) })
     expect(m.nodes.get('E4')).toMatchObject({ facts: 0, size: nodeRadius(0), labelSize: 11 })
   })
   it('makes an edge per fact, parallel facts kept, a fact with a missing entity dropped', () => {
-    const m = graphModel(fixture)
+    const m = graphModel(canvasGraph(fixture))
     expect([...m.edges.keys()]).toEqual(['f1', 'f2', 'f3', 'f4'])
     expect(m.edges.get('f2')).toEqual({ source: 'E1', target: 'E2', label: 'rel f2', status: 'invalid' })
     expect(m.edges.get('f4')).toMatchObject({ source: 'E3', target: 'E3', status: 'current' })
+  })
+  it('sizes a node and its name by its weight when it has one, while facts stays the number of links', () => {
+    const link = (id: string) => ({ id, source_entity_id: 'A', target_entity_id: 'B', relation: 'CALLS', status: 'current' as const })
+    const m = graphModel({
+      entities: [{ id: 'A', name: 'a', weight: 100 }, { id: 'B', name: 'b', weight: 0 }],
+      facts: [link('l1'), link('l2')],
+    })
+    expect(m.nodes.get('A')).toEqual({ label: 'a', size: 12, labelSize: 15, facts: 2 })
+    expect(m.nodes.get('B')).toEqual({ label: 'b', size: 2, labelSize: 11, facts: 2 })
   })
 })
 
@@ -121,11 +140,11 @@ describe('diffModels', () => {
   }
 
   it('is empty for the same model', () => {
-    const d = diffModels(graphModel(fixture), graphModel(fixture))
+    const d = diffModels(graphModel(canvasGraph(fixture)), graphModel(canvasGraph(fixture)))
     for (const list of Object.values(d)) expect(list).toEqual([])
   })
   it('adds, drops and updates nodes and edges', () => {
-    const d = diffModels(graphModel(fixture), graphModel(next))
+    const d = diffModels(graphModel(canvasGraph(fixture)), graphModel(canvasGraph(next)))
     expect(d.addEdges).toEqual(['f6'])
     expect(d.dropEdges).toEqual(['f3'])
     expect(d.updateEdges).toEqual(['f1'])
@@ -134,7 +153,7 @@ describe('diffModels', () => {
     expect(d.updateNodes.sort()).toEqual(['E1', 'E2', 'E3', 'E4']) // E2 renamed; E1, E3, E4 sizes changed
   })
   it('updates a node whose only change is its fact count, even at the size cap', () => {
-    const base = graphModel(fixture)
+    const base = graphModel(canvasGraph(fixture))
     const capped = (facts: number): GraphModel => ({
       nodes: new Map([['E1', { label: 'name E1', size: nodeRadius(facts), labelSize: nodeLabelSize(facts), facts }]]),
       edges: base.edges,
@@ -145,15 +164,15 @@ describe('diffModels', () => {
   })
   it('adds and drops nodes', () => {
     const fewer: MemoryGraph = { ...fixture, entities: entities.slice(0, 3) }
-    const d = diffModels(graphModel(fixture), graphModel(fewer))
+    const d = diffModels(graphModel(canvasGraph(fixture)), graphModel(canvasGraph(fewer)))
     expect(d.dropNodes).toEqual(['E4'])
     expect(d.addNodes).toEqual([])
-    const back = diffModels(graphModel(fewer), graphModel(fixture))
+    const back = diffModels(graphModel(canvasGraph(fewer)), graphModel(canvasGraph(fixture)))
     expect(back.addNodes).toEqual(['E4'])
     expect(back.dropNodes).toEqual([])
   })
   it('drops and re-adds an edge whose endpoints changed', () => {
-    const d = diffModels(graphModel(fixture), graphModel(next2))
+    const d = diffModels(graphModel(canvasGraph(fixture)), graphModel(canvasGraph(next2)))
     expect(d.dropEdges).toEqual(['f1'])
     expect(d.addEdges).toEqual(['f1'])
     expect(d.updateEdges).toEqual([])
@@ -200,6 +219,24 @@ describe('visibleIds', () => {
   it('holds the entity and fact ids of the view, leaving out a fact with a missing entity', () => {
     const v = visibleGraph(fixture, { file: '', showInvalid: true, showOlder: false })
     expect(visibleIds(v)).toEqual({ entities: new Set(['E1', 'E2', 'E3']), facts: new Set(['f1', 'f2', 'f4']) })
+  })
+})
+
+describe('a view of IDs and ends only', () => {
+  const bare = {
+    entities: [{ id: 'E1' }, { id: 'E2' }, { id: 'E3' }],
+    facts: [
+      { id: 'f1', source_entity_id: 'E1', target_entity_id: 'E2' },
+      { id: 'f5', source_entity_id: 'E1', target_entity_id: 'EX' },
+    ],
+  }
+  it('gives its visible ids', () => {
+    expect(visibleIds(bare)).toEqual({ entities: new Set(['E1', 'E2', 'E3']), facts: new Set(['f1']) })
+  })
+  it('gives its focus sets', () => {
+    expect(focusSet(bare, { kind: 'entity', id: 'E1' })).toEqual({ entities: new Set(['E1', 'E2']), facts: new Set(['f1']) })
+    expect(focusSet(bare, { kind: 'fact', id: 'f1' })).toEqual({ entities: new Set(['E1', 'E2']), facts: new Set(['f1']) })
+    expect(focusAnchors(bare, { kind: 'fact', id: 'f1' })).toEqual(new Set(['E1', 'E2']))
   })
 })
 

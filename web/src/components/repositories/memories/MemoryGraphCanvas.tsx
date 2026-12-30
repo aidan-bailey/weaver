@@ -1,8 +1,8 @@
-// The memory graph drawn by Sigma.js (WebGL2) over a Graphology graph. This module is the only one
-// that imports `sigma`, `graphology`, `@sigma/node-border` and `@sigma/utils`, and the Graph view
-// loads it with React.lazy, so none of them reach the main bundle. The layout and the clustering run
-// in the layout worker; this module imports only types from the layout module, so ForceAtlas2,
-// Louvain and Noverlap stay out of this chunk too.
+// A `CanvasGraph` (the memory graph's, or any other) drawn by Sigma.js (WebGL2) over a Graphology
+// graph. This module is the only one that imports `sigma`, `graphology`, `@sigma/node-border` and
+// `@sigma/utils`, and a view loads it with React.lazy, so none of them reach the main bundle. The
+// layout and the clustering run in the layout worker; this module imports only types from the layout
+// module, so ForceAtlas2, Louvain and Noverlap stay out of this chunk too.
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { MultiDirectedGraph } from 'graphology'
@@ -20,7 +20,6 @@ import {
   type GraphColors,
   type LinkPaint,
   type NodePaint,
-  type VisibleGraph,
 } from '@/utils/memoryGraph'
 import { adoptCluster, assignClusterSlots, clusterSizes } from '@/utils/memoryGraphClusters'
 import type { LayoutRequest, LayoutResponse } from '@/utils/memoryGraphLayout'
@@ -30,11 +29,12 @@ import {
   focusAnchors,
   focusSet,
   graphModel,
-  nodeRadius,
   placeNear,
   placementScales,
   seedPosition,
   visibleIds,
+  type CanvasGraph,
+  type CanvasView,
   type EntityAttrs,
   type FactAttrs,
   type FactStatus,
@@ -43,11 +43,10 @@ import {
   type IdSets,
   type Point,
 } from '@/utils/memoryGraphModel'
-import type { MemoryGraph } from '@/utils/memoryTypes'
 
 export interface MemoryGraphCanvasProps {
-  graph: MemoryGraph
-  visible: VisibleGraph
+  graph: CanvasGraph
+  visible: CanvasView
   colors: GraphColors
   selected: Focus
   /** Changes when the filters change; the camera refits to the visible nodes then. */
@@ -56,6 +55,8 @@ export interface MemoryGraphCanvasProps {
   focusRequest: { entityId: string; seq: number } | null
   /** The canvas's accessible name; the detail panel is the text alternative. */
   label: string
+  /** Whether links end in an arrowhead (by default they do). Read once, at mount. */
+  arrowheads?: boolean
   onFactClick: (factId: string) => void
   onEntityClick: (entityId: string) => void
   onBackgroundClick: () => void
@@ -136,11 +137,12 @@ function paint(graph: Graph, colors: GraphColors) {
 
 /**
  * The renderer: nodes are discs in their cluster's hue with a 1 px ring in the background colour;
- * links are straight and directed with an arrowhead, curved when parallel and looped when a fact
- * names one entity twice, dashed when invalid. A node or link with the `faded` state takes the faded
- * colour and loses its label; a `focused` one draws on the top depth layer, and a focused link is
- * drawn wider and more opaque than a resting one with its label shown. A name is forced on only for
- * an `anchor`; a link's label shows when `focused`, or `zoomed` in (the camera past `RELATION_LABEL_RATIO`).
+ * links are straight, with an arrowhead showing their direction if `arrowheads`, curved when parallel
+ * and looped when a fact names one entity twice, dashed when invalid. A node or link with the `faded`
+ * state takes the faded colour and loses its label; a `focused` one draws on the top depth layer, and
+ * a focused link is drawn wider and more opaque than a resting one with its label shown. A name is
+ * forced on only for an `anchor`; a link's label shows when `focused`, or `zoomed` in (the camera past
+ * `RELATION_LABEL_RATIO`).
  *
  * No style value is a function: colours come from the attributes `paint` sets, and the rest from
  * item state (`whenState`). Sigma then classes the styles as depending on item state only, so a
@@ -148,7 +150,7 @@ function paint(graph: Graph, colors: GraphColors) {
  * `hasHovered`, `isPanning`, `isZooming`) restyle nothing. A link's colours by kind are worked out
  * once per link, by `linkPaint`, so the styles only choose among its resting, focused and faded ones.
  */
-function createRenderer(graph: Graph, container: HTMLElement) {
+function createRenderer(graph: Graph, container: HTMLElement, arrowheads: boolean) {
   const fontFamily = getComputedStyle(document.body).fontFamily
   return new Sigma(graph, container, {
     settings: {
@@ -222,7 +224,7 @@ function createRenderer(graph: Graph, container: HTMLElement) {
         path: 'straight',
         parallelPath: 'curved',
         selfLoopPath: 'loop',
-        head: 'arrow',
+        ...(arrowheads ? { head: 'arrow' } : {}),
         size: { whenState: 'focused', then: LINK_WIDTH.focus, else: { whenState: 'faded', then: LINK_WIDTH.faded, else: LINK_WIDTH.rest } },
         color: {
           whenState: 'focused',
@@ -275,7 +277,7 @@ const FOCUS_RATIO = 0.3
 const FOCUS_DURATION_MS = 500
 
 /** Hides what the filters leave out, through the `hidden` state; the graph itself is untouched. */
-function applyVisibility(graph: Graph, renderer: Renderer, visible: VisibleGraph) {
+function applyVisibility(graph: Graph, renderer: Renderer, visible: CanvasView) {
   const ids = visibleIds(visible)
   graph.forEachNode((id) => renderer.setNodeState(id, { hidden: !ids.entities.has(id) }))
   graph.forEachEdge((id) => renderer.setEdgeState(id, { hidden: !ids.facts.has(id) }))
@@ -308,7 +310,7 @@ function syncAnchors(graph: Graph, renderer: Renderer, tracker: FocusTracker, ne
  * focus from nothing, or clearing it, touches every item once; so does `all`, which a change of the
  * graph needs, since the diff can't know about new items.
  */
-function syncFocus(graph: Graph, renderer: Renderer, visible: VisibleGraph, tracker: FocusTracker, all = false) {
+function syncFocus(graph: Graph, renderer: Renderer, visible: CanvasView, tracker: FocusTracker, all = false) {
   const focus = activeFocus(tracker.hovered, tracker.selected)
   const next = focusSet(visible, focus)
   const prev = tracker.lit
@@ -417,6 +419,7 @@ export default function MemoryGraphCanvas({
   onFactClick,
   onEntityClick,
   onBackgroundClick,
+  arrowheads = true,
 }: MemoryGraphCanvasProps) {
   const { t } = useTranslation()
   const containerRef = useRef<HTMLDivElement>(null)
@@ -439,6 +442,8 @@ export default function MemoryGraphCanvas({
   const handlers = useRef<Handlers>({ onFactClick, onEntityClick, onBackgroundClick })
   const colorsRef = useRef(colors)
   const visibleRef = useRef(visible)
+  // Never updated: the renderer is made once, at mount, so a later change of `arrowheads` does nothing.
+  const arrowheadsRef = useRef(arrowheads)
   // The hovered entity, the selection and what they light, for the hover handlers and the effects.
   const focusRef = useRef<FocusTracker>({ hovered: null, selected, lit: null, anchors: null })
   // Whether the camera is zoomed in past `RELATION_LABEL_RATIO`, which every link's `zoomed` state follows.
@@ -460,7 +465,7 @@ export default function MemoryGraphCanvas({
     let live = true
     mounts += 1
     const g: Graph = new MultiDirectedGraph<NodeAttrs, EdgeAttrs>()
-    const renderer = createRenderer(g, container)
+    const renderer = createRenderer(g, container, arrowheadsRef.current)
     container.style.background = colorsRef.current.background
     const fail = (err: Error) => {
       if (live) setLayoutError(err)
@@ -658,7 +663,8 @@ export default function MemoryGraphCanvas({
       const request: LayoutRequest = {
         id: nextRequestRef.current++,
         input: {
-          nodes: [...next.nodes.keys()].map((id) => ({ id, ...seedPosition(id, scale), radius: nodeRadius(next.nodes.get(id)!.facts) })),
+          // The radius that is drawn, which a weight and not the number of links may set.
+          nodes: [...next.nodes].map(([id, n]) => ({ id, ...seedPosition(id, scale), radius: n.size })),
           edges: [...next.edges.values()].map((e): [string, string] => [e.source, e.target]),
           view: { width: containerRef.current?.clientWidth ?? 0, height: containerRef.current?.clientHeight ?? 0 },
         },

@@ -66,8 +66,8 @@ export function visibleGraph(g: MemoryGraph, f: GraphFilters): VisibleGraph {
   return { entities: g.entities.filter((e) => used.has(e.id)), facts }
 }
 
-/** The visible facts whose source or target is the entity; a self-loop is listed once. */
-export function entityFacts(v: VisibleGraph, entityId: string): MemoryGraphFact[] {
+/** The view's facts whose source or target is the entity; a self-loop is listed once. */
+export function entityFacts<F extends Pick<MemoryGraphFact, 'source_entity_id' | 'target_entity_id'>>(v: { facts: F[] }, entityId: string): F[] {
   return v.facts.filter((f) => f.source_entity_id === entityId || f.target_entity_id === entityId)
 }
 

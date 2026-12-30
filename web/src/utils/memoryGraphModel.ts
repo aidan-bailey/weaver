@@ -1,8 +1,8 @@
-// The memory Graph view's model: what each entity and fact looks like as a graph node and edge, how
-// two models differ, where a new node starts, and what a hover or selection focuses. Pure and
-// client-free, and it imports no rendering library, so a Vitest suite can import it and the layout
-// worker and the canvas can share it.
-import { entityFacts, type VisibleGraph } from './memoryGraph'
+// The model of the graph the canvas draws (the memory Graph view's, or any other `CanvasGraph`):
+// what each entity and fact looks like as a graph node and edge, how two models differ, where a new
+// node starts, and what a hover or selection focuses. Pure and client-free, and it imports no
+// rendering library, so a Vitest suite can import it and the layout worker and the canvas can share it.
+import { entityFacts } from './memoryGraph'
 import type { MemoryGraph, MemoryGraphEntity, MemoryGraphFact } from './memoryTypes'
 
 export interface Point {
@@ -12,11 +12,40 @@ export interface Point {
 
 export type FactStatus = 'current' | 'invalid' | 'older'
 
+/** An entity as the canvas reads it. A `weight` sizes the dot and its name, instead of the number of links. */
+export interface CanvasEntity {
+  id: string
+  name: string
+  weight?: number
+}
+
+/** A link between two entities as the canvas reads it. */
+export interface CanvasFact {
+  id: string
+  source_entity_id: string
+  target_entity_id: string
+  relation: string
+  status: FactStatus
+}
+
+/** All the canvas reads of a graph. */
+export interface CanvasGraph {
+  entities: CanvasEntity[]
+  facts: CanvasFact[]
+}
+
+/** What is in view; a `VisibleGraph` is one as it stands. */
+export interface CanvasView {
+  entities: Pick<CanvasEntity, 'id'>[]
+  facts: Pick<CanvasFact, 'id' | 'source_entity_id' | 'target_entity_id'>[]
+}
+
 export interface EntityAttrs {
   label: string
   size: number
   /** The name's font size in pixels. */
   labelSize: number
+  /** The number of links on the node, whatever sizes it. */
   facts: number
 }
 
@@ -57,12 +86,26 @@ export function factStatus(f: MemoryGraphFact): FactStatus {
   return f.current_in.length === 0 ? 'older' : 'current'
 }
 
-/** A node's radius in pixels: it grows with the square root of its fact count, capped at 14. */
+/** The memory graph as the canvas reads it. */
+export function canvasGraph(g: MemoryGraph): CanvasGraph {
+  return {
+    entities: g.entities,
+    facts: g.facts.map((f) => ({
+      id: f.id,
+      source_entity_id: f.source_entity_id,
+      target_entity_id: f.target_entity_id,
+      relation: f.relation,
+      status: factStatus(f),
+    })),
+  }
+}
+
+/** A node's radius in pixels: it grows with the square root of its weight (by default its number of links), capped at 14. */
 export function nodeRadius(facts: number): number {
   return Math.min(14, 2 + Math.sqrt(facts))
 }
 
-/** A node's name size in pixels: 11 growing with the square root of its fact count, capped at 18. */
+/** A node's name size in pixels: 11 growing with the square root of its weight, as the radius does, capped at 18. */
 export function nodeLabelSize(facts: number): number {
   return Math.round(Math.min(18, 11 + 0.35 * Math.sqrt(facts)))
 }
@@ -75,9 +118,9 @@ export function relationText(relation: string): string {
 /**
  * The model for a graph. A fact counts towards its source and, if different, its target, and only
  * when both entities exist; a fact naming a missing entity makes no edge. Parallel facts each keep
- * an edge.
+ * an edge. A node is sized by its entity's `weight`, else by that count.
  */
-export function graphModel(g: MemoryGraph): GraphModel {
+export function graphModel(g: CanvasGraph): GraphModel {
   const known = new Set(g.entities.map((e) => e.id))
   const counts = new Map<string, number>()
   const edges = new Map<string, FactAttrs>()
@@ -87,7 +130,7 @@ export function graphModel(g: MemoryGraph): GraphModel {
       source: f.source_entity_id,
       target: f.target_entity_id,
       label: relationText(f.relation),
-      status: factStatus(f),
+      status: f.status,
     })
     counts.set(f.source_entity_id, (counts.get(f.source_entity_id) ?? 0) + 1)
     if (f.target_entity_id !== f.source_entity_id) {
@@ -97,7 +140,8 @@ export function graphModel(g: MemoryGraph): GraphModel {
   const nodes = new Map<string, EntityAttrs>()
   for (const e of g.entities) {
     const facts = counts.get(e.id) ?? 0
-    nodes.set(e.id, { label: e.name, size: nodeRadius(facts), labelSize: nodeLabelSize(facts), facts })
+    const weight = e.weight ?? facts
+    nodes.set(e.id, { label: e.name, size: nodeRadius(weight), labelSize: nodeLabelSize(weight), facts })
   }
   return { nodes, edges }
 }
@@ -180,7 +224,7 @@ export function placementScales(frame: { x: [number, number]; y: [number, number
  * The visible entity and fact IDs. A fact naming an entity that is not in the view is left out: the
  * canvas never draws it.
  */
-export function visibleIds(v: VisibleGraph): IdSets {
+export function visibleIds(v: CanvasView): IdSets {
   const entities = new Set(v.entities.map((e) => e.id))
   const facts = new Set(v.facts.filter((f) => entities.has(f.source_entity_id) && entities.has(f.target_entity_id)).map((f) => f.id))
   return { entities, facts }
@@ -196,7 +240,7 @@ export function activeFocus(hoveredEntity: string | null, selected: Focus): Focu
  * self-loop has no neighbour but itself), or a fact and its two entities. Null for no focus, or a
  * target that is not in the view.
  */
-export function focusSet(v: VisibleGraph, focus: Focus): IdSets | null {
+export function focusSet(v: CanvasView, focus: Focus): IdSets | null {
   if (focus === null) return null
   const inView = visibleIds(v)
   if (focus.kind === 'entity') {
@@ -220,7 +264,7 @@ export function focusSet(v: VisibleGraph, focus: Focus): IdSets | null {
  * The entities whose names a focus always shows: the focused entity, or a focused fact's two
  * entities. Null whenever `focusSet` is.
  */
-export function focusAnchors(v: VisibleGraph, focus: Focus): Set<string> | null {
+export function focusAnchors(v: CanvasView, focus: Focus): Set<string> | null {
   const lit = focusSet(v, focus)
   if (lit === null || focus === null) return null
   if (focus.kind === 'entity') return new Set([focus.id])

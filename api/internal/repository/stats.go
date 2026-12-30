@@ -33,7 +33,8 @@ func (r *StatsRepository) SnapshotAll(ctx context.Context) error {
 	defer tx.Rollback()
 
 	// Project-level aggregates — upsert into the current hour bucket.
-	// Resolves workflow via default_workflow_id OR per-type workflow mapping.
+	// A type's own workflow wins over the project's default, as it does for the item itself
+	// (WorkItemService.resolveWorkflowID): a status the default lacks would drop the item here.
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO project_stats_snapshots (project_id, todo_count, in_progress_count, done_count, cancelled_count, captured_at)
 		SELECT
@@ -47,7 +48,7 @@ func (r *StatsRepository) SnapshotAll(ctx context.Context) error {
 		JOIN projects p ON p.id = wi.project_id
 		LEFT JOIN project_type_workflows ptw ON ptw.project_id = p.id AND ptw.work_item_type = wi.type
 		JOIN workflow_statuses ws
-			ON ws.workflow_id = COALESCE(p.default_workflow_id, ptw.workflow_id)
+			ON ws.workflow_id = COALESCE(ptw.workflow_id, p.default_workflow_id)
 			AND ws.name = wi.status
 		WHERE wi.deleted_at IS NULL AND p.deleted_at IS NULL
 		GROUP BY p.id
@@ -77,7 +78,7 @@ func (r *StatsRepository) SnapshotAll(ctx context.Context) error {
 		JOIN projects p ON p.id = wi.project_id
 		LEFT JOIN project_type_workflows ptw ON ptw.project_id = p.id AND ptw.work_item_type = wi.type
 		JOIN workflow_statuses ws
-			ON ws.workflow_id = COALESCE(p.default_workflow_id, ptw.workflow_id)
+			ON ws.workflow_id = COALESCE(ptw.workflow_id, p.default_workflow_id)
 			AND ws.name = wi.status
 		WHERE wi.deleted_at IS NULL AND p.deleted_at IS NULL AND wi.assignee_id IS NOT NULL
 		GROUP BY p.id, wi.assignee_id
@@ -225,7 +226,8 @@ func (r *StatsRepository) backfillAtTime(ctx context.Context, t time.Time) (int6
 	// Reconstruct the status of each work item at time t using the events table.
 	// For each item that existed at time t:
 	//   - Find the latest status_changed event before t → that's the status at t
-	//   - If no status event exists, use the item's initial status from creation
+	//   - If it had not moved yet, take the status its first later move left
+	//   - If it never moved, take the status it is in
 	//
 	// Then map status → category via workflows and count.
 
@@ -245,7 +247,14 @@ func (r *StatsRepository) backfillAtTime(ctx context.Context, t time.Time) (int6
 					   AND e.created_at <= $1
 					 ORDER BY e.created_at DESC
 					 LIMIT 1),
-					'open'
+					(SELECT e.old_value
+					 FROM work_item_events e
+					 WHERE e.work_item_id = wi.id
+					   AND e.field_name = 'status'
+					   AND e.created_at > $1
+					 ORDER BY e.created_at
+					 LIMIT 1),
+					wi.status
 				) AS status_at_t
 			FROM work_items wi
 			WHERE wi.created_at <= $1
@@ -262,7 +271,7 @@ func (r *StatsRepository) backfillAtTime(ctx context.Context, t time.Time) (int6
 		JOIN projects p ON p.id = ist.project_id
 		LEFT JOIN project_type_workflows ptw ON ptw.project_id = p.id AND ptw.work_item_type = ist.type
 		JOIN workflow_statuses ws
-			ON ws.workflow_id = COALESCE(p.default_workflow_id, ptw.workflow_id)
+			ON ws.workflow_id = COALESCE(ptw.workflow_id, p.default_workflow_id)
 			AND ws.name = ist.status_at_t
 		WHERE p.deleted_at IS NULL
 		GROUP BY ist.project_id
@@ -291,7 +300,14 @@ func (r *StatsRepository) backfillAtTime(ctx context.Context, t time.Time) (int6
 					   AND e.created_at <= $1
 					 ORDER BY e.created_at DESC
 					 LIMIT 1),
-					'open'
+					(SELECT e.old_value
+					 FROM work_item_events e
+					 WHERE e.work_item_id = wi.id
+					   AND e.field_name = 'status'
+					   AND e.created_at > $1
+					 ORDER BY e.created_at
+					 LIMIT 1),
+					wi.status
 				) AS status_at_t,
 				COALESCE(
 					(SELECT e.new_value
@@ -319,7 +335,7 @@ func (r *StatsRepository) backfillAtTime(ctx context.Context, t time.Time) (int6
 		JOIN projects p ON p.id = ist.project_id
 		LEFT JOIN project_type_workflows ptw ON ptw.project_id = p.id AND ptw.work_item_type = ist.type
 		JOIN workflow_statuses ws
-			ON ws.workflow_id = COALESCE(p.default_workflow_id, ptw.workflow_id)
+			ON ws.workflow_id = COALESCE(ptw.workflow_id, p.default_workflow_id)
 			AND ws.name = ist.status_at_t
 		WHERE p.deleted_at IS NULL
 		  AND ist.assignee_at_t IS NOT NULL

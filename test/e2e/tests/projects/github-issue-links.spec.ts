@@ -2,6 +2,7 @@ import type { Locator, Page } from '@playwright/test';
 import { randomUUID } from 'crypto';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
+import { expectMirroredArrows } from '../../lib/board';
 import { waitForPageReady, withSyncedIssues } from '../../lib/githubIssues';
 import { createLoggedInUser } from '../../lib/loom';
 import { createAssistantAdmin } from '../../lib/assistant';
@@ -530,6 +531,17 @@ test.describe('GitHub issue links on a work item', () => {
       await expect(countOf(column(page, 'No item'), 2)).toBeVisible();
       await expect(page).toHaveURL(/view=board/);
       await expect(page).toHaveURL(/state=all/);
+    });
+  });
+
+  test('in Arabic the board has its next column, and the arrow that shows it, on the left', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(60000);
+    await withSyncedIssues(request, testUser.token, testProject.key, async () => {
+      await page.setViewportSize({ width: 800, height: 600 });
+      await page.addInitScript(() => localStorage.setItem('weaver_language', 'ar'));
+      await loadBoard(page, testProject.key, () => page.goto(boardPath(testProject.key)));
+      await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
+      await expectMirroredArrows(page);
     });
   });
 

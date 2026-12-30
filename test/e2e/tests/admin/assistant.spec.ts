@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import type { APIRequestContext, Page, Route } from '@playwright/test';
 import { test as base, expect, getAdminToken, type TestUser } from '../../lib/fixtures';
+import { createTagTarget, expectTagged, tagChipsOf, tagPickerOf } from '../../lib/agentChat';
 import * as api from '../../lib/api';
 import {
   answerAgentQuestion,
@@ -1698,6 +1699,48 @@ test.describe('AI assistant (admin)', () => {
       }
       await menu.getByRole('menuitem', { name: 'When finished', exact: true }).click();
       await expect.poll(async () => (await stubSession())?.sends.at(-1)).toEqual({ text: 'from the pin', mode: 'when_finished' });
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test("the pin's reply box shows its whole tag picker, and the agent view has the pick", async ({ page, request }) => {
+    test.setTimeout(120000);
+    await freshChat(request);
+    const { key, repo, displayId, url } = await adminAgentItem(request);
+    const agentNumber = Number(displayId.split('-').pop());
+    const stubSession = async () => (await stubSessions(request)).find((s) => s.title.startsWith(`[${displayId}]`));
+    try {
+      const target = await createTagTarget(request, specAdmin().token, key);
+      // A finished agent waits for review, so the pin holds its reply box.
+      await answerAgentQuestion(request, specAdmin().token, key, agentNumber);
+      await sendAgentReply(request, specAdmin().token, key, agentNumber, '[e2e] finish');
+      await page.goto(url);
+      const panel = await openPanel(page);
+      const pin = pinOf(panel);
+      await expect(replyBox(pin)).toBeVisible({ timeout: 30000 });
+
+      // The pin scrolls its own content, which must not clip the list.
+      await replyBox(pin).pressSequentially(`@${target.word}`);
+      const picker = tagPickerOf(page);
+      await expect(picker.getByTestId('assistant-tag-option')).toHaveCount(1, { timeout: 10000 });
+      await expect(picker).toHaveAttribute('aria-busy', 'false');
+      await expect(picker).toBeInViewport({ ratio: 1 });
+      await picker.getByTestId('assistant-tag-option').click();
+      await expect(tagChipsOf(pin)).toContainText(target.label);
+
+      const sides = switchOf(panel);
+      const agentView = panel.getByTestId('agent-view');
+      await sides.agent.click();
+      await expect(replyBox(agentView)).toHaveValue(`${target.label} `, { timeout: 15000 });
+      await expect(tagChipsOf(agentView)).toContainText(target.label);
+      await replyBox(agentView).fill(`${target.label} from both`);
+      await sides.assistant.click();
+      await expect(tagChipsOf(pin)).toContainText(target.label);
+      await pin.getByRole('button', { name: 'Send', exact: true }).click();
+      await expect.poll(async () => (await stubSession())?.sends.length, { timeout: 15000 }).toBe(2);
+      expectTagged((await stubSession())!.sends[1].text, `${target.label} from both`, target);
+      await expect(tagChipsOf(pin)).toHaveCount(0);
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }

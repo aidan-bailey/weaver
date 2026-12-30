@@ -1,59 +1,21 @@
 import { randomUUID } from 'crypto';
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
-import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
-import * as api from '../../lib/api';
+import { test, expect, getAdminToken } from '../../lib/fixtures';
 import {
-  createLoggedInUser, deliverStubMessage, loomSessionId, pushStubTurn, sendAgentReply, setStubState, setUpAgentItem,
-  startAgentAndWait, stubSessions,
-} from '../../lib/loom';
+  dockOf, FIRST_TURN, menuOf, openChat, replyOf, rowsOf, SEND_ROUTE, sendAs, stubSession, turnsOf, withAgent, WORKING,
+} from '../../lib/agentChat';
+import * as api from '../../lib/api';
+import { createLoggedInUser, deliverStubMessage, pushStubTurn, sendAgentReply, setStubState } from '../../lib/loom';
 import { reloadReadingPreferences } from '../../lib/preferences';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
-const FIRST_TURN = 'I read the item and have a question before I start.';
-const SEND_ROUTE = '**/agent-session/send';
-/** A turn is running, and loom holds what is sent. */
-const WORKING = { status: 'Running', group: 'working', ask: false, hold: true };
-
-const dockOf = (page: Page) => page.getByRole('complementary', { name: 'Agents', exact: true });
-const rowsOf = (dock: Locator) => dock.getByTestId('waiting-row');
-const turnsOf = (dock: Locator) => dock.getByTestId('agent-turns');
-const replyOf = (dock: Locator) => dock.getByLabel('Reply', { exact: true });
 const stopOf = (dock: Locator) => dock.getByRole('button', { name: 'Stop', exact: true });
 const optionsOf = (dock: Locator) => dock.getByRole('button', { name: 'Send options', exact: true });
-/** The menu beside Send, which hangs off the page's body, not the dock. */
-const menuOf = (page: Page) => page.getByRole('menu', { name: 'Send options', exact: true });
-
-/** Opens the item's page and its Agents dock, which shows the item's agent chat; resolves once the chat has `turn`. */
-async function openChat(page: Page, projectKey: string, itemNumber: number, turn = FIRST_TURN): Promise<void> {
-  await page.goto(`/d/projects/${projectKey}/items/${itemNumber}`);
-  // Saved before anything reloads the page, so the dock is open again then.
-  const saved = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().includes('/user/preferences/dock_open'));
-  await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
-  await saved;
-  await expect(dockOf(page).getByText(turn)).toBeVisible({ timeout: 15000 });
-}
 
 /** Reloads the page, which comes back with the dock open on the chat. */
 async function reloadChat(page: Page): Promise<void> {
   await reloadReadingPreferences(page);
   await expect(turnsOf(dockOf(page)).getByText(FIRST_TURN)).toBeVisible({ timeout: 15000 });
-}
-
-/** Starts an agent on a new item, hands the test its loom session, and deletes the item's repository afterwards. */
-async function withAgent(
-  request: APIRequestContext,
-  testUser: TestUser,
-  testProject: TestProject,
-  run: (agent: { itemNumber: number; id: number }) => Promise<void>,
-): Promise<void> {
-  const { repo, item } = await setUpAgentItem(request, testUser, testProject);
-  try {
-    await startAgentAndWait(request, testUser, testProject.key, item.item_number);
-    const id = await loomSessionId(request, testUser, testProject.key, item.item_number);
-    await run({ itemNumber: item.item_number, id });
-  } finally {
-    await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
-  }
 }
 
 /** Opens the chat with turns enough that the pane scrolls, at its end. */
@@ -79,14 +41,6 @@ async function send(dock: Locator, text: string): Promise<void> {
   await dock.getByRole('button', { name: 'Send', exact: true }).click();
 }
 
-/** Sends `text` in the mode picked from the menu beside Send. */
-async function sendAs(page: Page, text: string, mode: 'Next step' | 'Now' | 'When finished'): Promise<void> {
-  const dock = dockOf(page);
-  await replyOf(dock).fill(text);
-  await optionsOf(dock).click();
-  await menuOf(page).getByRole('menuitem', { name: mode, exact: true }).click();
-}
-
 /** Types `text` in the box and presses `key` there. */
 async function sendByKey(dock: Locator, text: string, key: 'Enter' | 'Control+Enter'): Promise<void> {
   await replyOf(dock).fill(text);
@@ -107,13 +61,6 @@ function interruptRequests(page: Page): string[] {
     if (r.method() === 'POST' && new URL(r.url()).pathname.endsWith('/agent-session/interrupt')) sent.push(r.url());
   });
   return sent;
-}
-
-/** What loom holds for the session and what it was sent. */
-async function stubSession(request: APIRequestContext, id: number) {
-  const session = (await stubSessions(request)).find((s) => s.id === id);
-  if (!session) throw new Error(`the loom stub has no session ${id}`);
-  return session;
 }
 
 /** The texts loom holds for the session, oldest first. */

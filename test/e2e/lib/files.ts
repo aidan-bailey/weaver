@@ -1,0 +1,47 @@
+import type { JSHandle, Locator } from '@playwright/test';
+
+/** A file to paste or drop, in the shape Playwright's `setInputFiles` takes. */
+export interface TestFile {
+  name: string;
+  mimeType: string;
+  buffer: Buffer;
+}
+
+function transferOf(target: Locator, files: TestFile[]): Promise<JSHandle<DataTransfer>> {
+  const sent = files.map(({ name, mimeType, buffer }) => ({ name, mimeType, base64: buffer.toString('base64') }));
+  return target.page().evaluateHandle((list) => {
+    const transfer = new DataTransfer();
+    for (const { name, mimeType, base64 } of list) {
+      const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+      transfer.items.add(new File([bytes], name, { type: mimeType }));
+    }
+    return transfer;
+  }, sent);
+}
+
+/**
+ * Pastes files into `field`. Resolves to whether the app took them: a paste it leaves to the browser is false, and
+ * puts nothing in the field, since the event is made here.
+ */
+export async function pasteFiles(field: Locator, files: TestFile[]): Promise<boolean> {
+  const transfer = await transferOf(field, files);
+  // Not `dispatchEvent`, which makes a plain Event of a paste, with no clipboard on it.
+  return field.evaluate(
+    (el, clipboardData) => !el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true, composed: true })),
+    transfer,
+  );
+}
+
+/**
+ * Drags files over `target` and drops them there. Resolves to whether the app took them; for a drop it leaves to the
+ * browser, the browser would open the file in place of the page. As in a browser, there is no drop where the drag is not
+ * allowed.
+ */
+export async function dropFiles(target: Locator, files: TestFile[]): Promise<boolean> {
+  const transfer = await transferOf(target, files);
+  return target.evaluate((el, dataTransfer) => {
+    const taken = (type: string) => !el.dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true, composed: true }));
+    taken('dragenter');
+    return taken('dragover') && taken('drop');
+  }, transfer);
+}

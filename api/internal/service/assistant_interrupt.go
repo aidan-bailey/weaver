@@ -195,10 +195,10 @@ func (s *AssistantService) promote(ctx context.Context, conv, id uuid.UUID) (*as
 }
 
 // RetryWaiting sends conv's failed message id again, as the caller and as a next
-// step: as a turn of its own when none runs. The failed row goes once the message
-// is on its way. One that was written before is asked about first: if the runner
-// has the line, nothing is sent and the message is no longer waiting, whatever the
-// list said. One retry of a message runs at a time.
+// step: as a turn of its own when none runs, and then its row goes once it is on
+// its way; else the row itself waits again. One that was written before is asked
+// about first: if the runner has the line, nothing is sent and the message is no
+// longer waiting, whatever the list said. One retry of a message runs at a time.
 func (s *AssistantService) RetryWaiting(ctx context.Context, info *model.AuthInfo, conv, id uuid.UUID) (*AssistantSendResult, error) {
 	c, err := s.steerable(ctx, info, conv)
 	if err != nil {
@@ -458,6 +458,9 @@ func (s *AssistantService) sendAfterKill(ctx context.Context, info *model.AuthIn
 			m, err = s.sendLocked(ctx, info, c, turn, nil)
 		}
 	}
+	if errors.Is(err, errAssistantMessageNotWaiting) {
+		return nil // the runner had it already, and the list says what became of it
+	}
 	if err != nil {
 		l := log.Ctx(ctx).Warn().Str("conversation_id", c.id.String())
 		if key, _ := model.ErrorKey(err); key != "" {
@@ -625,6 +628,21 @@ func (s *AssistantService) dropWaiting(ctx context.Context, conv, id uuid.UUID) 
 		log.Ctx(ctx).Error().Err(err).Str("conversation_id", conv.String()).Msg("deleting a waiting assistant message that was sent")
 		s.deliverLater(conv)
 	}
+}
+
+// handOpening puts conv's message that was sent as o back on the list as handed, or
+// where a dropped one goes, and takes it out of the transcript. When that fails it
+// is followed after the retry pause. Call it holding the view lock, and publish the
+// list after it.
+func (s *AssistantService) handOpening(ctx context.Context, conv uuid.UUID, o *openingLine) {
+	var err error
+	if !o.dropped {
+		if err = s.repo.SetWaitingState(ctx, o.waiting, model.AssistantWaitingHanded, &o.line); err != nil {
+			log.Ctx(ctx).Error().Err(err).Str("conversation_id", conv.String()).Msg("handing over a waiting assistant message")
+		}
+	}
+	s.relist(ctx, conv, o, err != nil)
+	s.deleteUnsent(ctx, conv, o)
 }
 
 // relist puts conv's message that was sent as o back on the list after that

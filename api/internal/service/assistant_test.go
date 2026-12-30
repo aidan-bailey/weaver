@@ -461,6 +461,25 @@ func (r *asvRepo) AddWaiting(_ context.Context, m *model.AssistantWaitingMessage
 	return nil
 }
 
+func (r *asvRepo) RequeueWaiting(_ context.Context, m *model.AssistantWaitingMessage, first bool) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rows := r.waitingOf(m.ConversationID)
+	for i := range r.waiting {
+		row := &r.waiting[i]
+		if row.ConversationID != m.ConversationID || row.ID != m.ID || row.State != model.AssistantWaitingFailed {
+			continue
+		}
+		m.State, m.LineID, m.CreatedAt, m.Position = model.AssistantWaitingHeld, row.LineID, row.CreatedAt, rows[len(rows)-1].Position+1
+		if first {
+			m.Position = rows[0].Position - 1
+		}
+		*row = *m
+		return true, nil
+	}
+	return false, nil
+}
+
 func (r *asvRepo) SetWaitingState(_ context.Context, id uuid.UUID, state string, line *uuid.UUID) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

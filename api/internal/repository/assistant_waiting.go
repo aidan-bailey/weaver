@@ -30,6 +30,15 @@ const addWaitingQuery = `INSERT INTO assistant_waiting_messages (id, conversatio
 	FROM assistant_waiting_messages WHERE conversation_id = $2::uuid
 	RETURNING position, created_at`
 
+// requeueWaitingQuery puts a failed message back among the held ones, placed as
+// addWaitingQuery places one. It leaves the line id: that line may have been read.
+const requeueWaitingQuery = `UPDATE assistant_waiting_messages SET state = 'held', user_id = $3,
+	  position = (SELECT CASE WHEN $4::boolean THEN min(position) - 1 ELSE max(position) + 1 END
+	    FROM assistant_waiting_messages WHERE conversation_id = $1),
+	  mode = $5, content = $6, line = $7, request = $8
+	WHERE conversation_id = $1 AND id = $2 AND state = 'failed'
+	RETURNING position, created_at, line_id`
+
 const setWaitingStateQuery = `UPDATE assistant_waiting_messages SET state = $2, line_id = $3 WHERE id = $1`
 
 // promoteWaitingQuery puts a message that still waits at the front, to be
@@ -109,6 +118,28 @@ func (r *AssistantRepository) AddWaiting(ctx context.Context, m *model.Assistant
 	}
 	m.CreatedAt = m.CreatedAt.UTC()
 	return nil
+}
+
+// RequeueWaiting puts the chat's failed message m.ID back as a held one, with m's
+// user, mode, content, line and request: last, or first when first is set. It
+// gives m the Position, CreatedAt and LineID the row has, and reports false, with
+// nothing changed, when the chat has no such failed message.
+func (r *AssistantRepository) RequeueWaiting(ctx context.Context, m *model.AssistantWaitingMessage, first bool) (bool, error) {
+	var line uuid.NullUUID
+	err := r.db.QueryRowContext(ctx, requeueWaitingQuery,
+		m.ConversationID, m.ID, m.UserID, first, m.Mode, []byte(m.Content), m.Line, []byte(m.Request),
+	).Scan(&m.Position, &m.CreatedAt, &line)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("requeueing waiting assistant message: %w", err)
+	}
+	m.State, m.CreatedAt, m.LineID = model.AssistantWaitingHeld, m.CreatedAt.UTC(), nil
+	if line.Valid {
+		m.LineID = &line.UUID
+	}
+	return true, nil
 }
 
 // SetWaitingState sets a waiting message's state and the line it was last

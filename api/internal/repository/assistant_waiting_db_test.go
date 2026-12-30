@@ -203,6 +203,58 @@ func TestDB_AssistantWaiting(t *testing.T) {
 		}
 	})
 
+	t.Run("requeue", func(t *testing.T) {
+		conv, other := seedWaitingChat(t, db, w.User), seedWaitingChat(t, db, w.User)
+		a := add(conv, "a", model.AssistantWaitingHeld, false)
+		b := add(conv, "b", model.AssistantWaitingHeld, false)
+		c := add(conv, "c", model.AssistantWaitingHeld, false)
+		line := uuid.New()
+		set(a.ID, model.AssistantWaitingFailed, &line)
+		again := func(conv, id uuid.UUID) *model.AssistantWaitingMessage {
+			m := newWaiting(conv, w.User, "again", model.AssistantWaitingHeld)
+			m.ID, m.Mode = id, model.AssistantModeWhenFinished
+			return m
+		}
+
+		for name, m := range map[string]*model.AssistantWaitingMessage{
+			"a held one":   again(conv, b.ID),
+			"another chat": again(other, a.ID),
+			"none":         again(conv, uuid.New()),
+		} {
+			did("RequeueWaiting("+name+")", false)(r.RequeueWaiting(ctx, m, false))
+		}
+		order(conv, a, b, c)
+		order(other)
+		for _, text := range []string{find(conv, a.ID).Line, find(conv, b.ID).Line} {
+			if text == "line of again" {
+				t.Error("a refused requeue changed a row")
+			}
+		}
+
+		m := again(conv, a.ID)
+		did("RequeueWaiting(failed)", true)(r.RequeueWaiting(ctx, m, false))
+		order(conv, b, c, a)
+		got := find(conv, a.ID)
+		if got.State != model.AssistantWaitingHeld || got.Mode != model.AssistantModeWhenFinished || got.UserID != w.User ||
+			string(got.Content) != `{"text": "again"}` || got.Line != "line of again" || string(got.Request) != `{"tags": [], "text": "again"}` {
+			t.Errorf("requeued row = %+v", got)
+		}
+		if got.LineID == nil || *got.LineID != line || m.LineID == nil || *m.LineID != line {
+			t.Errorf("line ids %v and %v, want %s", got.LineID, m.LineID, line)
+		}
+		if m.Position != got.Position || !m.CreatedAt.Equal(a.CreatedAt) || m.CreatedAt.Location() != time.UTC {
+			t.Errorf("answered %+v, stored %+v", m, got)
+		}
+
+		set(c.ID, model.AssistantWaitingFailed, nil)
+		m = again(conv, c.ID)
+		did("RequeueWaiting(first, never written)", true)(r.RequeueWaiting(ctx, m, true))
+		order(conv, c, b, a)
+		if m.LineID != nil || find(conv, c.ID).LineID != nil {
+			t.Errorf("line ids %v and %v, want none", m.LineID, find(conv, c.ID).LineID)
+		}
+	})
+
 	t.Run("cancel and delete", func(t *testing.T) {
 		conv, other := seedWaitingChat(t, db, w.User), seedWaitingChat(t, db, w.User)
 		held := add(conv, "held", model.AssistantWaitingHeld, false)

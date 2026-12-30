@@ -732,8 +732,15 @@ func TestRunTurn_WaitingMessageGoesAfterTheRun(t *testing.T) {
 type waitingFailRepo struct {
 	*asvRepo
 	fail map[string]int
-	// late makes a failing "set" store its change all the same: the answer is lost.
+	// late makes a method that fails make its change all the same: the answer is
+	// lost.
 	late bool
+	// hangs makes a method fail because its context ends, and with it every
+	// later one on that context.
+	hangs bool
+	ended time.Time // the deadline of that context
+	// failed counts the failures there were.
+	failed int
 	// onSession, when set, runs inside every SetSession, which the consumer calls
 	// while it handles a session event.
 	onSession func()
@@ -745,14 +752,25 @@ func (e *asvEnv) failingRepo() *waitingFailRepo {
 	return r
 }
 
-func (r *waitingFailRepo) err(method string) error {
+// err is the error method fails with, if it does, and whether it makes its change
+// first.
+func (r *waitingFailRepo) err(ctx context.Context, method string) (late bool, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	deadline, _ := ctx.Deadline()
+	if !deadline.IsZero() && !deadline.After(r.ended) {
+		return false, context.DeadlineExceeded
+	}
 	if r.fail[method] == 0 {
-		return nil
+		return false, nil
 	}
 	r.fail[method]--
-	return errors.New("database down")
+	r.failed++
+	if r.hangs {
+		r.ended = deadline
+		return r.late, context.DeadlineExceeded
+	}
+	return r.late, errors.New("database down")
 }
 
 func (r *waitingFailRepo) set(method string, times int) {
@@ -774,45 +792,55 @@ func (r *waitingFailRepo) used(t *testing.T) {
 }
 
 func (r *waitingFailRepo) ListWaiting(ctx context.Context, conv uuid.UUID) ([]model.AssistantWaitingMessage, error) {
-	if err := r.err("list"); err != nil {
+	if _, err := r.err(ctx, "list"); err != nil {
 		return nil, err
 	}
 	return r.asvRepo.ListWaiting(ctx, conv)
 }
 
 func (r *waitingFailRepo) SetWaitingState(ctx context.Context, id uuid.UUID, state string, line *uuid.UUID) error {
-	if err := r.err("set"); err != nil {
-		if r.late {
-			_ = r.asvRepo.SetWaitingState(ctx, id, state, line)
-		}
-		return err
+	late, err := r.err(ctx, "set")
+	if err == nil || late {
+		_ = r.asvRepo.SetWaitingState(ctx, id, state, line)
 	}
-	return r.asvRepo.SetWaitingState(ctx, id, state, line)
+	return err
 }
 
 func (r *waitingFailRepo) AddWaiting(ctx context.Context, m *model.AssistantWaitingMessage, first bool) error {
-	if err := r.err("add"); err != nil {
-		return err
+	late, err := r.err(ctx, "add")
+	if err == nil || late {
+		_ = r.asvRepo.AddWaiting(ctx, m, first)
 	}
-	return r.asvRepo.AddWaiting(ctx, m, first)
+	return err
+}
+
+func (r *waitingFailRepo) RequeueWaiting(ctx context.Context, m *model.AssistantWaitingMessage, first bool) (bool, error) {
+	late, err := r.err(ctx, "requeue")
+	if err != nil {
+		if late {
+			_, _ = r.asvRepo.RequeueWaiting(ctx, m, first)
+		}
+		return false, err
+	}
+	return r.asvRepo.RequeueWaiting(ctx, m, first)
 }
 
 func (r *waitingFailRepo) TakeWaiting(ctx context.Context, conv, line uuid.UUID) (*model.AssistantMessage, uuid.UUID, error) {
-	if err := r.err("take"); err != nil {
+	if _, err := r.err(ctx, "take"); err != nil {
 		return nil, uuid.Nil, err
 	}
 	return r.asvRepo.TakeWaiting(ctx, conv, line)
 }
 
 func (r *waitingFailRepo) DeleteWaiting(ctx context.Context, conv, id uuid.UUID) error {
-	if err := r.err("delete"); err != nil {
+	if _, err := r.err(ctx, "delete"); err != nil {
 		return err
 	}
 	return r.asvRepo.DeleteWaiting(ctx, conv, id)
 }
 
 func (r *waitingFailRepo) FailWaiting(ctx context.Context, conv, except uuid.UUID) (bool, error) {
-	if err := r.err("fail"); err != nil {
+	if _, err := r.err(ctx, "fail"); err != nil {
 		return false, err
 	}
 	return r.asvRepo.FailWaiting(ctx, conv, except)

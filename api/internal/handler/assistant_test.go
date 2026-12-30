@@ -439,6 +439,25 @@ func (r *ahtRepo) AddWaiting(_ context.Context, m *model.AssistantWaitingMessage
 	return nil
 }
 
+func (r *ahtRepo) RequeueWaiting(_ context.Context, m *model.AssistantWaitingMessage, first bool) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rows := r.waitingOf(m.ConversationID)
+	for i := range r.waiting {
+		row := &r.waiting[i]
+		if row.ConversationID != m.ConversationID || row.ID != m.ID || row.State != model.AssistantWaitingFailed {
+			continue
+		}
+		m.State, m.LineID, m.CreatedAt, m.Position = model.AssistantWaitingHeld, row.LineID, row.CreatedAt, rows[len(rows)-1].Position+1
+		if first {
+			m.Position = rows[0].Position - 1
+		}
+		*row = *m
+		return true, nil
+	}
+	return false, nil
+}
+
 func (r *ahtRepo) SetWaitingState(_ context.Context, id uuid.UUID, state string, line *uuid.UUID) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -3363,10 +3382,12 @@ func TestAssistantHandler_RetryWaiting(t *testing.T) {
 		failed := e.failedOnes(t, "one")[0]
 		e.feed(t, lineStarted(6, e.say(t, "meanwhile").ID.String()))
 		w := e.act(waitingAction(failed, "retry"))
-		if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"mode":"next_step"`) {
-			t.Fatalf("%d %s", w.Code, w.Body)
+		if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"mode":"next_step"`) || !strings.Contains(w.Body.String(), failed.ID.String()) {
+			t.Fatalf("%d %s, want the message under its id", w.Code, w.Body)
 		}
-		e.waitStates(t, "one handed")
+		if v := e.waitStates(t, "one handed"); v.Waiting[0].ID != failed.ID {
+			t.Fatalf("waiting %+v", v.Waiting)
+		}
 		if got := e.waitTurns(t, 2)[1]; got.Text != "one" || !got.Steer {
 			t.Fatalf("turn %+v", got)
 		}

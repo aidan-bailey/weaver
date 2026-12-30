@@ -232,13 +232,12 @@ func (s *AssistantService) waitingAnswer(ctx context.Context, conv uuid.UUID, w 
 
 // addWaiting adds turn to c's waiting messages, a now message first, and starts
 // a delivery, unless claimed is true: then the caller must stop the turn for the
-// message, with goNow. A turn that is a failed message sent again takes that one's
-// place, and its line id. st is the state of the turn it waits for: with another
-// in its place the chat has started over, and the answer is
-// errAssistantChatRestarted.
-// The turn may have ended since, which the delivery sees. The view it returns
-// says handed for a message that goes at once, though the delivery may not have
-// written it yet.
+// message, with goNow. A turn that is a failed message sent again puts that one
+// back, last, with its id and its line id. st is the state of the turn it waits
+// for: with another in its place the chat has started over, and the answer is
+// errAssistantChatRestarted. The turn may have ended since, which the delivery
+// sees. The view it returns says handed for a message that goes at once, though
+// the delivery may not have written it yet.
 func (s *AssistantService) addWaiting(ctx context.Context, c *assistantConv, turn *renderedTurn, in AssistantSendInput, st *assistantState) (v *AssistantWaitingView, claimed bool, err error) {
 	if !s.canSteer(ctx, c.id) {
 		return nil, false, errAssistantSteerUnavailable
@@ -256,40 +255,40 @@ func (s *AssistantService) addWaiting(ctx context.Context, c *assistantConv, tur
 	if err != nil {
 		return nil, false, err
 	}
-	var line *uuid.UUID // it may have been written already
 	if turn.waiting != uuid.Nil {
 		i := slices.IndexFunc(rows, func(m model.AssistantWaitingMessage) bool { return m.ID == turn.waiting })
 		if i < 0 {
 			return nil, false, errAssistantMessageNotWaiting
 		}
-		line = rows[i].LineID
 		rows = slices.Delete(rows, i, i+1)
 	}
 	if len(rows) >= assistantMaxWaiting {
 		return nil, false, errAssistantWaitingFull
 	}
-	m := model.AssistantWaitingMessage{ConversationID: c.id, UserID: c.user, Mode: in.Mode, State: model.AssistantWaitingHeld,
-		LineID: line, Content: mustJSON(turn.content), Line: turn.line, Request: mustJSON(in)}
+	m := model.AssistantWaitingMessage{ID: turn.waiting, ConversationID: c.id, UserID: c.user, Mode: in.Mode, State: model.AssistantWaitingHeld,
+		Content: mustJSON(turn.content), Line: turn.line, Request: mustJSON(in)}
 	first := in.Mode == model.AssistantModeNow
 	// From here on the browser going away changes nothing: a message that is
 	// stored is always announced and delivered.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), assistantAcceptTimeout)
+	ctx = context.WithoutCancel(ctx)
+	storeCtx, cancel := context.WithTimeout(ctx, assistantAcceptTimeout)
 	defer cancel()
-	if line != nil { // one row may have it
-		if err := s.repo.SetWaitingState(ctx, turn.waiting, model.AssistantWaitingFailed, nil); err != nil {
-			return nil, false, fmt.Errorf("moving a waiting assistant message's line: %w", err)
-		}
-	}
-	if err := s.repo.AddWaiting(ctx, &m, first); err != nil {
-		if line != nil {
-			if err := s.repo.SetWaitingState(ctx, turn.waiting, model.AssistantWaitingFailed, line); err != nil {
-				log.Ctx(ctx).Error().Err(err).Str("conversation_id", c.id.String()).Msg("keeping the line of a waiting assistant message")
-			}
-		}
-		return nil, false, fmt.Errorf("adding a waiting assistant message: %w", err)
-	}
+	stored := true
 	if turn.waiting != uuid.Nil {
-		s.dropWaiting(ctx, c.id, turn.waiting)
+		stored, err = s.repo.RequeueWaiting(storeCtx, &m, first)
+	} else {
+		err = s.repo.AddWaiting(storeCtx, &m, first)
+	}
+	ctx, cancel = context.WithTimeout(ctx, assistantAcceptTimeout) // that one may have taken all its time
+	defer cancel()
+	if err != nil {
+		// The message may be on the list all the same: then it goes by itself.
+		s.publishWaiting(ctx, c.id)
+		s.deliverLater(c.id)
+		return nil, false, fmt.Errorf("storing a waiting assistant message: %w", err)
+	}
+	if !stored {
+		return nil, false, errAssistantMessageNotWaiting
 	}
 	s.mu.Lock()
 	if !st.turnInFlight {

@@ -34,8 +34,8 @@ type openingLine struct {
 	announced bool
 	started   bool      // the runner has reported it read; guarded like announced
 	waiting   uuid.UUID // the waiting message it was, else uuid.Nil
-	// dropped says the runner answered the send that the line, given to it before,
-	// was dropped unread.
+	// dropped says the runner has reported that the line, given to it before, was
+	// dropped unread.
 	dropped bool
 }
 
@@ -116,7 +116,7 @@ func (st *assistantState) openedBy(ev assistant.Event) *openingLine {
 			return nil
 		}
 		if ev.State == assistant.LineStarted || ev.State == assistant.LineCancelled {
-			o.started = ev.State == assistant.LineStarted
+			o.started, o.dropped = ev.State == assistant.LineStarted, ev.State == assistant.LineCancelled
 			st.opening = nil
 		}
 	}
@@ -193,6 +193,11 @@ func (s *AssistantService) unsend(ctx context.Context, conv uuid.UUID, st *assis
 	if !remove {
 		return
 	}
+	s.deleteUnsent(ctx, conv, o)
+}
+
+// deleteUnsent takes the message of o out of conv's transcript.
+func (s *AssistantService) deleteUnsent(ctx context.Context, conv uuid.UUID, o *openingLine) {
 	if err := s.repo.DeleteMessage(ctx, conv, o.message.ID); err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("conversation_id", conv.String()).Str("message_id", o.message.ID.String()).
 			Msg("deleting an assistant message whose send failed")

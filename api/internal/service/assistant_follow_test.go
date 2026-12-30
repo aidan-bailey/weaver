@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -222,29 +223,77 @@ func TestAssistant_RetryKeepsTheLineID(t *testing.T) {
 			if got := e.linesOf("then this")[1]; got != line {
 				t.Fatalf("written as %s, want %s", got, line)
 			}
+			if busy && e.waitID(conv, 0) != failed {
+				t.Fatal("the message has another id")
+			}
 		})
 	}
 }
 
-// The new row of a Retry in a busy chat can't be stored: the failed one is as it
-// was, with its line id.
+// A Retry in a busy chat can't put its message back, or is not told that it did.
+// Either way there is one row, with its id and its line id, and every tab is told
+// what it is now: one that failed still is retried under that line, and one that
+// went back goes by itself.
 func TestAssistant_RetryInABusyChatCannotBeStored(t *testing.T) {
-	e, repo, _, conv, failed := lostEnv(t)
-	e.newStream()
-	e.setOnSend(func(assistant.TurnRequest) error { return assistant.ErrRunnerUnreachable })
-	e.retry(conv, failed)
-	line := e.lineOf(conv, 0)
-	e.setOnSend(nil)
-	m := e.send(t, conv, "busy")
-	e.emit(started(5, m.ID.String()))
-	e.waitPublished(t, conv, 5)
-	repo.set("add", 1)
-	if _, err := e.svc.RetryWaiting(context.Background(), e.admin, conv, failed); err == nil {
-		t.Fatal("stored")
-	}
-	repo.used(t)
-	if got := e.lineOf(conv, 0); got != line || !slices.Equal(e.rows(conv), []string{"then this failed"}) {
-		t.Fatalf("line %q, want %q; rows %q", got, line, e.rows(conv))
+	for _, tc := range []struct {
+		name        string
+		hangs, late bool
+	}{
+		{name: "the query fails"},
+		{name: "its time runs out", hangs: true},
+		{name: "its answer is lost", late: true},
+		{name: "its time runs out and its answer is lost", hangs: true, late: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, repo, timers, conv, failed := lostEnv(t)
+			e.newStream()
+			e.setOnSend(func(assistant.TurnRequest) error { return assistant.ErrRunnerUnreachable })
+			e.retry(conv, failed)
+			line := e.lineOf(conv, 0)
+			e.setOnSend(nil)
+			m := e.send(t, conv, "busy")
+			e.emit(started(5, m.ID.String()))
+			e.waitPublished(t, conv, 5)
+
+			repo.mu.Lock()
+			repo.fail["requeue"], repo.hangs, repo.late = 1, tc.hangs, tc.late
+			repo.mu.Unlock()
+			published := len(e.published(conv))
+			if _, err := e.svc.RetryWaiting(context.Background(), e.admin, conv, failed); err == nil {
+				t.Fatal("answered as stored")
+			}
+			repo.used(t)
+			want := "then this failed"
+			if tc.late {
+				want = "then this held"
+			}
+			if got := e.rows(conv); !slices.Equal(got, []string{want}) || e.waitID(conv, 0) != failed || e.lineOf(conv, 0) != line {
+				t.Fatalf("rows %q, the first %s as %q, want %q, %s as %q", got, e.waitID(conv, 0), e.lineOf(conv, 0), want, failed, line)
+			}
+			if evs := e.published(conv); len(evs) == published || evs[len(evs)-1].Type != assistant.EventWaiting {
+				t.Fatal("no tab is told of the list")
+			}
+
+			timers.fireLast(t)
+			if !tc.late {
+				if got := e.rows(conv); !slices.Equal(got, []string{want}) {
+					t.Fatalf("rows %q after the timer", got)
+				}
+				if got := e.retry(conv, failed); got != "" {
+					t.Fatalf("got %q", got)
+				}
+			}
+			e.waitRows(t, conv, "then this handed")
+			eventually(t, "the message written", func() bool { return len(e.linesOf("then this")) == 2 })
+			if got := e.linesOf("then this")[1]; got != line {
+				t.Fatalf("written as %s, want %s", got, line)
+			}
+			e.emit(started(6, line))
+			e.waitRows(t, conv)
+			if n := strings.Count(e.log(t), "> then this\n"); n != 1 {
+				t.Fatalf("%d times in the transcript", n)
+			}
+		})
 	}
 }
 
@@ -613,6 +662,61 @@ func TestAssistant_RetryOfALineThatIsOver(t *testing.T) {
 			}
 			if lines := e.linesOf("then this"); lines[len(lines)-1] == line {
 				t.Fatal("written under an id Claude Code ignores")
+			}
+		})
+	}
+}
+
+// The line arrives late, as in O9, and waits behind a turn that nobody followed.
+// Nothing has read it and a now may still drop it, so its message is on the list
+// until it is read.
+func TestAssistant_RetryOfALineThatIsQueued(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		setFails bool
+		tells    func(seq int64, line string) assistant.Event
+		log      string
+		rows     []string
+	}{
+		{name: "read", tells: started, log: "> then this\n"},
+		{name: "read, handing it fails", setFails: true, tells: started, log: "> then this\n"},
+		{name: "dropped", tells: cancelled, rows: []string{"then this failed"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, repo, timers, conv, failed := failedEnv(t)
+			var line string
+			e.setOnSend(func(req assistant.TurnRequest) error { line = req.LineID; return assistant.ErrRunnerUnreachable })
+			e.retry(conv, failed)
+			e.setOnSend(func(req assistant.TurnRequest) error {
+				e.runner.mu.Lock()
+				e.runner.give(conv, req.LineID, assistant.LineQueued)
+				e.runner.mu.Unlock()
+				if tc.setFails {
+					repo.set("set", 1)
+				}
+				return nil
+			})
+			if got := e.retry(conv, failed); got != notWaiting {
+				t.Fatalf("got %q", got)
+			}
+			repo.used(t)
+			if tc.setFails {
+				timers.fireLast(t)
+			}
+			if got := e.rows(conv); !slices.Equal(got, []string{"then this handed"}) || e.log(t) != "> first\n> meanwhile\n" {
+				t.Fatalf("rows %q, transcript %q", got, e.log(t))
+			}
+			if !e.turnState(t, conv).inFlight {
+				t.Fatal("the chat reads idle")
+			}
+			e.emit(tc.tells(7, line))
+			e.waitPublished(t, conv, 7)
+			e.waitRows(t, conv, tc.rows...)
+			if got := e.log(t); got != "> first\n> meanwhile\n"+tc.log {
+				t.Fatalf("transcript %q", got)
+			}
+			if len(tc.rows) > 0 && e.lineOf(conv, 0) != "" {
+				t.Fatal("it kept a line that was dropped")
 			}
 		})
 	}

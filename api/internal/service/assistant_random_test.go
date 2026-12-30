@@ -48,21 +48,30 @@ type simRunner struct {
 	kills      bool                    // the next interrupt has to kill the process
 	mute       int                     // questions that get no answer
 	heard      func() bool             // whether the service has handled every event
+	noAnswer   map[string]bool         // messages of which a send got no answer
+	cameLate   map[string]bool         // messages of which a request was late
+	unread     map[string]bool         // messages sent as a turn whose process ended first
 	trace      []string
 }
 
-type simProc struct{ lines []simLine }
+type simProc struct {
+	lines []simLine
+	first string // the message it was started for
+}
 
 type simLine struct {
 	assistant.LiveLine
 	text  string
 	after int64
+	steer bool
 }
 
 // simRead is one turn's reading of a line.
 type simRead struct {
 	line, text string
-	cut        bool // the turn was cut off by a crash, a kill or a restart
+	epoch      int
+	first      string // the message its process was started for
+	cut        bool   // the turn was cut off by a crash, a kill or a restart
 }
 
 const (
@@ -152,7 +161,7 @@ func (r *simRunner) write(req assistant.TurnRequest) (assistant.TurnAccepted, er
 		return assistant.TurnAccepted{}, assistant.ErrTurnInFlight
 	}
 	if r.proc == nil {
-		r.proc = &simProc{}
+		r.proc = &simProc{first: simText(req.Text)}
 	}
 	if !r.proc.busy() {
 		r.turnStarts = append(r.turnStarts, r.seq+1)
@@ -161,7 +170,7 @@ func (r *simRunner) write(req assistant.TurnRequest) (assistant.TurnAccepted, er
 			r.events = slices.DeleteFunc(r.events, func(ev assistant.Event) bool { return ev.Seq < r.turnStarts[0] })
 		}
 	}
-	r.proc.lines = append(r.proc.lines, simLine{assistant.LiveLine{ID: req.LineID, State: assistant.LineQueued}, simText(req.Text), r.seq})
+	r.proc.lines = append(r.proc.lines, simLine{assistant.LiveLine{ID: req.LineID, State: assistant.LineQueued}, simText(req.Text), r.seq, req.Steer})
 	r.note("%s written as %.8s", simText(req.Text), req.LineID)
 	return assistant.TurnAccepted{Epoch: r.epochName(), After: r.seq}, nil
 }
@@ -200,7 +209,7 @@ func (r *simRunner) read() {
 	}
 	r.note("%s read", l.text)
 	r.session[l.ID] = simCut // until its turn ends
-	r.reads = append(r.reads, simRead{line: l.ID, text: l.text})
+	r.reads = append(r.reads, simRead{line: l.ID, text: l.text, epoch: r.epoch, first: r.proc.first})
 	l.State = assistant.LineStarted
 	r.emit(assistant.Event{Type: assistant.EventLine, LineID: l.ID, State: assistant.LineStarted})
 }
@@ -226,9 +235,12 @@ func (r *simRunner) work() {
 	}
 }
 
-// cut marks the turns that run as cut off.
+// cut marks the turns that run as cut off, and those that had not begun as unread.
 func (r *simRunner) cut() {
 	for _, l := range r.proc.lines {
+		if l.State == assistant.LineQueued && !l.steer {
+			r.unread[l.text] = true
+		}
 		if l.State != assistant.LineStarted {
 			continue
 		}
@@ -282,6 +294,7 @@ func (r *simRunner) restart() {
 func (r *simRunner) arrive() {
 	for _, req := range r.late {
 		r.note("%s arrives", simText(req.Text))
+		r.cameLate[simText(req.Text)] = true
 		_, _ = r.write(req)
 	}
 	r.late = nil
@@ -304,6 +317,7 @@ func (r *simRunner) SendTurn(_ context.Context, _ uuid.UUID, req assistant.TurnR
 	if fate != "" {
 		r.note("%s sent: %s", simText(req.Text), fate)
 	}
+	r.noAnswer[simText(req.Text)] = r.noAnswer[simText(req.Text)] || fate == fateNever || fate == fateLate || fate == fateLost
 	switch fate {
 	case fateNever:
 		return assistant.TurnAccepted{}, errNoAnswer
@@ -458,6 +472,7 @@ type simRun struct {
 	fired   int             // timers run so far
 	texts   int             // messages sent so far
 	kept    []string        // the messages that were accepted
+	waited  []string        // the ones of them that were on the waiting list
 	retried map[string]bool // the ones Retry was pressed for
 }
 
@@ -465,7 +480,8 @@ func newSimRun(t *testing.T, seed uint64) *simRun {
 	e := newAsvEnv(t)
 	e.admin.UserID = simConv
 	x := &simRun{t: t, e: e, repo: e.failingRepo(), timers: &apTimers{}, rng: rand.New(rand.NewPCG(seed, 1)), retried: map[string]bool{}}
-	x.r = &simRunner{asvRunner: e.runner, rng: rand.New(rand.NewPCG(seed, 2)), epoch: 1, changed: make(chan struct{}), session: map[string]string{}}
+	x.r = &simRunner{asvRunner: e.runner, rng: rand.New(rand.NewPCG(seed, 2)), epoch: 1, changed: make(chan struct{}), session: map[string]string{},
+		noAnswer: map[string]bool{}, cameLate: map[string]bool{}, unread: map[string]bool{}}
 	x.r.heard = x.caughtUp
 	e.svc.runner, e.svc.afterFunc, e.svc.exitWait = x.r, x.timers.after, 2*time.Millisecond
 	e.svc.retryBase = 20 * time.Microsecond
@@ -502,7 +518,9 @@ func (x *simRun) send(mode string) {
 	x.note("send %s %q: %v", text, mode, err)
 	if err == nil {
 		x.kept = append(x.kept, text)
-		_ = res
+		if res.Waiting != nil {
+			x.waited = append(x.waited, text)
+		}
 	}
 }
 
@@ -601,9 +619,12 @@ func (x *simRun) step() {
 	case n < 76:
 		x.runner((*simRunner).restart)
 	case n < 80:
-		method := []string{"list", "set", "take", "delete", "fail", "add"}[x.rng.IntN(6)]
-		x.note("the next %q query fails", method)
-		x.repo.set(method, 1)
+		method := []string{"list", "set", "take", "delete", "fail", "add", "requeue"}[x.rng.IntN(7)]
+		late := x.rng.IntN(2) == 0 // for those whose answer alone can be lost
+		x.note("the next %q query fails, its answer alone %v", method, late)
+		x.repo.mu.Lock()
+		x.repo.fail[method], x.repo.late = 1, late
+		x.repo.mu.Unlock()
 	case n < 88:
 		x.fireTimers()
 	default:
@@ -645,11 +666,11 @@ func (x *simRun) settle() {
 	x.fail("it does not settle")
 }
 
-// check looks for what must never be, once settled. What it finds must stay, since
-// something may still have been moving.
-func (x *simRun) check() {
-	wrong := x.wrong()
-	for end := time.Now().Add(500 * time.Millisecond); wrong != "" && time.Now().Before(end); wrong = x.wrong() {
+// check looks for what must never be, once settled, and what wrong finds besides.
+// What is found must stay, since something may still have been moving.
+func (x *simRun) check(besides func(reads map[string][]simRead, transcript []string) string) {
+	wrong := x.wrong(besides)
+	for end := time.Now().Add(500 * time.Millisecond); wrong != "" && time.Now().Before(end); wrong = x.wrong(besides) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	if wrong != "" {
@@ -658,7 +679,7 @@ func (x *simRun) check() {
 }
 
 // wrong is the first thing that must never be, "" for none.
-func (x *simRun) wrong() string {
+func (x *simRun) wrong(besides func(reads map[string][]simRead, transcript []string) string) string {
 	x.e.svc.mu.Lock()
 	st := x.e.svc.states[simConv]
 	busy := st != nil && st.turnInFlight
@@ -696,6 +717,50 @@ func (x *simRun) wrong() string {
 			return fmt.Sprintf("%s is there %d times", text, n)
 		}
 	}
+	return besides(reads, transcript)
+}
+
+// readAndFailed is a message that was read and still shows failed, with nobody
+// having pressed Retry since. A Retry settles these, which may be followed by nobody:
+//   - one that was read before the runner restarted;
+//   - one whose request came late, when the service may have asked for the last time;
+//   - one read by a process that such a request started, or a plain send that got no
+//     answer.
+func (x *simRun) readAndFailed(reads map[string][]simRead, _ []string) string {
+	x.repo.mu.Lock()
+	failures := x.repo.failed
+	x.repo.mu.Unlock()
+	if failures > 0 {
+		return "" // storing what became of a message can have failed
+	}
+	rows := x.listed(awtFailed)
+	x.r.mu.Lock()
+	defer x.r.mu.Unlock()
+	for _, m := range rows {
+		text := rowText(m)
+		if len(reads[text]) == 0 || x.r.cameLate[text] {
+			continue
+		}
+		last := reads[text][len(reads[text])-1]
+		stray := x.r.cameLate[last.first] || x.r.noAnswer[last.first] && !slices.Contains(x.waited, last.first)
+		if last.epoch == x.r.epoch && !stray {
+			return text + " was read and shows failed"
+		}
+	}
+	return ""
+}
+
+// shownUnread is a message in the transcript that waited and was never read. One
+// that was sent as a turn of its own to a process that ended first is there like any
+// plain send, above the error that says so.
+func (x *simRun) shownUnread(reads map[string][]simRead, transcript []string) string {
+	x.r.mu.Lock()
+	defer x.r.mu.Unlock()
+	for _, text := range x.waited {
+		if len(reads[text]) == 0 && !x.r.unread[text] && slices.Contains(transcript, text) {
+			return text + " is in the transcript and was never read"
+		}
+	}
 	return ""
 }
 
@@ -729,7 +794,7 @@ func TestAssistant_NoMessageIsReadTwice(t *testing.T) {
 				x.step()
 			}
 			x.settle()
-			x.check()
+			x.check(x.readAndFailed)
 			for range 10 { // the same line can be found read first, and only then be gone
 				failed := x.listed(awtFailed)
 				if len(failed) == 0 {
@@ -743,7 +808,7 @@ func TestAssistant_NoMessageIsReadTwice(t *testing.T) {
 			if len(x.listed(awtFailed)) != 0 {
 				x.fail("a Retry with the runner well does not send it")
 			}
-			x.check()
+			x.check(x.shownUnread)
 		})
 		if !ok {
 			t.Fatalf("seed %d", seed)

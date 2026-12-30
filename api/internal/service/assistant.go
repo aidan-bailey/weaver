@@ -103,6 +103,10 @@ type AssistantRepo interface {
 	// AddWaiting stores m as the chat's last waiting message, or its first,
 	// giving it its ID, Position and CreatedAt.
 	AddWaiting(ctx context.Context, m *model.AssistantWaitingMessage, first bool) error
+	// RequeueWaiting puts the chat's failed message m.ID back as a held one, last
+	// or first, with m's fields, and gives m its Position, CreatedAt and LineID,
+	// which stay the row's own. It reports false when there is no such failed one.
+	RequeueWaiting(ctx context.Context, m *model.AssistantWaitingMessage, first bool) (bool, error)
 	// SetWaitingState sets a waiting message's state and line, whatever they
 	// were; a message that is gone is no error.
 	SetWaitingState(ctx context.Context, id uuid.UUID, state string, line *uuid.UUID) error
@@ -1101,10 +1105,11 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 // chat_stopped. The message is stored before SendTurn, so a fast reply can't
 // sort before it, and leaves the transcript when the send fails. A turn that is
 // a waiting message sent again takes that one off the list, or puts it back when
-// the send fails; a now's may take over the turn that is kept for it. A message
-// that an earlier send left in doubt is followed first, and with no answer about it
-// nothing is sent: it may have been read before this one. Call it holding the conv
-// lock.
+// the send fails; a now's may take over the turn that is kept for it. When the
+// runner has its line already, unread, it waits on the list and the answer is
+// errAssistantMessageNotWaiting. A message that an earlier send left in doubt is
+// followed first, and with no answer about it nothing is sent: it may have been
+// read before this one. Call it holding the conv lock.
 func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo, c *assistantConv, turn *renderedTurn, run *assistantRunMark) (*model.AssistantMessage, error) {
 	id, user := c.id, c.user
 	if err := s.settleGone(ctx, id); err != nil {
@@ -1306,6 +1311,12 @@ func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo,
 	view := s.viewLock(id)
 	view.Lock()
 	s.mu.Lock()
+	// The line came late and waits behind another turn, where a now can still drop
+	// it: its message goes back on the list until it is read, as a steer's does.
+	queued := acc.State == assistant.LineQueued && opening.waiting != uuid.Nil && !opening.started
+	if queued {
+		st.opening, st.procFree = nil, true
+	}
 	newEpoch := st.follow(row, line)
 	if minted != nil {
 		st.restart = true
@@ -1314,7 +1325,7 @@ func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo,
 	if done {
 		st.freeProcess()
 	}
-	announce := newEpoch || !opening.announced
+	announce := !queued && (newEpoch || !opening.announced)
 	opening.announced = true
 	s.mu.Unlock()
 	if newEpoch {
@@ -1323,7 +1334,11 @@ func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo,
 	if announce {
 		s.publishUserMessage(id, opening.message, opening.waiting)
 	}
-	if opening.waiting != uuid.Nil {
+	switch {
+	case queued:
+		s.handOpening(ctx, id, opening)
+		s.publishWaiting(ctx, id)
+	case opening.waiting != uuid.Nil:
 		s.dropWaiting(ctx, id, opening.waiting)
 		s.publishWaiting(ctx, id)
 	}
@@ -1334,7 +1349,9 @@ func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo,
 	if !done {
 		s.startConsumer(id, newEpoch)
 	}
-
+	if queued {
+		return nil, errAssistantMessageNotWaiting
+	}
 	return opening.message, nil
 }
 

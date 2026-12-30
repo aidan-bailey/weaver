@@ -33,6 +33,16 @@ func TestAddWaitingQuery_Shape(t *testing.T) {
 		"FROM assistant_waiting_messages WHERE conversation_id = $2::uuid", "RETURNING position, created_at")
 }
 
+// TestRequeueWaitingQuery_Shape pins that only the chat's own failed row goes back,
+// in one statement that leaves its line id: a Retry must never lose it.
+func TestRequeueWaitingQuery_Shape(t *testing.T) {
+	wantQuery(t, "requeueWaitingQuery", requeueWaitingQuery, "SET state = 'held'", "min(position) - 1", "max(position) + 1",
+		"conversation_id = $1 AND id = $2 AND state = 'failed'", "RETURNING position, created_at, line_id")
+	if set, _, _ := strings.Cut(requeueWaitingQuery, "RETURNING"); strings.Contains(set, "line_id") {
+		t.Errorf("requeueWaitingQuery changes the line id: %s", requeueWaitingQuery)
+	}
+}
+
 // TestWaitingByIDQueries_ScopedToChat pins that an id from another chat does
 // nothing.
 func TestWaitingByIDQueries_ScopedToChat(t *testing.T) {

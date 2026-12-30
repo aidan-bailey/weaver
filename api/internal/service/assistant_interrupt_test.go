@@ -756,34 +756,24 @@ func TestAssistant_RefusedRetryIsNotLost(t *testing.T) {
 }
 
 // Deleting the failed row of a message that was sent again fails: no tab sees it,
-// no Retry finds it, and the retry deletes it.
+// no Retry finds it, and the retry deletes it. (In a busy chat there is nothing to
+// delete.)
 func TestAssistant_RetriedRowIsDeletedLater(t *testing.T) {
-	for _, busy := range []bool{false, true} {
-		t.Run(fmt.Sprintf("a busy chat %v", busy), func(t *testing.T) {
-			e, repo, timers, conv, failed := failedEnv(t)
-			shown, rows := []string{}, []string{"then this failed"}
-			if busy {
-				m := e.send(t, conv, "busy")
-				e.emit(started(7, m.ID.String()))
-				e.waitPublished(t, conv, 7)
-				shown, rows = []string{"then this handed"}, append(rows, "then this handed")
-			}
-			repo.set("delete", -1) // every one: publishing the list tries again at once
-			if _, err := e.svc.RetryWaiting(context.Background(), e.admin, conv, failed); err != nil {
-				t.Fatal(err)
-			}
-			e.svc.delivering.Wait()
-			if got := e.shown(t, conv); !slices.Equal(got, shown) || !slices.Equal(e.rows(conv), rows) {
-				t.Fatalf("shown %q, rows %q", got, e.rows(conv))
-			}
-			if _, err := e.svc.RetryWaiting(context.Background(), e.admin, conv, failed); errKey(err) != "assistant_message_not_waiting" {
-				t.Fatalf("a second retry: %v", err)
-			}
-			repo.set("delete", 0)
-			timers.fire(t, timers.count())
-			e.waitRows(t, conv, rows[1:]...)
-		})
+	e, repo, timers, conv, failed := failedEnv(t)
+	repo.set("delete", -1) // every one: publishing the list tries again at once
+	if _, err := e.svc.RetryWaiting(context.Background(), e.admin, conv, failed); err != nil {
+		t.Fatal(err)
 	}
+	e.svc.delivering.Wait()
+	if got := e.shown(t, conv); len(got) != 0 || !slices.Equal(e.rows(conv), []string{"then this failed"}) {
+		t.Fatalf("shown %q, rows %q", got, e.rows(conv))
+	}
+	if _, err := e.svc.RetryWaiting(context.Background(), e.admin, conv, failed); errKey(err) != "assistant_message_not_waiting" {
+		t.Fatalf("a second retry: %v", err)
+	}
+	repo.set("delete", 0)
+	timers.fire(t, timers.count())
+	e.waitRows(t, conv)
 }
 
 // Another tab dismisses the message while a Retry is on its way to the chat.

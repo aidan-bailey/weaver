@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next'
 import type { AssistantSkillsInEffect } from '@/api/assistantSkillTypes'
 import type { AssistantStoredTag } from '@/api/assistantTypes'
 import { MessageBox, type MessageBoxProps, type TagContext } from '@/components/chat/MessageBox'
-import { MUTED } from '@/components/ui/styles'
 import type { AssistantPrefill } from '@/contexts/dockContext'
 import type { ChatSendMode } from '@/utils/sendMode'
 
@@ -65,31 +64,26 @@ export function AssistantInput({
   const idle = agentName === undefined ? t('assistant.placeholder') : t('assistant.agentPlaceholder', { agent: agentName })
   const working = agentName === undefined ? t('assistant.thinking') : t('assistant.agentThinking', { agent: agentName })
   return (
-    <div>
-      <MessageBox
-        look="assistant"
-        label={idle}
-        placeholder={busy ? working : idle}
-        sendLabel={t('assistant.send')}
-        busy={busy}
-        disabled={disabled}
-        onSend={(text, tags, mode) => onSend(text, tags, { mode })}
-        sendMenu={sendMenu}
-        stop={stop}
-        error={error}
-        onEdit={onEdit}
-        skillPicker={{ skills }}
-        tagPicker={{ context: tagContext }}
-        prefill={prefill}
-        onPrefillApplied={onPrefillApplied}
-        clearOnSend
-        extraChips={extraChips}
-        allowEmpty={allowEmpty}
-      />
-      {/* Always there, so a screen reader hears what appears in it. */}
-      <p role="status" className={notice === null ? 'sr-only' : `mt-2 text-xs ${MUTED}`}>
-        {notice}
-      </p>
-    </div>
+    <MessageBox
+      look="assistant"
+      label={idle}
+      placeholder={busy ? working : idle}
+      sendLabel={t('assistant.send')}
+      busy={busy}
+      disabled={disabled}
+      onSend={(text, tags, mode) => onSend(text, tags, { mode })}
+      sendMenu={sendMenu}
+      stop={stop}
+      error={error}
+      notice={notice}
+      onEdit={onEdit}
+      skillPicker={{ skills }}
+      tagPicker={{ context: tagContext }}
+      prefill={prefill}
+      onPrefillApplied={onPrefillApplied}
+      clearOnSend
+      extraChips={extraChips}
+      allowEmpty={allowEmpty}
+    />
   )
 }

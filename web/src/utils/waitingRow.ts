@@ -1,3 +1,4 @@
+import type { AssistantStoredPick } from '@/api/assistantTypes'
 import type { ChatSendMode } from './sendMode'
 
 /** One row under a chat's transcript: a message it was sent that the transcript does not show yet. */
@@ -5,6 +6,8 @@ export interface WaitingRow {
   key: string
   kind: 'sending' | 'failed' | 'waiting' | 'handed'
   text: string
+  /** The screen picks it carries, which may be all it holds; the assistant's rows only. */
+  picks?: AssistantStoredPick[]
   /** For 'waiting': the mode the server lists, or 'now' when this browser sent it as now. */
   mode: ChatSendMode | null
   /** The server's id, '' for none. */

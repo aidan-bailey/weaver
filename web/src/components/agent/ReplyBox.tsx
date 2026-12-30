@@ -40,34 +40,29 @@ export function ReplyBox({ sessionKey, session, sends, draft }: ReplyBoxProps): 
   }
   const working = session.status === 'Running'
   return (
-    <div>
-      <MessageBox
-        key={sessionKey}
-        look="agent"
-        label={t('agent.reply.label')}
-        placeholder={t('agent.reply.placeholder')}
-        sendLabel={t('agent.reply.send')}
-        onSend={reply}
-        clearOnSend
-        sendMenu={
-          sends.modes
-            ? {
-                modes: CHAT_SEND_MODES,
-                defaultMode: defaultSendMode(sendMode.mode, CHAT_SEND_MODES),
-                onDefaultChange: sendMode.setMode,
-                // Not `!working`: with a dialog open no turn runs, yet the message waits.
-                idle: session.status === 'Ready',
-              }
-            : undefined
-        }
-        stop={sends.modes && working ? { onStop: sends.stop, busy: sends.stopping } : undefined}
-        limit={{ bytes: MAX_MESSAGE_BYTES, message: t('agent.reply.tooLong') }}
-        draft={draft ?? { initialText: ownText, onTextChange: setOwnText }}
-      />
-      {/* Always there, so a screen reader hears what appears in it. */}
-      <p role="status" className={sends.notice === null ? 'sr-only' : `mt-2 text-xs ${MUTED}`}>
-        {sends.notice}
-      </p>
-    </div>
+    <MessageBox
+      key={sessionKey}
+      look="agent"
+      label={t('agent.reply.label')}
+      placeholder={t('agent.reply.placeholder')}
+      sendLabel={t('agent.reply.send')}
+      onSend={reply}
+      clearOnSend
+      sendMenu={
+        sends.modes
+          ? {
+              modes: CHAT_SEND_MODES,
+              defaultMode: defaultSendMode(sendMode.mode, CHAT_SEND_MODES),
+              onDefaultChange: sendMode.setMode,
+              // Not `!working`: with a dialog open no turn runs, yet the message waits.
+              idle: session.status === 'Ready',
+            }
+          : undefined
+      }
+      stop={sends.modes && working ? { onStop: sends.stop, busy: sends.stopping } : undefined}
+      notice={sends.notice}
+      limit={{ bytes: MAX_MESSAGE_BYTES, message: t('agent.reply.tooLong') }}
+      draft={draft ?? { initialText: ownText, onTextChange: setOwnText }}
+    />
   )
 }

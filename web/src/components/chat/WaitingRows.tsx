@@ -1,5 +1,6 @@
 import { useState, type ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
+import { PickChips } from '@/components/assistant/PickChips'
 import { Button } from '@/components/ui/Button'
 import { BORDER, ERROR_TEXT, MUTED } from '@/components/ui/styles'
 import { getLocalizedError } from '@/utils/apiError'
@@ -61,13 +62,20 @@ function Row({ row, actions, working, disabled, busy, errorFallback }: RowProps)
   return (
     <div data-testid="waiting-row" className={`flex flex-wrap items-start gap-x-3 gap-y-1 rounded-lg border ${BORDER} px-3 py-2`}>
       <div className="min-w-48 flex-1">
-        <div className="text-sm break-words whitespace-pre-wrap text-gray-900 dark:text-gray-100">
-          {folded ? lines.slice(0, FOLD_LINES).join('\n') : row.text}
-        </div>
+        {row.text !== '' && (
+          <div className="text-sm break-words whitespace-pre-wrap text-gray-900 dark:text-gray-100">
+            {folded ? lines.slice(0, FOLD_LINES).join('\n') : row.text}
+          </div>
+        )}
         {folded && (
           <button type="button" className={`text-xs ${MUTED} hover:underline`} onClick={() => setOpen(true)}>
             {t('agent.turns.moreLines', { n: lines.length - FOLD_LINES })}
           </button>
+        )}
+        {row.picks && (
+          <div className={row.text === '' ? '' : 'mt-1'}>
+            <PickChips picks={row.picks} waiting />
+          </div>
         )}
       </div>
       {status !== '' && (

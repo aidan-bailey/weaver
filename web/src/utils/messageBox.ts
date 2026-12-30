@@ -1,0 +1,23 @@
+/**
+ * The text a message box holds once a send failed: the unsent message is put back, before what was typed since, so
+ * neither is lost.
+ */
+export function putBack(unsent: string, typed: string): string {
+  if (typed.trim() === '') return unsent
+  return unsent.trim() === '' ? typed : `${unsent}\n\n${typed}`
+}
+
+/** Whether the text in the box can't go yet: the send before it is still out, and one goes at a time. The box says so. */
+export function holdsBack(sending: boolean, text: string): boolean {
+  return sending && text.trim() !== ''
+}
+
+/**
+ * Whether a field that had the focus when its box locked takes it back as the box opens. `modes`: the box offers send
+ * modes, so it is open while a turn runs and locks only for a new chat. `elsewhere`: something else has the focus now.
+ * `covered`: a dialog the box is not in is open, which does not take the focus itself. Without `fineHover` (a touch
+ * device) the focus would raise the keyboard over the transcript.
+ */
+export function takesFocusBack(at: { modes: boolean; fineHover: boolean; elsewhere: boolean; covered: boolean }): boolean {
+  return at.modes && at.fineHover && !at.elsewhere && !at.covered
+}

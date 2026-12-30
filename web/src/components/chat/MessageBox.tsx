@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { SendHorizontal, Square } from 'lucide-react'
 import type { AssistantSkillsInEffect } from '@/api/assistantSkillTypes'
 import type { AssistantStoredTag, AssistantTagResult } from '@/api/assistantTypes'
-import { ERROR_TEXT, TEXT_INPUT } from '@/components/ui/styles'
+import { ERROR_TEXT, MUTED, TEXT_INPUT } from '@/components/ui/styles'
 import { SkillPicker } from '@/components/assistant/SkillPicker'
 import { TagChips } from '@/components/assistant/TagChips'
 import { TagPicker } from '@/components/assistant/TagPicker'
@@ -16,7 +16,7 @@ import { getLocalizedError } from '@/utils/apiError'
 import { applySkillPick, pickerEntries, pickerQuery, type PickerEntry } from '@/utils/assistantSkills'
 import { addTagPick, applyTagPick, countedTags, orderTagResults, storedFromResult, tagKeyAction, tagQuery, tagResultsCurrent } from '@/utils/assistantTags'
 import { utf8Length } from '@/utils/loomAsks'
-import { putBack } from '@/utils/messageDraft'
+import { holdsBack, putBack, takesFocusBack } from '@/utils/messageBox'
 import { sendModeForKey, type ChatSendMode } from '@/utils/sendMode'
 import { MessageField, type MessageFieldHandle } from './MessageField'
 import { SendMenu } from './SendMenu'
@@ -99,6 +99,8 @@ export interface MessageBoxProps {
   }
   /** Why the last send failed, shown under the box. */
   error?: string | null
+  /** What the host has to say under the box (a stop that failed). Typing that must wait for a send still out shows there first. */
+  notice?: string | null
   /** The text changed (typed, picked or prefilled). */
   onEdit?: () => void
   /** Offers the `/` skill picker; its skills are undefined while they load. */
@@ -140,6 +142,7 @@ export function MessageBox({
   sendMenu,
   stop,
   error = null,
+  notice = null,
   onEdit,
   skillPicker,
   tagPicker,
@@ -262,8 +265,7 @@ export function MessageBox({
   }, [blocked, focusRequest])
 
   // A box that offers send modes stays open, but the first message of a new chat locks it until the chat is read. The
-  // field had the focus and loses it by being disabled: it has it again once the box opens, unless the person went
-  // elsewhere. A box without modes locks for each reply and leaves the focus alone.
+  // field had the focus and loses it by being disabled: it has it again once the box opens, as `takesFocusBack` says.
   const lockedWithFocus = useRef(false)
   const modes = sendMenu !== undefined
   useLayoutEffect(() => {
@@ -275,7 +277,13 @@ export function MessageBox({
     if (!lockedWithFocus.current) return
     lockedWithFocus.current = false
     const now = document.activeElement
-    if (modes && (now === null || now === document.body || el?.contains(now))) field.current?.focusEnd()
+    const back = takesFocusBack({
+      modes,
+      fineHover: window.matchMedia(FINE_HOVER_MEDIA_QUERY).matches,
+      elsewhere: now !== null && now !== document.body && !el?.contains(now),
+      covered: Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]')).some((d) => !el || !d.contains(el)),
+    })
+    if (back) field.current?.focusEnd()
   }, [blocked, modes])
 
   const over = limit !== undefined && utf8Length(text.trim()) > limit.bytes
@@ -424,6 +432,8 @@ export function MessageBox({
     if (window.matchMedia(FINE_HOVER_MEDIA_QUERY).matches) field.current?.focusEnd()
   }
 
+  const status = holdsBack(sending, text) ? t('chat.waiting.sending') : notice
+
   const sendButton =
     styles.send === 'icon' ? (
       <button
@@ -443,84 +453,90 @@ export function MessageBox({
     )
 
   return (
-    <div className={styles.box}>
-      <TagChips tags={countedTags(text, picks)} />
-      {extraChips}
-      <div className="relative flex items-end gap-2">
-        {anyOpen && (
-          <div ref={pickerBox} className="contents">
-            {open ? (
-              <SkillPicker entries={entries} active={activeRow} onPick={pick} />
+    <div>
+      <div className={styles.box}>
+        <TagChips tags={countedTags(text, picks)} />
+        {extraChips}
+        <div className="relative flex items-end gap-2">
+          {anyOpen && (
+            <div ref={pickerBox} className="contents">
+              {open ? (
+                <SkillPicker entries={entries} active={activeRow} onPick={pick} />
+              ) : (
+                <TagPicker
+                  results={tagResults}
+                  active={activeRow}
+                  loading={!tagCurrent}
+                  error={tagError}
+                  onPick={pickTag}
+                />
+              )}
+            </div>
+          )}
+          <MessageField
+            ref={field}
+            value={text}
+            onChange={(next, at) => {
+              write(next)
+              setCaret(at)
+              setActive(0)
+              setDismissed(false)
+              onEdit?.()
+            }}
+            onCaret={setCaret}
+            onKeyDown={onKeyDown}
+            disabled={blocked}
+            label={label}
+            placeholder={placeholder}
+            invalid={!!error}
+            className={styles.field}
+            testId={styles.testIds?.field}
+          />
+          {stop &&
+            (styles.send === 'icon' ? (
+              <button
+                type="button"
+                onClick={stopFromButton}
+                disabled={stop.busy}
+                aria-label={t('chat.send.stop')}
+                className="rounded-md border border-gray-300 p-[7px] text-gray-700 hover:bg-gray-100 disabled:opacity-50 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700"
+              >
+                <Square className="h-4 w-4" />
+              </button>
             ) : (
-              <TagPicker
-                results={tagResults}
-                active={activeRow}
-                loading={!tagCurrent}
-                error={tagError}
-                onPick={pickTag}
+              <Button variant="secondary" disabled={stop.busy} onClick={stopFromButton}>
+                {t('chat.send.stop')}
+              </Button>
+            ))}
+          {sendMenu ? (
+            <div className="flex items-stretch gap-0.5">
+              {sendButton}
+              <SendMenu
+                {...sendMenu}
+                disabled={blocked}
+                canSend={!sendOff}
+                onPick={(mode) => void submit(mode)}
               />
-            )}
-          </div>
-        )}
-        <MessageField
-          ref={field}
-          value={text}
-          onChange={(next, at) => {
-            write(next)
-            setCaret(at)
-            setActive(0)
-            setDismissed(false)
-            onEdit?.()
-          }}
-          onCaret={setCaret}
-          onKeyDown={onKeyDown}
-          disabled={blocked}
-          label={label}
-          placeholder={placeholder}
-          invalid={!!error}
-          className={styles.field}
-          testId={styles.testIds?.field}
-        />
-        {stop &&
-          (styles.send === 'icon' ? (
-            <button
-              type="button"
-              onClick={stopFromButton}
-              disabled={stop.busy}
-              aria-label={t('chat.send.stop')}
-              className="rounded-md border border-gray-300 p-[7px] text-gray-700 hover:bg-gray-100 disabled:opacity-50 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-700"
-            >
-              <Square className="h-4 w-4" />
-            </button>
+            </div>
           ) : (
-            <Button variant="secondary" disabled={stop.busy} onClick={stopFromButton}>
-              {t('chat.send.stop')}
-            </Button>
-          ))}
-        {sendMenu ? (
-          <div className="flex items-stretch gap-0.5">
-            {sendButton}
-            <SendMenu
-              {...sendMenu}
-              disabled={blocked}
-              canSend={!sendOff}
-              onPick={(mode) => void submit(mode)}
-            />
-          </div>
-        ) : (
-          sendButton
+            sendButton
+          )}
+        </div>
+        {over && (
+          <p role="alert" className={`text-xs ${ERROR_TEXT}`}>
+            {limit.message}
+          </p>
+        )}
+        {error && (
+          <p className={styles.error} role={styles.errorIsAlert ? 'alert' : undefined} data-testid={styles.testIds?.error}>
+            {error}
+          </p>
         )}
       </div>
-      {over && (
-        <p role="alert" className={`text-xs ${ERROR_TEXT}`}>
-          {limit.message}
-        </p>
-      )}
-      {error && (
-        <p className={styles.error} role={styles.errorIsAlert ? 'alert' : undefined} data-testid={styles.testIds?.error}>
-          {error}
-        </p>
-      )}
+      {/* Always there, so a screen reader hears what appears in it. */}
+      <p role="status" className={status === null ? 'sr-only' : `mt-2 text-xs ${MUTED}`}>
+        {status}
+      </p>
     </div>
   )
 }

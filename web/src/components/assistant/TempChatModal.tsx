@@ -38,8 +38,10 @@ function isGone(err: unknown): boolean {
  * on the temp model settings, with no page context. The panel mounts it only
  * while open, so every open starts fresh; unmounting (the × or Escape, or the
  * panel closing) deletes the conversation. The backdrop does not close it, so a
- * stray click cannot lose the chat, and Escape stops a running reply first,
- * wherever the focus is.
+ * stray click cannot lose the chat, and Escape first stops a running reply that
+ * can be stopped, wherever the focus is. The first message's can't until the
+ * chat is read (nothing says before that it can be stopped), so Escape closes
+ * the chat then, as it does on an older runner.
  */
 export function TempChatModal({ onClose }: { onClose: () => void }): ReactElement {
   const { t } = useTranslation()

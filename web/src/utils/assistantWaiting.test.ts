@@ -44,6 +44,12 @@ describe('assistantWaitingRows', () => {
     ])
   })
 
+  it('has the screen picks of a message, which may be all it holds', () => {
+    const picks = [{ screen_number: 1, title: 'Layout', choice: 'a', text: 'A' }]
+    const rows = assistantWaitingRows([entry('w1', { text: '', picks }), entry('w2', { text: 'b' })], [send('send-1', { text: '', mode: 'now', picks })], false, ENDED)
+    expect(rows.map((r) => [r.key, r.text, r.picks])).toEqual([['w1', '', picks], ['w2', 'b', undefined], ['send-1', '', picks]])
+  })
+
   it('leaves out the sends that are messages of the transcript', () => {
     expect(keys([], [send('send-1', { row: false }), send('send-2', { row: undefined })])).toEqual([])
   })

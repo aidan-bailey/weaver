@@ -4,9 +4,11 @@
 
 **Cause:** three parties know a part of where a message is. The API keeps the waiting messages in a table, the runner knows what it wrote to Claude Code, and Claude Code says when it has read a line. Any answer between them can be lost, and any of them can restart.
 
-**Rule:** a waiting message loses its line id only when the runner says `cancelled` of that line, and one that has a line id is never written under another. Claude Code ignores a line id it has finished, so the same id twice is safe and two ids are not: the model reads the message twice, and a write tool may run twice. When in doubt, keep the id and ask the runner.
+A *line* is one user message written to a `claude` process, with an id of its own.
 
-A line is one user message written to a `claude` process, with an id of its own. What Claude Code does with one is recorded in `api/internal/assistant/runner/testdata/SPIKE.md`, "Mid-turn messages and interrupt". The other chat in the dock follows other rules: [`agent-chat-sends.md`](agent-chat-sends.md).
+**Rule:** a waiting message loses its line id only when the runner says `cancelled` of that line, and one that has a line id is never written under another. Claude Code ignores the id of a line whose turn is over, in a resumed process too, so the same id twice is safe and two ids are not: the model reads the message twice, and a write tool may run twice. When in doubt, keep the id and ask the runner.
+
+What Claude Code does with a line is recorded in `api/internal/assistant/runner/testdata/SPIKE.md`, "Mid-turn messages and interrupt". The other chat in the dock follows other rules: [`agent-chat-sends.md`](agent-chat-sends.md).
 
 ## The message's states
 
@@ -21,15 +23,17 @@ A message sent with no turn running is a turn of its own: a transcript row, stor
 - **Claude Code has at most one line it has not started.** Everything else waits in the API, where it can still be cancelled and reordered.
 - **`nextWaiting` is the one rule for who goes next:** nothing while a line is unread, then the first row that may go. A next step waits for an open approval, a `when_finished` for a free process.
 - **A held row with a line id may have been written.** It goes before all others, the view shows it as `handed`, and it can't be cancelled.
-- **Every change to the list is made under the chat's view lock and ends in `publishWaiting`; only `deliverLocked` writes a waiting line,** holding the conv lock. Start a delivery after anything that may let a message go. When a step fails, call `deliverLater`: it tries again in 5 s and asks the runner first. A message no event will move, with neither call made, waits for ever.
+- **Every change to the list is made under the chat's view lock and ends in `publishWaiting`.** Start a delivery after anything that may let a message go. When a step fails, call `deliverLater`: it tries again in 5 s and asks the runner first. A message no event will move, with neither call made, waits for ever.
+- **Two functions write a waiting message, both holding the conv lock:** `deliverLocked`, and `sendLocked` for a Retry in an idle chat and a now after a kill. In the second, `storeTurn` keeps the line id the row has.
 
 ## The line id
 
-- **It is not the message's id,** because the two can have to part. After a drop Claude Code ignores the old line id without a word, so that message needs a new one. After a Retry the message must keep the old one.
+- **It is not the message's id,** because the two can have to part. After a drop the same process ignores the old line id without a word, so Weaver gives that message a new one. After a Retry the message must keep the old one.
 - **The runner remembers the lines a chat was given,** across the chat's processes (`lineList` in `api/internal/assistant/runner/lines.go`): every unfinished one and the last 50 finished. It never writes one of them again, and answers with the line's state instead. `GET /v1/conversations/{conversation}/lines/{line}` asks about one.
-- **State `""` means never given, or queued in a process that ended.** Neither is `cancelled`, so the message keeps its id.
-- **The runner is asked about the line** before a Retry (`checkUnwritten`) and after a Retry that got no answer (`followDoubt`), both through `followLine`, and after an interrupt that ended in a kill (`unread`). If it has the line, nothing is sent: the message is followed as if its send had been answered, and a Retry answers 409 `assistant_message_not_waiting`.
-- **A delivery that got no answer** asks for the runner's list of processes instead (`writeFailed`): with the line on it the events tell the rest, and without it the message is held and written again under the same id.
+- **State `""` means that this runner doesn't know the line:** it was never given, it was still queued when its process ended, or it was given before the runner restarted or more than 50 finished lines ago. That is no proof that it was not read, so the message keeps its id. Only `unread` takes it as one, for a `handed` row and a runner that has not restarted since.
+- **The runner is asked about the line** before a Retry (`checkUnwritten`) and after a Retry that got no answer (`followDoubt`), both through `followLine`. If it has the line, nothing is sent: the message is followed as if its send had been answered, and a Retry answers 409 `assistant_message_not_waiting`. If the line was `cancelled`, the message loses the id and a Retry sends it.
+- **After an interrupt that ended in a kill, `unread` asks too.** A message that may have been read is neither sent nor followed: it reads failed, and a Retry follows it.
+- **A delivery that got no answer** asks for the runner's list of processes instead (`writeFailed`): with the line on it the events tell the rest. If the process is there without the line, the message is held and written again under the same id, or fails if the runner refused it (`assistant.IsRefusal`). If the process is gone, its messages fail, unless events of it are still to come: then those decide.
 - **`assistant.Answered` tells a refusal from a lost answer.** After a timeout or a 5xx the request may still arrive.
 
 ## Stop, and a message sent now
@@ -39,7 +43,7 @@ A message sent with no turn running is a turn of its own: a transcript row, stor
 - **No line is written while an interrupt is out** (`interrupting`), and one now interrupts once. A second interrupt would stop the message's own turn.
 - **The runner waits for the opening line to start before it interrupts,** since an interrupt before that drops the line too. If Claude Code does not answer, the runner kills the process, and `sendAfterKill` sends the now message as a turn on a new one.
 - **An approval card is closed after the stopped `result`, never before the interrupt is written.** Closing it answers Claude Code with a refusal, and the turn would carry on.
-- **A run's turn can't be steered.** `can_steer` is false in the view, and a send with a mode, Stop, Send now and Retry answer `assistant_steer_unavailable`. An older runner, which has no `steer` in its status, gets the same.
+- **A run's turn can't be steered.** `can_steer` is false in the view, and a send with a mode, Stop, Send now and Retry answer `assistant_steer_unavailable`. So does a chat on an older runner, which has no `steer` in its live list (`canSteer`).
 
 ## The two snapshot events
 
@@ -91,8 +95,13 @@ The server's list is the truth. The browser only covers a send until its answer 
 
 ## Symptoms, and where to look
 
-- **A message stays waiting.** An approval is open, an interrupt is out, a row in doubt goes first, or the runner does not answer. The API log says "asking the runner before a waiting message goes" or "handing a waiting message to the assistant runner". With nothing logged, look for a change that starts no delivery.
-- **A message shows twice.** Reload. If one goes, it was the browser: a `user_message` without `waiting_id`, or a text match. If both stay, compare their line ids in the runner's list or the stub's: two ids mean the rule above was broken.
+- **A message stays waiting.** Read its row's state first, then its line's in the runner's `GET /v1/conversations`.
+  - `handed`, and the line is `queued`: Claude Code has it. A next step is read after the tool that runs, however long that takes.
+  - `held`: the reply still runs (a `when_finished`), an approval is open (a next step), an interrupt is out, a row in doubt goes first, or the runner does not answer. A failed step logs one of these: "asking the runner before a waiting message goes", "handing a waiting message to the assistant runner", "following a waiting assistant message in doubt", "interrupting the assistant for a waiting message", "listing waiting assistant messages", "settling the waiting assistant messages".
+  - Nothing logged, and none of these holds: look for a change that starts no delivery.
+- **A message shows twice.** Reload. If one goes, it was the browser: a `user_message` without `waiting_id`, or a text match. If both stay:
+  - A bubble and a "Not delivered" row: a send stored the message and did not finish. `storeTurn` stores it while the row stays, `failed` and hidden only by `unlisted`, which is in memory, so a restart of the API in the middle shows both. `unsend` takes the bubble out after a failed send, and logs "deleting an assistant message whose send failed" when it can't.
+  - Two bubbles: a Retry of such a row, which puts it in the transcript a second time, or a message written under two ids, which breaks the rule above. The stub's `/__stub/lines` tells them apart. A real install can't: the runner's list has no text, and a transcript row no line id.
 - **A chat never goes idle.** The runner's `GET /v1/conversations` lists each process with its lines. A line that is neither `ended` nor `cancelled` keeps it busy. If all are over, the API holds the turn: look at `keepsTurn` and `awaitLine`.
 
 Known and accepted:

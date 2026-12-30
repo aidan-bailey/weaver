@@ -2353,8 +2353,9 @@ never passes through a page with no item) beside the shown one, set in the same 
   on the process as it is; one without is refused then (`turn_in_flight`). `POST
   /v1/conversations/{conversation}/interrupt` stops the running turn and keeps the process (`Manager.Interrupt`;
   a `claude` that does not answer is killed), and `GET /v1/conversations/{conversation}/lines/{line}` says what
-  became of a line, whichever of the chat's processes it was given to, for as long as the runner runs. `steer` in
-  the runner's status and live list tells the API that it can do this; an older runner lacks it.
+  became of a line, whichever of the chat's processes it was given to. It has no state for a line that was still
+  queued when its process ended, is older than the last 50 finished, or was given before the runner restarted.
+  `steer` in the runner's live list tells the API that it can do this; an older runner lacks it.
 - A process starts with `--model`/`--effort` from the `assistant_model`/`assistant_effort` system
   settings (the Features card), which the API sends with every turn, else from the runner's
   `ASSISTANT_MODEL`/`ASSISTANT_EFFORT`, default `opus` at `medium`. A temp chat reads its own pair,
@@ -2407,7 +2408,8 @@ never passes through a page with no item) beside the shown one, set in the same 
   running it is a turn of its own (201 with the stored message). While one runs it answers 202 with a waiting
   message, a row of `assistant_waiting_messages` (migration `000131_assistant_waiting_messages`: the mode, the
   state `held`, `handed` or `failed`, the order, the line it was last written as, the rendered text, and the
-  request for a Retry), at most 20 a chat. A send without a mode is refused while a turn runs
+  request for a Retry), at most 20 a chat. A `now` whose stop had to kill the process is a turn of its own on a
+  new one, and answers 201 too. A send without a mode is refused while a turn runs
   (`assistant_turn_in_flight`). The service hands Claude Code one unread line at a time
   (`api/internal/service/assistant_waiting.go`), and a message becomes a transcript row when its line starts.
   Under both route families, `/assistant/conversation` and `/assistant/conversations/{conversationId}`: `POST

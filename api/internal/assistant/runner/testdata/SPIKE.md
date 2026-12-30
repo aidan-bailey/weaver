@@ -252,8 +252,20 @@ a fake API on localhost never answered the first turn, the process was killed, a
 - **Its `uuid` still works.** The line that had only been queued, written again to the resumed process with its own `uuid`, ran: `queued`,
   `started`, `completed`, and a request with its text (two runs on each version).
 - **A line whose turn the kill cut runs again when it is written again with its `uuid`**, with the same three states and a request with its text
-  (one run on each version). A line whose turn had finished is ignored ("Four arrangements").
+  (one run on each version). A line whose turn was over is ignored (below).
 - Not run: a line waiting during a tool call; a kill while an interrupt was unanswered.
+
+What becomes of a line that is over, written again with its `uuid` (the same day, versions and set-up, but the fake API answered the first
+turn, except where a line was dropped; no fixtures). Two runs of each case on each version, all alike. In each, a line with a new `uuid` was
+written afterwards and answered, so silence was not a hung process.
+
+- **A line that had `completed`, to the same process: ignored.** No `command_lifecycle`, no `result` and no request to the model in 5 s
+  (four runs).
+- **The same to a process started with `--resume`: reported, not run.** One `command_lifecycle` `completed`, with no `queued` or `started`, no
+  `result` and no request, whether the first process had exited by itself (four runs) or been killed (four runs).
+- **A line that `cancel_queued` had dropped, to a resumed process: it runs.** `queued`, `started`, `completed`, a `result`, and a request with
+  its text (four runs; the first process had exited by itself). The process that dropped it ignores it ("Four arrangements"). So a drop is
+  forgotten with the process, and a line whose turn was over is not.
 
 ### On 2.1.334
 
@@ -314,8 +326,8 @@ opened, F 1.5 s after the `result`; two runs).
   `result` instead of the old one (one run, no fixture).
 - The same signed out, one run each on 2.1.334, 2.1.355 and 2.1.358: a dropped line written again with its `uuid` was ignored, and so was a
   line whose turn had failed. A new `uuid` was taken each time (no fixtures).
-- **A resumed process knows the `uuid` of a line whose turn was over** (one run, signed out, no fixture), but runs one that was only queued or
-  whose turn a kill cut ("Kill and resume"). A line whose turn had failed, written with its `uuid` to
+- **A resumed process knows the `uuid` of a line whose turn was over** (one run, signed out, no fixture), but runs one that was dropped, was
+  only queued at a kill, or whose turn a kill cut ("Kill and resume"). A line whose turn had failed, written with its `uuid` to
   a new process started with `--resume`, got a single `command_lifecycle` `completed`, with no `queued`, no `started`, no turn and no
   `result`. That `completed` doesn't mean the line was answered.
 - `cancel_queued` written together with the first line and F drops both: both ended `cancelled` with no `started`, the response lists both
@@ -338,7 +350,6 @@ run on 2.1.334 and three on 2.1.355).
 - The signed-in arrangements on 2.1.334, the version the image pins: only the signed-out runs named above used it.
 - Whether the runner's own model also takes a request stopped before its first text up again.
 - Other failures than a missing credential: a usage limit, an overload, a dropped connection.
-- A line that had `completed`, written again with its `uuid`; and a resumed process given the `uuid` of a line dropped by `cancel_queued`.
 - How long a process remembers a `uuid`.
 - An interrupt before the opening line has `started`, without `cancel_queued`.
 
@@ -352,9 +363,10 @@ not run.
 **For all four:**
 
 - Write every user line with a `uuid` that Weaver keeps with the message, and follow each line by its `command_lifecycle`:
-  `queued`, `started`, then `completed` or `cancelled`. A line dropped by `cancel_queued` gets no `started`. A line that was dropped, or
-  whose turn is over, needs a new `uuid` to be read again: with its own it is ignored without a word, or, in a resumed process, reported
-  `completed` with no turn. One that a killed process had only queued, or whose turn the kill cut, runs again under its own.
+  `queued`, `started`, then `completed` or `cancelled`. A line dropped by `cancel_queued` gets no `started`.
+- What a line's own `uuid` does when it is written again depends on how the line ended. Its turn is over: it is not read again, neither by the
+  same process, which says nothing, nor by a resumed one, which reports `completed` with no turn. It was dropped: the same process ignores it, so
+  it needs a new `uuid` there, and a resumed one runs it. A killed process had only queued it, or the kill cut its turn: a resumed one runs it.
 - A `result` ends one turn, not the conversation's work: another line may be waiting, and `queued_turn_count` doesn't say so.
   `Manager`'s single `inFlight` flag, cleared on the first `result`, can't carry this.
 - Inferred: the process is free when every line written has reached `completed` or `cancelled`. Every line with a `uuid` did in these

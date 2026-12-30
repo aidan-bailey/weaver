@@ -39,11 +39,16 @@ const maxOneMethodTypes = 3
 // Whatever wrote graph.json has parsed code that nobody reviewed, so only the paths in files are
 // opened. Keeping code from leading outside the export is the caller's part, as os.Root.FS does.
 func FromGraphify(r io.Reader, code fs.FS, files []string) (*Graph, error) {
-	g, _, err := read(r, code, files)
-	return g, err
+	g, community, err := read(r, code, files)
+	if err != nil {
+		return nil, err
+	}
+	addGroups(g, community)
+	return g, nil
 }
 
-// read is FromGraphify with graphify's community of each node, by the node's index.
+// read is FromGraphify without the groups, and with graphify's community of each node, by the
+// node's index.
 func read(r io.Reader, code fs.FS, files []string) (*Graph, []int, error) {
 	raw, err := decodeExtraction(r, files)
 	if err != nil {

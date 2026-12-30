@@ -1,0 +1,175 @@
+package codegraph
+
+import (
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"fmt"
+	"io"
+	"reflect"
+	"strings"
+	"testing"
+	"unsafe"
+)
+
+// everything is a small graph that uses every field.
+func everything() *Graph {
+	return &Graph{
+		Nodes: []Node{
+			{ID: "a", Name: "a.ts", Path: "x/a.ts", Kind: KindFile},
+			{ID: "b", Name: "b()", Path: "x/a.ts", Line: 3, Kind: KindFunction, Comment: "Does b.", Group: 1},
+			{ID: "c", Name: "C", Path: "c.ts", Line: 1, Kind: KindDefinition, Group: 1},
+		},
+		Links:  []Link{{From: 0, To: 1, Relation: "contains"}, {From: 1, To: 2, Relation: "calls", Guess: true}},
+		Groups: []Group{{ID: "a", Name: "a.ts", Place: "x"}, {ID: "b", Name: "b()", Place: "x/a.ts"}},
+	}
+}
+
+// everythingStored is everything() as it is stored, unpacked.
+const everythingStored = `{"paths":["x/a.ts","c.ts"],"relations":["contains","calls"],` +
+	`"groups":[["a","a.ts","x"],["b","b()","x/a.ts"]],` +
+	`"nodes":[["a","a.ts",0,0,0,"",0],["b","b()",0,3,1,"Does b.",1],["c","C",1,1,2,"",1]],` +
+	`"links":[[0,1,0,false],[1,2,1,true]]}` + "\n"
+
+// storedForms is the SHA-256 of everythingStored as each FormatVersion wrote it.
+var storedForms = map[int]string{
+	1: "6ccd392dd00129e9ef2ba5c5e1faaccae4df57c4eda5d66aa14ad5fa56a2c9ae",
+}
+
+func encoded(t *testing.T, g *Graph) []byte {
+	t.Helper()
+	data, err := g.Encode()
+	if err != nil {
+		t.Fatalf("Encode() error = %v", err)
+	}
+	return data
+}
+
+func unpacked(t *testing.T, data []byte) []byte {
+	t.Helper()
+	zr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("the stored form is not gzip: %v", err)
+	}
+	out, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatalf("unpacking the stored form: %v", err)
+	}
+	return out
+}
+
+// packed is the gzip of the text, and of spaces after it up to size bytes in all.
+func packed(t *testing.T, text string, size int) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	zw := gzip.NewWriter(&out)
+	spaces := bytes.Repeat([]byte(" "), 1<<20)
+	_, err := io.WriteString(zw, text)
+	for left := size - len(text); err == nil && left > 0; left -= len(spaces) {
+		_, err = zw.Write(spaces[:min(left, len(spaces))])
+	}
+	if err == nil {
+		err = zw.Close()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+func TestEncode_RoundTrip(t *testing.T) {
+	for name, read := range map[string]func() *Graph{
+		"the sample":            func() *Graph { return readSample(t, sampleJSON(t)) },
+		"a graph with nothing":  func() *Graph { return readMade(t, nil, nil) },
+		"a graph of each field": everything,
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := read()
+			data := encoded(t, g)
+			got, err := Decode(data)
+			if err != nil {
+				t.Fatalf("Decode() error = %v", err)
+			}
+			if !reflect.DeepEqual(got, g) {
+				t.Errorf("Decode(Encode(g)) = %+v, want %+v", got, g)
+			}
+			// Of the graph read again, so that no order of a map shows.
+			for range 5 {
+				if !bytes.Equal(encoded(t, read()), data) {
+					t.Fatal("two encodings differ")
+				}
+			}
+
+			texts := map[string]*byte{}
+			for _, n := range got.Nodes {
+				if first, seen := texts[n.Path]; seen && first != unsafe.StringData(n.Path) {
+					t.Errorf("%s has its own copy of %q", n.Name, n.Path)
+				}
+				texts[n.Path] = unsafe.StringData(n.Path)
+			}
+		})
+	}
+}
+
+func TestFormatVersion_RisesWithTheStoredForm(t *testing.T) {
+	got := fmt.Sprintf("%x", sha256.Sum256(unpacked(t, encoded(t, everything()))))
+	if want := storedForms[FormatVersion]; got != want {
+		t.Errorf("the stored form has SHA-256 %s, but version %d is listed with %q: raise FormatVersion and "+
+			"add a line to storedForms, never change one", got, FormatVersion, want)
+	}
+}
+
+func TestDecode_Refuses(t *testing.T) {
+	// The base of the cases below is read, so that each is refused for what it changes.
+	if got, err := Decode(packed(t, everythingStored, 0)); err != nil || !reflect.DeepEqual(got, everything()) {
+		t.Fatalf("Decode(everythingStored) = %+v, %v", got, err)
+	}
+	with := func(old, new string) []byte {
+		t.Helper()
+		if !strings.Contains(everythingStored, old) {
+			t.Fatalf("everythingStored holds no %s", old)
+		}
+		return packed(t, strings.Replace(everythingStored, old, new, 1), 0)
+	}
+	good := encoded(t, everything())
+
+	refused := map[string][]byte{
+		"nothing":                          nil,
+		"random bytes":                     {0x8a, 0x02, 0x5c, 0xf1, 0x33, 0x90, 0x07, 0xde, 0x41, 0xbb, 0x6e, 0x19},
+		"a gzip of other bytes":            packed(t, "\x00\x01graph", 0),
+		"a cut text":                       packed(t, everythingStored[:len(everythingStored)/2], 0),
+		"a text cut before its last brace": packed(t, strings.TrimSuffix(everythingStored, "}\n"), 0),
+		"another shape":                    packed(t, `[]`, 0),
+		"another member":                   packed(t, `{"surprise":[]}`, 0),
+		"nodes that are no list":           packed(t, `{"nodes":{}}`, 0),
+		"a node that is no list":           with(`["c","C",1,1,2,"",1]`, `7`),
+		"a line that is no number":         with(`0,3,1,"Does b."`, `0,"3",1,"Does b."`),
+
+		"a path past the table":      with(`["c","C",1,`, `["c","C",2,`),
+		"a path below the table":     with(`["c","C",1,`, `["c","C",-1,`),
+		"a group past the table":     with(`"Does b.",1]`, `"Does b.",2]`),
+		"a group below the table":    with(`"Does b.",1]`, `"Does b.",-1]`),
+		"a link from past the nodes": with(`[1,2,1,true]`, `[3,2,1,true]`),
+		"a link to past the nodes":   with(`[1,2,1,true]`, `[1,3,1,true]`),
+		"a link from below them":     with(`[1,2,1,true]`, `[-1,2,1,true]`),
+		"a link to below them":       with(`[1,2,1,true]`, `[1,-1,1,true]`),
+		"a relation past the table":  with(`[1,2,1,true]`, `[1,2,2,true]`),
+		"a relation below it":        with(`[1,2,1,true]`, `[1,2,-1,true]`),
+	}
+	// Cut in the header, in the body, and in the sum at the end, which leaves all of the text.
+	for _, end := range []int{5, len(good) / 2, len(good) - 9, len(good) - 1} {
+		refused[fmt.Sprintf("a body cut after %d of %d bytes", end, len(good))] = good[:end]
+	}
+	for name, data := range refused {
+		if g, err := Decode(data); err == nil || g != nil {
+			t.Errorf("%s: Decode() = %+v, %v; want an error", name, g, err)
+		}
+	}
+
+	t.Run("more than 256 MB unpacked", func(t *testing.T) {
+		g, err := Decode(packed(t, everythingStored, 256<<20+1))
+		if err == nil || g != nil || !strings.Contains(err.Error(), "256 MB") {
+			t.Errorf("Decode() = %v, %v; want an error that names the limit", g, err)
+		}
+	})
+}

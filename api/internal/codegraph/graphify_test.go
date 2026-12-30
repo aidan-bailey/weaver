@@ -117,10 +117,6 @@ func TestFromGraphify_Sample(t *testing.T) {
 	}) {
 		t.Error("the links are not ordered by From, then To")
 	}
-	if len(g.Groups) != 0 {
-		t.Errorf("%d groups, want none yet", len(g.Groups))
-	}
-
 	links := printed(g)
 
 	t.Run("a Go file's imports are dropped, another's stay", func(t *testing.T) {

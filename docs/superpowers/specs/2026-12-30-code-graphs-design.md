@@ -259,6 +259,8 @@ wanted.
 4. **Mend and name the groups.** graphify groups the nodes before the trim, so a group that held
    together through `uuid.UUID` is left in pieces. The largest piece keeps the group, any other piece
    of ten or more nodes becomes a group, and a smaller one joins the group it has the most links with.
+   One that has come to link with more than 1,000 others stays a group, which bounds the work on a graph
+   made to be slow; the busiest in the three repositories links with 23.
    A group is named after its member with the most links inside the group, preferring functions and
    definitions to files unless a file has three times as many, and shown with the folder most of its
    members are in: `AssistantService · api/internal/service`. If two groups in one folder share a
@@ -274,7 +276,9 @@ The temporary directory is removed whatever happens, and the task removes any a 
 `repository_code_graphs`, one row per repository, deleted with it: the compressed graph, its commit,
 when it was built, the extractor and format versions, how many files were given and how many the
 graph has, the last failure (a key, its commit, the number of attempts, the next attempt), and the
-lease. The graph is a gzip of Weaver's own compact form, never graphify's file.
+lease. The graph is a gzip of Weaver's own compact form, never graphify's file. It may unpack to at most
+64 MB (weaver's is 3.6 MB), since the API that reads it has 512 MB; a larger one fails the build with
+`code_graph_too_large`.
 
 The API decodes a graph the first time it is asked for and keeps the last four in memory. Each
 request reads the row's commit first, so a new graph is used at once.

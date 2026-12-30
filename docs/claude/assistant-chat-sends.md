@@ -43,13 +43,13 @@ A message sent with no turn running is a turn of its own: a transcript row, stor
 - **No line is written while an interrupt is out** (`interrupting`), and one now interrupts once. A second interrupt would stop the message's own turn.
 - **The runner waits for the opening line to start before it interrupts,** since an interrupt before that drops the line too. If Claude Code does not answer, the runner kills the process, and `sendAfterKill` sends the now message as a turn on a new one.
 - **An approval card is closed after the stopped `result`, never before the interrupt is written.** Closing it answers Claude Code with a refusal, and the turn would carry on.
-- **A run's turn can't be steered.** `can_steer` is false in the view, and a send with a mode, Stop, Send now and Retry answer `assistant_steer_unavailable`. So does a chat on an older runner, which has no `steer` in its live list (`canSteer`).
+- **A run's turn can't be steered.** `can_steer` is false in the view, and a send with a mode, Stop, Send now and Retry answer `assistant_steer_unavailable`. So does a chat on an older runner, which has no `steer` in its live list (`checkSteer`). While the runner does not answer, `can_steer` is false too, but a send with a mode, Send now and Retry answer `assistant_runner_unreachable`.
 
 ## The two snapshot events
 
 `user_message` (a stored message) and `waiting` (the whole list, and whether the chat is busy) come from the API, not the runner, and have no sequence number.
 
-- **They can arrive twice.** The hub (`subscribe` in `api/internal/service/assistant_hub.go`) replays one by its place in the ring: unless a numbered event the tab already has follows it. So applying one twice must change nothing. An event that adds to something needs a number.
+- **They can arrive twice.** The hub (`subscribe` in `api/internal/service/assistant_hub.go`) replays one by its place in the ring: unless a numbered event the tab already has follows it. So applying one twice must change nothing, and a `user_message` the tab already shows still says that its turn runs: a `waiting` from before it, replayed first, can have said idle. An event that adds to something needs a number.
 - **`user_message` names the row it was, in `waiting_id`.** The browser drops the row and adds the bubble in one step. Without the field both show until the next `waiting`.
 - **`assistant.Event`, `web/src/api/assistantTypes.ts` and the assistant stub change together.** Nothing compiles across them.
 
@@ -73,7 +73,7 @@ The server's list is the truth. The browser only covers a send until its answer 
 
 - **An unanswered send is matched to its entry by text and mode,** a guess that the answer or `waiting_id` corrects. Never remove an entry on a text match.
 - **Stop stays disabled until the stopped turn's end is seen** (`stopEnded`). The interrupt's answer can come first, and a second Stop then cuts the next turn.
-- **`can_steer` is read with the chat, not streamed.** `rereadAfter` reads the chat again when a turn that could not be steered ends.
+- **`can_steer` is read with the chat, not streamed.** A run that starts later is known by the `run` in its `user_message`, which locks the box (`adoptUserMessage`). `rereadAfter` reads the chat again when a turn that could not be steered ends.
 - **One send goes at a time:** the box stays open, but Enter does nothing until the last send is answered, and the box says "Sending…". In a chat that can be steered it locks only until a new chat's first message is sent and the chat is read; `BeforeLock` (`web/src/components/chat/MessageField.tsx`) notes the focus before the field is disabled, since an effect is too late in Chromium 145.
 
 ## Trying it against the stub
@@ -112,6 +112,8 @@ Known and accepted:
 - **A Retry has a message read again** if the runner restarted in the middle of the reply to it: the runner's memory is gone, and Claude Code reads a line whose turn was cut once more.
 - **After the runner restarts,** rows can wait up to about 30 s before they read failed: the API's pause between two attempts to reach it.
 - **After a Stop before the first word,** the next reply may also do what the stopped message asked. The message stays in Claude Code's conversation. Nothing in Weaver sends it again.
+- **A message sent in an idle chat whose answer is lost** (a timeout, a 5xx) is followed by nobody. Its words go back into the box, though the runner may have the line and Claude Code may carry it out. Sending them again is then a second message.
+- **A now while a process takes over 10 s to start** (`StartWait` in `api/internal/assistant/runner/interrupt.go`) kills it. The message that opened the turn is then never read: it stays in the transcript above "Stopped". Read from the code, not seen.
 
 ## What the gates won't tell you
 

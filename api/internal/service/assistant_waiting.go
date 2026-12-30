@@ -384,6 +384,16 @@ type waitingStep struct {
 	recheck bool
 }
 
+// mayDeliver is whether stepWaiting, given ev and ends, can say next. handle asks
+// before it applies ev, so keep it in step with stepWaiting's cases.
+func mayDeliver(ev assistant.Event, ends bool) bool {
+	switch ev.Type {
+	case assistant.EventLine, assistant.EventApprovalResolved, assistant.EventTurnDone, assistant.EventIdle:
+		return true
+	}
+	return ends
+}
+
 // stepWaiting applies ev to conv's waiting messages. opening says ev is about
 // the line a plain send opened its turn with, and ends that it is the last one the
 // turn in flight was waiting for (awaitLine), whatever its type. A process's exit is

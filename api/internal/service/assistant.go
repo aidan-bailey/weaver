@@ -291,8 +291,12 @@ type AssistantService struct {
 	// refused, so a Wait that follows that event never races the Add.
 	hooking sync.WaitGroup
 
-	// delivering counts the deliveries startDeliver began and not yet returned;
-	// tests wait on it.
+	// delivering counts the deliveries startDeliver began and not yet returned, and
+	// the events being handled that may begin one (mayDeliver); tests wait on it.
+	// handle Adds under mu before the event changes anything a test can see, and
+	// lets go once the delivery is counted, so a Wait that follows any effect of the
+	// event never races an Add: keep the Add there, not where the step is known. A
+	// Wait beside such an event that no test has seen the effect of still would.
 	delivering sync.WaitGroup
 
 	hub *assistantHub
@@ -2430,6 +2434,7 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 	// approval is the pending approval to start the push timer of, if any.
 	var approval string
 	var step waitingStep
+	counted := false // delivering counts this event
 	defer func() {
 		s.runTurnEnded(conv, ended, "")
 		if refusal != nil {
@@ -2443,6 +2448,9 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 		}
 		if step.next {
 			s.startDeliver(conv)
+		}
+		if counted {
+			s.delivering.Done()
 		}
 	}()
 	view := s.viewLock(conv)
@@ -2461,6 +2469,9 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 	// that the turn is over with it, which the end of another turn doesn't say.
 	awaited := st.unreadTo != 0 && ev.Seq >= st.unreadTo
 	ends := awaited && st.unreadOver && ev.Type != assistant.EventTurnDone
+	if counted = mayDeliver(ev, ends); counted {
+		s.delivering.Add(1)
+	}
 	opened := st.openedBy(ev)
 	var msg *model.AssistantMessage
 	persist := true

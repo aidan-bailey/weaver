@@ -19,8 +19,12 @@ import (
 // (web/src/utils/agentMessage.ts), so a change here needs the same change
 // there; the fixtures in testdata/agent_message, which both test, show a miss.
 
-// agentMessageMax is loom's limit for one message, in bytes once trimmed.
-const agentMessageMax = 65536
+const (
+	// agentMessageMax is loom's limit for one message, in bytes once trimmed.
+	agentMessageMax = 65536
+	// agentMessageMaxFiles is how many attachments one message goes with.
+	agentMessageMaxFiles = 10
+)
 
 const (
 	agentFilesStart = "[Weaver attachments: files on %s sent with this message. Fetch one with the weaver MCP tool download_attachment (item, attachment_id, file_path).]"

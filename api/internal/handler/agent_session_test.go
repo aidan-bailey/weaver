@@ -20,6 +20,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/crypto"
@@ -622,6 +623,8 @@ type ashEnv struct {
 	queued *ashQueuedStarts
 	// pulls is the pull requests the item's GET reads, by session.
 	pulls *ashPulls
+	// files is the attachments a send may name.
+	files *ashAttachments
 	// deps are the dependencies the handler's service was built from, for a
 	// test that rebuilds it without one.
 	deps service.AgentSessionDeps
@@ -683,6 +686,7 @@ func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
 	e.item = item
 	e.queued = &ashQueuedStarts{rows: map[uuid.UUID]*model.AgentQueuedStart{}}
 	e.pulls = &ashPulls{bySession: map[uuid.UUID]*model.PullRequest{}}
+	e.files = &ashAttachments{rows: map[uuid.UUID]*model.Attachment{}}
 	e.envStore, e.nsID, e.projectID = newFakeAgentEnvStore(), ns.ID, project.ID
 	e.project = project
 	cipher, err := crypto.NewEncryptor(bytes.Repeat([]byte("k"), 32))
@@ -697,7 +701,7 @@ func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
 		KeyMinter: ashKeys{minted: &e.minted}, KeyRevoker: ashKeys{}, AgentUserEmail: bot.Email,
 		Env:            service.NewAgentEnvService(service.AgentEnvDeps{Store: e.envStore, Cipher: cipher}),
 		AgentWeaverURL: "http://localhost:8080", AgentMCPCommand: "weaver-mcp", BaseURL: "http://weaver.test",
-		QueuedStarts: e.queued, PullRequests: e.pulls,
+		QueuedStarts: e.queued, PullRequests: e.pulls, Attachments: e.files,
 	}
 	if withLoom {
 		deps.Loom = e.loom
@@ -5406,6 +5410,9 @@ func TestAgentSessionHandler_Send_CommandTakesNoExtras(t *testing.T) {
 	if tags.renders != 0 {
 		t.Errorf("tags rendered %d times", tags.renders)
 	}
+	// Nor a file, which would travel as the command's argument too.
+	file := e.attach(e.item.ID, "shot.png", "image/png", 1).String()
+	e.wantNoSend(t, filesBody(t, "/compact", "", false, file), member, http.StatusBadRequest, "agent_command_takes_no_extras")
 	// A path is not a command, so it takes a tag as any words do.
 	e.send(t, taggedBody(t, "/etc/hosts", ""), member)
 	if want := "/etc/hosts\n\n" + ashTagged; !slices.Equal(e.loom.sentText, []string{want}) {
@@ -5446,7 +5453,7 @@ func TestAgentSessionHandler_Send_TooLongWithTags(t *testing.T) {
 func TestAgentSessionHandler_Send_PlainBodyUnchanged(t *testing.T) {
 	e, member, tags := taggedSendEnv(t)
 	e.send(t, `{"text":"  hi there \n\n"}`, member)
-	e.send(t, `{"text":" hi ","tags":[]}`, member)
+	e.send(t, `{"text":" hi ","tags":[],"attachments":[]}`, member)
 	if want := []string{"  hi there \n\n", " hi "}; !slices.Equal(e.loom.sentText, want) {
 		t.Errorf("loom got %q, want %q", e.loom.sentText, want)
 	}
@@ -5466,6 +5473,255 @@ func TestAgentSessionHandler_Send_TagsWithNoWords(t *testing.T) {
 	}
 	if !slices.Equal(e.loom.sentText, []string{" \n "}) {
 		t.Errorf("loom got %q", e.loom.sentText)
+	}
+}
+
+// ashAttachments holds the attachments by id. As the repository's GetByID, it
+// finds no deleted one: a test deletes by leaving it out.
+type ashAttachments struct {
+	rows  map[uuid.UUID]*model.Attachment
+	err   error
+	reads int
+}
+
+func (f *ashAttachments) GetByID(_ context.Context, id uuid.UUID) (*model.Attachment, error) {
+	f.reads++
+	if f.err != nil {
+		return nil, f.err
+	}
+	if a, ok := f.rows[id]; ok {
+		return a, nil
+	}
+	return nil, model.ErrNotFound
+}
+
+// attach puts an attachment on the item itemID and returns its id.
+func (e *ashEnv) attach(itemID uuid.UUID, name, contentType string, size int64) uuid.UUID {
+	id := uuid.New()
+	e.files.rows[id] = &model.Attachment{ID: id, WorkItemID: itemID, Filename: name, ContentType: contentType, SizeBytes: size}
+	return id
+}
+
+// ashFileBlock is the file block as loom gets it, with these lines.
+func ashFileBlock(lines ...string) string {
+	return "[Weaver attachments: files on PROJ-23 sent with this message. Fetch one with the weaver MCP tool download_attachment (item, attachment_id, file_path).]\n" +
+		strings.Join(lines, "\n") + "\n[End attachments]"
+}
+
+// filesBody is a send's body naming attachments, with one tag when tagged.
+func filesBody(t *testing.T, text, mode string, tagged bool, ids ...string) string {
+	t.Helper()
+	body := map[string]any{"text": text, "mode": mode, "attachments": ids}
+	if tagged {
+		body["tags"] = []json.RawMessage{json.RawMessage(ashTagJSON)}
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// filesSendEnv is taggedSendEnv with two files on the item, and their lines.
+func filesSendEnv(t *testing.T) (e *ashEnv, member *model.AuthInfo, tags *ashTags, ids, lines []string) {
+	t.Helper()
+	e, member, tags = taggedSendEnv(t)
+	shot := e.attach(e.item.ID, "shot.png", "image/png", 1234)
+	notes := e.attach(e.item.ID, "notes.txt", "text/plain", 5)
+	return e, member, tags, []string{shot.String(), notes.String()}, []string{
+		"- shot.png (image/png, 1234 bytes) attachment_id " + shot.String(),
+		"- notes.txt (text/plain, 5 bytes) attachment_id " + notes.String(),
+	}
+}
+
+func TestAgentSessionHandler_Send_AttachmentsReachLoom(t *testing.T) {
+	e, member, tags, ids, lines := filesSendEnv(t)
+	both := ashFileBlock(lines...)
+	for _, c := range []struct {
+		name, text, mode string
+		tagged           bool
+		ids              []string
+		want             string
+	}{
+		{"two files and words", " look ", "next_step", false, ids, " look \n\n" + both},
+		{"in the body's order", "look", "", false, []string{ids[1], ids[0]}, "look\n\n" + ashFileBlock(lines[1], lines[0])},
+		{"each once, however its id is written", "look", "", false, []string{ids[1], ids[0], strings.ToUpper(ids[1])}, "look\n\n" + ashFileBlock(lines[1], lines[0])},
+		{"files only", "", "", false, ids, both},
+		{"blank words", " \n ", "", false, ids[:1], ashFileBlock(lines[0])},
+		{"files and tags", "look at @PROJ-7", "", true, ids, "look at @PROJ-7\n\n" + both + "\n\n" + ashTagged},
+		{"files and tags, no words", "", "", true, ids, both + "\n\n" + ashTagged},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e.loom.sentText, e.loom.sentMode, tags.renders = nil, nil, 0
+			e.send(t, filesBody(t, c.text, c.mode, c.tagged, c.ids...), member)
+			if !slices.Equal(e.loom.sentText, []string{c.want}) || !slices.Equal(e.loom.sentMode, []string{c.mode}) {
+				t.Errorf("loom got text %q mode %q, want %q %q", e.loom.sentText, e.loom.sentMode, c.want, c.mode)
+			}
+			if want := map[bool]int{true: 1}[c.tagged]; tags.renders != want {
+				t.Errorf("tags rendered %d times, want %d", tags.renders, want)
+			}
+		})
+	}
+}
+
+// refuseFiles fails unless a send of ids, with words and a tag, is refused as a
+// file that can't be sent: before any tag is read, and without a word of which
+// case it was.
+func (e *ashEnv) refuseFiles(t *testing.T, tags *ashTags, member *model.AuthInfo, ids ...string) {
+	t.Helper()
+	body := filesBody(t, "look at @PROJ-7", "now", true, ids...)
+	e.wantNoSend(t, body, member, http.StatusBadRequest, "agent_attachment_unavailable")
+	w := e.serve(http.MethodPost, ashBase+"/send", body, member)
+	var got map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"error": map[string]any{
+		"code": "VALIDATION_ERROR", "error_key": "agent_attachment_unavailable",
+		"message": "a file of this message can't be sent: it is no longer on the item, or there are more than 10 files: validation error",
+	}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("body = %s", w.Body.String())
+	}
+	if tags.renders != 0 {
+		t.Errorf("tags rendered %d times", tags.renders)
+	}
+}
+
+func TestAgentSessionHandler_Send_AttachmentOfAnotherItem(t *testing.T) {
+	e, member, tags, ids, _ := filesSendEnv(t)
+	other := e.attach(uuid.New(), "secret.txt", "text/plain", 1).String()
+	e.refuseFiles(t, tags, member, other)
+	e.refuseFiles(t, tags, member, ids[0], other)
+}
+
+func TestAgentSessionHandler_Send_AttachmentGone(t *testing.T) {
+	e, member, tags, ids, _ := filesSendEnv(t)
+	e.refuseFiles(t, tags, member, ids[0], uuid.NewString())
+	for _, malformed := range []string{"", "nope", ids[0] + "0"} {
+		e.refuseFiles(t, tags, member, ids[0], malformed)
+	}
+
+	// Without a repository no attachment can be read.
+	e.deps.Attachments = nil
+	e.h = NewAgentSessionHandler(service.NewAgentSessionService(e.deps))
+	e.h.svc.SetTags(tags)
+	e.refuseFiles(t, tags, member, ids[0])
+}
+
+func TestAgentSessionHandler_Send_ElevenAttachments(t *testing.T) {
+	e, member, tags := taggedSendEnv(t)
+	ids := make([]string, 11)
+	for i := range ids {
+		ids[i] = e.attach(e.item.ID, fmt.Sprintf("f%d", i), "text/plain", 1).String()
+	}
+	e.refuseFiles(t, tags, member, ids...)
+
+	// Ten are sent, with repeats over.
+	e.send(t, filesBody(t, "", "", false, append(ids[:10:10], ids[0], ids[9])...), member)
+	if len(e.loom.sentText) != 1 || strings.Count(e.loom.sentText[0], " attachment_id ") != 10 {
+		t.Errorf("loom got %q", e.loom.sentText)
+	}
+}
+
+// A file that can't be read says nothing about the file.
+func TestAgentSessionHandler_Send_AttachmentReadFails(t *testing.T) {
+	e, member, _, ids, _ := filesSendEnv(t)
+	e.files.err = errors.New("the database is away")
+	w := e.serve(http.MethodPost, ashBase+"/send", filesBody(t, "look", "", false, ids...), member)
+	if w.Code != http.StatusInternalServerError || ashErrorKey(t, w) != "" {
+		t.Errorf("send: %d %s", w.Code, w.Body.String())
+	}
+	if len(e.loom.calls) != 0 {
+		t.Errorf("loom was called: %v", e.loom.calls)
+	}
+}
+
+// The role, mode and command checks come before any attachment is read.
+func TestAgentSessionHandler_Send_AttachmentsAfterTheChecks(t *testing.T) {
+	e, member, _, ids, _ := filesSendEnv(t)
+	w := e.serve(http.MethodPost, ashBase+"/send", filesBody(t, "hi", "", false, ids...), e.user(model.ProjectRoleViewer))
+	if w.Code != http.StatusForbidden {
+		t.Errorf("viewer: %d %s", w.Code, w.Body.String())
+	}
+	e.wantNoSend(t, filesBody(t, "hi", "soon", false, ids...), member, http.StatusBadRequest, "agent_send_mode_invalid")
+	e.wantNoSend(t, filesBody(t, "/compact", "", false, "nope"), member, http.StatusBadRequest, "agent_command_takes_no_extras")
+	if e.files.reads != 0 {
+		t.Errorf("attachments read %d times", e.files.reads)
+	}
+}
+
+func TestAgentSessionHandler_Send_TooLongWithFiles(t *testing.T) {
+	e, member, _, ids, lines := filesSendEnv(t)
+	rest := "\n\n" + ashFileBlock(lines[0])
+	fits := strings.Repeat("a", 65536-len(rest))
+	e.send(t, filesBody(t, fits, "", false, ids[0]), member)
+	if want := fits + rest; !slices.Equal(e.loom.sentText, []string{want}) {
+		t.Fatalf("loom got %d sends, the composed text has %d bytes", len(e.loom.sentText), len(want))
+	}
+	e.loom.calls, e.loom.sentText = nil, nil
+	e.wantNoSend(t, filesBody(t, fits+"a", "", false, ids[0]), member, http.StatusBadRequest, "agent_message_too_long")
+}
+
+// ashActivity keeps the activity log's entries.
+type ashActivity struct{ entries []model.ServerLogEntry }
+
+func (a *ashActivity) Record(_ context.Context, e model.ServerLogEntry) {
+	a.entries = append(a.entries, e)
+}
+
+// The activity log and the server log hold how many tags and files a message
+// went with, never its words or a file's name.
+func TestAgentSessionHandler_Send_RecordsCountsOnly(t *testing.T) {
+	e, member, tags, ids, _ := filesSendEnv(t)
+	activity := &ashActivity{}
+	e.deps.Log = activity
+	e.h = NewAgentSessionHandler(service.NewAgentSessionService(e.deps))
+	e.h.svc.SetTags(tags)
+
+	var logged bytes.Buffer
+	send := func(body string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, ashBase+"/send", strings.NewReader(body))
+		req = req.WithContext(zerolog.New(&logged).WithContext(req.Context()))
+		w := httptest.NewRecorder()
+		e.router(member).ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("send %s: %d %s", body, w.Code, w.Body.String())
+		}
+	}
+
+	for _, c := range []struct {
+		body string
+		want map[string]any
+	}{
+		{filesBody(t, "private words", "next_step", true, ids...), map[string]any{"tags": 1, "attachments": 2, "mode": "next_step"}},
+		{filesBody(t, "private words", "", false, ids[0], ids[0]), map[string]any{"attachments": 1}},
+		{taggedBody(t, "private words", ""), map[string]any{"tags": 1}},
+	} {
+		activity.entries, logged = nil, bytes.Buffer{}
+		send(c.body)
+		if len(activity.entries) != 1 || !reflect.DeepEqual(activity.entries[0].Metadata, c.want) {
+			t.Errorf("activity = %+v, want one entry with %v", activity.entries, c.want)
+		}
+		var line map[string]any
+		if err := json.Unmarshal(logged.Bytes(), &line); err != nil {
+			t.Fatalf("log = %q: %v", logged.String(), err)
+		}
+		want := map[string]any{"level": "info", "message": "sending an agent message with tags or attachments"}
+		for k, v := range c.want {
+			if n, ok := v.(int); ok {
+				want[k] = float64(n)
+			}
+		}
+		row, _ := line["loom_session_row"].(string)
+		if id, err := uuid.Parse(row); err != nil || e.sessions.rows[id] == nil {
+			t.Errorf("log names no session row: %v", line)
+		}
+		delete(line, "loom_session_row")
+		if !reflect.DeepEqual(line, want) {
+			t.Errorf("log line = %v, want %v", line, want)
+		}
 	}
 }
 
@@ -5511,5 +5767,16 @@ func TestAgentSessionHandler_Tags(t *testing.T) {
 	e.h.svc.SetTags(&ashTags{err: errors.New("the database is away")})
 	if w := e.serve(http.MethodGet, ashBase+"/tags", "", member); w.Code != http.StatusInternalServerError {
 		t.Errorf("failed search: %d %s", w.Code, w.Body.String())
+	}
+
+	other := strings.Replace(ashBase, "/items/23/", "/items/99/", 1)
+	if w := e.serve(http.MethodGet, other+"/tags", "", member); w.Code != http.StatusNotFound {
+		t.Errorf("unknown item: %d %s", w.Code, w.Body.String())
+	}
+
+	off := newASHEnv(t, false)
+	w = off.serve(http.MethodGet, ashBase+"/tags", "", off.user(model.ProjectRoleMember))
+	if w.Code != http.StatusServiceUnavailable || ashErrorKey(t, w) != "loom_not_configured" {
+		t.Errorf("no loom: %d %s", w.Code, w.Body.String())
 	}
 }

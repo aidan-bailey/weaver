@@ -876,7 +876,7 @@ func (h *AgentSessionHandler) Send(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := h.svc.Send(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber,
-		service.AgentSend{Text: req.Text, Mode: req.Mode, Tags: req.Tags, Namespace: chi.URLParam(r, "namespace")})
+		service.AgentSend{Text: req.Text, Mode: req.Mode, Tags: req.Tags, Attachments: req.Attachments, Namespace: chi.URLParam(r, "namespace")})
 	if err != nil {
 		handleAgentSessionError(w, r, err, "failed to send to agent session")
 		return
@@ -888,6 +888,9 @@ type agentSendRequest struct {
 	Text string                  `json:"text"`
 	Mode string                  `json:"mode"`
 	Tags []model.AssistantTagRef `json:"tags"`
+	// Strings, so that the service answers a malformed id as it does any
+	// other file that can't be sent.
+	Attachments []string `json:"attachments"`
 }
 
 // sendRequestBody decodes a send's body. On false it has answered 400: the

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -330,6 +331,7 @@ type AgentSessionDeps struct {
 	Env               AgentSessionEnvOptions
 	Agents            AgentSessionAgents // optional: unset, a start that names an agent fails with agent_session_agent_unknown and the launch options list none
 	Milestones        AgentMilestones
+	Attachments       AgentAttachments // optional: unset (the worker), a send with attachments fails agent_attachment_unavailable
 	WrapUpItems       AgentWrapUpItems
 	WrapUpProjects    AgentWrapUpProjects
 	QueuedStarts      AgentQueuedStartRepository // optional: unset, a start on a closing session fails with agent_session_closing
@@ -385,6 +387,7 @@ type AgentSessionService struct {
 	agents            AgentSessionAgents
 	baseURL           string
 	milestones        AgentMilestones
+	attachments       AgentAttachments
 	wrapUpItems       AgentWrapUpItems
 	wrapUpProjects    AgentWrapUpProjects
 	queuedStarts      AgentQueuedStartRepository
@@ -408,7 +411,7 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 		repoLinks: d.RepoLinks, findings: d.Findings, workflows: d.Workflows, pullRequests: d.PullRequests, branchMirror: d.BranchMirror, homeRepos: d.HomeRepos, workspaces: d.Workspaces, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
-		env: d.Env, agents: d.Agents, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, queuedStarts: d.QueuedStarts, log: d.Log, now: now, trackMerges: d.TrackMerges,
+		env: d.Env, agents: d.Agents, baseURL: d.BaseURL, milestones: d.Milestones, attachments: d.Attachments, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, queuedStarts: d.QueuedStarts, log: d.Log, now: now, trackMerges: d.TrackMerges,
 		mirrors: d.Mirrors,
 	}
 	if d.Stream != nil {
@@ -595,6 +598,13 @@ func errAgentSendModeInvalid() error {
 func errAgentCommandTakesNoExtras() error {
 	return model.NewKeyedError(model.ErrValidation, "agent_command_takes_no_extras",
 		"a slash command goes without tags and files; remove them or send them in a message of their own", nil)
+}
+
+// errAgentAttachmentUnavailable is one answer for every file that can't be
+// sent, so that it never tells whether another item's attachment exists.
+func errAgentAttachmentUnavailable() error {
+	return model.NewKeyedError(model.ErrValidation, "agent_attachment_unavailable",
+		"a file of this message can't be sent: it is no longer on the item, or there are more than "+strconv.Itoa(agentMessageMaxFiles)+" files", nil)
 }
 
 func errAgentInterruptRefused(msg string) error {

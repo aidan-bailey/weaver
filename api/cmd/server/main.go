@@ -626,6 +626,7 @@ func main() {
 		AgentUserEmail: agentDeps.AgentUserEmail,
 		Hosting:        mirrorCfg.Enabled(),
 	}))
+	agentDeps.Attachments = attachmentRepo // only the server sends messages
 	agentSessionService := service.NewAgentSessionService(agentDeps)
 	pullRequestDeps.Log = activityLog
 	workItemService.SetAgentSessions(agentSessionService)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -49,18 +50,24 @@ type AgentTags interface {
 // assistant_tag_unavailable and a tag search finds nothing.
 func (s *AgentSessionService) SetTags(t AgentTags) { s.tags = t }
 
+// AgentAttachments reads the attachments a message names
+// (*repository.AttachmentRepository). GetByID finds no deleted one.
+type AgentAttachments interface {
+	GetByID(ctx context.Context, id uuid.UUID) (*model.Attachment, error)
+}
+
 // AgentSend is one message a person sends to the session.
 type AgentSend struct {
 	Text        string
 	Mode        string
 	Tags        []model.AssistantTagRef
-	Attachments []uuid.UUID // attachments of the item
-	Namespace   string      // the URL's slug, for the tags' context
+	Attachments []string // ids of attachments of the item, as the client sent them
+	Namespace   string   // the URL's slug, for the tags' context
 }
 
-// Send sends a message to the active session: its text in its mode, with the
-// details of its tags behind the words. A slash command takes no mode, since
-// loom refuses one for it, and no tags or attachments. Requires
+// Send sends a message to the active session: its text in its mode, with its
+// files and the details of its tags behind the words. A slash command takes no
+// mode, since loom refuses one for it, and no tags or attachments. Requires
 // owner/admin/member.
 func (s *AgentSessionService) Send(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, send AgentSend) (AgentSendResult, error) {
 	row, err := s.active(ctx, info, projectKey, itemNumber, agentWriteRoles)
@@ -78,19 +85,25 @@ func (s *AgentSessionService) Send(ctx context.Context, info *model.AuthInfo, pr
 	}
 
 	result := AgentSendResult{Command: isLoomCommand(send.Text)}
-	if result.Command && len(send.Tags) > 0 {
+	if result.Command && (len(send.Tags) > 0 || len(send.Attachments) > 0) {
 		return AgentSendResult{}, errAgentCommandTakesNoExtras()
 	}
 	text, counts := send.Text, map[string]any{}
-	// A message with no words stays as it came, for loom to refuse: the tags'
-	// details are not a message of their own.
-	if len(send.Tags) > 0 && strings.TrimSpace(send.Text) != "" {
-		composed, tags, err := s.composeSend(ctx, info, projectKey, itemNumber, send)
+	// A message with no words and no file stays as it came, for loom to refuse:
+	// the tags' details are not a message of their own.
+	if len(send.Attachments) > 0 || (len(send.Tags) > 0 && strings.TrimSpace(send.Text) != "") {
+		composed, files, tags, err := s.composeSend(ctx, info, row.WorkItemID, projectKey, itemNumber, send)
 		if err != nil {
 			return AgentSendResult{}, err
 		}
-		text, counts["tags"] = composed, tags
-		log.Ctx(ctx).Info().Fields(counts).Msg("sending an agent message with tags")
+		text = composed
+		if tags > 0 {
+			counts["tags"] = tags
+		}
+		if files > 0 {
+			counts["attachments"] = files
+		}
+		log.Ctx(ctx).Info().Str("loom_session_row", row.ID.String()).Fields(counts).Msg("sending an agent message with tags or attachments")
 	}
 	sendMode := mode
 	switch {
@@ -108,7 +121,7 @@ func (s *AgentSessionService) Send(ctx context.Context, info *model.AuthInfo, pr
 		counts["mode"] = mode
 	}
 	if len(counts) > 0 {
-		e.Metadata = counts // the mode and how many tags, never the text
+		e.Metadata = counts // the mode and how many tags and files, never the text or a name
 	}
 	s.record(ctx, withOutcome(e, err))
 	if err != nil {
@@ -125,23 +138,67 @@ func (s *AgentSessionService) Send(ctx context.Context, info *model.AuthInfo, pr
 	return result, nil
 }
 
-// composeSend is the text loom gets for a message with tags, and how many it
-// holds. The details are read with the sender's own access, in the namespace
-// and project of the send's URL.
-func (s *AgentSessionService) composeSend(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, send AgentSend) (string, int, error) {
-	if s.tags == nil {
-		return "", 0, errTagUnavailable(tagFallbackLabel(send.Tags[0]))
-	}
-	block, tags, err := s.tags.Render(ctx, info, send.Tags, model.AssistantTagContext{Namespace: send.Namespace, ProjectKey: projectKey})
+// composeSend is the text loom gets for a message with files or tags, and how
+// many of each it holds. The tags' details are read with the sender's own
+// access, in the namespace and project of the send's URL.
+func (s *AgentSessionService) composeSend(ctx context.Context, info *model.AuthInfo, itemID uuid.UUID, projectKey string, itemNumber int, send AgentSend) (string, int, int, error) {
+	files, err := s.messageFiles(ctx, itemID, send.Attachments)
 	if err != nil {
-		// As it is: the tag service's message is what the sender reads.
-		return "", 0, err
+		return "", 0, 0, err
 	}
-	text, err := composeAgentMessage(send.Text, fmt.Sprintf("%s-%d", projectKey, itemNumber), nil, block, tags)
+	var block string
+	var tags []model.AssistantStoredTag
+	if len(send.Tags) > 0 {
+		if s.tags == nil {
+			return "", 0, 0, errTagUnavailable(tagFallbackLabel(send.Tags[0]))
+		}
+		block, tags, err = s.tags.Render(ctx, info, send.Tags, model.AssistantTagContext{Namespace: send.Namespace, ProjectKey: projectKey})
+		if err != nil {
+			// As it is: the tag service's message is what the sender reads.
+			return "", 0, 0, err
+		}
+	}
+	text, err := composeAgentMessage(send.Text, fmt.Sprintf("%s-%d", projectKey, itemNumber), files, block, tags)
 	if err != nil {
-		return "", 0, err
+		return "", 0, 0, err
 	}
-	return text, len(tags), nil
+	return text, len(files), len(tags), nil
+}
+
+// messageFiles is the attachments a send names, in its order and each once.
+// Every one must still be an attachment of the item itemID.
+func (s *AgentSessionService) messageFiles(ctx context.Context, itemID uuid.UUID, named []string) ([]agentMessageFile, error) {
+	var ids []uuid.UUID
+	for _, name := range named {
+		id, err := uuid.Parse(name)
+		if err != nil {
+			return nil, errAgentAttachmentUnavailable()
+		}
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+		if len(ids) > agentMessageMaxFiles {
+			return nil, errAgentAttachmentUnavailable()
+		}
+	}
+	if len(ids) > 0 && s.attachments == nil {
+		return nil, errAgentAttachmentUnavailable()
+	}
+	files := make([]agentMessageFile, 0, len(ids))
+	for _, id := range ids {
+		a, err := s.attachments.GetByID(ctx, id)
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, errAgentAttachmentUnavailable()
+		}
+		if err != nil {
+			return nil, fmt.Errorf("reading an attachment of the message: %w", err)
+		}
+		if a.WorkItemID != itemID {
+			return nil, errAgentAttachmentUnavailable()
+		}
+		files = append(files, agentMessageFile{ID: a.ID, Name: a.Filename, ContentType: a.ContentType, Size: a.SizeBytes})
+	}
+	return files, nil
 }
 
 // SearchTags lists what the @ popup of the item's agent chat offers for q,

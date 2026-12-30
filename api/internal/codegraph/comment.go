@@ -16,10 +16,7 @@ const (
 	maxWalk = 100
 )
 
-var (
-	openingMark = regexp.MustCompile(`^(/\*\*?|\*/|\*|//+|#+!?|--)\s?`)
-	closingMark = regexp.MustCompile(`\*/$`)
-)
+var openingMark = regexp.MustCompile(`^(/\*\*?|\*/|\*|//+|#+!?|--)\s?`)
 
 // addComments gives each definition that has no comment the one above it, reading each file
 // once. A line past the end of its file is no line.
@@ -62,20 +59,33 @@ func commentAbove(lines []string, line int) string {
 	var found []string
 	for i := line - 2; i >= 0 && i >= line-1-maxWalk && len(found) < maxCommentLines; i-- {
 		text := strings.TrimSpace(lines[i])
-		if strings.HasPrefix(text, "@") || strings.HasPrefix(text, "export default") {
+		if isSkipped(text) {
 			continue
 		}
-		if !isCommentLine(text) {
+		// Any other "export default" line is a definition, even one that ends as a comment does.
+		if strings.HasPrefix(text, "export default") || !isCommentLine(text) {
 			break
 		}
-		text = closingMark.ReplaceAllString(openingMark.ReplaceAllString(text, ""), "")
-		found = append(found, strings.TrimSpace(text))
+		// Slices of the line, cut before they are joined: every definition under a long line
+		// reads it, and none of them may copy it.
+		text = strings.TrimSuffix(text[len(openingMark.FindString(text)):], "*/")
+		found = append(found, cut(strings.TrimSpace(text), maxCommentLen))
 	}
 	slices.Reverse(found)
 	comment := strings.TrimSpace(strings.Join(found, " "))
 	comment = strings.ToValidUTF8(strings.ReplaceAll(comment, "\r", " "), "\uFFFD")
 	// A clone, because a comment of one line would otherwise keep its whole file in memory.
 	return strings.Clone(cut(comment, maxCommentLen))
+}
+
+// isSkipped reports whether a line belongs to the definition under it, so that the comment may
+// be above the line: a decorator, a Rust attribute, or an "export default" that the next line
+// completes.
+func isSkipped(text string) bool {
+	if strings.HasPrefix(text, "export default") {
+		return text == "export default" || strings.HasSuffix(text, "(")
+	}
+	return strings.HasPrefix(text, "@") || strings.HasPrefix(text, "#[") || strings.HasPrefix(text, "#![")
 }
 
 func isCommentLine(text string) bool {

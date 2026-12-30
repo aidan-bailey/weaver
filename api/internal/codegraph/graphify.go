@@ -67,7 +67,8 @@ func read(r io.Reader, code fs.FS, files []string) (*Graph, []int, error) {
 	for i, n := range raw.nodes {
 		name := n.label
 		if t, ok := owner[i]; ok && strings.HasPrefix(name, ".") {
-			name = raw.nodes[t].label + name
+			// Cut first, or a long type name is copied whole for each of its methods.
+			name = cut(raw.nodes[t].label, maxNameLen) + name
 		}
 		g.Nodes[i].Name = cut(name, maxNameLen)
 	}

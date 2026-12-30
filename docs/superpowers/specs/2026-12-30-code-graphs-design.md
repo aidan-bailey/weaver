@@ -636,7 +636,9 @@ What gave the results above. They are a start, not a contract.
 - **The first sentence of a comment** ends at the first full stop that follows a small letter, a digit,
   `)` or a backtick and has a space after it.
 - **The comment above a definition:** up to 14 lines directly above it that start with `//`, `#`, `*`,
-  `/*` or `--`, or end with `*/`. Decorators and an `export default` line between them are skipped.
+  `/*` or `--`, or end with `*/`. Decorators, Rust attributes (`#[`, `#![`) and an `export default`
+  line that is alone or ends with `(` are skipped between them; any other `export default` line is a
+  definition of its own, which ends the comment.
 - **Growth from the first six:** a node's priority is `1.5 ×` its own score `+ 0.5 × p × w / (1 +
   log2(1 + links) / 4)`. `p` is the score of the node it was reached from, or 0.6 times that node's
   priority if it was itself reached. `w` is 0.35 for containment, 0.4 for an import of a file, 0.3 for

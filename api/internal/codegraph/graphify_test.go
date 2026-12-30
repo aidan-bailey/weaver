@@ -8,7 +8,9 @@ import (
 	"maps"
 	"os"
 	"reflect"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -403,6 +405,62 @@ func TestFromGraphify_HostileNodes(t *testing.T) {
 			t.Errorf("%s is in community %d, want none", id, got)
 		}
 	}
+}
+
+// allocated is how many bytes FromGraphify allocates for a hand-made graph, all of it in a.ts.
+func allocated(t *testing.T, nodes, links []map[string]any, source string) (*Graph, uint64) {
+	t.Helper()
+	data := graphJSON(t, nodes, links)
+	code := fstest.MapFS{"a.ts": {Data: []byte(source)}}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	g, err := FromGraphify(bytes.NewReader(data), code, []string{"a.ts"})
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatalf("FromGraphify() error = %v", err)
+	}
+	return g, after.TotalAlloc - before.TotalAlloc
+}
+
+// A long string must not be copied once for each node that takes a part of it.
+func TestFromGraphify_LongStringsAreNotCopiedForEachNode(t *testing.T) {
+	const long = 1 << 20
+
+	t.Run("the name of a type with many methods", func(t *testing.T) {
+		nodes := []map[string]any{node("t", strings.Repeat("T", long), "a.ts", "")}
+		var links []map[string]any
+		for i := range 500 {
+			id := "m" + strconv.Itoa(i)
+			nodes = append(nodes, node(id, ".m()", "a.ts", ""))
+			links = append(links, link("t", "method", id))
+		}
+		g, bytes := allocated(t, nodes, links, "")
+		if len(g.Nodes) != 501 || g.Nodes[0].Name != strings.Repeat("T", 200) {
+			t.Fatalf("%d nodes, the first named with %d bytes", len(g.Nodes), len(g.Nodes[0].Name))
+		}
+		if bytes > 64<<20 {
+			t.Errorf("allocated %d MB, want at most 64", bytes>>20)
+		}
+	})
+
+	t.Run("a comment line above many definitions", func(t *testing.T) {
+		source := "// Head.\n// " + strings.Repeat("x", long) + "\n"
+		var nodes []map[string]any
+		for i := range 99 {
+			name := "A" + strconv.Itoa(i)
+			source += "@d class " + name + " {}\n"
+			nodes = append(nodes, node(name, name, "a.ts", "L"+strconv.Itoa(3+i)))
+		}
+		g, bytes := allocated(t, nodes, nil, source)
+		for _, n := range g.Nodes {
+			if len(n.Comment) != 400 || !strings.HasPrefix(n.Comment, "Head. x") {
+				t.Fatalf("%s has a comment of %d bytes", n.Name, len(n.Comment))
+			}
+		}
+		if bytes > 32<<20 {
+			t.Errorf("allocated %d MB, want at most 32", bytes>>20)
+		}
+	})
 }
 
 // opened records the files read.

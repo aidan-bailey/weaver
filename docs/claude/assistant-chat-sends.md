@@ -32,8 +32,8 @@ A message sent with no turn running is a turn of its own: a transcript row, stor
 - **The runner remembers the lines a chat was given,** across the chat's processes (`lineList` in `api/internal/assistant/runner/lines.go`): every unfinished one and the last 50 finished. It never writes one of them again, and answers with the line's state instead. `GET /v1/conversations/{conversation}/lines/{line}` asks about one.
 - **State `""` means that this runner doesn't know the line:** it was never given, it was still queued when its process ended, or it was given before the runner restarted or more than 50 finished lines ago. That is no proof that it was not read, so the message keeps its id. Only `unread` takes it as one, for a `handed` row and a runner that has not restarted since.
 - **The runner is asked about the line** before a Retry (`checkUnwritten`) and after a Retry that got no answer (`followDoubt`), both through `followLine`. If it has the line, nothing is sent: the message is followed as if its send had been answered, and a Retry answers 409 `assistant_message_not_waiting`. If the line was `cancelled`, the message loses the id and a Retry sends it.
-- **After an interrupt that ended in a kill, `unread` asks too.** A message that may have been read is neither sent nor followed: it reads failed, and a Retry follows it.
-- **A delivery that got no answer** asks for the runner's list of processes instead (`writeFailed`): with the line on it the events tell the rest. If the process is there without the line, the message is held and written again under the same id, or fails if the runner refused it (`assistant.IsRefusal`). If the process is gone, its messages fail, unless events of it are still to come: then those decide.
+- **After an interrupt that ended in a kill, `unread` asks about it first.** A line the runner never got is sent. A message that may have been read is neither sent nor followed: it reads failed, and a Retry follows it.
+- **A delivery that failed,** refused or not answered, asks for the runner's list of processes instead (`writeFailed`): with the line on it the events tell the rest. If the process is there without the line, the message is held and written again under the same id, or fails if the runner refused it (`assistant.IsRefusal`). If the process is gone, its messages fail, unless events of it are still to come: then those decide.
 - **`assistant.Answered` tells a refusal from a lost answer.** After a timeout or a 5xx the request may still arrive.
 
 ## Stop, and a message sent now
@@ -62,9 +62,10 @@ A message sent with no turn running is a turn of its own: a transcript row, stor
 
 ## A restart, a crash, a closed chat
 
-- **The API restarts:** the list is in the database. At startup each waiting message is settled by what the runner says of its line; if the chat's process is gone, it fails. Startup asks until the runner answers.
-- **The process crashes, or a changed setting stops it:** its waiting messages fail and keep their line ids.
-- **New chat and close** delete the waiting messages with the chat.
+- **Whatever decides about a chat calls `catchUp` first, holding the conv lock** (`api/internal/service/assistant_resume.go`), and decides nothing if that fails. A new API process knows nothing of a chat until then: a send would skip the events it missed, and a delivery would fail the messages of a process that runs. The API's start does it for each chat the runner has (`ResumeConsumers`, tried again by `ResumeUntilReachable` until it works); a request that comes sooner does it for its own.
+- **Until `Recover` has settled the runs, a request does not take up a chat with a turn in flight.** The turn may be a run's, which no message may enter. The request answers 409 `assistant_turn_in_flight`.
+- **Waiting messages outlive the API, not the chat's process.** If it still runs, `catchUp` follows it from the last recorded event. If it ended or crashed, the runner restarted, or a changed setting stopped it, they fail and keep their line ids.
+- **New chat and close** stop the process, then delete the waiting messages. If it can't be stopped, the chat keeps them.
 
 ## The browser
 
@@ -97,24 +98,26 @@ The server's list is the truth. The browser only covers a send until its answer 
 
 - **A message stays waiting.** Read its row's state first, then its line's in the runner's `GET /v1/conversations`.
   - `handed`, and the line is `queued`: Claude Code has it. A next step is read after the tool that runs, however long that takes.
-  - `held`: the reply still runs (a `when_finished`), an approval is open (a next step), an interrupt is out, a row in doubt goes first, or the runner does not answer. A failed step logs one of these: "asking the runner before a waiting message goes", "handing a waiting message to the assistant runner", "following a waiting assistant message in doubt", "interrupting the assistant for a waiting message", "listing waiting assistant messages", "settling the waiting assistant messages".
+  - `held`: the reply still runs (a `when_finished`), an approval is open (a next step), an interrupt is out, a row in doubt goes first, or the runner does not answer. A failed step logs one of these: "asking the runner before a waiting message goes", "handing over a waiting assistant message", "handing a waiting message to the assistant runner", "following a waiting assistant message in doubt", "interrupting the assistant for a waiting message", "listing waiting assistant messages", "settling the waiting assistant messages".
   - Nothing logged, and none of these holds: look for a change that starts no delivery.
 - **A message shows twice.** Reload. If one goes, it was the browser: a `user_message` without `waiting_id`, or a text match. If both stay:
-  - A bubble and a "Not delivered" row: a send stored the message and did not finish. `storeTurn` stores it while the row stays, `failed` and hidden only by `unlisted`, which is in memory, so a restart of the API in the middle shows both. `unsend` takes the bubble out after a failed send, and logs "deleting an assistant message whose send failed" when it can't.
-  - Two bubbles: a Retry of such a row, which puts it in the transcript a second time, or a message written under two ids, which breaks the rule above. The stub's `/__stub/lines` tells them apart. A real install can't: the runner's list has no text, and a transcript row no line id.
+  - A bubble and a "Not delivered" row: a send failed, and `unsend` could not take its bubble out. The log says "deleting an assistant message whose send failed". A restart of the API in the middle of a Retry shows the same until its start deletes the row, which the stored message names in `waiting_id` (`clearSent`).
+  - Two bubbles: a Retry of such a row, or a message written under two ids, which breaks the rule above. The stub's `/__stub/lines` tells them apart. A real install can't: the runner's list has no text, and a transcript row no line id.
 - **A chat never goes idle.** The runner's `GET /v1/conversations` lists each process with its lines. A line that is neither `ended` nor `cancelled` keeps it busy. If all are over, the API holds the turn: look at `keepsTurn` and `awaitLine`.
 
 Known and accepted:
 
-- **"Not delivered" on a message that was read.** A database query failed, or a request reached the runner long after its caller gave up. A Retry then sends nothing and moves the message to the transcript.
+- **"Not delivered" on a message that was read.** Its process ended while the API was down or before the API heard of it, a database query failed, or a request reached the runner long after its caller gave up. A Retry then sends nothing and moves the message to the transcript.
+- **A message in the transcript that was never sent, with no Retry.** The API died after storing it and before asking the runner, in a plain send or a Retry.
 - **A Retry has a message read again** if the runner restarted in the middle of the reply to it: the runner's memory is gone, and Claude Code reads a line whose turn was cut once more.
 - **After the runner restarts,** rows can wait up to about 30 s before they read failed: the API's pause between two attempts to reach it.
 - **After a Stop before the first word,** the next reply may also do what the stopped message asked. The message stays in Claude Code's conversation. Nothing in Weaver sends it again.
 
 ## What the gates won't tell you
 
-- **After a change to this code, run the random-order test with many seeds.** `TestAssistant_NoMessageIsReadTwice` loses answers, kills processes and restarts the runner in random order. A normal run takes 1,000 seeds, and some broken rules first fail after tens of thousands. From `api/`, with the pinned Go: `WEAVER_SIM_SEEDS=300000 go test ./internal/service -run NoMessageIsReadTwice` (about three minutes). `WEAVER_SIM_SEED=<n>` runs one; add `-count=50`, since a seed fixes the steps and not how goroutines interleave.
+- **After a change to this code, run the random-order test with many seeds.** `TestAssistant_NoMessageIsReadTwice` loses answers, kills processes and restarts the runner and the API in random order. A normal run takes 1,000 seeds, and some broken rules first fail after tens of thousands. From `api/`, with the pinned Go: `WEAVER_SIM_SEEDS=300000 go test ./internal/service -run NoMessageIsReadTwice` (about three minutes). `WEAVER_SIM_SEED=<n>` runs one; add `-count=50`, since a seed fixes the steps and not how goroutines interleave.
 - **That test simulates the runner and Claude Code** (`simRunner`). A change to `lineList` or `Manager.Send` must be made there too, and in the stub. The real runner has its own tests, such as `TestManager_LineAcrossProcesses`.
+- **No test kills the real API container.** After a change to the start-up in `api/cmd/server/main.go`, kill it and start it again by hand, with a message waiting behind a long tool.
 - **Some rules only targeted tests hold,** in `api/internal/service/assistant_follow_test.go`: that a Retry asks first, that a delivery heeds the state it is answered, and that an older process's exit does not end the consumer.
 - **The hooks and components have no unit test,** since Vitest here has no DOM. Only E2E sees `useAssistantConversation`, `useAssistantWaiting` and the focus.
 - **A new version of Claude Code can change what it does with a line id it has seen.** Every test stays green. Repeat the runs in `api/internal/assistant/runner/testdata/SPIKE.md` when the pin in `docker/Dockerfile.assistant` moves.

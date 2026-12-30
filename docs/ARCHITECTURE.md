@@ -2408,17 +2408,18 @@ never passes through a page with no item) beside the shown one, set in the same 
   running it is a turn of its own (201 with the stored message). While one runs it answers 202 with a waiting
   message, a row of `assistant_waiting_messages` (migration `000131_assistant_waiting_messages`: the mode, the
   state `held`, `handed` or `failed`, the order, the line it was last written as, the rendered text, and the
-  request for a Retry), at most 20 a chat. A `now` whose stop had to kill the process is a turn of its own on a
-  new one, and answers 201 too. A send without a mode is refused while a turn runs
-  (`assistant_turn_in_flight`). The service hands Claude Code one unread line at a time
+  request for a Retry), at most 20 a chat. A `now` whose stop had to kill the process is sent as a turn of its
+  own on a new one: 201, or 202 if the process's end isn't told within 5 s or that send fails. A send
+  without a mode is refused while a turn runs (`assistant_turn_in_flight`). The service hands Claude Code one unread line at a time
   (`api/internal/service/assistant_waiting.go`), and a message becomes a transcript row when its line starts.
   Under both route families, `/assistant/conversation` and `/assistant/conversations/{conversationId}`: `POST
   …/interrupt` stops the turn, and `POST …/waiting/{waitingId}/cancel`, `…/now` and `…/retry` act on a waiting
   message (`api/internal/service/assistant_interrupt.go`). The conversation view carries `waiting`,
   `running_tools` and `can_steer`, which is false for an older runner and while a run's turn is in flight. Two
   events are the API's own and have no sequence number: `user_message` (a stored user message, with the
-  `waiting_id` it had) and `waiting` (the whole list). A stopped turn leaves an assistant message marked
-  `interrupted`. Guide: [`docs/claude/assistant-chat-sends.md`](claude/assistant-chat-sends.md); design:
+  `waiting_id` it had) and `waiting` (the whole list). A message that left the list as a turn of its own (a Retry, a
+  `now` after a kill) keeps `waiting_id` in its stored content too. A stopped turn leaves an assistant message
+  marked `interrupted`. Guide: [`docs/claude/assistant-chat-sends.md`](claude/assistant-chat-sends.md); design:
   [send while it replies](superpowers/specs/2026-12-22-assistant-send-while-it-replies-design.md).
 - The API caps a user's live chats at the `assistant_max_chats` system setting (1 to 16, default
   4 when unset; the Features page's Assistant card sets it), which `makeRoom` reads on each Send
@@ -2574,7 +2575,10 @@ never passes through a page with no item) beside the shown one, set in the same 
   - **Restart.** At boot, before `ResumeConsumers`, `AssistantRunService.Recover` takes the `running`
     rows. A run whose conversation the runner still lists in its current epoch with a turn in flight
     gets its run mark put back on the conversation's state, so the resumed consumer goes on answering
-    its approvals; any other fails with `assistant_run_interrupted`. Then the dispatcher starts.
+    its approvals; any other fails with `assistant_run_interrupted`. Until that is done, a request
+    does not take up a chat with a turn in flight. `ResumeConsumers` then follows the chats whose process
+    still runs and fails the waiting messages of the others. After an error `ResumeUntilReachable` tries
+    again in the background; the dispatcher starts after the first try.
   - The chat shows a run's user message with a "Run by moving From → To" badge, and an approval with
     `auto` as "Approved by the move's rules" or "Refused: <reason>" without buttons, stored or live.
     `assistant.Event` gained `Auto` and `Reason`, which only the API sets.

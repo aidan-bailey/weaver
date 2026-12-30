@@ -205,7 +205,7 @@ func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRe
 	c.inFlight = true
 	after := c.seq
 	m.startTurn(c)
-	if _, err := c.proc.stdin.Write(UserLine(req.Text)); err != nil {
+	if _, err := c.proc.stdin.Write(UserLine("", req.Text)); err != nil {
 		c.inFlight = false
 		_ = c.proc.cmd.Process.Kill()
 		return 0, fmt.Errorf("writing the turn to claude: %w", err)
@@ -301,7 +301,7 @@ func (m *Manager) read(c *conversation, p *process, stdout io.Reader) {
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 64<<10), 4<<20)
 	for sc.Scan() {
-		evs := parser.Line(sc.Bytes())
+		evs := parser.Line(sc.Bytes()).Events
 		if len(evs) == 0 {
 			continue
 		}

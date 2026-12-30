@@ -26,6 +26,19 @@ const (
 	EventTurnDone          EventType = "turn_done"
 	EventError             EventType = "error"
 	EventProcessExited     EventType = "process_exited"
+	EventLine              EventType = "line"         // a line's life: LineID, State
+	EventIdle              EventType = "idle"         // the process became free with no turn_done to say so
+	EventUserMessage       EventType = "user_message" // set by the API only: Message
+	EventWaiting           EventType = "waiting"      // set by the API only: Waiting, Busy
+)
+
+// Line states, carried by EventLine and LiveLine. A line is one user message
+// written to claude.
+const (
+	LineQueued    = "queued"
+	LineStarted   = "started"
+	LineCancelled = "cancelled"
+	LineEnded     = "ended" // LiveLine only
 )
 
 // Approval outcomes, carried by EventApprovalResolved.
@@ -60,6 +73,13 @@ type Event struct {
 	ApprovalID string    `json:"approval_id,omitempty"`
 	Outcome    string    `json:"outcome,omitempty"`
 	Code       string    `json:"code,omitempty"`
+	LineID     string    `json:"line_id,omitempty"`
+	State      string    `json:"state,omitempty"`
+	Stopped    bool      `json:"stopped,omitempty"` // on turn_done and text_done
+	Busy       bool      `json:"busy,omitempty"`    // on turn_done and waiting: the process is not free
+	// Message and Waiting are the API's: the runner never sets them.
+	Message json.RawMessage `json:"message,omitempty"`
+	Waiting json.RawMessage `json:"waiting,omitempty"`
 	// Input is the tool call's input, on approval_requested only; omitted over approvalInputMaxBytes.
 	Input json.RawMessage `json:"input,omitempty"`
 	// Auto, Reason and ReasonParams are set by the API on a run's
@@ -91,6 +111,11 @@ type TurnRequest struct {
 	// starts runs with; empty means ToolSetAssistant. A running process keeps
 	// its set: a turn on another one restarts it, resuming the session.
 	ToolSet string `json:"toolset,omitempty"`
+	// LineID is the line's uuid; empty, the runner makes one.
+	LineID string `json:"line_id,omitempty"`
+	// Steer writes to the running process as it is, mid-turn too, and never
+	// starts one.
+	Steer bool `json:"steer,omitempty"`
 }
 
 // TurnAccepted is the runner's answer to a turn: the epoch its event
@@ -128,6 +153,9 @@ type Status struct {
 	// ToolSets names the tool sets the runner starts a process with. A runner
 	// that lists none is older than tool sets and runs the assistant set only.
 	ToolSets []string `json:"tool_sets,omitempty"`
+	// Steer says the runner takes a turn's Steer. A runner that doesn't say so
+	// is older and refuses a line mid-turn.
+	Steer bool `json:"steer,omitempty"`
 }
 
 // LiveConversation is one conversation with a running claude process.
@@ -135,10 +163,33 @@ type LiveConversation struct {
 	ConversationID uuid.UUID `json:"conversation_id"`
 	LastSeq        int64     `json:"last_seq"`
 	TurnInFlight   bool      `json:"turn_in_flight"`
+	// Lines are the lines the process was given and where each stands.
+	Lines []LiveLine `json:"lines,omitempty"`
+}
+
+// LiveLine is one line of a live conversation; State is a Line constant.
+type LiveLine struct {
+	ID    string `json:"id"`
+	State string `json:"state"`
 }
 
 // LiveList is the runner's live conversations under its current epoch.
 type LiveList struct {
 	Epoch         string             `json:"epoch"`
 	Conversations []LiveConversation `json:"conversations"`
+	// Steer is Status.Steer.
+	Steer bool `json:"steer,omitempty"`
+}
+
+// InterruptRequest stops a conversation's running turn; CancelQueued also
+// drops the lines still waiting for a turn.
+type InterruptRequest struct {
+	CancelQueued bool `json:"cancel_queued"`
+}
+
+// InterruptResult is the runner's answer to an interrupt.
+type InterruptResult struct {
+	Interrupted bool     `json:"interrupted"`
+	Cancelled   []string `json:"cancelled,omitempty"` // the line ids dropped
+	Killed      bool     `json:"killed,omitempty"`    // no answer came: the process was killed
 }

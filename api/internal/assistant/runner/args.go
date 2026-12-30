@@ -183,8 +183,10 @@ func MCPConfigJSON(s MCPConfigSpec) ([]byte, error) {
 	return b, nil
 }
 
-// UserLine renders one user turn as a stream-json stdin line.
-func UserLine(text string) []byte {
+// UserLine renders one user turn as a stream-json stdin line. A line with an id
+// (a UUID) is reported on stdout in command_lifecycle lines and in its turn's
+// result. Claude Code ignores an id it has already seen.
+func UserLine(id, text string) []byte {
 	type message struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
@@ -192,6 +194,24 @@ func UserLine(text string) []byte {
 	b, _ := json.Marshal(struct {
 		Type    string  `json:"type"`
 		Message message `json:"message"`
-	}{"user", message{"user", text}})
+		UUID    string  `json:"uuid,omitempty"`
+	}{"user", message{"user", text}, id})
+	return append(b, '\n')
+}
+
+// InterruptLine renders the control request that stops the running turn;
+// claude answers it with a control_response carrying requestID. With
+// cancelQueued it also drops the lines still waiting for a turn, which
+// otherwise start as soon as the turn stops.
+func InterruptLine(requestID string, cancelQueued bool) []byte {
+	type request struct {
+		Subtype      string `json:"subtype"`
+		CancelQueued bool   `json:"cancel_queued,omitempty"`
+	}
+	b, _ := json.Marshal(struct {
+		Type      string  `json:"type"`
+		RequestID string  `json:"request_id"`
+		Request   request `json:"request"`
+	}{"control_request", requestID, request{"interrupt", cancelQueued}})
 	return append(b, '\n')
 }

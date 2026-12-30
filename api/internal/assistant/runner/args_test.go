@@ -248,7 +248,7 @@ func TestMCPConfigJSON_Context7(t *testing.T) {
 }
 
 func TestUserLine(t *testing.T) {
-	line := UserLine("hi \"there\"\nnext")
+	line := UserLine("", "hi \"there\"\nnext")
 	if line[len(line)-1] != '\n' {
 		t.Fatal("line must end with a newline")
 	}
@@ -264,6 +264,30 @@ func TestUserLine(t *testing.T) {
 	}
 	if msg.Type != "user" || msg.Message.Role != "user" || msg.Message.Content != "hi \"there\"\nnext" {
 		t.Fatalf("got %+v", msg)
+	}
+}
+
+// A line with no id is written as it was before lines had one; with an id the
+// object carries it as "uuid", which Claude Code follows the line by.
+func TestUserLine_UUID(t *testing.T) {
+	const plain = `{"type":"user","message":{"role":"user","content":"hi"}}` + "\n"
+	if got := string(UserLine("", "hi")); got != plain {
+		t.Fatalf("got %q, want %q", got, plain)
+	}
+	const withID = `{"type":"user","message":{"role":"user","content":"hi"},"uuid":"` + lineOne + `"}` + "\n"
+	if got := string(UserLine(lineOne, "hi")); got != withID {
+		t.Fatalf("got %q, want %q", got, withID)
+	}
+}
+
+func TestInterruptLine(t *testing.T) {
+	const plain = `{"type":"control_request","request_id":"r1","request":{"subtype":"interrupt"}}` + "\n"
+	if got := string(InterruptLine("r1", false)); got != plain {
+		t.Fatalf("got %q, want %q", got, plain)
+	}
+	const cancelling = `{"type":"control_request","request_id":"r1","request":{"subtype":"interrupt","cancel_queued":true}}` + "\n"
+	if got := string(InterruptLine("r1", true)); got != cancelling {
+		t.Fatalf("got %q, want %q", got, cancelling)
 	}
 }
 

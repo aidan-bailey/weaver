@@ -119,7 +119,7 @@ type followed struct {
 	st       *assistantState
 	newEpoch bool
 	gen      int  // the generation of the stretch the line runs in, if it began one
-	reads    bool // there are events to read
+	reads    bool // there are events to read, and nobody attached who does
 	coming   bool // one of them takes the message
 }
 
@@ -158,11 +158,15 @@ func (s *AssistantService) adoptLine(ctx context.Context, c *model.AssistantConv
 		return followed{}, fmt.Errorf("following a waiting assistant message: %w", err)
 	}
 
-	f := followed{st: st, reads: true, coming: coming}
+	f := followed{st: st, coming: coming}
 	s.mu.Lock()
 	st.user = c.UserID
 	var renumbered bool
 	f.newEpoch, renumbered = st.follow(c, a)
+	// Decided here, with the exits of older processes known: a consumer that is
+	// attached now ends only with the line's process, and none may follow it then,
+	// since the runner keeps the stream of a chat with no process open.
+	f.reads = f.newEpoch || st.consumer == nil
 	if !st.turnInFlight {
 		if f.newEpoch {
 			st.clearTurn()

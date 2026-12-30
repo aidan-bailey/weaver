@@ -537,6 +537,59 @@ func TestAssistant_OlderExitEndsNoConsumer(t *testing.T) {
 	}
 }
 
+// clearRepo runs onClear inside ClearAttention, which followLine calls between its
+// change to the state and the start of a consumer.
+type clearRepo struct {
+	*asvRepo
+	onClear func()
+}
+
+func (r clearRepo) ClearAttention(ctx context.Context, id uuid.UUID) (int64, error) {
+	r.onClear()
+	return r.asvRepo.ClearAttention(ctx, id)
+}
+
+// The consumer reads the exit just after a Retry has followed a line of that
+// process: no other consumer starts on a process that is gone, whose stream would
+// stay open, and its key is revoked.
+func TestAssistant_ExitJustAfterTheLineIsFollowed(t *testing.T) {
+	e := newAsvEnv(t)
+	e.withJudge()
+	conv := e.itemConv(t, e.admin.UserID, 5)
+	e.midTurn(t, conv)
+	e.streamOf(conv) <- assistant.Event{Seq: 2, Type: assistant.EventTurnDone}
+	e.waitFree(t, conv)
+	key := e.keys.minted[len(e.keys.minted)-1]
+	line := uuid.New()
+	e.runner.mu.Lock()
+	e.runner.after = 2
+	e.runner.give(conv, line.String(), assistant.LineEnded)
+	e.runner.lastSeq[conv], e.runner.live[conv] = 6, false
+	e.runner.mu.Unlock()
+	row := &model.AssistantWaitingMessage{ConversationID: conv, UserID: e.admin.UserID, Mode: awtStep, State: awtFailed,
+		Content: []byte(`{"text":"then this"}`), Request: []byte(`{"text":"then this"}`)}
+	_ = e.repo.AddWaiting(context.Background(), row, false)
+	_ = e.repo.SetWaitingState(context.Background(), row.ID, awtFailed, &line)
+	followed := false
+	e.svc.repo = clearRepo{e.repo, func() {
+		followed = true
+		for _, ev := range append(turnOf(3, line.String(), "done"), assistant.Event{Seq: 6, Type: assistant.EventProcessExited}) {
+			e.streamOf(conv) <- ev
+		}
+		eventually(t, "the consumer's end", func() bool { return !e.attached(conv) })
+	}}
+	if got := e.retry(conv, row.ID); got != notWaiting || !followed {
+		t.Fatalf("got %q, followed %v", got, followed)
+	}
+	if e.attached(conv) {
+		t.Fatal("a consumer follows a process that is gone")
+	}
+	eventually(t, "the key revoked", func() bool { return e.keys.wasRevoked(key) })
+	e.waitLog(t, "> first\n> then this\n< done\n")
+	e.waitRows(t, conv)
+	e.waitFree(t, conv)
+}
+
 // A send mints a key for a process that runs already, since a slow request started
 // it after the chat's key was revoked. No older process's exit is to come, so the next
 // exit is that one's own.

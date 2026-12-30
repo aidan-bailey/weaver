@@ -112,7 +112,7 @@ Known and accepted:
 - **A Retry has a message read again** if the runner restarted in the middle of the reply to it: the runner's memory is gone, and Claude Code reads a line whose turn was cut once more.
 - **After the runner restarts,** rows can wait up to about 30 s before they read failed: the API's pause between two attempts to reach it.
 - **After a Stop before the first word,** the next reply may also do what the stopped message asked. The message stays in Claude Code's conversation. Nothing in Weaver sends it again.
-- **A message sent in an idle chat whose answer is lost** (a timeout, a 5xx) is followed by nobody. Its words go back into the box, though the runner may have the line and Claude Code may carry it out. Sending them again is then a second message.
+- **A message sent in an idle chat whose answer is lost** (a timeout, a 5xx) is taken out of the transcript and its words go back into the box, though the runner may have the line and Claude Code may carry it out. If the chat's process was already running, the reply is still stored and shown, with no question above it. If the send was to start the process, nobody follows it. Sending the words again is then a second message.
 - **A now while a process takes over 10 s to start** (`StartWait` in `api/internal/assistant/runner/interrupt.go`) kills it. The message that opened the turn is then never read: it stays in the transcript above "Stopped". Read from the code, not seen.
 
 ## What the gates won't tell you

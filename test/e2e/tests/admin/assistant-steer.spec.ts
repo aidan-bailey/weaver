@@ -416,9 +416,12 @@ test.describe('AI assistant: send while it replies, and stop it', () => {
     const retried = posted(page, RETRY);
     await retry.click();
     expect((await retried).ok()).toBe(false);
+    const unreachable = dock.getByRole('status').filter({ hasText: "The assistant can't be reached right now." });
+    await expect(unreachable).toBeVisible();
     // The API asks the runner what became of it a few seconds later.
     await expect(dock.getByTestId('assistant-user-message')).toHaveText(['hold tool one', 'also this'], { timeout: 20000 });
     await expect(row).toHaveCount(0);
+    await expect(unreachable).toHaveCount(0);
     await expect(dock.getByText('Stub reply.', { exact: true })).toHaveCount(1, { timeout: 15000 });
     await untilIdle(dock);
     expect(await given(request)).toEqual([['hold tool one', 'ended'], ['also this', 'ended']]);

@@ -164,6 +164,10 @@ func TestMemoryIndexLine(t *testing.T) {
 			head + strings.Repeat("a", room-10) + "…"},
 		{"no word boundary: cut on a whole character", describedFile("n.md", "n", strings.Repeat("語", 200)), 250,
 			head + strings.Repeat("語", room/len("語")) + "…"},
+		{"an early space before text without spaces", describedFile("n.md", "n", "Weaver "+strings.Repeat("語", 200)), 250,
+			head + "Weaver " + strings.Repeat("語", (room-len("Weaver "))/len("語")) + "…"},
+		{"an early space before a long URL", describedFile("n.md", "n", "See https://"+strings.Repeat("x", 300)), 250,
+			head + "See https://" + strings.Repeat("x", room-len("See https://")) + "…"},
 		{"no room for a description", describedFile(longPath, "n", "some words here"), 250, "- [n](" + longPath + ")"},
 		{"a name too long for the line", describedFile("n.md", strings.Repeat("n", 300), "d"), 250, "- [n.md](n.md)"},
 		{"a path too long for the line", describedFile(tooLongPath, "n", "d"), 250, "- [n](" + tooLongPath + ")"},
@@ -174,6 +178,18 @@ func TestMemoryIndexLine(t *testing.T) {
 		}
 		if !utf8.ValidString(got) {
 			t.Errorf("%s: not valid UTF-8: %q", c.name, got)
+		}
+	}
+}
+
+// The room left for a description varies with the path, so over three path
+// lengths the limit falls on each byte of a three-byte character.
+func TestMemoryIndexLine_NeverSplitsACharacter(t *testing.T) {
+	for n := 1; n <= 3; n++ {
+		path := strings.Repeat("p", n) + ".md"
+		got := memoryIndexLine(describedFile(path, "n", strings.Repeat("語", 200)), MemoryIndexShortLineBytes)
+		if !utf8.ValidString(got) || !strings.HasSuffix(got, "語…") || len(got) > MemoryIndexShortLineBytes || len(got) < MemoryIndexShortLineBytes-2 {
+			t.Errorf("path %s: %d bytes, valid UTF-8 %v: %q", path, len(got), utf8.ValidString(got), got)
 		}
 	}
 }
@@ -215,8 +231,9 @@ func TestBuildMemoryIndex_FitsWhole(t *testing.T) {
 
 	over := append(append([]model.MemoryVersion{}, exact...), memFile("z.md", ""))
 	idx, trunc := buildMemoryIndex(over, nil)
-	if len(idx) > MemoryIndexMaxBytes || !trunc || !strings.Contains(idx, "more memory files are not listed here") {
-		t.Errorf("one line over: %d bytes, truncated %v, ends %q", len(idx), trunc, idx[len(idx)-200:])
+	listed := strings.Count(idx, "\n") - 1
+	if len(idx) > MemoryIndexMaxBytes || !trunc || !strings.Contains(idx, fmt.Sprintf("(%d more memory files are not listed here", len(over)-listed)) {
+		t.Errorf("one line over: %d bytes, %d of %d listed, truncated %v, ends %q", len(idx), listed, len(over), trunc, idx[len(idx)-200:])
 	}
 }
 

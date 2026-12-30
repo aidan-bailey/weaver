@@ -221,9 +221,10 @@ func memoryIndexLine(f model.MemoryVersion, limit int) string {
 	return link + " — " + short + "…"
 }
 
-// cutAtWord returns the longest first part of s that is at most limit bytes and
-// ends with a whole word, without the punctuation after it. Text with no space
-// in that part is cut between characters.
+// cutAtWord returns a first part of s, at most limit bytes, that ends with a
+// whole word, without the punctuation after it. When that would give up more
+// than half of the limit, as in a script without spaces or a long URL, s is cut
+// between characters instead.
 func cutAtWord(s string, limit int) string {
 	if limit <= 0 {
 		return ""
@@ -236,7 +237,7 @@ func cutAtWord(s string, limit int) string {
 		end--
 	}
 	if s[end] != ' ' {
-		if i := strings.LastIndexByte(s[:end], ' '); i > 0 {
+		if i := strings.LastIndexByte(s[:end], ' '); i >= limit/2 {
 			end = i
 		}
 	}

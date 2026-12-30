@@ -2296,9 +2296,9 @@ never passes through a page with no item) beside the shown one, set in the same 
   The rules are pure (`web/src/utils/agentSends.ts`), and the browser's record of its own sends lives
   outside React (`web/src/utils/agentSendStore.ts`), so a send outlives its component. A `next_step`
   message also goes into `localStorage` (`web/src/utils/agentSteered.ts`): one Claude reads mid-turn
-  never becomes a turn, and only that browser then draws it in the transcript, marked. Weaver stores no
-  agent message: `readAgentMessage` (`web/src/utils/agentMessage.ts`) reads a message's files and tags
-  back from loom's text, and `SentMessage` draws them. Designs:
+  never becomes a turn, and only that browser then draws it in the transcript, marked. Weaver keeps no
+  record of a sent message of its own: `readAgentMessage` (`web/src/utils/agentMessage.ts`) reads a
+  message's files and tags back from loom's text, and `SentMessage` draws them. Designs:
   `docs/superpowers/specs/2026-12-03-item-bound-assistant-chats-design.md` and
   `docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md`.
 - An agent is a row of `assistant_agents` (migration `000097_create_assistant_agents`): a key, a

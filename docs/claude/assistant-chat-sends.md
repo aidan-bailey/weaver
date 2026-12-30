@@ -121,5 +121,6 @@ Known and accepted:
 - **That test simulates the runner and Claude Code** (`simRunner`). A change to `lineList` or `Manager.Send` must be made there too, and in the stub. The real runner has its own tests, such as `TestManager_LineAcrossProcesses`.
 - **No test kills the real API container.** After a change to the start-up in `api/cmd/server/main.go`, kill it and start it again by hand, with a message waiting behind a long tool.
 - **Some rules only targeted tests hold,** in `api/internal/service/assistant_follow_test.go`: that a Retry asks first, that a delivery heeds the state it is answered, and that an older process's exit does not end the consumer.
+- **A fake runner's `Stop` must end the process in its `Live` list too,** as `ahtRunner` (`api/internal/handler/assistant_test.go`) does; the real one waits for the exit. A process left there lets a delivery queued behind a close take the chat up again, and a test fails now and then.
 - **The hooks and components have no unit test,** since Vitest here has no DOM. Only E2E sees `useAssistantConversation`, `useAssistantWaiting` and the focus.
 - **A new version of Claude Code can change what it does with a line id it has seen.** Every test stays green. Repeat the runs in `api/internal/assistant/runner/testdata/SPIKE.md` when the pin in `docker/Dockerfile.assistant` moves.

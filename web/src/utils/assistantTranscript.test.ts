@@ -804,6 +804,39 @@ describe('keepOlder after a turn longer than a page', () => {
     }
   })
 
+  describe('of many calls to one tool', () => {
+    const call = (id: string, summary: string, isError = false): AssistantMessage => ({
+      id, role: 'tool', content: { tool: 'get_items', summary, is_error: isError }, created_at: '',
+    })
+    /** A chat with one stored message, then the calls streamed, each with the summary its start gave ('' for a start not seen). */
+    const streamed = (calls: { summary: string; isError?: boolean }[]) =>
+      calls.reduce((s, c, n) => {
+        const id = `t${n}`
+        const started = c.summary ? applyAssistantEvent(s, ev({ seq: 11 + 2 * n, type: 'tool_started', tool_use_id: id, tool: 'get_items', summary: c.summary })) : s
+        return applyAssistantEvent(started, ev({ seq: 12 + 2 * n, type: 'tool_finished', tool_use_id: id, tool: 'get_items', is_error: c.isError }))
+      }, transcriptFromView({ ...page([userMessage('m1', 'go')], 'm1'), last_seq: 10 }))
+
+    it('notices the calls it missed by their summary', () => {
+      const before = streamed([{ summary: 'item 1' }, { summary: 'item 2' }, { summary: 'item 3' }])
+      const missed = transcriptFromView(page([call('m5', 'item 4'), call('m6', 'item 5')], 'm5'))
+      expect(keepOlder(before, missed)).toBe(missed)
+      const none = transcriptFromView(page([call('m3', 'item 2'), call('m4', 'item 3')], 'm3'))
+      expect(keepOlder(before, none).items.map((i) => i.summary)).toEqual([undefined, 'item 1', 'item 2', 'item 3'])
+    })
+
+    it('notices them by a failure', () => {
+      const before = streamed([{ summary: 'item' }, { summary: 'item' }, { summary: 'item' }])
+      const missed = transcriptFromView(page([call('m5', 'item'), call('m6', 'item', true)], 'm5'))
+      expect(keepOlder(before, missed)).toBe(missed)
+    })
+
+    it('goes without a summary that only one side has', () => {
+      const before = streamed([{ summary: '' }, { summary: '' }, { summary: 'item 3' }])
+      const fresh = transcriptFromView(page([call('m3', 'item 2'), call('m4', 'item 3')], 'm3'))
+      expect(keys(keepOlder(before, fresh)).slice(2)).toEqual(['m3', 'm4'])
+    })
+  })
+
   it('takes a page with nothing before it as it is', () => {
     const fresh = transcriptFromView(page([tool('m4', 'get_items'), reply('m5', 'two')]))
     expect(keepOlder(prev, fresh)).toBe(fresh)

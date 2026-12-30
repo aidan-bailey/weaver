@@ -139,7 +139,10 @@ function isSameMessage(item: TranscriptItem, stored: TranscriptItem): boolean {
     (item.text ?? '') === (stored.text ?? '') &&
     item.tool === stored.tool &&
     item.approvalId === stored.approvalId &&
-    item.code === stored.code
+    item.code === stored.code &&
+    item.isError === stored.isError &&
+    // A tool whose start was not streamed here has no summary.
+    (!item.summary || !stored.summary || item.summary === stored.summary)
   )
 }
 

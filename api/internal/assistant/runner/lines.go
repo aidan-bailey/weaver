@@ -40,6 +40,11 @@ func (l *lineList) busy() bool {
 	return slices.ContainsFunc(l.lines, func(x assistant.LiveLine) bool { return !isOver(x) })
 }
 
+// started is whether a turn has taken a line in and not ended.
+func (l *lineList) started() bool {
+	return slices.ContainsFunc(l.lines, func(x assistant.LiveLine) bool { return x.State == assistant.LineStarted })
+}
+
 // finish ends line i as state and drops the oldest finished line over keptLines.
 func (l *lineList) finish(i int, state string) {
 	l.lines[i].State = state

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -215,5 +216,64 @@ func TestClient_SendTurnAPIKeyMissing(t *testing.T) {
 	})
 	if _, err := c.SendTurn(context.Background(), uuid.New(), TurnRequest{Text: "x", Auth: AuthAPIKey}); !errors.Is(err, ErrAPIKeyMissing) {
 		t.Fatalf("err %v, want ErrAPIKeyMissing", err)
+	}
+}
+
+func TestClient_Interrupt(t *testing.T) {
+	u := uuid.New()
+	answer := func(w http.ResponseWriter) { _, _ = io.WriteString(w, `{"interrupted":true,"cancelled":["l2"]}`) }
+	var bodies []string
+	c := fakeRunner(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/conversations/"+u.String()+"/interrupt" {
+			t.Errorf("%s %s", r.Method, r.URL.Path)
+		}
+		b, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(b))
+		answer(w)
+	})
+	res, err := c.Interrupt(context.Background(), u, true)
+	if err != nil || !res.Interrupted || res.Killed || !slices.Equal(res.Cancelled, []string{"l2"}) {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if _, err := c.Interrupt(context.Background(), u, false); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{`{"cancel_queued":true}`, `{"cancel_queued":false}`}; !slices.Equal(bodies, want) {
+		t.Fatalf("bodies %q, want %q", bodies, want)
+	}
+
+	// A runner with no such route answers as chi does; its own errors are JSON.
+	cases := map[string]struct {
+		answer func(w http.ResponseWriter)
+		want   error
+	}{
+		"no such route":     {func(w http.ResponseWriter) { http.Error(w, "404 page not found", http.StatusNotFound) }, ErrSteerUnsupported},
+		"no such method":    {func(w http.ResponseWriter) { w.WriteHeader(http.StatusMethodNotAllowed) }, ErrSteerUnsupported},
+		"the runner's 404":  {func(w http.ResponseWriter) { jsonError(w, http.StatusNotFound, "no_conversation") }, ErrNoConversation},
+		"an unknown code":   {func(w http.ResponseWriter) { jsonError(w, http.StatusNotFound, "else") }, nil},
+		"another status":    {func(w http.ResponseWriter) { http.Error(w, "no", http.StatusBadRequest) }, nil},
+		"a runner in pain":  {func(w http.ResponseWriter) { w.WriteHeader(http.StatusBadGateway) }, ErrRunnerUnreachable},
+		"a refused token":   {func(w http.ResponseWriter) { w.WriteHeader(http.StatusUnauthorized) }, ErrRunnerUnauthorized},
+		"an unreadable 200": {func(w http.ResponseWriter) { _, _ = io.WriteString(w, "nope") }, nil},
+	}
+	for name, tc := range cases {
+		answer = tc.answer
+		_, err := c.Interrupt(context.Background(), u, false)
+		if err == nil || (tc.want != nil && !errors.Is(err, tc.want)) || (tc.want == nil && errors.Is(err, ErrSteerUnsupported)) {
+			t.Errorf("%s: %v, want %v", name, err, tc.want)
+		}
+	}
+	if c.interrupts.Timeout != 30*time.Second {
+		t.Fatalf("timeout %v: the runner may take 20 s to stop a turn", c.interrupts.Timeout)
+	}
+}
+
+// A steer to a chat whose process is gone.
+func TestClient_SendTurnNoConversation(t *testing.T) {
+	c := fakeRunner(t, func(w http.ResponseWriter, _ *http.Request) {
+		jsonError(w, http.StatusNotFound, "no_conversation")
+	})
+	if _, err := c.SendTurn(context.Background(), uuid.New(), TurnRequest{Text: "x", Steer: true}); !errors.Is(err, ErrNoConversation) {
+		t.Fatalf("err %v, want ErrNoConversation", err)
 	}
 }

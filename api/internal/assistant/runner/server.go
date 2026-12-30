@@ -39,6 +39,7 @@ func NewServer(m *Manager, token string, heartbeat time.Duration, status func(co
 		r.Post("/turns", s.turn)
 		r.Get("/events", s.events)
 		r.Post("/approvals/{approval}", s.answer)
+		r.Post("/interrupt", s.interrupt)
 		r.Delete("/", s.stop)
 	})
 	return r
@@ -110,6 +111,12 @@ func (s *runnerServer) turn(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Auth != "" && !assistant.ValidAuth(req.Auth) {
 		writeJSONError(w, http.StatusBadRequest, "bad_auth")
+		return
+	}
+	// Claude Code reports a line by its uuid. A line whose id it ignored would
+	// leave the chat busy, so only the plain form of a UUID goes through.
+	if id, err := uuid.Parse(req.LineID); req.LineID != "" && (err != nil || id.String() != req.LineID) {
+		writeJSONError(w, http.StatusBadRequest, "bad_body")
 		return
 	}
 	after, err := s.m.Send(r.Context(), conv, req)
@@ -210,6 +217,25 @@ func (s *runnerServer) answer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *runnerServer) interrupt(w http.ResponseWriter, r *http.Request) {
+	conv, ok := convParam(w, r)
+	if !ok {
+		return
+	}
+	var req assistant.InterruptRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "bad_body")
+		return
+	}
+	res, err := s.m.Interrupt(r.Context(), conv, req.CancelQueued)
+	if err != nil { // the caller has gone
+		log.Ctx(r.Context()).Warn().Err(err).Msg("stopping an assistant turn")
+		writeJSONError(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *runnerServer) stop(w http.ResponseWriter, r *http.Request) {

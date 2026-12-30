@@ -117,6 +117,7 @@ func TestServer_Auth(t *testing.T) {
 		{"GET", "/v1/status"}, {"GET", "/v1/conversations"},
 		{"POST", "/v1/conversations/" + u + "/turns"}, {"GET", "/v1/conversations/" + u + "/events"},
 		{"POST", "/v1/conversations/" + u + "/approvals/x"}, {"DELETE", "/v1/conversations/" + u},
+		{"POST", "/v1/conversations/" + u + "/interrupt"},
 	}
 	for _, rt := range routes {
 		for _, tok := range []string{"", "wrong"} {
@@ -408,5 +409,51 @@ func TestServer_StatusSteer(t *testing.T) {
 		if !strings.Contains(string(b), `"steer":true`) {
 			t.Fatalf("%s does not say steer: %s", path, b)
 		}
+	}
+}
+
+func TestServer_Interrupt(t *testing.T) {
+	h, srv := newServerHarness(t, time.Second, 0)
+	path := "/v1/conversations/" + h.conv.String() + "/interrupt"
+	interrupt := func(body string) string {
+		t.Helper()
+		resp := do(t, srv, "POST", path, testToken, body)
+		b, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("%d %s %v", resp.StatusCode, b, err)
+		}
+		return strings.TrimSpace(string(b))
+	}
+	if got := interrupt(`{"cancel_queued":false}`); got != `{"interrupted":false}` {
+		t.Fatalf("nothing running: %s", got)
+	}
+	h.sendLine(t, lineOne, "hold", false)
+	r := h.record(t, 0)
+	r.waitFor(t, assistant.EventToolStarted, 1)
+	h.sendLine(t, lineTwo, "also", true)
+	if got, want := interrupt(`{"cancel_queued":true}`), `{"interrupted":true,"cancelled":["`+lineTwo+`"]}`; got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+	for _, tc := range []struct{ path, want string }{{path, "bad_body"}, {"/v1/conversations/x/interrupt", "bad_conversation"}} {
+		resp := do(t, srv, "POST", tc.path, testToken, "{nope")
+		if resp.StatusCode != http.StatusBadRequest || errorBody(t, resp) != tc.want {
+			t.Fatalf("%s: %d, want 400 %s", tc.path, resp.StatusCode, tc.want)
+		}
+	}
+}
+
+// Claude Code reports a line by its uuid, and what it does with another id is
+// not known: a line it never reports would leave the chat busy.
+func TestServer_TurnRejectsBadLineID(t *testing.T) {
+	h, srv := newServerHarness(t, time.Second, 0)
+	for _, id := range []string{"line-1", "{" + lineOne + "}", "urn:uuid:" + lineOne, strings.ReplaceAll(lineOne, "-", "")} {
+		b, _ := json.Marshal(assistant.TurnRequest{Text: "x", WeaverAPIKey: "k", LineID: id})
+		resp := do(t, srv, "POST", "/v1/conversations/"+h.conv.String()+"/turns", testToken, string(b))
+		if resp.StatusCode != http.StatusBadRequest || errorBody(t, resp) != "bad_body" {
+			t.Fatalf("line_id %q: %d, want 400 bad_body", id, resp.StatusCode)
+		}
+	}
+	if st := h.starts(t); len(st) != 0 {
+		t.Fatalf("a refused turn started claude: %v", st)
 	}
 }

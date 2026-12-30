@@ -110,7 +110,12 @@ type fakeInput struct {
 // A user line's words script its turn (see turn). Beside those:
 //   - "seen" is a line a resumed process already knew: completed, and no turn.
 //   - "deaf" stops reading stdin for good, so a later write can fill the pipe.
-//   - "mute" never answers a control request.
+//   - "late" takes 100 ms to start the line, and "stuck" never does. An
+//     interrupt before the start drops the line, with no turn.
+//   - "mute" never answers a control request, "refuse" answers it with an error;
+//     both carry on.
+//   - "halfway" gives a stopped turn's text, then no answer and no result.
+//   - "overtaken" ends the turn well and answers the interrupt after it.
 type fakeCLI struct {
 	mu       sync.Mutex // out
 	out      *bufio.Writer
@@ -118,8 +123,11 @@ type fakeCLI struct {
 	waiting  []fakeInput // read during a turn, not started
 	session  string
 	approval map[string]string
-	muted    bool
+	words    string      // of every user line so far
+	after    []fakeInput // control requests to answer once the turn has ended
 }
+
+func (f *fakeCLI) said(word string) bool { return strings.Contains(f.words, word) }
 
 func (f *fakeCLI) emit(s string) {
 	f.mu.Lock()
@@ -148,7 +156,8 @@ func (f *fakeCLI) toolResult(id, message string, isError bool) {
 	f.emit(fmt.Sprintf(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"%s","is_error":%t,"content":%s}]}}`, id, isError, content))
 }
 
-// read takes stdin as it comes, during a turn too, and logs each user line's text.
+// read takes stdin as it comes, during a turn too, and logs each user line's
+// text and each interrupt.
 func (f *fakeCLI) read() {
 	defer close(f.in)
 	seen := map[string]bool{}
@@ -169,12 +178,19 @@ func (f *fakeCLI) read() {
 				continue
 			}
 			f.lifecycle(in.UUID, "queued")
+		} else {
+			appendLine(os.Getenv("FAKE_CLAUDE_STDIN"), interruptText(in.Request.CancelQueued))
 		}
 		f.in <- in
 		if strings.Contains(text, "deaf") {
 			time.Sleep(time.Hour)
 		}
 	}
+}
+
+// interruptText is how the stdin log names an interrupt.
+func interruptText(cancelQueued bool) string {
+	return fmt.Sprintf("<interrupt %t>", cancelQueued)
 }
 
 // appendLine adds v to a file of JSON lines.
@@ -206,6 +222,10 @@ func (f *fakeCLI) next() (fakeInput, bool) {
 
 // answer acknowledges an interrupt, first dropping the waiting lines when it asks.
 func (f *fakeCLI) answer(in fakeInput) {
+	if f.said("refuse") {
+		f.emit(`{"type":"control_response","response":{"subtype":"error","request_id":"` + in.RequestID + `","error":"refused"}}`)
+		return
+	}
 	dropped := []string{}
 	if in.Request.CancelQueued {
 		for _, w := range f.waiting {
@@ -230,7 +250,16 @@ func (f *fakeCLI) during(done <-chan struct{}, release func(text string) bool) b
 			case !ok:
 				os.Exit(0)
 			case in.Type == "control_request":
-				if !f.muted {
+				switch {
+				case f.said("mute"):
+				case f.said("halfway"):
+					f.emit(`{"type":"assistant","aborted":true,"message":{"content":[{"type":"text","text":"one two three"}]}}`)
+				case f.said("overtaken"):
+					f.after = append(f.after, in)
+					return false
+				case f.said("refuse"):
+					f.answer(in)
+				default:
 					f.answer(in)
 					return true
 				}
@@ -250,8 +279,19 @@ func (f *fakeCLI) during(done <-chan struct{}, release func(text string) bool) b
 // line, which gets the next turn, or an interrupt.
 func (f *fakeCLI) turn(line fakeInput) {
 	text := line.Message.Content
-	f.muted = f.muted || strings.Contains(text, "mute")
+	f.words += " " + text
 	lines := []string{line.UUID}
+	if strings.Contains(text, "late ") || strings.Contains(text, "stuck") {
+		var start chan struct{}
+		if !strings.Contains(text, "stuck") {
+			start = make(chan struct{})
+			time.AfterFunc(100*time.Millisecond, func() { close(start) })
+		}
+		if f.during(start, func(string) bool { return false }) {
+			f.lifecycle(line.UUID, "cancelled")
+			return
+		}
+	}
 	f.lifecycle(line.UUID, "started")
 	f.emit(`{"type":"system","subtype":"init","session_id":"` + f.session + `"}`)
 	aborted := "" // the terminal_reason of a stopped turn
@@ -321,6 +361,10 @@ func (f *fakeCLI) turn(line fakeInput) {
 	}
 	f.emit(`{"type":"result","subtype":"success","is_error":false,"result":"ok","user_message_uuids":` + string(listed) + `}`)
 	f.lifecycle(line.UUID, "completed")
+	for _, in := range f.after {
+		f.answer(in)
+	}
+	f.after = nil
 }
 
 // call runs one Weaver tool the way Claude Code does: it asks the approval
@@ -429,7 +473,8 @@ func (h *harness) starts(t *testing.T) []fakeStart {
 	return out
 }
 
-// texts are the user lines every fake process read, in order.
+// texts are the user lines and the interrupts (interruptText) every fake
+// process read, in order.
 func (h *harness) texts(t *testing.T) []string {
 	t.Helper()
 	var out []string
@@ -995,8 +1040,9 @@ func TestManager_DropTooLargeToShowIsDenied(t *testing.T) {
 		t.Fatal("a drop too large to show must be denied")
 	}
 	// The tool-finished event carries no text, so the message the model reads
-	// is checked by asking again on the live process. A request that asked
+	// is checked by asking again in a turn that runs. A request that asked
 	// instead would wait for an answer: the deadline ends it as a cancel.
+	h.send(t, "hold", "")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if allow, msg := h.m.RequestApproval(ctx, h.conv, "mcp__weaver__save_workflow", hugeDropInput()); allow || msg != approvalTooLargeMessage {
@@ -1494,7 +1540,7 @@ func (h *harness) sendLine(t *testing.T, id, text string, steer bool) {
 	}
 }
 
-// interrupt writes the interrupt to the running process.
+// interrupt writes an interrupt to the running process behind the manager's back.
 func (h *harness) interrupt(t *testing.T, cancelQueued bool) {
 	t.Helper()
 	h.m.mu.Lock()
@@ -1777,27 +1823,28 @@ func TestManager_BlockedWrite(t *testing.T) {
 	h.sendLine(t, lineOne, "deaf hold", false)
 	r := h.record(t, 0)
 	r.waitFor(t, assistant.EventToolStarted, 1)
-	steer := func(id, text string) chan error {
+	steer := func(ctx context.Context, id, text string) chan error {
 		sent := make(chan error, 1)
 		go func() {
-			_, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{Text: text, LineID: id, Steer: true})
+			_, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{Text: text, LineID: id, Steer: true})
 			sent <- err
 		}()
 		return sent
 	}
-	first := steer(lineTwo, strings.Repeat("x", 1<<20))
+	first := steer(context.Background(), lineTwo, strings.Repeat("x", 1<<20))
 	// The line is recorded before its write, which cannot end.
 	h.waitLines(t, assistant.LiveLine{ID: lineOne, State: assistant.LineStarted}, assistant.LiveLine{ID: lineTwo, State: assistant.LineQueued})
-	again, other := steer(lineTwo, "again"), steer(lineThree, "other")
-	// Neither may be answered while the write is out. The wait has a fixed end:
-	// a slow machine can only make it miss a fault.
-	select {
-	case err := <-again:
-		t.Fatalf("a repeated line was answered (%v) with its first write still out", err)
-	case err := <-other:
-		t.Fatalf("a second line was answered (%v) with another's write still out", err)
-	case <-time.After(100 * time.Millisecond):
+	waiting := func(id, text string) chan error {
+		ctx := newWatchedContext()
+		sent := steer(ctx, id, text)
+		select {
+		case err := <-sent:
+			t.Fatalf("%q was answered (%v) with a write still out", text, err)
+		case <-ctx.waits:
+		}
+		return sent
 	}
+	again, other := waiting(lineTwo, "again"), waiting(lineThree, "other")
 	if _, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{Text: "plain"}); !errors.Is(err, ErrTurnInFlight) {
 		t.Fatalf("a plain turn meanwhile: %v, want ErrTurnInFlight", err)
 	}
@@ -1893,6 +1940,23 @@ func TestManager_TurnOnAnEndingProcess(t *testing.T) {
 	if n := count(evs, assistant.EventError); n != 0 || len(h.starts(t)) != 2 {
 		t.Fatalf("%d errors, %d process starts: %v", n, len(h.starts(t)), types(evs))
 	}
+}
+
+// watchedContext says when Manager.until first looks at it, which it does under
+// m.mu just before it waits: whoever then gets m.mu has the caller waiting.
+type watchedContext struct {
+	context.Context
+	waits chan struct{}
+	once  *sync.Once
+}
+
+func newWatchedContext() watchedContext {
+	return watchedContext{context.Background(), make(chan struct{}), &sync.Once{}}
+}
+
+func (c watchedContext) Err() error {
+	c.once.Do(func() { close(c.waits) })
+	return c.Context.Err()
 }
 
 // brokenStdin fails every write, after what before does.

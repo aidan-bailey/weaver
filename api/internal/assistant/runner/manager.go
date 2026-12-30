@@ -53,6 +53,10 @@ type Config struct {
 	ApprovalSocket  string
 	IdleTimeout     time.Duration
 	ApprovalTimeout time.Duration
+	// StartWait (10 s when not set), InterruptWait (5 s) and SettleWait (2 s)
+	// bound Interrupt's waits: for a line to start, for claude's answer, and then
+	// for the stopped turn's result.
+	StartWait, InterruptWait, SettleWait time.Duration
 	// BufferTurns is how many turns of events Subscribe can replay.
 	BufferTurns int
 	Now         func() time.Time
@@ -80,12 +84,18 @@ type process struct {
 	// the turn's); its approvals follow it.
 	toolSet assistant.ToolSet
 	// The fields below are guarded by Manager.mu. writing is set while a
-	// goroutine writes to stdin without it; wrote, on Manager.mu, says it is done.
+	// goroutine writes to stdin without it.
 	lines   lineList
 	writing bool
-	wrote   *sync.Cond
-	// ending is set once the process is killed: it takes no more lines.
-	ending bool
+	// ended and freed count the turns that ended and the times the process
+	// became free.
+	ended, freed int
+	// asked is the control requests whose answer an Interrupt waits for, by
+	// request id: nil until the answer comes.
+	asked map[string]*ControlAnswer
+	// ending is set once the process is killed: it takes no more lines. stopped
+	// says Interrupt killed it, so its exit is a stopped turn, not a crash.
+	ending, stopped bool
 }
 
 // busy is whether a line the process was given has not ended. Caller holds
@@ -119,6 +129,16 @@ type conversation struct {
 	approveAll bool
 	pending    map[string]*pendingApproval
 	idle       *time.Timer
+	// changed is closed and replaced when something a goroutine may wait for
+	// (Manager.until) has changed: a line, a turn's end, a write's end, a control
+	// answer, a kill, an exit.
+	changed chan struct{}
+}
+
+// signal wakes everyone who waits in Manager.until. Caller holds Manager.mu.
+func (c *conversation) signal() {
+	close(c.changed)
+	c.changed = make(chan struct{})
 }
 
 // Manager owns one claude process per conversation.
@@ -137,6 +157,9 @@ func NewManager(cfg Config) *Manager {
 	if cfg.BufferTurns <= 0 {
 		cfg.BufferTurns = 2
 	}
+	cfg.StartWait = cmp.Or(cfg.StartWait, 10*time.Second)
+	cfg.InterruptWait = cmp.Or(cfg.InterruptWait, 5*time.Second)
+	cfg.SettleWait = cmp.Or(cfg.SettleWait, 2*time.Second)
 	return &Manager{cfg: cfg, epoch: uuid.NewString(), convs: map[uuid.UUID]*conversation{}}
 }
 
@@ -146,7 +169,7 @@ func (m *Manager) Epoch() string { return m.epoch }
 func (m *Manager) conv(conv uuid.UUID) *conversation {
 	c := m.convs[conv]
 	if c == nil {
-		c = &conversation{conv: conv, subs: map[int]chan assistant.Event{}, pending: map[string]*pendingApproval{}}
+		c = &conversation{conv: conv, subs: map[int]chan assistant.Event{}, pending: map[string]*pendingApproval{}, changed: make(chan struct{})}
 		m.convs[conv] = c
 	}
 	return c
@@ -219,14 +242,9 @@ func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRe
 			return 0, ErrTurnInFlight
 		case !known && p.ending && req.Steer:
 			return 0, ErrNoConversation
-		case p.writing: // perhaps this line's own first write, which may fail
-			p.wrote.Wait()
-			continue
-		case p.ending:
-			m.mu.Unlock()
-			err := awaitExit(ctx, p)
-			m.mu.Lock()
-			if err != nil {
+		case p.writing || p.ending:
+			// The write may be this line's own first one, which may fail.
+			if _, err := m.until(ctx, c, 0, func() bool { return c.proc != p || (!p.writing && !p.ending) }); err != nil {
 				return 0, err
 			}
 			continue
@@ -256,7 +274,7 @@ func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRe
 		m.startTurn(c)
 	}
 	p.lines.add(req.LineID)
-	if err := m.write(p, UserLine(req.LineID, req.Text)); err != nil {
+	if err := m.write(c, p, UserLine(req.LineID, req.Text)); err != nil {
 		p.lines.remove(req.LineID)
 		return 0, fmt.Errorf("writing the turn to claude: %w", err)
 	}
@@ -264,20 +282,20 @@ func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRe
 }
 
 // write gives p one stdin line, and kills p when that fails: part of the line
-// may have gone out. Caller holds m.mu and has seen that p.writing is false;
+// may have gone out. Caller holds m.mu and has seen no other write under way;
 // write lets go of m.mu for the write itself, as a full pipe blocks it until
 // claude reads on, which may in turn wait for read to take claude's output.
-func (m *Manager) write(p *process, line []byte) error {
+func (m *Manager) write(c *conversation, p *process, line []byte) error {
 	p.writing = true
 	m.mu.Unlock()
 	_, err := p.stdin.Write(line)
 	m.mu.Lock()
 	p.writing = false
-	p.wrote.Broadcast()
 	if err != nil {
 		p.ending = true
 		_ = p.cmd.Process.Kill()
 	}
+	c.signal()
 	return err
 }
 
@@ -362,7 +380,7 @@ func (m *Manager) start(_ context.Context, c *conversation, req assistant.TurnRe
 		_ = os.Remove(cfgPath)
 		return nil, fmt.Errorf("starting claude: %w", err)
 	}
-	p := &process{cmd: cmd, stdin: stdin, cfgPath: cfgPath, done: make(chan struct{}), auth: normAuth(req.Auth), context7: req.Context7, toolSet: set, wrote: sync.NewCond(&m.mu)}
+	p := &process{cmd: cmd, stdin: stdin, cfgPath: cfgPath, done: make(chan struct{}), auth: normAuth(req.Auth), context7: req.Context7, toolSet: set, asked: map[string]*ControlAnswer{}}
 	go m.read(c, p, stdout)
 	return p, nil
 }
@@ -374,7 +392,7 @@ func (m *Manager) read(c *conversation, p *process, stdout io.Reader) {
 	sc.Buffer(make([]byte, 64<<10), 4<<20)
 	for sc.Scan() {
 		out := parser.Line(sc.Bytes())
-		if len(out.Events) == 0 && out.Line == nil {
+		if len(out.Events) == 0 && out.Line == nil && out.Control == nil {
 			continue
 		}
 		m.mu.Lock()
@@ -389,12 +407,15 @@ func (m *Manager) read(c *conversation, p *process, stdout io.Reader) {
 	m.mu.Lock()
 	// A write cut off by the exit fails its send, which takes its line back: what
 	// is left was accepted, and is lost.
-	for p.writing {
-		p.wrote.Wait()
-	}
+	_, _ = m.until(context.Background(), c, 0, func() bool { return !p.writing })
 	if p.busy() {
-		m.emit(c, assistant.Event{Type: assistant.EventError, Code: assistant.ErrCodeClaudeCrashed})
-		m.emit(c, assistant.Event{Type: assistant.EventTurnDone})
+		switch {
+		case !p.stopped:
+			m.emit(c, assistant.Event{Type: assistant.EventError, Code: assistant.ErrCodeClaudeCrashed})
+		case !parser.stoppedText:
+			m.emit(c, assistant.Event{Type: assistant.EventTextDone, Stopped: true})
+		}
+		m.emit(c, assistant.Event{Type: assistant.EventTurnDone, Stopped: p.stopped})
 	}
 	m.cancelPending(c, "the conversation was stopped")
 	c.approveAll = false
@@ -406,15 +427,16 @@ func (m *Manager) read(c *conversation, p *process, stdout io.Reader) {
 		c.proc = nil
 	}
 	m.emit(c, assistant.Event{Type: assistant.EventProcessExited})
+	c.signal()
 	m.mu.Unlock()
 	close(p.done)
 }
 
 // handle applies one stdout line's meaning to the process's lines and tells the
-// subscribers. Caller holds m.mu.
+// subscribers and whoever waits. Caller holds m.mu.
 func (m *Manager) handle(c *conversation, p *process, out Output) {
+	wasBusy := p.busy()
 	if l := out.Line; l != nil {
-		wasBusy := p.busy()
 		if state := p.lines.apply(l.ID, l.State); state != "" {
 			m.emit(c, assistant.Event{Type: assistant.EventLine, LineID: l.ID, State: state})
 		}
@@ -426,6 +448,7 @@ func (m *Manager) handle(c *conversation, p *process, out Output) {
 		}
 	}
 	if end := out.TurnEnd; end != nil {
+		p.ended++
 		for _, id := range p.lines.endTurn(end.Lines) {
 			m.emit(c, assistant.Event{Type: assistant.EventLine, LineID: id, State: assistant.LineStarted})
 		}
@@ -441,6 +464,17 @@ func (m *Manager) handle(c *conversation, p *process, out Output) {
 	}
 	if out.TurnEnd != nil && !p.busy() {
 		m.armIdle(c, p)
+	}
+	if wasBusy && !p.busy() {
+		p.freed++
+	}
+	if a := out.Control; a != nil {
+		if _, ok := p.asked[a.RequestID]; ok {
+			p.asked[a.RequestID] = a
+		}
+	}
+	if out.Line != nil || out.TurnEnd != nil || out.Control != nil {
+		c.signal()
 	}
 }
 
@@ -539,6 +573,9 @@ const approvalInputMaxBytes = 128 << 10
 // because its approval card could not list what it changes.
 const approvalTooLargeMessage = "this call is too large to show the user for approval, so it was not run: split it into smaller calls"
 
+// turnOverMessage denies a call no running turn waits for.
+const turnOverMessage = "no turn is running, so this call was not run"
+
 // approvalInput returns input for an approval event, or nil when it is empty,
 // over approvalInputMaxBytes or not valid JSON: the card then shows the summary alone.
 func approvalInput(input json.RawMessage) json.RawMessage {
@@ -556,6 +593,12 @@ func (m *Manager) RequestApproval(ctx context.Context, conv uuid.UUID, tool stri
 	if c == nil || c.proc == nil {
 		m.mu.Unlock()
 		return false, "no active conversation"
+	}
+	// A stopped turn's request can come after the stop. Claude Code no longer
+	// waits for the answer, and nothing would close the card before its timeout.
+	if c.proc.ending || !c.proc.busy() {
+		m.mu.Unlock()
+		return false, turnOverMessage
 	}
 	short := shortTool(tool)
 	// "Approve for this chat" never covers a tool that destroys content, nor a
@@ -622,14 +665,17 @@ func (m *Manager) Stop(ctx context.Context, conv uuid.UUID) error {
 	return awaitExit(ctx, p)
 }
 
-// halt closes c's waiting approvals and kills its process p, which takes no
-// more lines; read reports the exit. Caller holds m.mu, and has made on the same
+// halt kills c's process p, which takes no more lines, and closes c's waiting
+// approvals; read reports the exit. Caller holds m.mu, and has made on the same
 // hold any check that p may be killed.
 func (m *Manager) halt(c *conversation, p *process) {
 	p.ending = true
-	m.cancelPending(c, "the conversation was stopped")
 	_ = p.stdin.Close()
 	_ = p.cmd.Process.Kill()
+	// After the kill: closing a card answers claude with a deny, which it must
+	// not carry on from.
+	m.cancelPending(c, "the conversation was stopped")
+	c.signal()
 }
 
 // awaitExit waits until read has reported p's exit. The caller must not hold

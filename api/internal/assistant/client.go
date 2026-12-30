@@ -18,7 +18,9 @@ import (
 
 const (
 	clientTimeout = 10 * time.Second
-	maxBody       = 1 << 20
+	// interruptTimeout outlasts the runner's own waits, 20 s at worst.
+	interruptTimeout = 30 * time.Second
+	maxBody          = 1 << 20
 )
 
 var (
@@ -39,6 +41,8 @@ var (
 	ErrNoConversation = errors.New("the runner has no such conversation")
 	// ErrApprovalGone is an answer to an approval that is no longer pending.
 	ErrApprovalGone = errors.New("the approval is no longer pending")
+	// ErrSteerUnsupported is an interrupt to a runner that is older than the route.
+	ErrSteerUnsupported = errors.New("the assistant runner is too old to stop a turn")
 )
 
 // Client is the Weaver API's client for the assistant runner.
@@ -47,15 +51,18 @@ type Client struct {
 	token   string
 	http    *http.Client
 	stream  *http.Client
+	// interrupts waits longer than http: the runner answers once the turn has stopped.
+	interrupts *http.Client
 }
 
 // NewClient returns a Client for the runner at baseURL.
 func NewClient(baseURL, token string) *Client {
 	return &Client{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		token:   token,
-		http:    &http.Client{Timeout: clientTimeout},
-		stream:  &http.Client{},
+		baseURL:    strings.TrimRight(baseURL, "/"),
+		token:      token,
+		http:       &http.Client{Timeout: clientTimeout},
+		stream:     &http.Client{},
+		interrupts: &http.Client{Timeout: interruptTimeout},
 	}
 }
 
@@ -83,7 +90,18 @@ func (c *Client) request(ctx context.Context, method, path string, body any) (*h
 	return req, nil
 }
 
-// statusError maps a non-2xx response to a sentinel.
+// answerError is a 4xx answer no sentinel stands for. code is the runner's
+// error code, empty when the body is not the runner's JSON.
+type answerError struct {
+	status int
+	code   string
+}
+
+func (e *answerError) Error() string {
+	return fmt.Sprintf("the assistant runner answered %d %q", e.status, e.code)
+}
+
+// statusError maps a non-2xx response to a sentinel, or an answerError.
 func statusError(resp *http.Response) error {
 	if resp.StatusCode == http.StatusUnauthorized {
 		return ErrRunnerUnauthorized
@@ -109,15 +127,19 @@ func statusError(resp *http.Response) error {
 	case "approval_gone":
 		return ErrApprovalGone
 	}
-	return fmt.Errorf("the assistant runner answered %d %q", resp.StatusCode, e.Error)
+	return &answerError{resp.StatusCode, e.Error}
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
+	return c.doWith(ctx, c.http, method, path, body, out)
+}
+
+func (c *Client) doWith(ctx context.Context, hc *http.Client, method, path string, body, out any) error {
 	req, err := c.request(ctx, method, path, body)
 	if err != nil {
 		return err
 	}
-	resp, err := c.http.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrRunnerUnreachable, err)
 	}
@@ -159,6 +181,19 @@ func (c *Client) SendTurn(ctx context.Context, conv uuid.UUID, req TurnRequest) 
 // Answer answers one pending approval.
 func (c *Client) Answer(ctx context.Context, conv uuid.UUID, approvalID string, a ApprovalAnswer) error {
 	return c.do(ctx, http.MethodPost, convPath(conv, "/approvals/"+approvalID), a, nil)
+}
+
+// Interrupt stops the conversation's running turn and keeps its process; with
+// cancelQueued it also drops the lines still waiting for a turn. It returns once
+// the turn has ended. A runner older than the route is ErrSteerUnsupported.
+func (c *Client) Interrupt(ctx context.Context, conv uuid.UUID, cancelQueued bool) (InterruptResult, error) {
+	var res InterruptResult
+	err := c.doWith(ctx, c.interrupts, http.MethodPost, convPath(conv, "/interrupt"), InterruptRequest{CancelQueued: cancelQueued}, &res)
+	var ae *answerError
+	if errors.As(err, &ae) && ae.code == "" && (ae.status == http.StatusNotFound || ae.status == http.StatusMethodNotAllowed) {
+		return InterruptResult{}, fmt.Errorf("%w: %v", ErrSteerUnsupported, err)
+	}
+	return res, err
 }
 
 // Stop ends the conversation's claude process; stopping none is not an error.

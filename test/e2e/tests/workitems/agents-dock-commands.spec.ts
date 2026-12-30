@@ -14,6 +14,13 @@ const commandsOf = (page: Page) => page.getByRole('listbox', { name: 'Commands',
 const optionsOf = (page: Page) => commandsOf(page).getByTestId('assistant-skill-option');
 const buttonIn = (scope: Locator, name: string) => scope.getByRole('button', { name, exact: true });
 
+/** Expects the open list to have these rows highlighted, and the others not. */
+async function expectChosen(page: Page, rows: boolean[]): Promise<void> {
+  await expect
+    .poll(() => optionsOf(page).evaluateAll((list) => list.map((el) => el.getAttribute('aria-selected') === 'true')))
+    .toEqual(rows);
+}
+
 /** The bodies of the messages the page sends, from now on: the API drops a command's mode, so loom's record can't show one. */
 function sentBodies(page: Page): unknown[] {
   const sent: unknown[] = [];
@@ -112,6 +119,42 @@ test.describe('Slash commands in the agent chat', () => {
       await reply.press('Enter');
       await expect(reply).toHaveValue('/review ');
       expect(bodies).toHaveLength(1);
+    });
+  });
+
+  test('a move of the caret lets go of the row an arrow key chose', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(60_000);
+    await withAgent(request, testUser, testProject, async ({ itemNumber, id }) => {
+      await setStubState(request, id, IDLE);
+      await setStubCommands(request, id, {
+        commands: [
+          { name: 'review', description: 'Review the branch' },
+          { name: 'review-pr', description: 'Review a pull request' },
+          { name: 'usage', description: 'Show how full the context is' },
+          { name: 'memory', description: 'Show the files in the context' },
+        ],
+      });
+      await openChat(page, testProject.key, itemNumber);
+      const reply = replyOf(dockOf(page));
+
+      await reply.pressSequentially('/rev');
+      await expect(optionsOf(page)).toHaveCount(2, { timeout: 10000 });
+      await reply.press('ArrowDown');
+      await expectChosen(page, [false, true]);
+      await reply.press('Home');
+      await expect(commandsOf(page)).toHaveCount(0);
+      await reply.press('ArrowRight');
+      await expectChosen(page, [true, false, false, false]);
+
+      // Where every row matches loosely, none is highlighted again.
+      await reply.fill('');
+      await reply.pressSequentially('/context');
+      await expect(optionsOf(page)).toHaveCount(2);
+      await expectChosen(page, [false, false]);
+      await reply.press('ArrowDown');
+      await expectChosen(page, [true, false]);
+      await reply.press('ArrowLeft');
+      await expectChosen(page, [false, false]);
     });
   });
 

@@ -2,7 +2,8 @@ import { randomUUID } from 'crypto';
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import {
-  dockOf, FIRST_TURN, menuOf, openChat, replyOf, rowsOf, SEND_ROUTE, sendAs, stubSession, turnsOf, withAgent, WORKING,
+  dockOf, FIRST_TURN, IDLE, menuOf, openChat, openLongChat, replyOf, rowsOf, scrollTurnsTo, SEND_ROUTE, sendAs, stubSession,
+  turnsOf, withAgent, withEarlierSession, WORKING,
 } from '../../lib/agentChat';
 import * as api from '../../lib/api';
 import { createLoggedInUser, deliverStubMessage, pushStubTurn, sendAgentReply, setStubState } from '../../lib/loom';
@@ -16,13 +17,6 @@ const optionsOf = (dock: Locator) => dock.getByRole('button', { name: 'Send opti
 async function reloadChat(page: Page): Promise<void> {
   await reloadReadingPreferences(page);
   await expect(turnsOf(dockOf(page)).getByText(FIRST_TURN)).toBeVisible({ timeout: 15000 });
-}
-
-/** Opens the chat with turns enough that the pane scrolls, at its end. */
-async function openLongChat(page: Page, request: APIRequestContext, projectKey: string, itemNumber: number, id: number): Promise<void> {
-  for (let i = 1; i <= 30; i++) await pushStubTurn(request, id, `filler ${i}`);
-  await openChat(page, projectKey, itemNumber, 'Pushed: filler 30');
-  expect(await turnsOf(dockOf(page)).evaluate((el) => el.scrollHeight > 2 * el.clientHeight)).toBe(true);
 }
 
 /** Keeps the app's sends from reaching the server until the returned function is called. */
@@ -152,6 +146,53 @@ test.describe('A message sent from the agent chat', () => {
       release();
       await expect(dock.getByText('Noted: from the top')).toBeVisible({ timeout: 15000 });
       await expect(dock.getByText('Noted: from the top')).toBeInViewport();
+    });
+  });
+
+  test('a look at the earlier sessions leaves the reader where they were, or at the end', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    await withAgent(request, testUser, testProject, async ({ itemNumber, id }) => {
+      await setStubState(request, id, IDLE);
+      await withEarlierSession(page);
+      await openLongChat(page, request, testProject.key, itemNumber, id);
+      const dock = dockOf(page);
+      const turns = turnsOf(dock);
+      const lookAway = async (added: string) => {
+        await dock.getByRole('button', { name: 'Earlier sessions (1)', exact: true }).click();
+        await expect(turns).toBeHidden();
+        await pushStubTurn(request, id, added);
+        await expect(turns.getByText(`Pushed: ${added}`)).toBeAttached({ timeout: 15000 });
+        await dock.getByRole('button', { name: 'Back to the chat', exact: true }).click();
+        await expect(turns).toBeVisible();
+      };
+
+      const middle = await scrollTurnsTo(turns, 'middle');
+      await lookAway('while up');
+      await scrollTurnsTo(turns, 'nowhere');
+      expect(await turns.evaluate((el) => el.scrollTop)).toBe(middle);
+
+      await scrollTurnsTo(turns, 'end');
+      await lookAway('while at the end');
+      await expect(turns.getByText('Pushed: while at the end')).toBeInViewport({ ratio: 1 });
+    });
+  });
+
+  test('a message opened out stays put when the next turn comes', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    await withAgent(request, testUser, testProject, async ({ itemNumber, id }) => {
+      await setStubState(request, id, IDLE);
+      await openLongChat(page, request, testProject.key, itemNumber, id);
+      const turns = turnsOf(dockOf(page));
+      await pushStubTurn(request, id, Array.from({ length: 40 }, (_, i) => `l${i}`).join('\n'));
+      const more = turns.getByRole('button', { name: /More lines: 28$/ });
+      await expect(more).toBeInViewport({ timeout: 15000 });
+      const top = await scrollTurnsTo(turns, 'nowhere');
+      await more.click();
+      await expect(more).toHaveCount(0);
+      await scrollTurnsTo(turns, 'nowhere');
+      await pushStubTurn(request, id, 'the next');
+      await expect(turns.getByText('Pushed: the next')).toBeAttached({ timeout: 15000 });
+      expect(await scrollTurnsTo(turns, 'nowhere')).toBe(top);
     });
   });
 

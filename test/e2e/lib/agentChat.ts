@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import * as api from './api';
 import { getAdminToken, type TestProject, type TestUser } from './fixtures';
-import { loomSessionId, setUpAgentItem, startAgentAndWait, stubSessions, type StubSession } from './loom';
+import { loomSessionId, pushStubTurn, setUpAgentItem, startAgentAndWait, stubSessions, type StubSession } from './loom';
 
 export const FIRST_TURN = 'I read the item and have a question before I start.';
 export const SEND_ROUTE = '**/agent-session/send';
@@ -27,6 +27,32 @@ export async function openChat(page: Page, projectKey: string, itemNumber: numbe
   await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
   await saved;
   await expect(dockOf(page).getByText(turn)).toBeVisible({ timeout: 15000 });
+}
+
+/** Opens the chat with turns enough that the pane scrolls, at its end. */
+export async function openLongChat(page: Page, request: APIRequestContext, projectKey: string, itemNumber: number, id: number): Promise<void> {
+  for (let i = 1; i <= 30; i++) await pushStubTurn(request, id, `filler ${i}`);
+  await openChat(page, projectKey, itemNumber, 'Pushed: filler 30');
+  expect(await turnsOf(dockOf(page)).evaluate((el) => el.scrollHeight > 2 * el.clientHeight)).toBe(true);
+}
+
+/** Scrolls the transcript, waits until the page has heard of it and of any change of size, and gives where it is then. */
+export async function scrollTurnsTo(turns: Locator, to: 'middle' | 'top' | 'end' | 'nowhere'): Promise<number> {
+  return turns.evaluate(async (el, where) => {
+    if (where === 'top') el.scrollTop = 0;
+    else if (where === 'middle') el.scrollTop = Math.floor(el.scrollHeight / 2);
+    else if (where === 'end') el.scrollTop = el.scrollHeight;
+    for (let i = 0; i < 3; i++) await new Promise((frame) => requestAnimationFrame(frame));
+    return el.scrollTop;
+  }, to);
+}
+
+/** Gives the page's items one ended session with no chats, so the dock offers "Earlier sessions": a real one takes the worker a minute. */
+export async function withEarlierSession(page: Page): Promise<void> {
+  const session = { id: randomUUID(), title: 'An ended session', archived_at: '2026-01-01T00:00:00Z', ended_at: '2026-01-01T00:00:00Z' };
+  await page.route((url) => url.pathname.endsWith('/agent-session/archives'), (route) =>
+    route.fulfill({ json: { data: [{ session, chats: [], zip: null }] } }),
+  );
 }
 
 /** Starts an agent on a new item, hands the test its loom session, and deletes the item's repository afterwards. */

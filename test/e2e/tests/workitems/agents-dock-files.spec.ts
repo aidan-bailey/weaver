@@ -1,11 +1,12 @@
 import type { APIRequestContext, Locator, Page, Route } from '@playwright/test';
 import { test, expect } from '../../lib/fixtures';
 import {
-  dockOf, IDLE, openChat, pickAgent, replyOf, rowsOf, SEND_ROUTE, startOtherAgent, stubSession, turnsOf, withAgent,
+  dockOf, IDLE, openChat, openLongChat, pickAgent, replyOf, rowsOf, scrollTurnsTo, SEND_ROUTE, startOtherAgent, stubSession,
+  turnsOf, withAgent, withEarlierSession,
 } from '../../lib/agentChat';
 import * as api from '../../lib/api';
 import { dropFiles, pasteFiles, type TestFile } from '../../lib/files';
-import { setStubState } from '../../lib/loom';
+import { pushStubTurn, setStubState } from '../../lib/loom';
 
 /** A bounded wait for something that must not happen. */
 const NOTHING_MS = 2000;
@@ -113,9 +114,11 @@ test.describe('Files in the agent chat', () => {
     test.setTimeout(90_000);
     await withAgent(request, testUser, testProject, async ({ itemNumber, id }) => {
       await setStubState(request, id, IDLE);
+      const held = await holdUploads(page);
       await openChat(page, testProject.key, itemNumber);
       const dock = dockOf(page);
       const url = page.url();
+      const sending = dock.getByRole('status').filter({ hasText: 'Sending…' });
 
       await expect(buttonIn(dock, 'Send')).toBeDisabled();
       expect(await dropFiles(replyOf(dock), [text('one.txt'), text('two.txt')])).toBe(true);
@@ -125,7 +128,11 @@ test.describe('Files in the agent chat', () => {
       expect(page.url()).toBe(url);
 
       await buttonIn(dock, 'Send').click();
+      await expect.poll(() => held.length).toBe(1);
+      await expect(sending).toBeVisible();
+      await held[0].continue();
       await expect(dock.getByText('Noted: no words', { exact: true })).toBeVisible({ timeout: 15000 });
+      await expect(sending).toHaveCount(0);
       await expect(rowsOf(dock)).toHaveCount(0);
       await expect(sentFilesOf(dock)).toHaveCount(1);
       await expectSentWith(request, id, { token: testUser.token, projectKey: testProject.key, itemNumber }, '', ['two.txt']);
@@ -390,6 +397,62 @@ test.describe('Files in the agent chat', () => {
       await expect(dock.getByText('Noted: see these', { exact: true })).toBeVisible({ timeout: 15000 });
       expect(uploads).toHaveLength(2);
       await expectSentWith(request, id, { token: testUser.token, projectKey: testProject.key, itemNumber }, 'see these', ['two.txt']);
+    });
+  });
+
+  test('a box that grows leaves a reader at the end there, and one who scrolled up where they were', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    await withAgent(request, testUser, testProject, async ({ itemNumber, id }) => {
+      await setStubState(request, id, IDLE);
+      await openLongChat(page, request, testProject.key, itemNumber, id);
+      const dock = dockOf(page);
+      const reply = replyOf(dock);
+      const turns = turnsOf(dock);
+      const last = turns.getByText('Pushed: filler 30', { exact: true });
+      const many = ['one', 'two', 'three', 'four', 'five', 'six'].map((name) => text(`a-longer-name-${name}.txt`));
+
+      await expect(last).toBeInViewport({ ratio: 1 });
+      await pasteFiles(reply, many);
+      await expect(dock.getByTestId('file-chip')).toHaveCount(6);
+      await expect(last).toBeInViewport({ ratio: 1 });
+
+      // A click there is no scroll: the reader still follows. On the pane, as a click on a line scrolls it into view first.
+      await turns.click({ position: { x: 5, y: 5 } });
+      await scrollTurnsTo(turns, 'nowhere');
+      await pushStubTurn(request, id, 'after a click');
+      await expect(turns.getByText('Pushed: after a click', { exact: true })).toBeInViewport({ ratio: 1, timeout: 15000 });
+
+      expect(await scrollTurnsTo(turns, 'top')).toBe(0);
+      await pasteFiles(reply, [text('empty.txt', '')]);
+      await expect(alertIn(dock, 'Empty, so not attached: empty.txt')).toBeVisible();
+      await scrollTurnsTo(turns, 'nowhere');
+      await pushStubTurn(request, id, 'far below');
+      await expect(turns.getByText('Pushed: far below', { exact: true })).toBeAttached({ timeout: 15000 });
+      expect(await scrollTurnsTo(turns, 'nowhere')).toBe(0);
+    });
+  });
+
+  test('a message whose upload ends behind the earlier sessions is in view on the way back', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    await withAgent(request, testUser, testProject, async ({ itemNumber, id }) => {
+      await setStubState(request, id, IDLE);
+      await withEarlierSession(page);
+      const held = await holdUploads(page);
+      await openLongChat(page, request, testProject.key, itemNumber, id);
+      const dock = dockOf(page);
+      const turns = turnsOf(dock);
+
+      await pasteFiles(replyOf(dock), [text('one.txt')]);
+      await replyOf(dock).pressSequentially('from the top');
+      await scrollTurnsTo(turns, 'top');
+      await replyOf(dock).press('Enter');
+      await expect.poll(() => held.length).toBe(1);
+      await buttonIn(dock, 'Earlier sessions (1)').click();
+      await expect(turns).toBeHidden();
+      await held[0].continue();
+      await expect(turns.getByText('Noted: from the top', { exact: true })).toBeAttached({ timeout: 15000 });
+      await buttonIn(dock, 'Back to the chat').click();
+      await expect(turns.getByText('Noted: from the top', { exact: true })).toBeInViewport({ ratio: 1 });
     });
   });
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -103,8 +104,8 @@ var readRefusedOptions = map[string][]string{
 // maxStderr bounds the stderr the reader keeps for an error message.
 const maxStderr = 4096
 
-// Reader reads code from the bare mirrors the fetcher keeps under Root. It is
-// read-only and safe for concurrent use.
+// Reader reads code from the bare mirrors the fetcher keeps under Root. It
+// never writes to a mirror, and is safe for concurrent use.
 type Reader struct {
 	root   string
 	runner *readRunner
@@ -121,6 +122,8 @@ type Reader struct {
 	maxLogOut    int // bytes of rev-list output read
 	maxCommits   int // commits a range returns
 
+	maxExportList int // bytes of ls-tree output an export reads
+
 	// A diff's limits, loom's: kept lines in all, hunk lines a file and bytes
 	// a line; then the files listed and the bytes read of each diff call.
 	maxDiffBytes     int
@@ -136,7 +139,7 @@ type ReaderOptions struct {
 	Root          string        // directory holding <repo id>.git
 	GitPath       string        // default "git"
 	MaxConcurrent int           // git processes at once, default 8
-	Timeout       time.Duration // per git call, slot wait included, default 10 s
+	Timeout       time.Duration // per git call, slot wait included, default 10 s; not for Export's contents
 }
 
 // NewReader returns a Reader over the mirrors in opts.Root.
@@ -165,6 +168,8 @@ func NewReader(opts ReaderOptions) *Reader {
 		maxSearchOut: 1 << 20,
 		maxLogOut:    1 << 20,
 		maxCommits:   250,
+
+		maxExportList: 64 << 20,
 
 		maxDiffBytes:     1 << 20,
 		maxDiffFileLines: 5000,
@@ -438,8 +443,8 @@ func gitNotFound(code int, err error) bool {
 
 // treeRecord is one parsed `ls-tree --long -z` record.
 type treeRecord struct {
-	mode, typ, name string
-	size            int64 // -1 for anything but a blob
+	mode, typ, object, name string
+	size                    int64 // -1 for anything but a blob
 }
 
 // parseTreeRecord parses "<mode> <type> <object> <size>\t<name>".
@@ -449,7 +454,7 @@ func parseTreeRecord(rec string) (treeRecord, error) {
 	if !ok || len(fields) != 4 {
 		return treeRecord{}, fmt.Errorf("listing a tree: unexpected record %q", rec)
 	}
-	tr := treeRecord{mode: fields[0], typ: fields[1], name: name, size: -1}
+	tr := treeRecord{mode: fields[0], typ: fields[1], object: fields[2], name: name, size: -1}
 	if fields[3] != "-" {
 		size, err := strconv.ParseInt(fields[3], 10, 64)
 		if err != nil {
@@ -904,7 +909,8 @@ func cutText(s string, n int) string {
 }
 
 // readRunner starts the reader's git processes: allowlisted subcommands only,
-// a bounded number at once, each under a deadline and an output cap.
+// a bounded number at once. run puts each under a deadline and an output cap;
+// stream leaves both to its caller.
 type readRunner struct {
 	gitPath string
 	timeout time.Duration
@@ -918,28 +924,8 @@ type readRunner struct {
 // ErrTimeout (git still running at the reader's deadline) or, when the
 // caller's own context ended first, that context's error.
 func (r *readRunner) run(ctx context.Context, dir string, maxOut int, args ...string) (out []byte, truncated bool, exitCode int, err error) {
-	if len(args) == 0 || !readAllowed[args[0]] {
-		sub := ""
-		if len(args) > 0 {
-			sub = args[0]
-		}
-		return nil, false, -1, fmt.Errorf("%w: %q", ErrSubcommandNotAllowed, sub)
-	}
-	// Only the subcommands that have refused options are checked, and only
-	// their arguments before "--", which are options or the revisions the
-	// reader validated; other subcommands take user data (a grep query, a
-	// path) as arguments.
-	if refused := readRefusedOptions[args[0]]; len(refused) > 0 {
-		for _, a := range args[1:] {
-			if a == "--" {
-				break
-			}
-			for _, opt := range refused {
-				if strings.HasPrefix(a, opt) {
-					return nil, false, -1, fmt.Errorf("%w: git %s %q", ErrSubcommandNotAllowed, args[0], a)
-				}
-			}
-		}
+	if err := checkReadArgs(args); err != nil {
+		return nil, false, -1, err
 	}
 	// The caller's context is told apart from the reader's own deadline: only
 	// the second one means "busy" or "timed out".
@@ -989,6 +975,133 @@ func (r *readRunner) run(ctx context.Context, dir string, maxOut int, args ...st
 		return stdout.buf.Bytes(), false, exitErr.ExitCode(), fmt.Errorf("git %s: exit status %d: %s", args[0], exitErr.ExitCode(), msg)
 	}
 	return nil, false, -1, fmt.Errorf("git %s: %v: %s", args[0], runErr, msg)
+}
+
+// checkReadArgs returns ErrSubcommandNotAllowed for arguments the reader
+// does not start git with.
+func checkReadArgs(args []string) error {
+	if len(args) == 0 || !readAllowed[args[0]] {
+		sub := ""
+		if len(args) > 0 {
+			sub = args[0]
+		}
+		return fmt.Errorf("%w: %q", ErrSubcommandNotAllowed, sub)
+	}
+	// Only the subcommands that have refused options are checked, and only
+	// their arguments before "--", which are options or the revisions the
+	// reader validated; other subcommands take user data (a grep query, a
+	// path) as arguments.
+	if refused := readRefusedOptions[args[0]]; len(refused) > 0 {
+		for _, a := range args[1:] {
+			if a == "--" {
+				break
+			}
+			for _, opt := range refused {
+				if strings.HasPrefix(a, opt) {
+					return fmt.Errorf("%w: git %s %q", ErrSubcommandNotAllowed, args[0], a)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// stream starts git with args in dir, feeds it stdin and hands its stdout to
+// read as it comes, so that neither side waits on a full pipe. It has no
+// deadline or output cap of its own: ctx bounds the wait for a slot and git,
+// and read bounds what it takes. read must not call run or stream, which can
+// wait for the slot this call holds.
+//
+// When read returns before git has ended its output, git's process group is
+// killed and read's error is returned. Otherwise a failure of git with a
+// content read is the error, with the end of its stderr. The error wraps
+// ErrSubcommandNotAllowed or, when ctx ended, the context's error.
+func (r *readRunner) stream(ctx context.Context, dir string, stdin io.Reader, read func(io.Reader) error, args ...string) error {
+	if err := checkReadArgs(args); err != nil {
+		return err
+	}
+	select {
+	case r.slots <- struct{}{}:
+		defer func() { <-r.slots }()
+	case <-ctx.Done():
+		return fmt.Errorf("git %s: %w", args[0], ctx.Err())
+	}
+
+	cmdCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(cmdCtx, "/bin/sh", append([]string{"-c", oomWrapper, r.gitPath}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = r.env(dir)
+	killGroupOnCancel(cmd)
+	cmd.WaitDelay = waitDelay
+	cmd.Stdin = stdin
+	stderr := &tailWriter{max: maxStderr}
+	cmd.Stderr = stderr
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("git %s: %w", args[0], err)
+	}
+	if err := cmd.Start(); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("git %s: %w", args[0], ctx.Err())
+		}
+		return fmt.Errorf("git %s: %w", args[0], err)
+	}
+	stdout := &eofReader{r: pipe}
+	readErr := read(stdout)
+	// git has ended its output only if read saw the end of it.
+	if readErr != nil || !stdout.eof {
+		cancel()
+	}
+	waitErr := cmd.Wait()
+
+	if ctx.Err() != nil && (readErr != nil || waitErr != nil) {
+		return fmt.Errorf("git %s: %w", args[0], ctx.Err())
+	}
+	if readErr != nil || waitErr == nil {
+		return readErr
+	}
+	// A git that was killed here has no exit code; one that failed by itself
+	// before that does.
+	var exitErr *exec.ExitError
+	failed := errors.As(waitErr, &exitErr) && exitErr.ExitCode() > 0
+	if !stdout.eof && !failed {
+		return nil
+	}
+	msg := strings.TrimSpace(string(stderr.buf))
+	if exitErr != nil {
+		return fmt.Errorf("git %s: exit status %d: %s", args[0], exitErr.ExitCode(), msg)
+	}
+	return fmt.Errorf("git %s: %w: %s", args[0], waitErr, msg)
+}
+
+// eofReader records that r reached its end.
+type eofReader struct {
+	r   io.Reader
+	eof bool
+}
+
+func (e *eofReader) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if err == io.EOF {
+		e.eof = true
+	}
+	return n, err
+}
+
+// tailWriter keeps the last max bytes written to it: git says what stopped it
+// after whatever it warned about.
+type tailWriter struct {
+	buf []byte
+	max int
+}
+
+func (w *tailWriter) Write(p []byte) (int, error) {
+	w.buf = append(w.buf, p...)
+	if over := len(w.buf) - w.max; over > 0 {
+		w.buf = append(w.buf[:0], w.buf[over:]...)
+	}
+	return len(p), nil
 }
 
 // env builds git's environment from scratch: nothing from the API's own

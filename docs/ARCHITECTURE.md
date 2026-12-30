@@ -419,7 +419,8 @@ and stay.
   looks for `--no-index` past it), those in `readRefusedOptions`: `rev-list --output` and
   `diff --output` (each writes a file), and `diff --no-index` and `diff -O<file>` (each reads a file
   outside the mirror). Its git runs with a minimal environment (no token,
-  no `insteadOf`), a 10 s deadline per call and at most 8 concurrent git processes per API
+  no `insteadOf`), a 10 s deadline per call (`Reader.Export`'s read of a commit's contents, through
+  `readRunner.stream`, has its caller's deadline instead) and at most 8 concurrent git processes per API
   (`mirror_busy` beyond that). The API container therefore needs `git` and a mount of
   the worker's mirrors, which it writes only through a push over the git routes.
 - Compose mounts the `repomirrors` volume in `worker` (read-write) and `api` (also read-write, for pushes) and sets

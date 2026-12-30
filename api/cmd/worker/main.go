@@ -905,6 +905,13 @@ func main() {
 	<-ctx.Done()
 	log.Info().Msg("shutting down worker")
 
+	// A code graph's build is cancelled before anything is drained, and waited for further down.
+	// The dispatcher and the scheduler wait for their work without a limit, and a build whose
+	// lease is not released before the process is killed counts as a failure of its repository.
+	if codeGraphTask != nil {
+		codeGraphTask.Stop()
+	}
+
 	shutdownCtx, cancel := context.WithTimeout(baseCtx, 10*time.Second)
 	defer cancel()
 

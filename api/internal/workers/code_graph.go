@@ -63,13 +63,14 @@ type CodeGraphTask struct {
 	logger  zerolog.Logger
 
 	slot    chan struct{} // held from a claim to the end of the last build that follows it
-	mu      sync.Mutex    // no slot is taken once Shutdown has begun to wait
+	mu      sync.Mutex    // no slot is taken once Stop has returned
 	wg      sync.WaitGroup
 	baseCtx context.Context
 	cancel  context.CancelFunc
 }
 
-// NewCodeGraphTask creates a CodeGraphTask. Call Shutdown when the worker stops.
+// NewCodeGraphTask creates a CodeGraphTask. Call Stop as soon as the worker begins to stop, and
+// Shutdown to wait for the build it cancelled.
 func NewCodeGraphTask(store codeGraphStore, builder codeGraphBuilder, cfg CodeGraphConfig, logger zerolog.Logger) *CodeGraphTask {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &CodeGraphTask{
@@ -109,12 +110,17 @@ func (t *CodeGraphTask) Run(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// Shutdown cancels the build under way, waits for it and releases its lease, so that stopping the
-// worker counts against no repository.
-func (t *CodeGraphTask) Shutdown() {
+// Stop cancels the build under way, which then releases its lease, so that stopping the worker
+// counts against no repository, and starts no other. It does not wait.
+func (t *CodeGraphTask) Stop() {
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.cancel()
-	t.mu.Unlock()
+}
+
+// Shutdown is Stop, and then the wait for the build and its release.
+func (t *CodeGraphTask) Shutdown() {
+	t.Stop()
 	t.wait()
 }
 

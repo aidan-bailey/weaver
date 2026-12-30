@@ -606,6 +606,59 @@ func TestCodeGraphTask_ShutdownReleases(t *testing.T) {
 	}
 }
 
+// Stop is for the worker's first moment of shutting down, before it drains anything else.
+func TestCodeGraphTask_StopDoesNotWait(t *testing.T) {
+	claim := codeGraphClaim()
+	task, store, builder, logs := newTestCodeGraphTask(t, claim, codeGraphClaim())
+	started, cancelled, finish := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	end := sync.OnceFunc(func() { close(finish) })
+	t.Cleanup(end) // before the task's Shutdown, or a Stop that waits would hang the test
+	builder.build = func(ctx context.Context, _ int) (*graphbuild.Result, error) {
+		close(started)
+		<-ctx.Done()
+		close(cancelled)
+		<-finish
+		return nil, fmt.Errorf("running graphify: %w", ctx.Err())
+	}
+	if err := task.Run(context.Background()); err != nil {
+		t.Fatalf("Run() = %v", err)
+	}
+	await(t, started, "the build")
+
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		task.Stop()
+	}()
+	await(t, stopped, "Stop, while the build is still ending")
+	await(t, cancelled, "Stop to cancel the build")
+	if n := store.count("release"); n != 0 {
+		t.Errorf("released %d times while the build was still ending", n)
+	}
+
+	end()
+	task.wait() // not Shutdown: the build's own end releases the lease
+
+	if len(store.released) != 1 || store.released[0].token != claim.Token {
+		t.Errorf("released %+v, want the claim", store.released)
+	}
+	if store.count("record")+store.count("failure") != 0 || store.count("claim") != 1 {
+		t.Errorf("calls %v, want no result and no further claim", store.calls)
+	}
+	logs.quiet(t)
+
+	before := len(store.calls)
+	if err := task.Run(context.Background()); err != nil || len(store.calls) != before {
+		t.Errorf("Run() after Stop = %v, calls %v; want nothing done", err, store.calls[before:])
+	}
+	shut := make(chan struct{})
+	go func() {
+		defer close(shut)
+		task.Shutdown()
+	}()
+	await(t, shut, "Shutdown after Stop")
+}
+
 // A claim that Shutdown finds under way is read to its end, or nobody would know what to release.
 func TestCodeGraphTask_ShutdownDuringAClaimReleases(t *testing.T) {
 	for _, during := range []struct {

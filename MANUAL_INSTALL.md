@@ -576,7 +576,7 @@ To install on an iPhone (iOS 16.4 or later): open Weaver in Safari, tap Share, t
 
 ## 15. Code graphs (optional)
 
-The worker builds a code graph of each repository whose **Code graph** switch is on: the files, functions and types of its default branch and how they link, extracted with [graphify](https://github.com/Graphify-Labs/graphify) without a language model. It builds again after a sync moves the default branch, one repository at a time, and needs repository mirrors (`MIRROR_DIR`, section 5). A build of a repository of about 1,500 code files takes about 20 seconds and 270 MB of memory.
+The worker builds a code graph of each repository whose **Code graph** switch is on: the files, functions and types of its default branch and how they link, extracted with [graphify](https://github.com/Graphify-Labs/graphify) without a language model. It builds again after a sync moves the default branch, one repository at a time, and needs repository mirrors (`MIRROR_DIR`, section 5). In the worker's image with a memory limit of 1 GB, a build of a repository of about 1,500 code files takes 16 to 24 seconds, and the container's peak memory, page cache included, is about 400 MB.
 
 **Turn the switch on only for repositories you trust.** graphify parses code that nobody has reviewed.
 

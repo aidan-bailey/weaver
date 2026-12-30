@@ -14,7 +14,7 @@ import {
   useCreateTempConversation,
   useSendAssistantMessage,
 } from '@/hooks/useAssistant'
-import { drawSend, lastUserTurn, newSendKey } from '@/utils/assistantTranscript'
+import { drawSend, lastUserTurn, newSendKey, waitsForApproval } from '@/utils/assistantTranscript'
 import { getErrorKey, getLocalizedError } from '@/utils/apiError'
 import { AssistantInput } from './AssistantInput'
 import { AssistantMessageList } from './AssistantMessageList'
@@ -149,7 +149,7 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
         return false
       }
       reportSendError(err)
-      reload() // shows the real turn state, or the turn already running
+      reload() // shows the real turn state, and lets go of a message the server took out again
       return false
     }
   }
@@ -200,6 +200,8 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
             items={state.items}
             partial={state.partial}
             turnInFlight={turnInFlight}
+            tools={state.tools}
+            approvalWaits={waitsForApproval(state)}
             answering={answer.isPending}
             onAnswer={(approvalId, allow, forChat) => void doAnswer(approvalId, allow, forChat)}
             onRetry={lastUser?.text && !turnInFlight && conversationId !== null ? () => void doSend(lastUser.text, lastUser.tags) : null}

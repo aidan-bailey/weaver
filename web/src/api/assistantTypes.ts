@@ -2,6 +2,7 @@
 // api/internal/service/assistant.go). Kept free of '@/api/client' so pure
 // modules and their unit tests can import them.
 
+import type { ChatSendMode } from '@/utils/sendMode'
 import type { AssistantSkillScope } from './assistantSkillTypes'
 
 export type AssistantEventType =
@@ -15,6 +16,10 @@ export type AssistantEventType =
   | 'turn_done'
   | 'error'
   | 'process_exited'
+  | 'line'
+  | 'idle'
+  | 'user_message'
+  | 'waiting'
 
 /** 'allowed' | 'denied' | 'timed_out' | 'cancelled' */
 export type AssistantOutcome = string
@@ -23,6 +28,7 @@ export type AssistantOutcome = string
 export type AssistantErrorCode = string
 
 export interface AssistantEvent {
+  /** 0 on user_message and waiting: snapshots the API publishes outside the runner's sequence, safe to apply twice. */
   seq: number
   type: AssistantEventType
   at: string
@@ -35,6 +41,17 @@ export interface AssistantEvent {
   approval_id?: string
   outcome?: AssistantOutcome
   code?: AssistantErrorCode
+  /** On line: the message line whose life `state` tells ('queued', 'started' or 'cancelled'). */
+  line_id?: string
+  state?: string
+  /** On text_done and turn_done: the turn was stopped. */
+  stopped?: boolean
+  /** On turn_done and waiting: the process is not free yet. */
+  busy?: boolean
+  /** On user_message: the stored message. */
+  message?: AssistantMessage
+  /** On waiting: the whole list, in order. */
+  waiting?: AssistantWaitingMessage[]
   /** The tool call's input, on approval_requested only; absent when the runner left it out as too large. */
   input?: unknown
   /** Set by the API on a run's approval: the unattended rule answered it, so nobody is asked. */
@@ -48,6 +65,8 @@ export type AssistantRole = 'user' | 'assistant' | 'tool' | 'approval' | 'error'
 
 export interface AssistantMessageContent {
   text?: string
+  /** On an assistant message: the reply was stopped. Its text is what came so far, maybe none. */
+  interrupted?: boolean
   tool?: string
   summary?: string
   is_error?: boolean
@@ -155,12 +174,36 @@ export interface AssistantMessage {
   created_at: string
 }
 
+/** A tool call that has started and not finished (api/internal/service/assistant_turn_state.go). */
+export interface AssistantRunningTool {
+  tool_use_id: string
+  tool: string
+  summary: string
+}
+
+/** A message the API keeps until Claude Code takes it in. */
+export interface AssistantWaitingMessage {
+  id: string
+  text: string
+  mode: ChatSendMode
+  /** `held`: in the API's list only; `handed`: given to Claude Code, not read yet; `failed`: the process ended first. */
+  state: 'held' | 'handed' | 'failed'
+  skill?: AssistantInvokedSkill
+  tags?: AssistantStoredTag[]
+  picks?: AssistantStoredPick[]
+}
+
 export interface AssistantConversationView {
   messages: AssistantMessage[]
   next_cursor?: string
   turn_in_flight: boolean
   partial_text: string
   pending_approvals: AssistantEvent[]
+  /** In start order. An older API omits this and the two below. */
+  running_tools?: AssistantRunningTool[]
+  waiting?: AssistantWaitingMessage[]
+  /** Whether the chat takes a message, or a stop, while a turn runs. */
+  can_steer?: boolean
   last_seq: number
 }
 

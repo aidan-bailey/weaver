@@ -33,7 +33,7 @@ import { agentLabel } from '@/utils/agentIcons'
 import { skillContextFor } from '@/utils/assistantSkills'
 import { openAt, openNewest, screenForTitle } from '@/utils/screenPanel'
 import { picksForSend, storedPicks, type HeldPick } from '@/utils/screenPicks'
-import { drawSend, lastUserTurn, newSendKey } from '@/utils/assistantTranscript'
+import { drawSend, lastUserTurn, newSendKey, waitsForApproval } from '@/utils/assistantTranscript'
 import { getErrorKey, getLocalizedError } from '@/utils/apiError'
 import { AssistantInput } from './AssistantInput'
 import { AssistantMessageList } from './AssistantMessageList'
@@ -138,7 +138,7 @@ export function AssistantChatPane({ active, onLiveBusy, pin, screens }: Assistan
   // tab list does: a reply that just ended must not look busy.
   const transcriptLoaded = state !== null
   const liveInFlight = state?.turnInFlight ?? false
-  const pendingApproval = state?.items.some((i) => i.role === 'approval' && i.pending) ?? false
+  const pendingApproval = state !== null && waitsForApproval(state)
   const liveBusy = useMemo(
     () =>
       conversationId !== null && transcriptLoaded
@@ -215,6 +215,7 @@ export function AssistantChatPane({ active, onLiveBusy, pin, screens }: Assistan
         dropSend(key)
         setDraftPending(null)
         reportSendError(err)
+        reload() // the tab may have taken over mid-send and read the message the server took out again
       }
       adoptDraft(tab)
       return sent
@@ -237,7 +238,7 @@ export function AssistantChatPane({ active, onLiveBusy, pin, screens }: Assistan
       sendEndedFor(conversationId, sentPicks)
       dropSend(key)
       reportSendError(err)
-      reload() // shows the real turn state, or the turn already running
+      reload() // shows the real turn state, and lets go of a message the server took out again
       return false
     }
   }
@@ -315,6 +316,8 @@ export function AssistantChatPane({ active, onLiveBusy, pin, screens }: Assistan
             items={state.items}
             partial={state.partial}
             turnInFlight={turnInFlight}
+            tools={state.tools}
+            approvalWaits={pendingApproval}
             answering={answer.isPending}
             onAnswer={(approvalId, allow, forChat) => void doAnswer(approvalId, allow, forChat)}
             onRetry={lastUser?.text && !turnInFlight ? () => void doSend(lastUser.text, lastUser.tags, false) : null}

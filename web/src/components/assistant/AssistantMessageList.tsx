@@ -5,13 +5,14 @@ import { Link, useNavigate } from 'react-router-dom'
 import ReactMarkdown from 'react-markdown'
 import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Spinner } from '@/components/ui/Spinner'
+import type { AssistantRunningTool } from '@/api/assistantTypes'
 import type { TranscriptItem } from '@/utils/assistantTranscript'
 import { inAppPath } from '@/utils/assistantLinks'
 import { tagSegments } from '@/utils/assistantTags'
 import { ApprovalCard } from './ApprovalCard'
 import { PickChips } from './PickChips'
 import { ToolCard } from './ToolCard'
+import { WorkingLines } from './WorkingLines'
 
 const ERROR_CODES = new Set(['not_signed_in', 'usage_limit', 'claude_crashed', 'mcp_unavailable', 'turn_failed'])
 
@@ -19,6 +20,10 @@ interface AssistantMessageListProps {
   items: TranscriptItem[]
   partial: string
   turnInFlight: boolean
+  /** The tool calls running now, in start order. */
+  tools: AssistantRunningTool[]
+  /** An approval in the transcript waits for the user's answer. */
+  approvalWaits: boolean
   answering: boolean
   onAnswer: (approvalId: string, allow: boolean, forChat: boolean) => void
   onRetry: (() => void) | null
@@ -91,7 +96,7 @@ function AssistantBubble({ text, components }: { text: string; components: Compo
 }
 
 /** The transcript, kept scrolled to the newest content unless the user scrolled up. */
-export function AssistantMessageList({ items, partial, turnInFlight, answering, onAnswer, onRetry, onLoadOlder, olderStatus, sentCount, webUrl, agentName, onOpenScreen }: AssistantMessageListProps): ReactElement {
+export function AssistantMessageList({ items, partial, turnInFlight, tools, approvalWaits, answering, onAnswer, onRetry, onLoadOlder, olderStatus, sentCount, webUrl, agentName, onOpenScreen }: AssistantMessageListProps): ReactElement {
   const { t } = useTranslation()
   const components = useMarkdownComponents(webUrl)
   const scroller = useRef<HTMLDivElement>(null)
@@ -100,7 +105,7 @@ export function AssistantMessageList({ items, partial, turnInFlight, answering, 
   useEffect(() => {
     const el = scroller.current
     if (el && stick.current) el.scrollTop = el.scrollHeight
-  }, [items, partial, turnInFlight])
+  }, [items, partial, turnInFlight, tools, approvalWaits])
 
   // A send brings its message into view, even from far up the transcript.
   useLayoutEffect(() => {
@@ -136,7 +141,7 @@ export function AssistantMessageList({ items, partial, turnInFlight, answering, 
 
   const lastIndex = items.length - 1
   return (
-    <div ref={scroller} onScroll={onScroll} className="flex-1 space-y-3 overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-3" data-testid="assistant-messages">
+    <div ref={scroller} onScroll={onScroll} className="flex-1 space-y-3 overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-3" aria-busy={turnInFlight} data-testid="assistant-messages">
       {onLoadOlder && (
         <div className="flex flex-col items-center gap-1">
           <button
@@ -196,7 +201,13 @@ export function AssistantMessageList({ items, partial, turnInFlight, answering, 
               </div>
             )
           case 'assistant':
-            return <AssistantBubble key={item.key} text={item.text ?? ''} components={components} />
+            if (!item.stopped) return <AssistantBubble key={item.key} text={item.text ?? ''} components={components} />
+            return (
+              <div key={item.key} className="space-y-1">
+                {item.text?.trim() && <AssistantBubble text={item.text} components={components} />}
+                <p className="text-xs text-gray-500 dark:text-gray-400" data-testid="assistant-stopped">{t('assistant.stopped')}</p>
+              </div>
+            )
           case 'tool':
             return <ToolCard key={item.key} item={item} onOpenScreen={onOpenScreen} />
           case 'approval':
@@ -224,12 +235,7 @@ export function AssistantMessageList({ items, partial, turnInFlight, answering, 
         }
       })}
       {partial && <AssistantBubble text={partial} components={components} />}
-      {turnInFlight && !partial && (
-        <div className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
-          <Spinner size="sm" />
-          {agentName === undefined ? t('assistant.thinking') : t('assistant.agentThinking', { agent: agentName })}
-        </div>
-      )}
+      {turnInFlight && <WorkingLines tools={tools} approvalWaits={approvalWaits} replying={partial !== ''} agentName={agentName} />}
     </div>
   )
 }

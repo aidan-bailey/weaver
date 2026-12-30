@@ -28,12 +28,14 @@ import { finishedChats, waitingChats } from '@/utils/needsYou'
 import { assistantScreensKey } from '@/hooks/useAssistantScreens'
 import { assistantEventChangesData, bareToolName } from '@/utils/assistantRefresh'
 import {
+  adoptUserMessage,
   applyAssistantEvent,
   drawSend,
-  dropConfirmed,
   keepOlder,
+  newestStoredId,
   newSendKey,
   prependOlder,
+  rereadsAfter,
   takeHeldSend,
   transcriptFromView,
   withUnconfirmed,
@@ -156,7 +158,18 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /** What a draft tab shows: nothing yet. */
-const EMPTY_TRANSCRIPT: TranscriptState = { items: [], partial: '', turnInFlight: false, lastSeq: 0 }
+const EMPTY_TRANSCRIPT: TranscriptState = {
+  items: [],
+  partial: '',
+  turnInFlight: false,
+  lastSeq: 0,
+  tools: [],
+  waiting: [],
+  canSteer: false,
+}
+
+/** The loaded transcript and the conversation it is of. */
+type Loaded = { id: string; state: TranscriptState } | null
 
 /**
  * One conversation while the panel is open: loads the transcript, streams
@@ -165,20 +178,29 @@ const EMPTY_TRANSCRIPT: TranscriptState = { items: [], partial: '', turnInFlight
  * sequence numbers start again) and reconnects. A null id (a draft tab) has
  * an empty transcript and no load or stream; a new id aborts the old loop.
  *
- * Sends go through beginSend, then confirmSend or dropSend. The server stores
- * a message only after its turn starts, and each reload replaces the whole
- * transcript, so the sends no load holds yet are kept apart, for every chat,
- * and drawn back into each load; a chat still loading shows its sends instead
- * of nothing.
+ * Sends go through beginSend, then confirmSend or dropSend. Each reload
+ * replaces the whole transcript, and may read it before or after the server
+ * stored a message that is still being sent, so the unsettled sends are kept
+ * apart, for every chat, and drawn into each load that does not hold their
+ * message; a chat still loading shows its sends instead of nothing. The server
+ * also announces a stored message to every tab, which settles the send here
+ * when that comes before its answer. A message whose send failed is taken out
+ * by the server with no word of it, so after a failed send call reload.
  */
 export function useAssistantConversation(open: boolean, conversationId: string | null) {
   // Both are tagged with the conversation they belong to, so switching tabs
   // never shows the previous tab's transcript or error while the next loads.
-  const [loaded, setLoaded] = useState<{ id: string; state: TranscriptState } | null>(null)
+  // The refs are the truth, so a load or an event that comes between a send and
+  // the next render still sees it, and an announced message settles against the
+  // transcript and the sends of the same moment; the states render them.
+  const loadedRef = useRef<Loaded>(null)
+  const [loaded, setLoaded] = useState<Loaded>(null)
+  const updateLoaded = useCallback((update: (l: Loaded) => Loaded) => {
+    loadedRef.current = update(loadedRef.current)
+    setLoaded(loadedRef.current)
+  }, [])
   const [failed, setFailed] = useState<{ id: string; err: unknown } | null>(null)
   const [generation, setGeneration] = useState(0)
-  // The ref is the truth, so a load that finishes between a send and the next
-  // render still sees it; the state renders it.
   const sendsRef = useRef<PendingSend[]>([])
   const [sends, setSends] = useState<PendingSend[]>([])
   const updateSends = useCallback((update: (l: PendingSend[]) => PendingSend[]) => {
@@ -186,6 +208,9 @@ export function useAssistantConversation(open: boolean, conversationId: string |
     setSends(sendsRef.current)
   }, [])
   const qc = useQueryClient()
+
+  /** Reloads the transcript and reconnects (after a new chat, or a send that failed). */
+  const reload = useCallback(() => setGeneration((g) => g + 1), [])
 
   useEffect(() => {
     if (!open || conversationId === null) return
@@ -210,17 +235,26 @@ export function useAssistantConversation(open: boolean, conversationId: string |
           // user's place in the transcript. The unconfirmed sends go on after them, at the end.
           // A kept message is older than the whole page, so the page alone settles what is held.
           const { held } = withUnconfirmed(page, mine)
-          setLoaded((l) => ({ id, state: withUnconfirmed(l?.id === id ? keepOlder(l.state, page) : page, mine).state }))
+          updateLoaded((l) => ({ id, state: withUnconfirmed(l?.id === id ? keepOlder(l.state, page) : page, mine).state }))
           if (held.length > 0) updateSends((l) => l.filter((x) => !held.includes(x.key)))
           setFailed(null)
           await streamAssistantEvents(
             id,
             page.lastSeq,
             (e) => {
-              setLoaded((l) => (l && l.id === id ? { id, state: applyAssistantEvent(l.state, e) } : l))
-              if (e.type === 'turn_done' || e.type === 'process_exited') updateSends((l) => dropConfirmed(l, id))
+              const now = loadedRef.current
+              if (now?.id === id) {
+                if (e.type === 'user_message' && e.message) {
+                  const next = adoptUserMessage(now.state, sendsRef.current, id, e.message)
+                  updateLoaded(() => ({ id, state: next.state }))
+                  updateSends(() => next.sends)
+                } else {
+                  updateLoaded(() => ({ id, state: applyAssistantEvent(now.state, e) }))
+                }
+                if (rereadsAfter(now.state, e)) reload()
+              }
               // The strip's busy and approval markers follow the stream.
-              if (e.type === 'turn_done' || e.type === 'approval_requested' || e.type === 'approval_resolved') {
+              if (e.type === 'turn_done' || e.type === 'idle' || e.type === 'approval_requested' || e.type === 'approval_resolved') {
                 void qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY })
               }
               // A screen shown: only the chat's list refetches; whether it is new is decided from the list.
@@ -244,10 +278,7 @@ export function useAssistantConversation(open: boolean, conversationId: string |
       }
     })()
     return () => ctrl.abort()
-  }, [open, conversationId, generation, qc, updateSends])
-
-  /** Reloads the transcript and reconnects (after a new chat). */
-  const reload = useCallback(() => setGeneration((g) => g + 1), [])
+  }, [open, conversationId, generation, qc, updateLoaded, updateSends, reload])
 
   const state = useMemo(() => {
     if (conversationId === null) return EMPTY_TRANSCRIPT
@@ -261,42 +292,43 @@ export function useAssistantConversation(open: boolean, conversationId: string |
   /** Records a send to `chat` and draws it at once if that chat's transcript is loaded; returns its key. */
   const beginSend = useCallback(
     (chat: string, text: string, tags: AssistantStoredTag[], picks: AssistantStoredPick[] = []) => {
-      const send: PendingSend = { key: newSendKey(), chat, text, tags, picks }
+      const now = loadedRef.current
+      const send: PendingSend = { key: newSendKey(), chat, text, tags, picks, after: now?.id === chat ? newestStoredId(now.state.items) : '' }
       updateSends((l) => [...l, send])
-      setLoaded((l) => (l && l.id === chat ? { id: chat, state: drawSend(l.state, send) } : l))
+      updateLoaded((l) => (l && l.id === chat ? { id: chat, state: drawSend(l.state, send) } : l))
       return send.key
     },
-    [updateSends],
+    [updateLoaded, updateSends],
   )
 
   /**
-   * The send was stored as `messageId`: the first load that holds it lets it
-   * go. A load that already holds it (it read after the store) loses the drawn
-   * copy now.
+   * The send was stored as `messageId`: its announcement, or the first load that
+   * holds it, lets it go. A load that already holds it (it read after the store)
+   * loses the drawn copy now. Nothing is left to do when the announcement came first.
    */
   const confirmSend = useCallback(
     (key: string, messageId: string) => {
       const chat = sendsRef.current.find((x) => x.key === key)?.chat
       updateSends((l) => l.map((x) => (x.key === key ? { ...x, id: messageId } : x)))
-      setLoaded((l) => {
+      updateLoaded((l) => {
         const taken = l && l.id === chat ? takeHeldSend(l.state, key, messageId) : null
         return l && taken ? { id: l.id, state: taken } : l
       })
     },
-    [updateSends],
+    [updateLoaded, updateSends],
   )
 
-  /** The send failed: it goes, and so does its drawn message. */
+  /** The send failed: it goes, and so does its drawn message. One a load read from the server goes with the caller's reload. */
   const dropSend = useCallback(
     (key: string) => {
       updateSends((l) => l.filter((x) => x.key !== key))
-      setLoaded((l) =>
+      updateLoaded((l) =>
         l && l.state.items.some((i) => i.key === key)
           ? { id: l.id, state: { ...l.state, items: l.state.items.filter((i) => i.key !== key) } }
           : l,
       )
     },
-    [updateSends],
+    [updateLoaded, updateSends],
   )
 
   // Tagged with the conversation it belongs to, like `loaded` and `failed`.
@@ -310,7 +342,7 @@ export function useAssistantConversation(open: boolean, conversationId: string |
     try {
       const v = await getAssistantConversation(conversationId, olderCursor)
       // A reload in between replaced the transcript; its cursor is its own.
-      setLoaded((l) =>
+      updateLoaded((l) =>
         l && l.id === conversationId && l.state.olderCursor === olderCursor
           ? { id: l.id, state: prependOlder(l.state, v) }
           : l,
@@ -319,7 +351,7 @@ export function useAssistantConversation(open: boolean, conversationId: string |
     } catch {
       setOlder({ id: conversationId, status: 'failed' })
     }
-  }, [conversationId, olderCursor])
+  }, [conversationId, olderCursor, updateLoaded])
 
   return { state, error, reload, loadOlder, olderStatus, beginSend, confirmSend, dropSend }
 }

@@ -1,15 +1,25 @@
 import { describe, expect, it } from 'vitest'
-import type { AssistantConversationView, AssistantEvent, AssistantStoredPick, AssistantStoredTag } from '@/api/assistantTypes'
+import type {
+  AssistantConversationView,
+  AssistantEvent,
+  AssistantMessage,
+  AssistantStoredPick,
+  AssistantStoredTag,
+  AssistantWaitingMessage,
+} from '@/api/assistantTypes'
 import {
+  adoptUserMessage,
   applyAssistantEvent,
   drawSend,
-  dropConfirmed,
   keepOlder,
   lastUserTurn,
+  newestStoredId,
   newSendKey,
   prependOlder,
+  rereadsAfter,
   takeHeldSend,
   transcriptFromView,
+  waitsForApproval,
   withUnconfirmed,
   type PendingSend,
 } from './assistantTranscript'
@@ -24,6 +34,8 @@ const view: AssistantConversationView = {
   pending_approvals: [{ seq: 3, type: 'approval_requested', at: '', approval_id: 'a0', tool: 'update_items', summary: 's' }],
   last_seq: 4,
 }
+
+const userMessage = (id: string, text: string): AssistantMessage => ({ id, role: 'user', content: { text }, created_at: '2026-12-30T10:00:00Z' })
 
 const ev = (e: Partial<AssistantEvent> & { seq: number; type: AssistantEvent['type'] }): AssistantEvent => ({ at: '', ...e })
 
@@ -269,7 +281,7 @@ describe('transcript picks', () => {
   })
 
   it('draws an unconfirmed send with its picks', () => {
-    const sent: PendingSend = { key: 'send-1', chat: 'c', text: '', tags: [], picks: [pick] }
+    const sent: PendingSend = { key: 'send-1', chat: 'c', text: '', tags: [], picks: [pick], after: 'm2' }
     const { state } = withUnconfirmed(transcriptFromView({ ...view, pending_approvals: [] }), [sent])
     expect(state.items.at(-1)?.picks).toEqual([pick])
   })
@@ -360,7 +372,7 @@ describe('unconfirmed sends', () => {
     last_seq: 9,
     next_cursor: cursor,
   })
-  const send = (over: Partial<PendingSend> = {}): PendingSend => ({ key: 'send-1', chat: 'c', text: 'next', tags: [], ...over })
+  const send = (over: Partial<PendingSend> = {}): PendingSend => ({ key: 'send-1', chat: 'c', text: 'next', tags: [], after: '', ...over })
   const keys = (s: { items: { key: string }[] }) => s.items.map((i) => i.key)
 
   it('draws a send at the end and marks the turn in flight', () => {
@@ -385,10 +397,37 @@ describe('unconfirmed sends', () => {
     expect(held).toEqual(['send-1'])
   })
 
-  it('a send with no id is never matched by its text', () => {
-    const { state, held } = withUnconfirmed(transcriptFromView(view), [send({ key: 'send-2', text: 'hi' })])
+  it('a send with no id is not matched by the text of a message from before it', () => {
+    const { state, held } = withUnconfirmed(transcriptFromView(view), [send({ key: 'send-2', text: 'hi', after: 'm2' })])
     expect(keys(state)).toEqual(['m1', 'm2', 'send-2'])
     expect(held).toEqual([])
+  })
+
+  it('a load that read the stored message while its send is still out draws it once, and keeps the send', () => {
+    const out = send({ text: ' next ', after: 'm1' })
+    const loaded = transcriptFromView({ ...page(['m1']), messages: [...page(['m1']).messages, userMessage('m2', 'next')], turn_in_flight: true })
+    const { state, held } = withUnconfirmed(loaded, [out])
+    expect(keys(state)).toEqual(['m1', 'm2'])
+    expect(held).toEqual([])
+    // The answer then settles it with nothing drawn to take out.
+    expect(keys(takeHeldSend(state, 'send-1', 'm2') ?? state)).toEqual(['m1', 'm2'])
+  })
+
+  it('one stored message stands for one send only', () => {
+    const loaded = transcriptFromView({ ...page([]), messages: [userMessage('m2', 'next')] })
+    expect(keys(withUnconfirmed(loaded, [send(), send({ key: 'send-2' })]).state)).toEqual(['m2', 'send-2'])
+    expect(keys(withUnconfirmed(loaded, [send(), send({ key: 'send-2', id: 'm2' })]).state)).toEqual(['m2', 'send-1'])
+  })
+
+  it('a message that was streamed, not loaded, does not make a confirmed send look passed', () => {
+    const loaded = applyAssistantEvent(transcriptFromView(page(['m1'])), ev({ seq: 10, type: 'text_done', text: 'live' }))
+    expect(keys(withUnconfirmed(loaded, [send({ id: 'm2' })]).state)).toEqual(['m1', 'ev-10', 'send-1'])
+  })
+
+  it('newestStoredId skips the keys made here', () => {
+    const live = applyAssistantEvent(transcriptFromView(page(['m1', 'm2'])), ev({ seq: 10, type: 'text_done', text: 'live' }))
+    expect(newestStoredId(drawSend(live, { key: 'send-1', text: 'x', tags: [] }).items)).toBe('m2')
+    expect(newestStoredId([])).toBe('')
   })
 
   it('a confirmed send the load lacks is drawn again', () => {
@@ -434,18 +473,199 @@ describe('unconfirmed sends', () => {
     expect(keys(prependOlder(s, page(['m1', 'm2'])))).toEqual(['m1', 'm2', 'm3', 'send-1'])
   })
 
-  it("a finished turn lets the chat's confirmed sends go, and keeps the rest", () => {
-    const sends = [send({ key: 'a', id: 'm1' }), send({ key: 'b' }), send({ key: 'd', chat: 'other', id: 'm2' })]
-    expect(dropConfirmed(sends, 'c').map((s) => s.key)).toEqual(['b', 'd'])
-    const none = [send({ key: 'b' })]
-    expect(dropConfirmed(none, 'c')).toBe(none)
-  })
-
   it('send keys are unique', () => {
     const a = newSendKey()
     const b = newSendKey()
     expect(a).not.toBe(b)
     expect(a.startsWith('send-')).toBe(true)
     expect(b.startsWith('send-')).toBe(true)
+  })
+})
+
+describe('a user message announced to every tab', () => {
+  const idle: AssistantConversationView = { messages: [userMessage('m1', 'hi')], turn_in_flight: false, partial_text: '', pending_approvals: [], last_seq: 9 }
+  const start = transcriptFromView(idle)
+  const send = (over: Partial<PendingSend> = {}): PendingSend => ({ key: 'send-1', chat: 'c', text: 'next', tags: [], after: 'm1', ...over })
+  const keys = (s: { items: { key: string }[] }) => s.items.map((i) => i.key)
+
+  it('shows a second tab the question and marks the turn running, whatever sequence number it is at', () => {
+    const s = applyAssistantEvent(start, ev({ seq: 0, type: 'user_message', message: userMessage('m2', 'next') }))
+    expect(s.items.at(-1)).toEqual({ key: 'm2', role: 'user', text: 'next' })
+    expect(s.turnInFlight).toBe(true)
+    expect(s.lastSeq).toBe(9)
+    expect(applyAssistantEvent(start, ev({ seq: 0, type: 'user_message' }))).toBe(start)
+  })
+
+  it("takes the place of the sender's drawn message when it comes before the answer", () => {
+    const out = send()
+    const drawn = applyAssistantEvent(drawSend(start, out), ev({ seq: 10, type: 'text_delta', text: 'W' }))
+    const { state, sends } = adoptUserMessage(drawn, [out], 'c', userMessage('m2', 'next'))
+    expect(keys(state)).toEqual(['m1', 'm2'])
+    expect(state.partial).toBe('W')
+    expect(sends).toEqual([])
+    expect(keys(takeHeldSend(state, 'send-1', 'm2') ?? state)).toEqual(['m1', 'm2'])
+  })
+
+  it("takes the place of the sender's drawn message when it comes after the answer", () => {
+    const out = send()
+    const drawn = drawSend(start, out)
+    expect(takeHeldSend(drawn, 'send-1', 'm2')).toBeNull()
+    const { state, sends } = adoptUserMessage(drawn, [{ ...out, id: 'm2' }], 'c', userMessage('m2', 'next'))
+    expect(keys(state)).toEqual(['m1', 'm2'])
+    expect(sends).toEqual([])
+  })
+
+  it('settles an answered send once when the end of the turn before it comes in between', () => {
+    const out = send()
+    const late = applyAssistantEvent(drawSend(start, out), ev({ seq: 10, type: 'turn_done' }))
+    expect(late.turnInFlight).toBe(false)
+    const { state, sends } = adoptUserMessage(late, [{ ...out, id: 'm2' }], 'c', userMessage('m2', 'next'))
+    expect(keys(state)).toEqual(['m1', 'm2'])
+    expect(state.turnInFlight).toBe(true)
+    expect(sends).toEqual([])
+  })
+
+  it('carries what the server stored, not what was drawn', () => {
+    const out = send({ text: '/triage it' })
+    const skill = { id: 's1', scope: 'project' as const, name: 'triage', version: 3 }
+    const m = userMessage('m2', '/triage it')
+    const { state } = adoptUserMessage(drawSend(start, out), [out], 'c', { ...m, content: { ...m.content, skill } })
+    expect(state.items.at(-1)).toEqual({ key: 'm2', role: 'user', text: '/triage it', skill })
+  })
+
+  it('leaves two items for the same text sent from two tabs', () => {
+    const out = send()
+    // The other tab's message comes first and takes the drawn one's place; this tab's own then goes in after it.
+    const other = adoptUserMessage(drawSend(start, out), [out], 'c', userMessage('m2', 'next'))
+    const own = adoptUserMessage(other.state, other.sends, 'c', userMessage('m3', 'next'))
+    expect(keys(own.state)).toEqual(['m1', 'm2', 'm3'])
+    expect(own.sends).toEqual([])
+  })
+
+  it('takes the send with its id before one with only its text', () => {
+    const sends = [send(), send({ key: 'send-2', id: 'm2' })]
+    const drawn = sends.reduce((s, x) => drawSend(s, x), start)
+    const next = adoptUserMessage(drawn, sends, 'c', userMessage('m2', 'next'))
+    expect(keys(next.state)).toEqual(['m1', 'send-1', 'm2'])
+    expect(next.sends.map((x) => x.key)).toEqual(['send-1'])
+  })
+
+  it("leaves another chat's send and one confirmed as another message", () => {
+    const sends = [send({ chat: 'other' }), send({ key: 'send-2', id: 'm9' })]
+    const next = adoptUserMessage(start, sends, 'c', userMessage('m2', 'next'))
+    expect(keys(next.state)).toEqual(['m1', 'm2'])
+    expect(next.sends).toBe(sends)
+  })
+
+  it('changes nothing the second time, a finished turn and a newer send included', () => {
+    let s = applyAssistantEvent(start, ev({ seq: 0, type: 'user_message', message: userMessage('m2', 'next') }))
+    s = applyAssistantEvent(s, ev({ seq: 10, type: 'turn_done' }))
+    const sends = [send({ after: 'm2' })]
+    const again = adoptUserMessage(s, sends, 'c', userMessage('m2', 'next'))
+    expect(again.state).toBe(s)
+    expect(again.state.turnInFlight).toBe(false)
+    expect(again.sends).toBe(sends)
+  })
+})
+
+describe('what the assistant is doing', () => {
+  const running: AssistantConversationView = { messages: [], turn_in_flight: true, partial_text: '', pending_approvals: [], last_seq: 4 }
+  const held: AssistantWaitingMessage = { id: 'w1', text: 'then this', mode: 'when_finished', state: 'held' }
+
+  it('reads the running tools, the waiting list and whether it can steer from the view', () => {
+    const tools = [{ tool_use_id: 't1', tool: 'get_items', summary: 'Reading ADEVT-12' }]
+    const s = transcriptFromView({ ...running, running_tools: tools, waiting: [held], can_steer: true })
+    expect(s).toMatchObject({ tools, waiting: [held], canSteer: true })
+    // A tool that began before the load still gives its card the summary.
+    const done = applyAssistantEvent(s, ev({ seq: 5, type: 'tool_finished', tool_use_id: 't1', tool: 'get_items' }))
+    expect(done.tools).toEqual([])
+    expect(done.items.at(-1)).toMatchObject({ role: 'tool', summary: 'Reading ADEVT-12' })
+  })
+
+  it('has empty lists and cannot steer with a view from an older API', () => {
+    expect(transcriptFromView(running)).toMatchObject({ tools: [], waiting: [], canSteer: false })
+  })
+
+  it('lists the running tools in start order, and drops only the one that finished', () => {
+    let s = transcriptFromView(running)
+    s = applyAssistantEvent(s, ev({ seq: 5, type: 'tool_started', tool_use_id: 't1', tool: 'get_items', summary: 'one' }))
+    s = applyAssistantEvent(s, ev({ seq: 6, type: 'tool_started', tool_use_id: 't2', tool: 'read_code' }))
+    expect(s.tools).toEqual([
+      { tool_use_id: 't1', tool: 'get_items', summary: 'one' },
+      { tool_use_id: 't2', tool: 'read_code', summary: '' },
+    ])
+    s = applyAssistantEvent(s, ev({ seq: 7, type: 'tool_finished', tool_use_id: 't1', tool: 'get_items' }))
+    expect(s.tools.map((x) => x.tool_use_id)).toEqual(['t2'])
+  })
+
+  it.each(['turn_done', 'idle'] as const)('%s ends the turn, unless the process is still busy', (type) => {
+    let s = transcriptFromView({ ...running, partial_text: 'Wor' })
+    s = applyAssistantEvent(s, ev({ seq: 5, type: 'tool_started', tool_use_id: 't1', tool: 'get_items' }))
+    s = applyAssistantEvent(s, ev({ seq: 6, type: 'approval_requested', approval_id: 'a1', tool: 'update_items' }))
+    const more = applyAssistantEvent(s, ev({ seq: 7, type, busy: true }))
+    expect(more).toMatchObject({ turnInFlight: true, tools: [], partial: '' })
+    expect(waitsForApproval(more)).toBe(false)
+    expect(applyAssistantEvent(more, ev({ seq: 8, type })).turnInFlight).toBe(false)
+  })
+
+  it('empties the running tools when the process ends', () => {
+    let s = transcriptFromView(running)
+    s = applyAssistantEvent(s, ev({ seq: 5, type: 'tool_started', tool_use_id: 't1', tool: 'get_items' }))
+    expect(applyAssistantEvent(s, ev({ seq: 6, type: 'process_exited' }))).toMatchObject({ tools: [], turnInFlight: false })
+  })
+
+  it('knows an approval that waits from one that was answered', () => {
+    let s = transcriptFromView(running)
+    expect(waitsForApproval(s)).toBe(false)
+    s = applyAssistantEvent(s, ev({ seq: 5, type: 'approval_requested', approval_id: 'a1', tool: 'update_items' }))
+    expect(waitsForApproval(s)).toBe(true)
+    s = applyAssistantEvent(s, ev({ seq: 6, type: 'approval_resolved', approval_id: 'a1', outcome: 'allowed' }))
+    expect(waitsForApproval(s)).toBe(false)
+  })
+
+  it('replaces the waiting list, whatever sequence number it is at, and follows whether the process is busy', () => {
+    let s = applyAssistantEvent(transcriptFromView(running), ev({ seq: 0, type: 'waiting', waiting: [held], busy: true }))
+    expect(s).toMatchObject({ waiting: [held], turnInFlight: true, lastSeq: 4 })
+    s = applyAssistantEvent(s, ev({ seq: 0, type: 'waiting', waiting: [] }))
+    expect(s).toMatchObject({ waiting: [], turnInFlight: false, lastSeq: 4 })
+  })
+
+  it('passes over a line event but for its sequence number', () => {
+    const s = transcriptFromView(running)
+    expect(applyAssistantEvent(s, ev({ seq: 5, type: 'line', line_id: 'l1', state: 'started' }))).toEqual({ ...s, lastSeq: 5 })
+  })
+
+  it('marks a stopped reply, with text and without, live and stored', () => {
+    let s = transcriptFromView({ ...running, partial_text: 'Hal' })
+    s = applyAssistantEvent(s, ev({ seq: 5, type: 'text_done', text: 'Half', stopped: true }))
+    expect(s.items.at(-1)).toEqual({ key: 'ev-5', role: 'assistant', text: 'Half', stopped: true })
+    s = applyAssistantEvent(s, ev({ seq: 6, type: 'text_done', stopped: true }))
+    expect(s.items.at(-1)).toEqual({ key: 'ev-6', role: 'assistant', text: '', stopped: true })
+    s = applyAssistantEvent(s, ev({ seq: 7, type: 'text_done', text: 'Whole' }))
+    expect(s.items.at(-1)?.stopped).toBeUndefined()
+
+    const stored = transcriptFromView({
+      ...running,
+      messages: [
+        { id: 'r1', role: 'assistant', content: { text: 'Half', interrupted: true }, created_at: '' },
+        { id: 'r2', role: 'assistant', content: { text: '', interrupted: true }, created_at: '' },
+        { id: 'r3', role: 'assistant', content: { text: 'Whole' }, created_at: '' },
+      ],
+    })
+    expect(stored.items).toEqual([
+      { key: 'r1', role: 'assistant', text: 'Half', stopped: true },
+      { key: 'r2', role: 'assistant', text: '', stopped: true },
+      { key: 'r3', role: 'assistant', text: 'Whole' },
+    ])
+  })
+
+  it('reads the view again when the process is free and the chat could not be steered', () => {
+    const cannot = transcriptFromView(running)
+    const can = transcriptFromView({ ...running, can_steer: true })
+    expect(rereadsAfter(cannot, ev({ seq: 5, type: 'turn_done' }))).toBe(true)
+    expect(rereadsAfter(cannot, ev({ seq: 5, type: 'idle' }))).toBe(true)
+    expect(rereadsAfter(cannot, ev({ seq: 5, type: 'turn_done', busy: true }))).toBe(false)
+    expect(rereadsAfter(can, ev({ seq: 5, type: 'turn_done' }))).toBe(false)
+    expect(rereadsAfter(cannot, ev({ seq: 5, type: 'text_done' }))).toBe(false)
   })
 })

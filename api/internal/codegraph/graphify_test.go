@@ -1,0 +1,520 @@
+package codegraph
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"maps"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+const sampleDir = "testdata/sample"
+
+func sampleJSON(t *testing.T) []byte {
+	t.Helper()
+	data, err := os.ReadFile("testdata/sample.graph.json")
+	if err != nil {
+		t.Fatalf("reading the sample graph: %v", err)
+	}
+	return data
+}
+
+// sampleFiles lists the sample's code files, as an export would.
+func sampleFiles(t *testing.T) []string {
+	t.Helper()
+	var files []string
+	err := fs.WalkDir(os.DirFS(sampleDir), ".", func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && IsCode(path) {
+			files = append(files, path)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatalf("listing the sample: %v", err)
+	}
+	return files
+}
+
+func readSample(t *testing.T, data []byte) *Graph {
+	t.Helper()
+	g, err := FromGraphify(bytes.NewReader(data), os.DirFS(sampleDir), sampleFiles(t))
+	if err != nil {
+		t.Fatalf("FromGraphify() error = %v", err)
+	}
+	return g
+}
+
+// printed writes each link as "from -relation> to", with ~ for a guess.
+func printed(g *Graph) []string {
+	out := make([]string, 0, len(g.Links))
+	for _, l := range g.Links {
+		mark := " -"
+		if l.Guess {
+			mark = " ~"
+		}
+		out = append(out, g.Nodes[l.From].Name+mark+l.Relation+"> "+g.Nodes[l.To].Name)
+	}
+	return out
+}
+
+func named(t *testing.T, g *Graph, name string) Node {
+	t.Helper()
+	var found []Node
+	for _, n := range g.Nodes {
+		if n.Name == name {
+			found = append(found, n)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("%d nodes are named %q, want 1", len(found), name)
+	}
+	return found[0]
+}
+
+func TestFromGraphify_Sample(t *testing.T) {
+	g := readSample(t, sampleJSON(t))
+
+	kinds := map[string]int{}
+	for _, n := range g.Nodes {
+		kinds[n.Kind.String()]++
+	}
+	if want := map[string]int{"file": 9, "function": 21, "definition": 13}; !maps.Equal(kinds, want) || len(g.Nodes) != 43 {
+		t.Errorf("%d nodes of kinds %v, want 43 of %v", len(g.Nodes), kinds, want)
+	}
+	relations, guesses := map[string]int{}, 0
+	for _, l := range g.Links {
+		relations[l.Relation]++
+		if l.Guess {
+			guesses++
+		}
+	}
+	want := map[string]int{
+		"contains": 23, "references": 14, "calls": 11, "method": 11, "dispatches_to": 2,
+		"imports": 2, "implemented_by": 1, "imports_from": 1, "indexes": 1,
+	}
+	if !maps.Equal(relations, want) || len(g.Links) != 66 || guesses != 7 {
+		t.Errorf("%d links, %d guesses, by relation %v; want 66, 7, %v", len(g.Links), guesses, relations, want)
+	}
+	if got := g.FilesRead(); got != 9 {
+		t.Errorf("FilesRead() = %d, want 9", got)
+	}
+	if !slices.IsSortedFunc(g.Nodes, func(a, b Node) int { return strings.Compare(a.ID, b.ID) }) {
+		t.Error("the nodes are not in ID order")
+	}
+	if !slices.IsSortedFunc(g.Links, func(a, b Link) int {
+		if a.From != b.From {
+			return a.From - b.From
+		}
+		return a.To - b.To
+	}) {
+		t.Error("the links are not ordered by From, then To")
+	}
+	if len(g.Groups) != 0 {
+		t.Errorf("%d groups, want none yet", len(g.Groups))
+	}
+
+	links := printed(g)
+
+	t.Run("a Go file's imports are dropped, another's stay", func(t *testing.T) {
+		var ofMain []string
+		for _, l := range g.Links {
+			from, to := g.Nodes[l.From], g.Nodes[l.To]
+			if (from.Kind == KindFile && from.Path == "cmd/shop/main.go") || (to.Kind == KindFile && to.Path == "cmd/shop/main.go") {
+				ofMain = append(ofMain, from.Name+" -"+l.Relation+"> "+to.Name)
+			}
+		}
+		if want := []string{"main.go -contains> main()"}; !slices.Equal(ofMain, want) {
+			t.Errorf("links of cmd/shop/main.go = %v, want %v", ofMain, want)
+		}
+		if !slices.Contains(links, "OrdersPage.tsx -imports_from> orders.ts") {
+			t.Errorf("the page's import of orders.ts is gone: %v", links)
+		}
+	})
+
+	t.Run("outside names are dropped", func(t *testing.T) {
+		for _, n := range g.Nodes {
+			if n.Name == "context.Context" || n.Path == "" {
+				t.Errorf("an outside name is a node: %+v", n)
+			}
+		}
+	})
+
+	t.Run("a method carries its type", func(t *testing.T) {
+		for _, name := range []string{"OrderService.Place()", "OrderStore.LoadOrder()", "EmailSender.Send()"} {
+			if got := named(t, g, name).Kind; got != KindFunction {
+				t.Errorf("%s is a %v", name, got)
+			}
+		}
+	})
+
+	t.Run("an interface of one method that fits more than three types links to none", func(t *testing.T) {
+		for _, l := range links {
+			if strings.HasPrefix(l, "Sender.Send() ~dispatches_to>") {
+				t.Errorf("still there: %s", l)
+			}
+		}
+		if !slices.Contains(links, "OrderStore.LoadOrder() ~dispatches_to> OrderRepository.LoadOrder()") {
+			t.Errorf("the interface of two methods lost its link: %v", links)
+		}
+		var implemented []string
+		for _, l := range links {
+			if strings.Contains(l, "implemented_by") {
+				implemented = append(implemented, l)
+			}
+		}
+		if want := []string{"OrderStore ~implemented_by> OrderRepository"}; !slices.Equal(implemented, want) {
+			t.Errorf("implemented_by links = %v, want %v", implemented, want)
+		}
+	})
+
+	t.Run("a configuration key is no node", func(t *testing.T) {
+		var graph map[string]any
+		if err := json.Unmarshal(sampleJSON(t), &graph); err != nil {
+			t.Fatal(err)
+		}
+		graph["nodes"] = append(graph["nodes"].([]any), node("web_package_react", "react", "web/package.json", "L1"))
+		graph["links"] = append(graph["links"].([]any), link("web_src_api_orders", "imports", "web_package_react"))
+		data, err := json.Marshal(graph)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := readSample(t, data); !reflect.DeepEqual(got, g) {
+			t.Errorf("a node of web/package.json changed the graph: %d nodes, %d links", len(got.Nodes), len(got.Links))
+		}
+	})
+
+	t.Run("places and comments", func(t *testing.T) {
+		place := named(t, g, "OrderService.Place()")
+		if got := place.Where(); got != "internal/service/orders.go:30" {
+			t.Errorf("Where() = %q", got)
+		}
+		comments := map[string]string{
+			"OrderService.Place()": "Place prices an order, saves it and tells the customer. A discount applies from the hundredth order on.",
+			"daily_report()":       "Counts the orders of one day.",
+			"orders":               "Every order a customer placed.",
+			"EmailSender.Send()":   "",
+			"orders_by_price":      "",
+		}
+		for name, want := range comments {
+			if got := named(t, g, name).Comment; got != want {
+				t.Errorf("comment of %s = %q, want %q", name, got, want)
+			}
+		}
+		if got := named(t, g, "schema.sql").Where(); got != "internal/store/schema.sql" {
+			t.Errorf("Where() of a file = %q", got)
+		}
+	})
+}
+
+func node(id, label, file, location string) map[string]any {
+	return map[string]any{
+		"id": id, "label": label, "source_file": file, "source_location": location, "file_type": "code", "community": 1,
+	}
+}
+
+func link(source, relation, target string) map[string]any {
+	return map[string]any{"source": source, "target": target, "relation": relation, "confidence": "EXTRACTED"}
+}
+
+func graphJSON(t *testing.T, nodes, links []map[string]any) []byte {
+	t.Helper()
+	// graphify writes an empty list as [], never as null.
+	nodes, links = append([]map[string]any{}, nodes...), append([]map[string]any{}, links...)
+	data, err := json.Marshal(map[string]any{
+		"graph": map[string]any{"graphify_version": ExtractorVersion}, "nodes": nodes, "links": links,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// readMade reads a hand-made graph whose nodes are all in a.ts.
+func readMade(t *testing.T, nodes, links []map[string]any) *Graph {
+	t.Helper()
+	g, err := FromGraphify(bytes.NewReader(graphJSON(t, nodes, links)), fstest.MapFS{}, []string{"a.ts"})
+	if err != nil {
+		t.Fatalf("FromGraphify() error = %v", err)
+	}
+	return g
+}
+
+// iface is an interface I with the methods named, and a type beside it for each of the dispatches.
+func iface(methods []string, dispatches int) (nodes, links []map[string]any) {
+	add := func(id, label string) { nodes = append(nodes, node(id, label, "a.ts", "")) }
+	add("i", "I")
+	for _, m := range methods {
+		add("i_"+m, "."+m+"()")
+		links = append(links, link("i", "method", "i_"+m))
+	}
+	for _, name := range []string{"A", "B", "C", "D"}[:dispatches] {
+		id := strings.ToLower(name)
+		add(id, name)
+		add(id+"_m", ".m()")
+		links = append(links, link(id, "method", id+"_m"), link("i_m", "dispatches_to", id+"_m"))
+	}
+	return nodes, links
+}
+
+func count(links []string, part string) int {
+	n := 0
+	for _, l := range links {
+		if strings.Contains(l, part) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestFromGraphify_Dispatch(t *testing.T) {
+	// with adds one link.
+	with := func(source, relation, target string) func(nodes, links []map[string]any) ([]map[string]any, []map[string]any) {
+		return func(nodes, links []map[string]any) ([]map[string]any, []map[string]any) {
+			return nodes, append(links, link(source, relation, target))
+		}
+	}
+	tests := []struct {
+		name        string
+		methods     []string
+		dispatches  int
+		change      func(nodes, links []map[string]any) ([]map[string]any, []map[string]any)
+		dispatched  int
+		implemented int
+	}{
+		{name: "one method, four types", methods: []string{"m"}, dispatches: 4},
+		{name: "one method, three types", methods: []string{"m"}, dispatches: 3, dispatched: 3, implemented: 3},
+		{name: "two methods, four types", methods: []string{"m", "n"}, dispatches: 4, dispatched: 4, implemented: 4},
+		{name: "a method that is not kept does not count", methods: []string{"m"}, dispatches: 4, change: with("i", "method", "gone")},
+		{
+			name: "a dispatch to what is not kept does not count", methods: []string{"m"}, dispatches: 3,
+			change: with("i_m", "dispatches_to", "gone"), dispatched: 3, implemented: 3,
+		},
+		{name: "already linked", methods: []string{"m"}, dispatches: 1, change: with("a", "references", "i"), dispatched: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			nodes, links := iface(tt.methods, tt.dispatches)
+			if tt.change != nil {
+				nodes, links = tt.change(nodes, links)
+			}
+			got := printed(readMade(t, nodes, links))
+			if n := count(got, "dispatches_to"); n != tt.dispatched {
+				t.Errorf("%d dispatches_to links, want %d: %v", n, tt.dispatched, got)
+			}
+			if n := count(got, "I ~implemented_by>"); n != tt.implemented {
+				t.Errorf("%d implemented_by links, want %d: %v", n, tt.implemented, got)
+			}
+		})
+	}
+}
+
+func TestFromGraphify_OneLinkForAPair(t *testing.T) {
+	nodes := []map[string]any{node("a", "A", "a.ts", ""), node("b", "B", "a.ts", ""), node("c", "C", "a.ts", "")}
+	links := []map[string]any{
+		link("a", "contains", "b"), link("b", "calls", "a"), link("a", "references", "b"),
+		link("a", "calls", "c"), link("a", "contains", "c"),
+		link("a", "calls", "a"), link("a", "calls", "gone"), link("gone", "calls", "a"),
+	}
+	got := printed(readMade(t, nodes, links))
+	if want := []string{"A -calls> C", "B -calls> A"}; !slices.Equal(got, want) {
+		t.Errorf("links = %v, want %v", got, want)
+	}
+}
+
+func TestFromGraphify_HostileNodes(t *testing.T) {
+	long := strings.Repeat("é", 201)
+	at := func(id string, location any) map[string]any {
+		n := node(id, id, "a.ts", "")
+		n["source_location"] = location
+		return n
+	}
+	in := func(id string, community any) map[string]any {
+		n := node(id, id, "a.ts", "L1")
+		n["community"] = community
+		return n
+	}
+	lost := node("c_missing", "c_missing", "a.ts", "L1")
+	delete(lost, "community")
+	rationale := node("r", strings.Repeat("why\n", 200), "a.ts", "L1")
+	rationale["file_type"] = "rationale"
+	nodes := []map[string]any{
+		node("dup", "first", "a.ts", "L2"), node("dup", "second", "a.ts", "L3"),
+		node("out", "outside", "", ""), node("out", "inside", "a.ts", "L2"),
+		node("long", long, "a.ts", "L1"), node("m", ".m()", "a.ts", "L1"), node("orphan", ".o()", "a.ts", "L1"),
+		at("l_empty", ""), at("l_null", nil), at("l_zero", "L0"), at("l_minus", "L-3"), at("l_word", "Lx"),
+		at("l_huge", "L99999999999999999999"), at("l_number", 12), at("l_past", "L4"), at("l_last", "L3"),
+		in("c_fine", 7), in("c_string", "7"), in("c_part", 1.5), in("c_minus", -1), in("c_null", nil), lost,
+		rationale,
+	}
+	links := []map[string]any{link("long", "method", "m"), link("r", "rationale_for", "l_last")}
+	code := fstest.MapFS{"a.ts": {Data: []byte("one\n// two\nthree\n")}}
+
+	g, community, err := read(bytes.NewReader(graphJSON(t, nodes, links)), code, []string{"a.ts"})
+	if err != nil {
+		t.Fatalf("read() error = %v", err)
+	}
+	byID, groups := map[string]Node{}, map[string]int{}
+	for i, n := range g.Nodes {
+		byID[n.ID], groups[n.ID] = n, community[i]
+	}
+	if len(community) != len(g.Nodes) {
+		t.Fatalf("%d communities for %d nodes", len(community), len(g.Nodes))
+	}
+	if got := byID["dup"]; got.Name != "first" || got.Line != 2 {
+		t.Errorf("a duplicate ID kept %q at line %d, want the first", got.Name, got.Line)
+	}
+	if _, kept := byID["out"]; kept {
+		t.Error("a duplicate ID took the second node where the first is outside")
+	}
+	if _, kept := byID["r"]; kept {
+		t.Error("a rationale is a node")
+	}
+	if got, want := byID["long"].Name, strings.Repeat("é", 200); got != want {
+		t.Errorf("a long name has %d bytes, want %d", len(got), len(want))
+	}
+	if got, want := byID["m"].Name, strings.Repeat("é", 200); got != want {
+		t.Errorf("a method of a long type has %d bytes, want %d", len(got), len(want))
+	}
+	if got := byID["orphan"].Name; got != ".o()" {
+		t.Errorf("a method without a type is named %q", got)
+	}
+	for _, id := range []string{"l_empty", "l_null", "l_zero", "l_minus", "l_word", "l_huge", "l_number", "l_past"} {
+		if n, kept := byID[id]; !kept || n.Line != 0 || n.Comment != "" {
+			t.Errorf("%s: kept %v, line %d, comment %q; want kept, 0, none", id, kept, n.Line, n.Comment)
+		}
+	}
+	if got := byID["l_last"]; got.Line != 3 || len(got.Comment) != 400 || !strings.HasPrefix(got.Comment, "why why ") {
+		t.Errorf("the rationale's node has line %d and comment %q", got.Line, got.Comment)
+	}
+	if got := byID["dup"].Comment; got != "" {
+		t.Errorf("line 2 has comment %q", got)
+	}
+	if got := groups["c_fine"]; got != 7 {
+		t.Errorf("community = %d, want 7", got)
+	}
+	for _, id := range []string{"c_string", "c_part", "c_minus", "c_null", "c_missing"} {
+		if got := groups[id]; got != noCommunity {
+			t.Errorf("%s is in community %d, want none", id, got)
+		}
+	}
+}
+
+// opened records the files read.
+type opened struct {
+	fs.FS
+	names []string
+}
+
+func (o *opened) Open(name string) (fs.File, error) {
+	o.names = append(o.names, name)
+	return o.FS.Open(name)
+}
+
+func TestFromGraphify_Reads(t *testing.T) {
+	code := &opened{FS: fstest.MapFS{
+		"a.ts":      {Data: []byte("// One.\nfunction a() {}\n// Two.\nfunction b() {}\n")},
+		"secret.ts": {Data: []byte("// Secret.\nfunction s() {}\n")},
+	}}
+	nodes := []map[string]any{
+		node("a", "a()", "a.ts", "L2"), node("b", "b()", "a.ts", "L4"), node("s", "s()", "secret.ts", "L2"),
+		node("up", "up()", "../up.ts", "L2"), node("gone", "gone()", "gone.ts", "L2"),
+	}
+	g, err := FromGraphify(bytes.NewReader(graphJSON(t, nodes, nil)), code, []string{"a.ts", "gone.ts"})
+	if err != nil {
+		t.Fatalf("FromGraphify() error = %v", err)
+	}
+	slices.Sort(code.names)
+	if want := []string{"a.ts", "gone.ts"}; !slices.Equal(code.names, want) {
+		t.Errorf("opened %v, want %v", code.names, want)
+	}
+	var got []string
+	for _, n := range g.Nodes {
+		got = append(got, n.Where()+" "+n.Comment)
+	}
+	if want := []string{"a.ts:2 One.", "a.ts:4 Two.", "gone.ts:2 "}; !slices.Equal(got, want) {
+		t.Errorf("nodes = %q, want %q", got, want)
+	}
+}
+
+func TestFromGraphify_OtherVersion(t *testing.T) {
+	sample := sampleJSON(t)
+	for name, data := range map[string][]byte{
+		"a later one": bytes.Replace(sample, []byte(`"graphify_version": "0.9.138"`), []byte(`"graphify_version": "0.9.139"`), 1),
+		"none":        bytes.Replace(sample, []byte(`"graphify_version": "0.9.138"`), []byte(`"other": "0.9.138"`), 1),
+		"no graph":    []byte(`{"nodes": [], "links": []}`),
+	} {
+		if bytes.Equal(data, sample) {
+			t.Fatalf("%s: the sample was not changed", name)
+		}
+		g, err := FromGraphify(bytes.NewReader(data), os.DirFS(sampleDir), sampleFiles(t))
+		if !errors.Is(err, ErrExtractorVersion) || g != nil {
+			t.Errorf("%s: FromGraphify() = %v, %v; want ErrExtractorVersion", name, g, err)
+		}
+	}
+}
+
+func TestFromGraphify_OddInput(t *testing.T) {
+	sample := bytes.TrimSpace(sampleJSON(t))
+
+	t.Run("links before nodes", func(t *testing.T) {
+		var parts map[string]json.RawMessage
+		if err := json.Unmarshal(sample, &parts); err != nil {
+			t.Fatal(err)
+		}
+		var data bytes.Buffer
+		data.WriteString(`{"hyperedges": [{"a": [1, {}]}], "links": `)
+		data.Write(parts["links"])
+		data.WriteString(`, "nodes": `)
+		data.Write(parts["nodes"])
+		data.WriteString(`, "graph": `)
+		data.Write(parts["graph"])
+		data.WriteString(`}`)
+		if got, want := readSample(t, data.Bytes()), readSample(t, sample); !reflect.DeepEqual(got, want) {
+			t.Errorf("%d nodes and %d links, want %d and %d", len(got.Nodes), len(got.Links), len(want.Nodes), len(want.Links))
+		}
+	})
+
+	t.Run("a file that is not in the code", func(t *testing.T) {
+		g, err := FromGraphify(bytes.NewReader(sample), fstest.MapFS{}, sampleFiles(t))
+		if err != nil {
+			t.Fatalf("FromGraphify() error = %v", err)
+		}
+		if len(g.Nodes) != 43 || len(g.Links) != 66 {
+			t.Errorf("%d nodes and %d links, want 43 and 66", len(g.Nodes), len(g.Links))
+		}
+	})
+
+	t.Run("nothing", func(t *testing.T) {
+		g := readMade(t, nil, nil)
+		if len(g.Nodes) != 0 || len(g.Links) != 0 || g.FilesRead() != 0 {
+			t.Errorf("graph = %+v, want an empty one", g)
+		}
+	})
+
+	t.Run("a cut file", func(t *testing.T) {
+		files := sampleFiles(t)
+		ends := []int{len(sample) - 1} // all but the closing brace
+		for end := 0; end < len(sample); end += 101 {
+			ends = append(ends, end)
+		}
+		for _, end := range ends {
+			if g, err := FromGraphify(bytes.NewReader(sample[:end]), os.DirFS(sampleDir), files); err == nil || g != nil {
+				t.Fatalf("cut after %d bytes: FromGraphify() = %v, %v; want an error", end, g, err)
+			}
+		}
+	})
+
+	t.Run("another shape", func(t *testing.T) {
+		for _, data := range []string{`[]`, `"graph"`, `{"nodes": {}}`, `{"links": 1}`, `{"nodes": [1]}`, `{"links": [[]]}`, `{"graph": []}`} {
+			if _, err := FromGraphify(strings.NewReader(data), fstest.MapFS{}, nil); err == nil {
+				t.Errorf("FromGraphify(%s) gave no error", data)
+			}
+		}
+	})
+}

@@ -1,0 +1,99 @@
+package codegraph
+
+import (
+	"io/fs"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+const (
+	maxCommentLen = 400 // characters
+	// maxCommentLines is how many lines of a comment are kept, the nearest ones.
+	maxCommentLines = 14
+	// maxWalk bounds the lines looked at above one definition. Skipped lines don't count as
+	// comment lines, so without it a file of decorators would be walked once for each of them.
+	maxWalk = 100
+)
+
+var (
+	openingMark = regexp.MustCompile(`^(/\*\*?|\*/|\*|//+|#+!?|--)\s?`)
+	closingMark = regexp.MustCompile(`\*/$`)
+)
+
+// addComments gives each definition that has no comment the one above it, reading each file
+// once. A line past the end of its file is no line.
+func addComments(g *Graph, code fs.FS) {
+	inFile := make(map[string][]int)
+	for i, n := range g.Nodes {
+		if n.Line > 0 {
+			inFile[n.Path] = append(inFile[n.Path], i)
+		}
+	}
+	for file, nodes := range inFile {
+		data, err := fs.ReadFile(code, file)
+		if err != nil {
+			continue // the graph stands without this file's comments
+		}
+		lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+		above := make(map[int]string) // by line, as many nodes can share one
+		for _, i := range nodes {
+			n := &g.Nodes[i]
+			if n.Line > len(lines) {
+				n.Line = 0
+				continue
+			}
+			if n.Comment != "" {
+				continue
+			}
+			comment, seen := above[n.Line]
+			if !seen {
+				comment = commentAbove(lines, n.Line)
+				above[n.Line] = comment
+			}
+			n.Comment = comment
+		}
+	}
+}
+
+// commentAbove is the comment directly above the definition on a line (1-based, at most
+// len(lines)), without its marks and joined into one line.
+func commentAbove(lines []string, line int) string {
+	var found []string
+	for i := line - 2; i >= 0 && i >= line-1-maxWalk && len(found) < maxCommentLines; i-- {
+		text := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(text, "@") || strings.HasPrefix(text, "export default") {
+			continue
+		}
+		if !isCommentLine(text) {
+			break
+		}
+		text = closingMark.ReplaceAllString(openingMark.ReplaceAllString(text, ""), "")
+		found = append(found, strings.TrimSpace(text))
+	}
+	slices.Reverse(found)
+	comment := strings.TrimSpace(strings.Join(found, " "))
+	comment = strings.ToValidUTF8(strings.ReplaceAll(comment, "\r", " "), "\uFFFD")
+	// A clone, because a comment of one line would otherwise keep its whole file in memory.
+	return strings.Clone(cut(comment, maxCommentLen))
+}
+
+func isCommentLine(text string) bool {
+	for _, mark := range []string{"//", "#", "*", "/*", "--"} {
+		if strings.HasPrefix(text, mark) {
+			return true
+		}
+	}
+	return strings.HasSuffix(text, "*/")
+}
+
+// cut returns the first n characters of s, in memory of their own when that is not all of it.
+func cut(s string, n int) string {
+	for i := range s {
+		if n == 0 {
+			return strings.Clone(s[:i])
+		}
+		n--
+	}
+	return s
+}

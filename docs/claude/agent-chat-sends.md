@@ -15,9 +15,9 @@
 | Waiting: loom lists it | the session object's `undelivered` | `WaitingRows`: its mode, **Send now** while a turn runs, **Cancel** while loom holds it, or loom's `failed` reason |
 | Handed over: it left the list and its turn is not read yet | the browser's memory | `WaitingRows`, the message alone |
 | A command that waits for its turn (below) | the browser's memory | `WaitingRows`, "Runs when the agent is free" |
-| Read mid-turn (`next_step` only): no turn will show it | the browser's `localStorage` (`web/src/utils/agentSteered.ts`) | `TurnList`, inside the transcript |
+| Read mid-turn (`next_step`, or lost to loom's cut, below): no turn will show it | the browser's `localStorage` (`web/src/utils/agentSteered.ts`) | `TurnList`, inside the transcript |
 
-`rows` builds every row but the read mid-turn one; `settle` ends a send or, for a `next_step` one, hands it to Read mid-turn. A failed POST leaves the message in its row, not in the box. A reload forgets the sending, not-sent and command rows; a waiting row comes back from loom, and a `next_step` message in the stored record is followed again.
+`rows` builds every row but the read mid-turn one; `settle` ends a send or hands it to Read mid-turn. A failed POST leaves the message in its row, not in the box. A reload forgets the sending, not-sent and command rows; a waiting row comes back from loom, and a `next_step` message in the stored record is followed again.
 
 The browser records only what it sent. Loom's list also holds messages from other devices and the `loom` CLI; those are waiting rows while loom lists them and are not followed afterwards.
 
@@ -105,7 +105,7 @@ Each of these is a rule of `web/src/utils/agentSends.ts` or `web/src/hooks/useAg
 - **Turn ids restart with each conversation** (`/clear`), so `inConversation` resets every `sinceTurn` when the conversation changes.
 - **A send made before the transcript's first page holds its POST** for that page, briefly (`firstPage`, `anchor`). With no `sinceTurn`, an old turn with the same text ("yes") carries the send, and its row goes. A send whose page never came, and one restored from the record, is matched by the browser's time for it (`sentAt`, less `CLOCK_MARGIN_MS`) until loom's `queued` is known.
 - **A send still out is never settled**: its POST may yet be refused, and its row is what shows that.
-- **A `next_step` send is not given up while its turn may be on a page not loaded** (`reachesBack`, the `earlier` argument of `settle` and `rows`): no mark, and no handed row, until the loaded turns reach back to it. Marked read, it shows a second time beside its turn once that page loads.
+- **A send that would be marked read mid-turn (`mayGoUnshown`) is not given up while its turn may be on a page not loaded** (`reachesBack`, the `earlier` argument of `settle` and `rows`): no mark, and no handed row, until the loaded turns reach back to it. Marked read, it shows a second time beside its turn once that page loads.
 - **An entry loom lists as `failed` is never taken as read mid-turn**, and its stored record goes as soon as it is seen, on every host (`forgetSteered`; Dismiss removes it too), or a reload after loom drops the entry brings it back as read.
 - **The stored record is written before the store changes** (`apply`, and the `settle` effect): the render that drops a row reads `localStorage` to draw the message in the transcript.
 - **A turns read is asked for, on a timer, until one lands** after a message leaves the list: an idle agent's turns are not polled, and the send is only given up by a read begun late enough (`HANDED_WAIT_MS`). A read of an earlier page doesn't count.
@@ -114,9 +114,10 @@ Each of these is a rule of `web/src/utils/agentSends.ts` or `web/src/hooks/useAg
 
 ### Matching by words and files
 
-- **An entry** (`mayBe`) is a send's message when it starts with the typed words, only Weaver's blocks follow, its files are the send's by id, and its mode fits.
+- **An entry** (`mayBe`) is a send's message when it starts with the typed words, only Weaver's blocks follow, its files are the send's by id, it has tags if the send has and none if not, and its mode fits.
 - **A turn** (`carries`) carries a message without files when a part's words hold its words. One with files goes by their ids: a part's file block names them all, or, cut short, names none but the send's.
 - **A cut turn** matches by words when it ends inside them, or, for a message with files, ends behind them before the file block names a file whole (`cutInWords`, `cutInFiles`, `mayStartFiles`). A files-only message cut before its block matches nothing.
+- **A message no turn shows, with a cut turn begun after it, is drawn as read mid-turn whatever its mode:** loom's cut may have taken it (`settle`, `mayGoUnshown`). Claude can merge it behind a message whose tags' details fill all that loom keeps, and a message that goes without a word is sent again. One lost some other way shows as read then too.
 - **Files are strict** because two messages "Look" with different files must not carry each other. A message wrongly taken as carried is lost without a word.
 
 ### Retry and Edit

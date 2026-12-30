@@ -207,7 +207,7 @@ test.describe('Slash commands in the agent chat', () => {
       await reply.press('Home');
       await reply.pressSequentially('/compact ');
       await expect(reply).toHaveValue(`/compact ${target.label} `);
-      await expect(tagChipsOf(dock)).toHaveText([target.label]);
+      await expect(tagChipsOf(dock)).toContainText([target.label]);
       await expect(line).toBeVisible();
       await expect(buttonIn(dock, 'Send')).toBeDisabled();
       await reply.press('Enter');

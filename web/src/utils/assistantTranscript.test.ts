@@ -865,7 +865,8 @@ describe('a message sent while a turn runs', () => {
   // What can happen to the chat, each as the hook applies it.
   type Step = (b: Both) => Both
   const listed = (...waiting: AssistantWaitingMessage[]): Step => (b) => receiveEvent(b.state, b.sends, 'c', ev({ seq: 0, type: 'waiting', waiting, busy: true }))
-  const stored = (id: string, text = 'next'): Step => (b) => receiveEvent(b.state, b.sends, 'c', ev({ seq: 0, type: 'user_message', message: userMessage(id, text) }))
+  const stored = (id: string, waiting_id?: string): Step => (b) =>
+    receiveEvent(b.state, b.sends, 'c', ev({ seq: 0, type: 'user_message', message: userMessage(id, 'next'), waiting_id }))
   const answered = (key: string, answer: AssistantSendAnswer): Step => (b) => {
     const next = acceptAnswer(b.state, b.sends, key, answer)
     return { state: next.state!, sends: next.sends }
@@ -916,7 +917,7 @@ describe('a message sent while a turn runs', () => {
     const load: [string, Step] = ['a load', read({ waiting: [entry('w1')] })]
     const handed: [string, Step] = ['the hand-over', listed(entry('w1', { state: 'handed' }))]
     const readLoad: [string, Step] = ['a load after it was read', read({ messages: [userMessage('m1', 'hi'), userMessage('m2', 'next')] })]
-    const taken: [string, Step][] = [['its message', stored('m2')], ['the list without it', listed()]]
+    const taken: [string, Step][] = [['its message', stored('m2', 'w1')], ['the list without it', listed()]]
     const orders: [string, Step][][] = [
       [waits, answer, handed, ...taken],
       [answer, waits, handed, ...taken],
@@ -925,6 +926,7 @@ describe('a message sent while a turn runs', () => {
       [load, answer, waits, handed, ...taken],
       [load, waits, handed, answer, ...taken],
       [handed, ...taken, answer],
+      [...taken, answer],
       [waits, handed, taken[0], answer, taken[1]],
       [answer, ...taken],
       [readLoad, answer, ...taken],
@@ -1008,7 +1010,7 @@ describe('a message sent while a turn runs', () => {
   it('goes from the list with the message that was given to Claude Code, not with an equal one behind it', () => {
     const now = sent(sent(start()), 'send-2', 'now')
     const list = listed(entry('w2', { mode: 'now', state: 'handed' }), entry('w1'))(now)
-    const next = stored('m2')(list)
+    const next = stored('m2', 'w2')(list)
     expect(shown(next)).toEqual({ bubbles: ['m2'], rows: ['w1'] })
     expect(next.sends.map((x) => x.key)).toEqual(['send-1'])
   })
@@ -1016,12 +1018,18 @@ describe('a message sent while a turn runs', () => {
   it("leaves this tab's send when the message is another tab's", () => {
     const b = sent(start({ waiting: [entry('w1', { state: 'handed' })] }))
     expect(shown(b).rows).toEqual(['w1', 'send-1'])
-    expect(shown(stored('m2')(b))).toEqual({ bubbles: ['m2'], rows: ['send-1'] })
+    expect(shown(stored('m2', 'w1')(b))).toEqual({ bubbles: ['m2'], rows: ['send-1'] })
   })
 
   it('takes the place of the failed row it is a retry of, but the same words sent anew do not', () => {
     const failed = start({ turn_in_flight: false, waiting: [entry('w1', { state: 'failed' })] })
-    walk(failed, [['its message', stored('m2')], ['the list without it', listed()]])
+    walk(failed, [['its message', stored('m2', 'w1')], ['the list without it', listed()]])
+    // Another tab sent the same words as a message of their own.
+    expect(shown(stored('m2')(failed))).toEqual({ bubbles: ['m2'], rows: ['w1'] })
+    expect(applyAssistantEvent(failed.state, ev({ seq: 0, type: 'user_message', message: userMessage('m2', 'next') })).waiting).toHaveLength(1)
+    // A load while the retry was being sent held both; its message, announced again, says which row it was.
+    const both = read({ messages: [userMessage('m1', 'hi'), userMessage('m2', 'next')], waiting: failed.state.waiting })(failed)
+    expect(shown(stored('m2', 'w1')(both))).toEqual({ bubbles: ['m2'], rows: [] })
     expect(shown(stored('m2')(sent(failed)))).toEqual({ bubbles: ['m2'], rows: ['w1'] })
     // Sent anew while a turn runs: a row beside the failed one until the list holds both.
     const again = sent(start({ waiting: [entry('w1', { state: 'failed' })] }))
@@ -1029,11 +1037,95 @@ describe('a message sent while a turn runs', () => {
     expect(shown(listed(entry('w1', { state: 'failed' }))(again)).rows).toEqual(['w1', 'send-1'])
   })
 
+  it("leaves a send made before its chat was loaded when another tab retries a failed message with its words", () => {
+    const { sends } = startSend(null, [], { key: 'send-1', chat: 'c', text: 'next', tags: [], mode: 'next_step' })
+    const b = read({ waiting: [entry('w1', { state: 'failed' })] })({ ...start(), sends })
+    expect(shown(b)).toEqual({ bubbles: ['send-1'], rows: ['w1'] })
+    expect(shown(stored('m2', 'w1')(b))).toEqual({ bubbles: ['send-1', 'm2'], rows: [] })
+  })
+
+  it('a message that never waited settles the send that waits for nothing', () => {
+    const waits = listed(entry('w1'))(sent(start()))
+    const two = sent({ ...waits, state: { ...waits.state, turnInFlight: false } }, 'send-2')
+    expect(shown(two)).toEqual({ bubbles: ['send-2'], rows: ['w1'] })
+    const next = stored('m2')(two)
+    expect(shown(next)).toEqual({ bubbles: ['m2'], rows: ['w1'] })
+    expect(next.sends.map((x) => x.key)).toEqual(['send-1'])
+  })
+
   it('a now message whose stop ended the process leaves the list for its bubble', () => {
     const now = listed(entry('w1', { mode: 'now' }))(sent(start(), 'send-1', 'now'))
     const answer: [string, Step] = ['the answer', answered('send-1', { message: userMessage('m2', 'next') })]
-    walk(now, [answer, ['its message', stored('m2')], ['the list without it', listed()]])
-    walk(now, [['its message', stored('m2')], answer, ['the list without it', listed()]])
+    const event: [string, Step] = ['its message', stored('m2', 'w1')]
+    const gone: [string, Step] = ['the list without it', listed()]
+    const early: [string, Step] = ['a load from before it', read({ waiting: [entry('w1', { mode: 'now' })] })]
+    const late: [string, Step] = ['a load', read({ messages: [userMessage('m1', 'hi'), userMessage('m2', 'next')] })]
+    for (const order of [[answer, event, gone], [event, answer, gone], [answer, early, event, gone], [answer, late, event, gone]]) {
+      const end = walk(now, order)
+      expect(shown(end)).toEqual({ bubbles: ['m2'], rows: [] })
+      expect(end.sends).toEqual([])
+    }
+    // The entry was another tab's equal message: its row stays, and this one's comes with its announcement.
+    const other = stored('m2')(answer[1](now))
+    expect(shown(other)).toEqual({ bubbles: ['m2'], rows: ['w1'] })
+    expect(other.sends).toEqual([])
+    const held = read({ messages: [userMessage('m1', 'hi'), userMessage('m2', 'next')], waiting: now.state.waiting })(answer[1](now))
+    expect(shown(held)).toEqual({ bubbles: ['m2'], rows: ['w1'] })
+    expect(held.sends).toEqual([])
+    // Or with the load or the list that shows that entry gone.
+    expect(shown(read()(answer[1](now)))).toEqual({ bubbles: ['send-1'], rows: [] })
+    expect(shown(gone[1](answer[1](now)))).toEqual({ bubbles: ['send-1'], rows: [] })
+  })
+
+  describe("beside another tab's equal message, which waits for the turn this one opens", () => {
+    const theirs = entry('w1', { mode: 'when_finished' })
+    const opened = () => sent(start({ turn_in_flight: false }), 'send-1', 'when_finished')
+    const list: [string, Step] = ['theirs listed', listed(theirs)]
+    const event: [string, Step] = ['its message', stored('m2')]
+    const answer: [string, Step] = ['the answer', answered('send-1', { message: userMessage('m2', 'next') })]
+    const load: [string, Step] = ['a load', read({ messages: [userMessage('m1', 'hi'), userMessage('m2', 'next')], waiting: [theirs] })]
+    const rest: [string, Step][] = [
+      ['their hand-over', listed({ ...theirs, state: 'handed' })],
+      ['their message', stored('m3', 'w1')],
+      ['the list without it', listed()],
+    ]
+
+    it('both stay on screen from the first word of which is which', () => {
+      // The list alone does not tell: the entry may as well be this tab's message, so the two show as one until then.
+      const after = list[1](opened())
+      expect(shown(after)).toEqual({ bubbles: [], rows: ['w1'] })
+      for (const [first, ...order] of [[event, answer, ...rest], [answer, event, ...rest], [load, answer, event, ...rest], [event, ...rest, answer], [answer, load, ...rest]]) {
+        const known = first[1](after)
+        expect(shown(known).rows, first[0]).toEqual(['w1'])
+        const end = walk(known, order, 2)
+        expect(shown(end)).toEqual({ bubbles: ['m2', 'm3'], rows: [] })
+        expect(end.sends).toEqual([])
+      }
+    })
+
+    it('both are there from the list on when this one was answered or announced before it', () => {
+      for (const [before, ...order] of [[answer, list, event, ...rest], [event, list, answer, ...rest]]) {
+        const [next, ...later] = order
+        expect(shown(walk(next[1](before[1](opened())), later, 2))).toEqual({ bubbles: ['m2', 'm3'], rows: [] })
+      }
+    })
+
+    it('this one comes back when theirs was taken back', () => {
+      const end = walk(opened(), [list, ['the list without it', listed()], answer, event])
+      expect(shown(end)).toEqual({ bubbles: ['m2'], rows: [] })
+      const loaded = walk(opened(), [list, ['a load without it', read()], event, answer])
+      expect(shown(loaded)).toEqual({ bubbles: ['m2'], rows: [] })
+      // The entry was this one after all: its answer says so, and it does not come back.
+      expect(count(answered('send-1', { waiting: theirs })(listed()(list[1](opened()))))).toBe(0)
+    })
+
+    it('a row of this tab is taken for the entry before a bubble', () => {
+      const two = sent(opened(), 'send-2', 'when_finished')
+      expect(shown(two)).toEqual({ bubbles: ['send-1'], rows: ['send-2'] })
+      const end = walk(two, [list, event, answer, ["the row's answer", answered('send-2', { waiting: theirs })], ...rest], 2)
+      expect(shown(end)).toEqual({ bubbles: ['m2', 'm3'], rows: [] })
+      expect(shown(list[1](two))).toEqual({ bubbles: ['send-1'], rows: ['w1'] })
+    })
   })
 
   it('goes on the list where the server puts it', () => {

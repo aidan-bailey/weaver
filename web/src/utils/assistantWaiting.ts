@@ -14,18 +14,20 @@ export function sameText(send: Pick<PendingSend, 'text'>, text: string | undefin
 
 /**
  * The sends without an answer that the list already holds, as entry ids by send key. A send keeps the entry it was
- * given (`waitingId`); another takes the first with its text and mode that no other send has and that was not there
- * before it (`known`). An entry goes to one send.
+ * given (`waitingId`). Another takes the first with its text and mode that no other send has, that was not there
+ * before it (`known`) and has not failed: nothing says yet which entry a send is, so this is a guess, which its answer
+ * or its announcement settles. A send drawn as a row chooses before one drawn as a message, which was not expected to
+ * wait. An entry goes to one send.
  */
 function claims(waiting: AssistantWaitingMessage[], sends: PendingSend[]): Map<string, string> {
   const taken = new Set(sends.map((x) => x.waitingId))
   const claimed = new Map<string, string>()
-  for (const send of sends) {
+  for (const send of [...sends.filter((x) => x.row), ...sends.filter((x) => !x.row)]) {
     if (send.id !== undefined) continue
     const entry = waiting.find((w) =>
       send.waitingId !== undefined
         ? w.id === send.waitingId
-        : !taken.has(w.id) && w.mode === send.mode && sameText(send, w.text) && !send.known?.includes(w.id),
+        : !taken.has(w.id) && w.state !== 'failed' && w.mode === send.mode && sameText(send, w.text) && !send.known?.includes(w.id),
     )
     if (!entry) continue
     taken.add(entry.id)
@@ -36,7 +38,9 @@ function claims(waiting: AssistantWaitingMessage[], sends: PendingSend[]): Map<s
 
 /**
  * The server's list as it is now. Each of `chat`'s sends that it holds becomes that entry, also one drawn as a
- * message because no turn seemed to run, and one whose entry has left the list is settled: it was read, or taken back.
+ * message because no turn seemed to run. A send whose entry has left the list is settled: it was read, or taken back.
+ * Not so one that was drawn as a message or is stored: the entry was another's. It is a message again, for the caller
+ * to draw.
  */
 export function listWaiting(
   s: TranscriptState,
@@ -45,12 +49,17 @@ export function listWaiting(
   waiting: AssistantWaitingMessage[],
 ): { state: TranscriptState; sends: PendingSend[] } {
   const claimed = claims(waiting, sends.filter((x) => x.chat === chat))
-  const left = (x: PendingSend) => x.chat === chat && x.id === undefined && x.waitingId !== undefined && !claimed.has(x.key)
+  const next = sends.flatMap((x): PendingSend[] => {
+    if (x.chat !== chat) return [x]
+    const id = claimed.get(x.key)
+    if (id !== undefined) return [x.waitingId === id ? x : { ...x, row: true, bubble: !x.row, waitingId: id }]
+    if (x.waitingId === undefined || waiting.some((w) => w.id === x.waitingId)) return [x]
+    if (x.id === undefined && !x.bubble) return []
+    return [{ ...x, row: false, bubble: undefined, waitingId: undefined, known: [...(x.known ?? []), x.waitingId] }]
+  })
   return {
     state: { ...s, waiting, items: claimed.size > 0 ? s.items.filter((i) => !claimed.has(i.key)) : s.items },
-    sends: sends
-      .filter((x) => !left(x))
-      .map((x) => (claimed.has(x.key) ? { ...x, row: true, waitingId: claimed.get(x.key) } : x)),
+    sends: next,
   }
 }
 

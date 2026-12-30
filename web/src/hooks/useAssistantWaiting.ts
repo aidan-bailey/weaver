@@ -1,6 +1,6 @@
 // Stop, and what a person can do with a waiting message, in an assistant chat. The rows are the server's list, so
 // nothing here changes them: the chat's stream says what came of an action, or a new read of the chat does.
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import { cancelWaitingMessage, interruptAssistant, retryWaitingMessage, sendWaitingNow } from '@/api/assistant'
@@ -35,6 +35,15 @@ export function useAssistantWaiting(conversationId: string | null, reload: () =>
   const [notice, setNotice] = useState<{ chat: string; text: string } | null>(null)
   // The calls that are out, by chat and message, so a double click makes one.
   const out = useRef(new Set<string>())
+  const current = useRef(conversationId)
+  useEffect(() => {
+    current.current = conversationId
+  }, [conversationId])
+
+  /** Reads `chat` again, unless the user has gone to another since: `reload` is of the chat on screen. */
+  function reloadIfShown(chat: string): void {
+    if (current.current === chat) reload()
+  }
 
   /**
    * Makes one call at a time for `what`, and `mark`s it as out. One that failed reloads the chat, since that is not as
@@ -53,7 +62,7 @@ export function useAssistantWaiting(conversationId: string | null, reload: () =>
     } catch (err: unknown) {
       const text = waitingActionError(err, t)
       if (text !== null) setNotice({ chat, text })
-      reload()
+      reloadIfShown(chat)
     }
     out.current.delete(id)
     mark(chat, false)
@@ -63,7 +72,7 @@ export function useAssistantWaiting(conversationId: string | null, reload: () =>
     const mark = (chat: string, on: boolean) => setStopping((now) => (on ? chat : now === chat ? null : now))
     void call(STOP, mark, async (chat) => {
       // Nothing ran: the chat shows a turn that is over.
-      if (!(await interruptAssistant(chat))) reload()
+      if (!(await interruptAssistant(chat))) reloadIfShown(chat)
     })
   }
 

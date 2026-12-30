@@ -69,6 +69,11 @@ describe('assistantWaitingRows', () => {
     expect(both(entry('w1'), send('send-1'), [send('send-2', { waitingId: 'w1' })])).toEqual(shown)
   })
 
+  it('never takes a failed message for a send, also when the send was made before its chat was loaded', () => {
+    expect(keys([entry('w1', { state: 'failed' })], [send('send-1')])).toEqual([['waiting', 'w1'], ['sending', 'send-1']])
+    expect(keys([entry('w1', { state: 'failed' })], [send('send-1', { waitingId: 'w1' })])).toEqual([['waiting', 'w1']])
+  })
+
   it('keeps a send with its entry when Send now changed the mode of that', () => {
     expect(keys([entry('w1', { mode: 'now' })], [send('send-1', { waitingId: 'w1' })])).toEqual([['waiting', 'w1']])
   })

@@ -195,7 +195,7 @@ export function keepOlder(prev: TranscriptState | null, fresh: TranscriptState):
  * a tab with sends out.
  */
 export function applyAssistantEvent(s: TranscriptState, e: AssistantEvent): TranscriptState {
-  if (e.type === 'user_message') return e.message ? adoptUserMessage(s, [], '', e.message).state : s
+  if (e.type === 'user_message') return e.message ? adoptUserMessage(s, [], '', e.message, e.waiting_id).state : s
   if (e.type === 'waiting') return { ...listWaiting(s, [], '', e.waiting ?? []).state, turnInFlight: e.busy === true }
   if (e.seq <= s.lastSeq) return s
   const next: TranscriptState = { ...s, lastSeq: e.seq }
@@ -298,9 +298,11 @@ export interface PendingSend {
   mode?: ChatSendMode | null
   /** It is drawn as a waiting row, not as a message of the transcript. */
   row?: boolean
-  /** The waiting message the server listed it as, before its answer. */
+  /** The entry of the waiting list it is taken for, by its words, until its answer or its announcement tells. */
   waitingId?: string
-  /** The waiting messages it is not: those listed when it was sent, and those that proved to be another send's. */
+  /** It was drawn as a message before it was taken for that entry. */
+  bubble?: boolean
+  /** The waiting messages it is not: those listed when it was sent, those that proved to be another send's, and one that left the list. */
   known?: string[]
 }
 
@@ -338,7 +340,7 @@ export function unloadedTranscript(sends: PendingSend[]): TranscriptState | null
 export function startSend(
   s: TranscriptState | null,
   sends: PendingSend[],
-  send: Omit<PendingSend, 'id' | 'after' | 'row' | 'waitingId' | 'known'>,
+  send: Omit<PendingSend, 'id' | 'after' | 'row' | 'bubble' | 'waitingId' | 'known'>,
 ): { state: TranscriptState | null; sends: PendingSend[] } {
   const started: PendingSend = {
     ...send,
@@ -350,50 +352,38 @@ export function startSend(
 }
 
 /**
- * The waiting message a stored one was, and the send of either. The stored message has an id of its own, and the
- * list without the waiting one comes just after it, so they are matched by text: the entry given to Claude Code
- * first, then a send not listed, then any other entry (a failed message sent again).
- */
-function settledBy(
-  waiting: AssistantWaitingMessage[],
-  mine: PendingSend[],
-  m: AssistantMessage,
-): { send?: PendingSend; entry?: AssistantWaitingMessage } {
-  const answered = mine.find((x) => x.id === m.id)
-  if (answered) return { send: answered }
-  const same = waiting.filter((w) => w.text.trim() === (m.content.text ?? '').trim())
-  let entry = same.find((w) => w.state === 'handed')
-  if (!entry) {
-    const send = mine.find((x) => x.id === undefined && x.waitingId === undefined && sameText(x, m.content.text))
-    if (send) return { send }
-    entry = same[0]
-  }
-  return { entry, send: entry && mine.find((x) => x.waitingId === entry.id) }
-}
-
-/**
- * A user message the server announced as stored. One already shown changes
- * nothing (the server may announce it twice). Else it takes the place of the
- * send of `chat` it is, by id, or by text while the send has no id yet; that
- * send is settled and leaves the list. So does the waiting message it was.
- * With no such send (another tab's message, one that waited) it goes at the
- * end. Its turn is running.
+ * A user message the server announced as stored; its turn is running. `waitingId` is the waiting message it was, if it
+ * was one: that entry leaves the list. The send of `chat` it was is settled: the one with its id, else the one taken
+ * for that entry, or, for a message that is on no list here, the first unanswered send with its text that is taken for
+ * no entry. The message takes the place of what was drawn for the send, else it goes at the end. One already shown (the
+ * server may announce it twice) is not added again.
  */
 export function adoptUserMessage(
   s: TranscriptState,
   sends: PendingSend[],
   chat: string,
   m: AssistantMessage,
+  waitingId?: string,
 ): { state: TranscriptState; sends: PendingSend[] } {
-  if (s.items.some((i) => i.key === m.id)) return { state: s, sends }
-  const { send, entry } = settledBy(s.waiting, sends.filter((x) => x.chat === chat), m)
+  const shown = s.items.some((i) => i.key === m.id)
+  if (shown && waitingId === undefined) return { state: s, sends }
+  const mine = sends.filter((x) => x.chat === chat)
+  const entry = s.waiting.find((w) => w.id === waitingId)
+  const named =
+    mine.find((x) => x.id === m.id) ?? mine.find((x) => x.id === undefined && x.waitingId !== undefined && x.waitingId === waitingId)
+  // An entry on the list that no send was taken for is another tab's, or a retry.
+  const byText = () =>
+    mine.find(
+      (x) => x.id === undefined && x.waitingId === undefined && sameText(x, m.content.text) && !(waitingId && x.known?.includes(waitingId)),
+    )
+  const send = named ?? (shown || entry ? undefined : byText())
+  const rest = send ? sends.filter((x) => x !== send) : sends
+  const waiting = entry ? s.waiting.filter((w) => w !== entry) : s.waiting
+  if (shown) return { state: { ...s, waiting }, sends: rest }
   const item = itemFromMessage(m)
   const drawn = send !== undefined && s.items.some((i) => i.key === send.key)
   const items = drawn ? s.items.map((i) => (i.key === send.key ? item : i)) : [...s.items, item]
-  return {
-    state: { ...s, items, waiting: entry ? s.waiting.filter((w) => w !== entry) : s.waiting, turnInFlight: true },
-    sends: send ? sends.filter((x) => x !== send) : sends,
-  }
+  return { state: { ...s, items, waiting, turnInFlight: true }, sends: rest }
 }
 
 /** One streamed event of `chat`, for a tab that may have sends out to it. */
@@ -403,10 +393,11 @@ export function receiveEvent(
   chat: string,
   e: AssistantEvent,
 ): { state: TranscriptState; sends: PendingSend[] } {
-  if (e.type === 'user_message' && e.message) return adoptUserMessage(s, sends, chat, e.message)
+  if (e.type === 'user_message' && e.message) return adoptUserMessage(s, sends, chat, e.message, e.waiting_id)
   if (e.type === 'waiting') {
     const next = listWaiting(s, sends, chat, e.waiting ?? [])
-    return { state: { ...next.state, turnInFlight: e.busy === true }, sends: next.sends }
+    const undrawn = next.sends.filter((x) => x.chat === chat && !x.row && !s.items.some((i) => i.key === x.key))
+    return { state: { ...withUnconfirmed(next.state, undrawn).state, turnInFlight: e.busy === true }, sends: next.sends }
   }
   return { state: applyAssistantEvent(s, e), sends }
 }
@@ -466,12 +457,12 @@ function withEntry(waiting: AssistantWaitingMessage[], entry: AssistantWaitingMe
 
 /**
  * The view's waiting list, with the messages accepted while the view was read that it is too old to have. One listed
- * before its answer, or stored by now, is not missing: it was read or taken back.
+ * before its answer, or stored by now (known by its text), is not missing: it was read or taken back.
  */
 function waitingWith(page: TranscriptState, accepted: AcceptedSend[], chat: string): AssistantWaitingMessage[] {
   const taken = new Set<string | undefined>()
   return accepted.reduce((list, { send, entry }) => {
-    if (send.chat !== chat || send.waitingId === entry.id) return list
+    if (send.chat !== chat || send.waitingId === entry.id || send.known?.includes(entry.id)) return list
     const stored = storedAs(page.items, send, taken)
     if (!stored) return withEntry(list, entry)
     taken.add(stored.key)
@@ -483,7 +474,8 @@ function waitingWith(page: TranscriptState, accepted: AcceptedSend[], chat: stri
 function unrowStored(page: TranscriptState, sends: PendingSend[]): PendingSend[] {
   const taken = new Set(sends.map((x) => x.id))
   return sends.map((x) => {
-    const stored = x.row && x.waitingId === undefined ? storedAs(page.items, x, taken) : undefined
+    if (x.row && x.id !== undefined && page.items.some((i) => i.key === x.id)) return { ...x, row: false }
+    const stored = x.row && x.id === undefined && x.waitingId === undefined ? storedAs(page.items, x, taken) : undefined
     if (!stored) return x
     taken.add(stored.key)
     return { ...x, row: false }
@@ -543,16 +535,17 @@ export function answerSend(
   if (s?.items.some((i) => i.key === messageId)) {
     return { state: { ...s, items: s.items.filter((i) => i.key !== key) }, sends: sends.filter((x) => x !== send) }
   }
-  const stored: PendingSend = { ...send, id: messageId, row: undefined, waitingId: undefined }
+  const stored: PendingSend = { ...send, id: messageId, row: undefined, bubble: undefined, waitingId: undefined }
   const shown = s === null || s.items.some((i) => i.key === key)
   return { state: shown ? s : drawSend(s, stored), sends: sends.map((x) => (x === send ? stored : x)) }
 }
 
 /**
- * The send `key` was answered. With a stored message it is as `answerSend` says, and the waiting message it was
- * listed as, if any, gives way to it (a `now` message whose stop ended the process is sent as a turn of its own).
- * With a waiting message the send is settled: the list has the message from here on, added now when it was not
- * listed yet. A send that is not shown was read already, and adds nothing. Nothing changes when an event or a load
+ * The send `key` was answered. With a stored message it is as `answerSend` says, and an entry it was taken for stays:
+ * it is another's. Only a `now` message can be stored after it waited (its stop ended the process), so one taken for an
+ * entry stays that row until its announcement, a moment later, says whether it was. With a waiting message the send is settled: the list has the message from here on, added now when it was not
+ * listed yet. A send that is not shown was read already, and one whose entry left the list was taken back: they add
+ * nothing. Nothing changes when an event or a load
  * settled it first.
  */
 export function acceptAnswer(
@@ -564,8 +557,11 @@ export function acceptAnswer(
   const send = sends.find((x) => x.key === key)
   if (!send) return { state: s, sends }
   if ('message' in answer) {
-    const given = s && send.waitingId !== undefined ? { ...s, waiting: s.waiting.filter((w) => w.id !== send.waitingId) } : s
-    return answerSend(given, sends, key, answer.message.id)
+    const { id } = answer.message
+    if (s && send.waitingId !== undefined && send.mode === 'now' && !s.items.some((i) => i.key === id)) {
+      return { state: s, sends: sends.map((x) => (x === send ? { ...x, id } : x)) }
+    }
+    return answerSend(s, sends, key, id)
   }
   const { waiting: entry } = answer
   const rest = sends
@@ -577,7 +573,7 @@ export function acceptAnswer(
       return { ...x, waitingId, known: [...(x.known ?? []), entry.id] }
     })
   if (s === null) return { state: s, sends: rest }
-  const shown = send.row === true || s.items.some((i) => i.key === key)
+  const shown = !send.known?.includes(entry.id) && (send.row === true || s.items.some((i) => i.key === key))
   return {
     state: {
       ...s,

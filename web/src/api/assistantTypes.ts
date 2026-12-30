@@ -50,6 +50,8 @@ export interface AssistantEvent {
   busy?: boolean
   /** On user_message: the stored message. */
   message?: AssistantMessage
+  /** On user_message: the waiting message it was; absent when it never waited. */
+  waiting_id?: string
   /** On waiting: the whole list, in order. */
   waiting?: AssistantWaitingMessage[]
   /** The tool call's input, on approval_requested only; absent when the runner left it out as too large. */

@@ -238,7 +238,9 @@ wanted.
      worker's is in it.
    - With `GRAPHIFY_ROOT` set, as in the worker's image, it runs as `nobody` inside that directory
      (`SysProcAttr` with `Chroot`, `Credential` and `Setpgid`), and the export is written there. It
-     has the worker's network, but nothing to sign in anywhere with.
+     has the worker's network, but nothing to sign in anywhere with. Its work directory has mode 0755
+     there, since `nobody` has to enter it, and 0700 without a root, where other users share the
+     temporary directory.
    - If that is refused, the build fails with `code_graph_extractor_blocked`. It never falls back to
      running outside the directory. Docker's default rights allow it. A container that drops
      `SYS_CHROOT`, `SETUID`, `SETGID` or `CHOWN`, or runs as another user, doesn't, and one that drops
@@ -248,6 +250,9 @@ wanted.
    - It is the first process the kernel kills when memory runs out, as git is today. It has no
      `/proc`, so the worker writes its `oom_score_adj` from outside, right after the start.
    - It has `CODE_GRAPH_TIMEOUT` (5 minutes), after which the whole group is killed.
+   - Nothing of it outlives the build, or it could read the next repository's code. The group is killed
+     after a normal end too, and with a root so is what left the group, which becomes a child of the
+     worker, PID 1 in its container. The root's `/dev/shm` is emptied with the work directory.
    - The version in its output must be the pinned one, or the build fails with
      `code_graph_extractor_version`.
 3. **Trim.** Weaver reads `graph.json` as a stream and keeps what the tools and the page use, with

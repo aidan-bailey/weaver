@@ -50,19 +50,22 @@ func FromGraphify(r io.Reader, code fs.FS, files []string) (*Graph, error) {
 // read is FromGraphify without the groups, and with graphify's community of each node, by the
 // node's index.
 func read(r io.Reader, code fs.FS, files []string) (*Graph, []int, error) {
-	raw, err := decodeExtraction(r, files)
+	raw, err := decodeExtraction(r, files, graphifyLimits)
 	if err != nil {
 		return nil, nil, fmt.Errorf("reading graph.json: %w", err)
 	}
 
-	slices.SortFunc(raw.nodes, func(a, b rawNode) int { return strings.Compare(a.id, b.id) })
+	slices.SortFunc(raw.nodes, func(a, b rawNode) int { return strings.Compare(raw.words[a.id], raw.words[b.id]) })
 	g := &Graph{Nodes: make([]Node, len(raw.nodes))}
 	community := make([]int, len(raw.nodes))
-	index := make(map[string]int, len(raw.nodes))
+	index := make([]int, len(raw.words)) // word -> the node it is the ID of, or -1
+	for i := range index {
+		index[i] = -1
+	}
 	for i, n := range raw.nodes {
 		index[n.id] = i
 		community[i] = n.community
-		g.Nodes[i] = Node{ID: n.id, Path: n.path, Line: n.line, Kind: kindOf(n.label, n.path)}
+		g.Nodes[i] = Node{ID: raw.words[n.id], Path: raw.words[n.path], Line: n.line, Kind: kindOf(n.label, raw.words[n.path])}
 		if g.Nodes[i].Kind == KindFile {
 			g.Nodes[i].Line = 0
 		}
@@ -78,7 +81,9 @@ func read(r io.Reader, code fs.FS, files []string) (*Graph, []int, error) {
 		g.Nodes[i].Name = cut(name, maxNameLen)
 	}
 
-	addComments(g, code)
+	if err := addComments(g, code); err != nil {
+		return nil, nil, err
+	}
 	return g, community, nil
 }
 
@@ -95,21 +100,21 @@ func kindOf(label, file string) Kind {
 
 // addLinks fills g.Links, and the comments that graphify found itself. It returns the type of
 // each method, by index.
-func addLinks(g *Graph, raw *extraction, index map[string]int) map[int]int {
+func addLinks(g *Graph, raw *extraction, index []int) map[int]int {
 	// kept gives a link's ends when both are nodes of the graph.
 	kept := func(l rawLink) (from, to int, ok bool) {
-		from, fromOK := index[l.source]
-		to, toOK := index[l.target]
-		return from, to, fromOK && toOK
+		from, to = index[l.source], index[l.target]
+		return from, to, from >= 0 && to >= 0
 	}
 
 	owner := make(map[int]int)    // method -> its type
 	methods := make(map[int]int)  // type -> its method links
 	dispatch := make(map[int]int) // interface method -> its dispatches_to links
+	most := 0                     // links the graph can have
 	for _, l := range raw.links {
-		if l.relation == relRationaleFor {
+		if raw.words[l.relation] == relRationaleFor {
 			// Its source is a rationale, which is not a node of the graph.
-			if to, ok := index[l.target]; ok && g.Nodes[to].Comment == "" {
+			if to := index[l.target]; to >= 0 && g.Nodes[to].Comment == "" {
 				g.Nodes[to].Comment = raw.rationales[l.source]
 			}
 			continue
@@ -118,7 +123,8 @@ func addLinks(g *Graph, raw *extraction, index map[string]int) map[int]int {
 		if !ok {
 			continue
 		}
-		switch l.relation {
+		most++
+		switch raw.words[l.relation] {
 		case relMethod:
 			methods[from]++
 			if _, known := owner[to]; !known {
@@ -129,12 +135,16 @@ func addLinks(g *Graph, raw *extraction, index map[string]int) map[int]int {
 		}
 	}
 
-	type pair struct{ low, high int }
-	at := make(map[pair]int) // the pair's place in g.Links
-	pairOf := func(l Link) pair { return pair{min(l.From, l.To), max(l.From, l.To)} }
+	// As narrow as can be, and the links with room from the start: a graph may have millions.
+	type pair struct{ low, high int32 }
+	at := make(map[pair]int32) // the pair's place in g.Links
+	pairOf := func(l Link) pair { return pair{int32(min(l.From, l.To)), int32(max(l.From, l.To))} }
+	if most > 0 {
+		g.Links = make([]Link, 0, most)
+	}
 	add := func(l Link) {
 		if i, linked := at[pairOf(l)]; !linked {
-			at[pairOf(l)] = len(g.Links)
+			at[pairOf(l)] = int32(len(g.Links))
 			g.Links = append(g.Links, l)
 		} else if g.Links[i].Relation == relContains {
 			g.Links[i] = l
@@ -144,14 +154,15 @@ func addLinks(g *Graph, raw *extraction, index map[string]int) map[int]int {
 	var implemented []Link
 	for _, l := range raw.links {
 		from, to, ok := kept(l)
-		if !ok || from == to || l.relation == relRationaleFor {
+		relation := raw.words[l.relation]
+		if !ok || from == to || relation == relRationaleFor {
 			continue
 		}
 		// A Go file is linked to every file of each package it imports.
-		if l.relation == relImportsFrom && strings.EqualFold(path.Ext(g.Nodes[from].Path), ".go") {
+		if relation == relImportsFrom && strings.EqualFold(path.Ext(g.Nodes[from].Path), ".go") {
 			continue
 		}
-		if l.relation == relDispatchesTo {
+		if relation == relDispatchesTo {
 			iface, hasIface := owner[from]
 			if hasIface && methods[iface] == 1 && dispatch[from] > maxOneMethodTypes {
 				continue
@@ -160,7 +171,7 @@ func addLinks(g *Graph, raw *extraction, index map[string]int) map[int]int {
 				implemented = append(implemented, Link{From: iface, To: impl, Relation: relImplementedBy, Guess: true})
 			}
 		}
-		add(Link{From: from, To: to, Relation: l.relation, Guess: l.guess})
+		add(Link{From: from, To: to, Relation: relation, Guess: l.guess})
 	}
 	// Last, and only for a pair that nothing else links.
 	for _, l := range implemented {
@@ -175,41 +186,88 @@ func addLinks(g *Graph, raw *extraction, index map[string]int) map[int]int {
 	return owner
 }
 
-// extraction is what is kept of graph.json while it is read.
+// extraction is what is kept of graph.json while it is read. Its words are the strings that
+// nodes and links share: IDs, paths and relations. Everything else names them by their number.
 type extraction struct {
-	nodes      []rawNode         // those in a code file, rationales aside
-	rationales map[string]string // a docstring by its node's ID
+	words      []string
+	nodes      []rawNode        // those in a code file, rationales aside
+	rationales map[int32]string // a docstring by its node's ID
 	links      []rawLink
 }
 
 type rawNode struct {
-	id, label, path string
+	id, path        int32 // words
+	label           string
 	line, community int
 }
 
 type rawLink struct {
-	source, target, relation string
+	source, target, relation int32 // words
 	guess                    bool
 }
 
+// extractionLimits bound what is held of graph.json, which may have been made to be large. Past
+// one of them it is ErrTooLarge.
+type extractionLimits struct {
+	nodes, links int // in the file, kept or not
+	text         int // bytes of words, at wordCost more for each, of labels and of docstrings
+	value        int // bytes of the file that one value may take, since the decoder holds it whole
+}
+
+// wordCost is about what a word costs beside its text.
+const wordCost = 32
+
+// graphifyLimits are for a worker of 1 GB. They have room for 25 times Weaver's own graph.
+var graphifyLimits = extractionLimits{nodes: 400_000, links: 2_250_000, text: 40 << 20, value: 8 << 20}
+
+// valueReader ends the reading of a value that takes more than limit bytes. The decoder asks for
+// more only while the bytes it holds are the beginning of one value.
+type valueReader struct {
+	r     io.Reader
+	dec   *json.Decoder
+	limit int
+	read  int64
+}
+
+func (v *valueReader) Read(p []byte) (int, error) {
+	if v.read-v.dec.InputOffset() > int64(v.limit) {
+		return 0, fmt.Errorf("%w: a value of more than %d bytes at byte %d", ErrTooLarge, v.limit, v.dec.InputOffset())
+	}
+	n, err := v.r.Read(p)
+	v.read += int64(n)
+	return n, err
+}
+
 // decodeExtraction reads graph.json one node and one link at a time.
-func decodeExtraction(r io.Reader, files []string) (*extraction, error) {
-	dec := json.NewDecoder(r)
-	out := &extraction{rationales: make(map[string]string)}
+func decodeExtraction(r io.Reader, files []string, limits extractionLimits) (*extraction, error) {
+	limited := &valueReader{r: r, limit: limits.value}
+	dec := json.NewDecoder(limited)
+	limited.dec = dec
+	out := &extraction{rationales: make(map[int32]string)}
 	isFile := make(map[string]bool, len(files))
 	for _, f := range files {
 		isFile[f] = true
 	}
-	seen := make(map[string]bool) // node IDs: the first node of an ID counts
-	words := make(map[string]string)
-	intern := func(s string) string { // a link's strings repeat many times over
-		if w, ok := words[s]; ok {
-			return w
+	text := 0
+	hold := func(bytes int) error {
+		if text += bytes; text > limits.text {
+			return fmt.Errorf("%w: its names and docstrings take more than %d bytes", ErrTooLarge, limits.text)
 		}
-		words[s] = s
-		return s
+		return nil
+	}
+	numbers := make(map[string]int32)
+	number := func(word string) (int32, error) {
+		if i, ok := numbers[word]; ok {
+			return i, nil
+		}
+		i := int32(len(out.words))
+		numbers[word] = i
+		out.words = append(out.words, word)
+		return i, hold(len(word) + wordCost)
 	}
 
+	nodes := 0
+	seen := make(map[int32]bool) // node IDs: the first node of an ID counts
 	node := func() error {
 		var n struct {
 			ID        string          `json:"id"`
@@ -222,19 +280,29 @@ func decodeExtraction(r io.Reader, files []string) (*extraction, error) {
 		if err := dec.Decode(&n); err != nil {
 			return err
 		}
-		if seen[n.ID] {
-			return nil
+		if nodes++; nodes > limits.nodes {
+			return fmt.Errorf("%w: more than %d nodes", ErrTooLarge, limits.nodes)
 		}
-		id := intern(n.ID)
+		id, err := number(n.ID)
+		if err != nil || seen[id] {
+			return err
+		}
 		seen[id] = true
 		switch {
 		case n.FileType == "rationale":
-			out.rationales[id] = cut(strings.Join(strings.Fields(n.Label), " "), maxCommentLen)
+			docstring := cut(strings.Join(strings.Fields(n.Label), " "), maxCommentLen)
+			out.rationales[id] = docstring
+			return hold(len(docstring))
 		case isFile[n.Path]:
+			file, err := number(n.Path)
+			if err != nil {
+				return err
+			}
 			out.nodes = append(out.nodes, rawNode{
-				id: id, label: n.Label, path: intern(n.Path),
+				id: id, label: n.Label, path: file,
 				line: lineOf(n.Location), community: communityOf(n.Community),
 			})
+			return hold(len(n.Label))
 		}
 		return nil
 	}
@@ -249,11 +317,14 @@ func decodeExtraction(r io.Reader, files []string) (*extraction, error) {
 		if err := dec.Decode(&l); err != nil {
 			return err
 		}
-		out.links = append(out.links, rawLink{
-			source: intern(l.Source), target: intern(l.Target), relation: intern(l.Relation),
-			guess: l.Confidence == "INFERRED",
-		})
-		return nil
+		if len(out.links) >= limits.links {
+			return fmt.Errorf("%w: more than %d links", ErrTooLarge, limits.links)
+		}
+		source, err1 := number(l.Source)
+		target, err2 := number(l.Target)
+		relation, err3 := number(l.Relation)
+		out.links = append(out.links, rawLink{source, target, relation, l.Confidence == "INFERRED"})
+		return cmp.Or(err1, err2, err3)
 	}
 
 	version := ""

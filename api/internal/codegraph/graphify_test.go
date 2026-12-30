@@ -572,3 +572,92 @@ func TestFromGraphify_OddInput(t *testing.T) {
 		}
 	})
 }
+
+// The extractor has parsed code that nobody reviewed, and what the worker holds of its answer is
+// bounded, whatever is in it.
+func TestFromGraphify_TooLarge(t *testing.T) {
+	// decoded reads a graph of these members with room for all but the one limit under test.
+	decoded := func(limit func(*extractionLimits), members string) error {
+		limits := extractionLimits{nodes: 1 << 20, links: 1 << 20, text: 1 << 30, value: 1 << 20}
+		limit(&limits)
+		data := `{"graph": {"graphify_version": "` + ExtractorVersion + `"}, ` + members + `}`
+		_, err := decodeExtraction(strings.NewReader(data), []string{"a.ts"}, limits)
+		return err
+	}
+	list := func(name string, n int, one func(i int) string) string {
+		all := make([]string, n)
+		for i := range all {
+			all[i] = one(i)
+		}
+		return `"` + name + `": [` + strings.Join(all, ",") + `]`
+	}
+	outside := func(i int) string { return `{"id": "n` + strconv.Itoa(i) + `"}` }
+	same := func(int) string { return `{"id": "n", "source_file": "a.ts"}` }
+	call := func(int) string { return `{"source": "a", "target": "b", "relation": "calls"}` }
+	x := func(n int) string { return strings.Repeat("x", n) }
+
+	nodes := func(l *extractionLimits) { l.nodes = 3 }
+	links := func(l *extractionLimits) { l.links = 3 }
+	// Three words of 100 bytes, and what each of them costs beside its text.
+	text := func(l *extractionLimits) { l.text = 3 * (100 + wordCost) }
+	value := func(l *extractionLimits) { l.value = 10_000 }
+	for _, tt := range []struct {
+		name           string
+		limit          func(*extractionLimits)
+		within, beyond string
+	}{
+		{"nodes that are not kept", nodes, list("nodes", 3, outside), list("nodes", 4, outside)},
+		{"nodes of one ID", nodes, list("nodes", 3, same), list("nodes", 4, same)},
+		{"links", links, list("links", 3, call), list("links", 4, call)},
+		{
+			"the words of links", text,
+			`"links": [{"source": "a` + x(99) + `", "target": "b` + x(99) + `", "relation": ""}, {"source": "a` + x(99) + `", "target": "a` + x(99) + `", "relation": ""}]`,
+			`"links": [{"source": "a` + x(99) + `", "target": "b` + x(99) + `", "relation": "c` + x(99) + `"}, {"source": "d", "target": "", "relation": ""}]`,
+		},
+		{
+			"labels", text, // the words "n" and "a.ts" cost 69
+			`"nodes": [{"id": "n", "source_file": "a.ts", "label": "` + x(300) + `"}]`,
+			`"nodes": [{"id": "n", "source_file": "a.ts", "label": "` + x(400) + `"}]`,
+		},
+		{
+			"docstrings", text, // cut at 400 characters
+			`"nodes": [{"id": "n", "file_type": "rationale", "label": "` + x(300) + `"}]`,
+			`"nodes": [{"id": "n", "file_type": "rationale", "label": "` + x(9000) + `"}]`,
+		},
+		{"one node", value, `"nodes": [{"other": "` + x(9_000) + `"}]`, `"nodes": [{"other": "` + x(30_000) + `"}]`},
+		{"one value that is not read", value, `"other": "` + x(9_000) + `"`, `"other": "` + x(30_000) + `"`},
+		{"many small values", value, `"other": [` + strings.TrimSuffix(strings.Repeat(`"x",`, 9_000), ",") + `]`, `"other": "` + x(30_000) + `"`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := decoded(tt.limit, tt.within); err != nil {
+				t.Errorf("within the limit: %v", err)
+			}
+			if err := decoded(tt.limit, tt.beyond); !errors.Is(err, ErrTooLarge) {
+				t.Errorf("beyond the limit: %v, want ErrTooLarge", err)
+			}
+		})
+	}
+
+	// A comment is shared by the definitions under it, so a small file can give each of many nodes
+	// the longest one: more in all than a graph may hold when it is stored.
+	t.Run("comments", func(t *testing.T) {
+		code := fstest.MapFS{"a.ts": {Data: []byte("// " + strings.Repeat("\U0001F600", 400) + "\nfunction a() {}\n")}}
+		nodes := make([]map[string]any, maxStoredBytes/1600+1)
+		for i := range nodes {
+			nodes[i] = node(strconv.Itoa(i), "a()", "a.ts", "L2")
+		}
+		_, err := FromGraphify(bytes.NewReader(graphJSON(t, nodes, nil)), code, []string{"a.ts"})
+		if !errors.Is(err, ErrTooLarge) {
+			t.Errorf("%d comments of 1600 bytes: %v, want ErrTooLarge", len(nodes), err)
+		}
+		if g, err := FromGraphify(bytes.NewReader(graphJSON(t, nodes[1:], nil)), code, []string{"a.ts"}); err != nil || len(g.Nodes[0].Comment) != 1600 {
+			t.Errorf("one less: %v, want no error and whole comments", err)
+		}
+	})
+
+	// Weaver's own graph.json at commit 34fe02eb: 15,949 nodes, 89,896 links, 17,472 words that
+	// take 716 KB, 253 KB of labels, and no value over 5 KB.
+	if l := graphifyLimits; l.nodes < 25*15_949 || l.links < 25*89_896 || l.text < 25*(715_985+253_098+17_472*wordCost) || l.value < 25*5_000 {
+		t.Errorf("the limits are %+v, want room for 25 times Weaver's own", l)
+	}
+}

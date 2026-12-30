@@ -1,6 +1,7 @@
 package codegraph
 
 import (
+	"fmt"
 	"io/fs"
 	"regexp"
 	"slices"
@@ -19,8 +20,10 @@ const (
 var openingMark = regexp.MustCompile(`^(/\*\*?|\*/|\*|//+|#+!?|--)\s?`)
 
 // addComments gives each definition that has no comment the one above it, reading each file
-// once. A line past the end of its file is no line.
-func addComments(g *Graph, code fs.FS) {
+// once. A line past the end of its file is no line. Comments that no stored graph could hold are
+// ErrTooLarge.
+func addComments(g *Graph, code fs.FS) error {
+	size := 0
 	inFile := make(map[string][]int)
 	for i, n := range g.Nodes {
 		if n.Line > 0 {
@@ -49,8 +52,12 @@ func addComments(g *Graph, code fs.FS) {
 				above[n.Line] = comment
 			}
 			n.Comment = comment
+			if size += len(comment); size > maxStoredBytes {
+				return fmt.Errorf("%w: its comments take more than %d bytes", ErrTooLarge, maxStoredBytes)
+			}
 		}
 	}
+	return nil
 }
 
 // commentAbove is the comment directly above the definition on a line (1-based, at most

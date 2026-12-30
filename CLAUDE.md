@@ -6,7 +6,7 @@ Weaver is a self-hosted task and ticket management system, forked from Taskwondo
 
 | What | Where | How far to trust it |
 |---|---|---|
-| Rules for changing a package | its `CLAUDE.md` (`api/CLAUDE.md`, `api/internal/database/CLAUDE.md`, `api/internal/workers/CLAUDE.md`, `mcp/CLAUDE.md`, `web/CLAUDE.md`, `test/e2e/CLAUDE.md`, `tools/CLAUDE.md`), which loads when you work in its subtree | kept with the code; the lint checks its shape |
+| Rules for changing a package | its `CLAUDE.md` (`api/CLAUDE.md`, `api/internal/codegraph/CLAUDE.md`, `api/internal/database/CLAUDE.md`, `api/internal/workers/CLAUDE.md`, `mcp/CLAUDE.md`, `web/CLAUDE.md`, `test/e2e/CLAUDE.md`, `tools/CLAUDE.md`), which loads when you work in its subtree | kept with the code; the lint checks its shape |
 | How the pieces fit: layout, async events, semantic search, ports, object storage | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | the lint checks its links, paths and test names, never the prose; re-check that with [`docs/claude/auditing-claude-md-currency.md`](docs/claude/auditing-claude-md-currency.md) |
 | Procedures and traps (adding an event, a locale, a page; E2E on the dev server) | [`docs/claude/INDEX.md`](docs/claude/INDEX.md) | each guide names its gates |
 | Dev setup, toolchain pins, mise | [`README_DEV.md`](README_DEV.md) | maintained by hand |

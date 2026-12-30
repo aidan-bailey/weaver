@@ -9,10 +9,14 @@ import { Spinner } from '@/components/ui/Spinner'
 import { RepositorySummary } from '@/components/repositories/RepositorySummary'
 import { safeRepoHref } from '@/utils/sourceRepo'
 import { getLocalizedError } from '@/utils/apiError'
+import { codeGraphPath } from '@/utils/codeGraph'
 import { memoriesPath } from '@/utils/memoryUrls'
 
 const MANAGE_LINK_CLASS =
   'inline-flex items-center justify-center font-medium rounded-md px-2.5 py-1.5 text-xs bg-white text-gray-700 border border-gray-300 hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 dark:bg-gray-800 dark:text-gray-200 dark:border-gray-600 dark:hover:bg-gray-700 dark:focus:ring-offset-gray-900'
+
+const PAGE_LINK_CLASS =
+  'inline-flex items-center rounded-md px-2 py-1 text-xs font-medium text-indigo-600 hover:bg-gray-100 dark:text-indigo-400 dark:hover:bg-gray-800 transition-colors'
 
 export function ProjectRepositoriesPage() {
   const { t } = useTranslation()
@@ -72,10 +76,15 @@ export function ProjectRepositoriesPage() {
               <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
                 <Link
                   to={memoriesPath(p(`/projects/${projectKey}/repositories/${repo.id}`), '')}
-                  className="inline-flex items-center rounded-md px-2 py-1 text-xs font-medium text-indigo-600 hover:bg-gray-100 dark:text-indigo-400 dark:hover:bg-gray-800 transition-colors"
+                  className={PAGE_LINK_CLASS}
                 >
                   {t('memories.title')}
                 </Link>
+                {repo.code_graph && (
+                  <Link to={codeGraphPath(p(`/projects/${projectKey}/repositories/${repo.id}`))} className={PAGE_LINK_CLASS}>
+                    {t('codeGraph.title')}
+                  </Link>
+                )}
                 <a
                   href={safeRepoHref(repo.url)}
                   target="_blank"

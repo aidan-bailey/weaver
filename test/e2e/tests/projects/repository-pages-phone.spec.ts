@@ -59,6 +59,38 @@ test.describe('On a phone', () => {
       await expect(landmark, path).toBeVisible({ timeout: 15000 });
       expect(await sidewaysRange(page), `${path} pans sideways`).toBeLessThanOrEqual(0);
     }
+
+    // The fixture has no code graph, so the page gets its answers here: a group with a long name and a long path,
+    // drawn, with one of its functions selected.
+    const long = 'AssistantConversationTranscriptRepository.CreateTemporaryConversationWithScreens()';
+    const file = `web/src/components/${'deeply-nested-directory/'.repeat(5)}AssistantConversationTranscriptRepository.ts`;
+    const group = { id: 'long', name: long, place: file, size: 2 };
+    const node = { id: 'long', name: long, path: file, line: 1234, kind: 'function', links: 1 };
+    const other = { ...node, id: 'other', name: `${long.replace('Create', 'Delete')}` };
+    const sha = 'a'.repeat(40);
+    const meta = { commit: sha, built_at: '2026-12-30T10:12:00Z', head_commit: sha, behind: false, files: 1, files_read: 1, last_error: null };
+    const answers: Record<string, object> = {
+      '': { ...meta, counts: { files: 0, functions: 2, definitions: 0, links: 1, guesses: 1, groups: 1, relations: [] }, groups: [{ ...group, top: [] }], group_links: [], most_linked: [], truncated: false },
+      '/group': { ...meta, group, nodes: [node, other], links: [{ from: 0, to: 1, relation: 'dispatches_to', guess: true }], linked_groups: [], truncated: false },
+      '/node': { ...meta, node: { ...node, comment: `Reads ${file}.`, group }, links: [{ node: { ...other, group }, relation: 'dispatches_to', guess: true, out: true }], total: 1 },
+    };
+    for (const [route, body] of Object.entries(answers)) {
+      await page.route((url) => url.pathname === `/api/v1/repositories/${repo.id}/graph${route}`, (r) => r.fulfill({ json: { data: body } }));
+    }
+    await page.goto(`${root}/graph?group=long&node=long&draw=1`);
+    const details = page.getByRole('complementary', { name: 'Details', exact: true });
+    await expect(details.getByRole('link', { name: `${file}:1234`, exact: true })).toBeVisible({ timeout: 15000 });
+    await expect(details.getByText('guess', { exact: true })).toBeVisible();
+    const canvas = page.getByRole('img', { name: `Graph of ${long}`, exact: true });
+    await expect(canvas).toBeVisible();
+    expect(await sidewaysRange(page), 'the code graph page pans sideways').toBeLessThanOrEqual(0);
+    // The panel stands under the drawing, as wide as it.
+    expect((await box(details)).y).toBeGreaterThanOrEqual((await box(canvas)).y + (await box(canvas)).height);
+    expect(Math.abs((await box(details)).width - (await box(canvas)).width)).toBeLessThanOrEqual(2);
+    // On a tablet the app's sidebar stands beside the page, which has no room for a panel beside the drawing either.
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await expect.poll(async () => (await box(canvas)).width, 'the drawing on a tablet').toBeGreaterThan(400);
+    expect(await sidewaysRange(page), 'the code graph page pans sideways on a tablet').toBeLessThanOrEqual(0);
   });
 
   test('a repository row shows its whole name and most of its clone address, and settings show the open tab', async ({ page, testProject, repo }) => {

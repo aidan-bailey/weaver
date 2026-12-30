@@ -5,6 +5,7 @@ import { MirrorStatusBadge } from '@/components/repositories/MirrorStatusBadge'
 import type { SourceRepo } from '@/api/repositories'
 import { CloneUrl } from '@/components/repositories/CloneUrl'
 import { cloneUrlToShow, safeRepoHref } from '@/utils/sourceRepo'
+import { codeGraphPath } from '@/utils/codeGraph'
 import { memoriesPath } from '@/utils/memoryUrls'
 
 const TAB_CLASS = 'px-2.5 py-1 text-sm font-medium rounded-md transition-colors'
@@ -14,7 +15,7 @@ const TAB_IDLE = 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:
 /**
  * The repository page's top bar: name, upstream link, mirror state and the commit being viewed.
  * With `base` (the repository's project-scoped path) it also links the Code, Memories and Pull requests pages,
- * `active` marking the one shown.
+ * and the Code graph page while the repository's switch is on, `active` marking the one shown.
  */
 export function RepoHeader({
   repo,
@@ -24,7 +25,7 @@ export function RepoHeader({
 }: {
   repo: SourceRepo
   commit?: string
-  active?: 'code' | 'memories' | 'pull-requests'
+  active?: 'code' | 'memories' | 'pull-requests' | 'graph'
   base?: string
 }) {
   const { t } = useTranslation()
@@ -48,7 +49,7 @@ export function RepoHeader({
       )}
       {commit && <code className="font-mono text-xs text-gray-500 dark:text-gray-400">{commit.slice(0, 7)}</code>}
       {base !== undefined && (
-        <nav aria-label={t('repositories.code.sections')} className="ms-auto flex items-center gap-1">
+        <nav aria-label={t('repositories.code.sections')} className="ms-auto flex flex-wrap items-center gap-1">
           <Link
             to={base}
             aria-current={active === 'code' ? 'page' : undefined}
@@ -70,6 +71,15 @@ export function RepoHeader({
           >
             {t('pullRequests.title')}
           </Link>
+          {repo.code_graph && (
+            <Link
+              to={codeGraphPath(base)}
+              aria-current={active === 'graph' ? 'page' : undefined}
+              className={`${TAB_CLASS} ${active === 'graph' ? TAB_ACTIVE : TAB_IDLE}`}
+            >
+              {t('codeGraph.title')}
+            </Link>
+          )}
         </nav>
       )}
     </div>

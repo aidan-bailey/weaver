@@ -7,7 +7,7 @@ export const repoCodeKey = (repoId: string) => ['repoCode', repoId] as const
 const STALE_MS = 60_000
 
 /** Retry once on a network or server failure, never on a 4xx: the answer won't change. */
-function retryUnlessClientError(failureCount: number, error: unknown): boolean {
+export function retryUnlessClientError(failureCount: number, error: unknown): boolean {
   const status = isAxiosError(error) ? error.response?.status : undefined
   if (status !== undefined && status >= 400 && status < 500) return false
   return failureCount < 1

@@ -1,8 +1,7 @@
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { randomUUID } from 'crypto';
-
-type APIRequestContext = import('@playwright/test').APIRequestContext;
+import type { APIRequestContext, Page, Route } from '@playwright/test';
 
 const PAGE = 'web/src/pages/price list #1 (é).ts';
 
@@ -217,6 +216,480 @@ test.describe('Code graph', () => {
 
       const second = await waitForGraph(request, testUser.token, id);
       expect(Date.parse(second.built_at)).toBeGreaterThan(Date.parse(first.built_at));
+    });
+  });
+});
+
+// --- The page ---
+
+const ALL_GROUPS = 'Graph of all groups';
+const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
+const SUMMARY = '45 functions, types and files in 7 groups, from 10 files, at ';
+
+/**
+ * The canvas's read-only test handle, `memoryGraph` on the element named after the drawing (`MemoryGraphTestHandle` in
+ * web/src/components/repositories/memories/MemoryGraphCanvas.tsx; declared here because the spec doesn't import the
+ * web app).
+ */
+interface GraphHandle {
+  ready(): boolean;
+  mountCount(): number;
+  viewportPoint(name: string): { x: number; y: number } | null;
+  cameraRatio(): number;
+  focusedEntities(): string[];
+}
+
+const drawing = (page: Page, name: string) => page.getByRole('img', { name, exact: true });
+const details = (page: Page) => page.getByRole('complementary', { name: 'Details', exact: true });
+const find = (page: Page) => page.getByRole('combobox', { name: 'Find', exact: true });
+const graphPage = (projectKey: string, repoId: string) => `/d/projects/${projectKey}/repositories/${repoId}/graph`;
+
+/** What a method of the drawing's handle gives, once the drawing is laid out and its camera still. */
+async function ask<K extends keyof GraphHandle>(page: Page, name: string, method: K, ...args: Parameters<GraphHandle[K]>) {
+  const canvas = drawing(page, name);
+  await expect
+    .poll(() => canvas.evaluate((el) => (el as unknown as { memoryGraph?: GraphHandle }).memoryGraph?.ready() ?? false), { timeout: 20_000 })
+    .toBe(true);
+  return canvas.evaluate(
+    (el, [m, a]) => {
+      const handle = (el as unknown as { memoryGraph: Record<string, (...args: unknown[]) => unknown> }).memoryGraph;
+      return handle[m as string](...(a as unknown[]));
+    },
+    [method, args] as const,
+  ) as Promise<ReturnType<GraphHandle[K]>>;
+}
+
+/** Waits for a drawing that opened without a node: it fills its canvas, so the camera stands near 1. */
+async function opened(page: Page, name: string) {
+  const ratio = await ask(page, name, 'cameraRatio');
+  expect(ratio, `${name}: the camera`).toBeGreaterThanOrEqual(0.8);
+  expect(ratio, `${name}: the camera`).toBeLessThanOrEqual(1.1);
+}
+
+/** Clicks the dot called `dot`. */
+async function clickDot(page: Page, name: string, dot: string) {
+  await drawing(page, name).scrollIntoViewIfNeeded();
+  const point = await ask(page, name, 'viewportPoint', dot);
+  expect(point, `${dot} is not drawn`).not.toBeNull();
+  const box = (await drawing(page, name).boundingBox())!;
+  await page.mouse.click(box.x + point!.x, box.y + point!.y);
+}
+
+/** Whether a URL is one of the repository's graph routes ('' for the graph itself), and not the page, whose path ends the same. */
+const isRoute = (url: URL, repoId: string, path: string) => url.pathname === `/api/v1/repositories/${repoId}/graph${path}`;
+
+/** Answers one of the repository's graph routes in the API's place. */
+async function answer(page: Page, repoId: string, path: '' | '/group' | '/node' | '/search', handler: (route: Route) => unknown) {
+  await page.route((url) => isRoute(url, repoId, path), async (route) => {
+    await handler(route);
+  });
+}
+const data = (body: object) => (route: Route) => route.fulfill({ json: { data: body } });
+const refusal = (key: string, message = 'said by the API') => (route: Route) =>
+  route.fulfill({ status: 409, json: { error: { code: 'CONFLICT', error_key: key, message } } });
+
+/** Counts the requests for one of the repository's graph routes. */
+function requests(page: Page, repoId: string, path: string) {
+  const seen: string[] = [];
+  page.on('request', (req) => {
+    const url = new URL(req.url());
+    if (isRoute(url, repoId, path)) seen.push(url.search);
+  });
+  return seen;
+}
+
+const META: Meta = {
+  commit: 'a'.repeat(40),
+  built_at: '2026-12-30T10:12:00Z',
+  head_commit: 'a'.repeat(40),
+  behind: false,
+  files: 3,
+  files_read: 3,
+  last_error: null,
+};
+const HEAD = 'b'.repeat(40);
+
+/** An outline of `sizes.length` groups, group_0 on, each linked to the next. */
+const outlineOf = (sizes: number[], more: object = {}) => ({
+  ...META,
+  counts: { files: 1, functions: sizes.reduce((a, b) => a + b, 0) - 1, definitions: 0, links: 9, guesses: 0, groups: sizes.length, relations: [] },
+  groups: sizes.map((size, i) => ({ id: `group_${i}`, name: `group${i}()`, place: 'pkg', size, top: [] })),
+  group_links: sizes.slice(1).map((_, i) => [i, i + 1, 2]),
+  most_linked: [],
+  truncated: false,
+  ...more,
+});
+const nodeOf = (id: string, more: object = {}) => ({ id, name: `${id}()`, path: 'pkg/a.go', line: 3, kind: 'function', links: 1, ...more });
+
+test.describe('Code graph page', () => {
+  // As above: 30 s for the mirror and 60 s for a build, with room for the page.
+  test.describe.configure({ timeout: 200_000 });
+
+  test('the tab and the link show only when the switch is on', async ({ page, request, testUser, testProject }) => {
+    await withCodeGraph(request, testUser.token, testProject.key, async ({ id, setGraph }) => {
+      const base = `/d/projects/${testProject.key}/repositories`;
+      const tabs = page.getByRole('navigation', { name: 'Repository sections' });
+      const link = page.getByRole('main').getByRole('link', { name: 'Code graph', exact: true });
+
+      await page.goto(base);
+      await expect(page.getByRole('main').getByRole('link', { name: 'Memories', exact: true })).toBeVisible({ timeout: 15_000 });
+      await expect(link).toHaveCount(0);
+      await page.goto(`${base}/${id}/pull-requests`);
+      await expect(tabs.getByRole('link', { name: 'Pull requests', exact: true })).toBeVisible();
+      await expect(tabs.getByRole('link', { name: 'Code graph', exact: true })).toHaveCount(0);
+
+      await setGraph(true);
+      await page.goto(`${base}/${id}/pull-requests`);
+      await expect(tabs.getByRole('link')).toHaveText(['Code', 'Memories', 'Pull requests', 'Code graph']);
+      await page.goto(base);
+      await link.click();
+      await expect(page).toHaveURL(new RegExp(`/repositories/${id}/graph$`));
+      await expect(tabs.getByRole('link', { name: 'Code graph', exact: true })).toHaveAttribute('aria-current', 'page');
+    });
+  });
+
+  test('from the groups to the code', async ({ page, request, testUser, testProject }) => {
+    await withCodeGraph(request, testUser.token, testProject.key, async ({ id, commit, setGraph }) => {
+      await setGraph(true);
+      await waitForGraph(request, testUser.token, id);
+      await page.goto(graphPage(testProject.key, id));
+      await expect(page.getByRole('status').filter({ hasText: SUMMARY })).toContainText(`at ${commit.slice(0, 7)} (`, { timeout: 15_000 });
+      await expect(page.getByText('Tests, vendored code, build output and configuration files are left out.')).toBeVisible();
+      await expect(details(page)).toHaveText('Click a group to see what is in it.');
+      await opened(page, ALL_GROUPS);
+
+      await clickDot(page, ALL_GROUPS, 'OrderService');
+      await expect(details(page).getByRole('heading', { name: 'OrderService', exact: true })).toBeVisible();
+      const members = details(page).getByRole('list', { name: '13 functions, types and files' });
+      await expect(members.getByRole('listitem')).toHaveCount(13);
+      // A place is a path and a line; a file has none.
+      await expect(members.getByRole('link', { name: 'OrderService internal/service/orders.go:18', exact: true })).toBeVisible();
+      await expect(members.getByRole('link', { name: 'main.go cmd/shop/main.go', exact: true })).toHaveCount(1);
+      const linked = details(page).getByRole('list', { name: 'Linked groups' });
+      await expect(linked.getByRole('listitem')).toHaveCount(3);
+      await expect(linked.getByRole('listitem').first()).toHaveText('Orderinternal/service9');
+      await expect.poll(() => ask(page, ALL_GROUPS, 'focusedEntities')).toContain('Order');
+
+      await details(page).getByRole('link', { name: 'Show as graph', exact: true }).click();
+      await expect(page).toHaveURL(/draw=1/);
+      await opened(page, 'Graph of OrderService');
+      await clickDot(page, 'Graph of OrderService', 'discount()');
+      await expect(details(page)).toContainText('discount takes a tenth off a price in cents.');
+      await expect(details(page).getByRole('list', { name: 'Linked from' }).getByRole('link', { name: 'OrderService.Place() calls · internal/service/orders.go:30' })).toBeVisible();
+      await expect(details(page).getByRole('list', { name: 'Links to' })).toHaveCount(0);
+      // A click in the drawing leaves the camera where it is.
+      await opened(page, 'Graph of OrderService');
+
+      await details(page).getByRole('link', { name: 'internal/service/orders.go:43', exact: true }).click();
+      await expect(page).toHaveURL(/\/blob\/internal\/service\/orders\.go#L43$/);
+      await expect(page.getByText('func discount(cents int) int {')).toBeInViewport();
+      await page.goBack();
+      await expect(details(page).getByRole('heading', { name: 'discount()', exact: true })).toBeVisible();
+      await expect(drawing(page, 'Graph of OrderService')).toBeVisible();
+
+      // Every click was an entry of its own: Back undoes the choice, then the drawing.
+      await page.goBack();
+      await expect(details(page).getByRole('heading', { name: 'OrderService', exact: true })).toBeVisible();
+      await expect(details(page).getByRole('link', { name: 'All groups', exact: true })).toBeVisible();
+      await page.goBack();
+      await expect(drawing(page, ALL_GROUPS)).toBeVisible();
+      await expect(details(page).getByRole('link', { name: 'Show as graph', exact: true })).toBeVisible();
+
+      // From a function to one in another group: its row leads out of the drawing, into that group's.
+      await page.goto(`${graphPage(testProject.key, id)}?group=service_orderservice&node=internal_service_orders_discount&draw=1`);
+      await details(page).getByRole('link', { name: /^OrderService\.Place\(\)/ }).click();
+      await expect(drawing(page, 'Graph of Order')).toBeVisible();
+      await expect(details(page).getByRole('heading', { name: 'OrderService.Place()', exact: true })).toBeVisible();
+      await details(page).getByRole('link', { name: 'All groups', exact: true }).click();
+      await expect(page).toHaveURL(/\/graph\?group=service_order$/);
+      await opened(page, ALL_GROUPS);
+    });
+  });
+
+  test('Find opens a function in its group', async ({ page, request, testUser, testProject }) => {
+    await withCodeGraph(request, testUser.token, testProject.key, async ({ id, setGraph }) => {
+      await setGraph(true);
+      await waitForGraph(request, testUser.token, id);
+      const searches = requests(page, id, '/search');
+      await page.goto(graphPage(testProject.key, id));
+      await opened(page, ALL_GROUPS);
+
+      await find(page).fill('price');
+      const option = page.getByRole('option', { name: `priceList() ${PAGE}:4`, exact: true });
+      await expect(page.getByRole('option').first()).toHaveAccessibleName(`price list #1 (é).ts ${PAGE}`);
+      await option.click();
+      const canvas = 'Graph of fetchOrders()';
+      expect(await ask(page, canvas, 'cameraRatio')).toBeLessThanOrEqual(0.3);
+      expect(await ask(page, canvas, 'focusedEntities')).toContain('priceList()');
+      await expect(details(page).getByRole('heading', { name: 'priceList()', exact: true })).toBeVisible();
+      await expect(details(page)).toContainText('Adds up what the shown orders cost.');
+
+      // The name written into the field is no new question.
+      await expect(find(page)).toHaveValue('priceList()');
+      await page.waitForTimeout(600); // more than twice the field's pause
+      expect(searches).toHaveLength(1);
+      await expect(page.getByRole('option')).toHaveCount(0);
+
+      // In the drawing already shown a click in the panel's list leaves the camera, and Find moves it.
+      const mounts = await ask(page, canvas, 'mountCount');
+      const before = await ask(page, canvas, 'viewportPoint', 'priceList()');
+      await details(page).getByRole('list', { name: 'Links to' }).getByRole('link', { name: /^fetchOrders\(\)/ }).click();
+      await expect(details(page).getByRole('heading', { name: 'fetchOrders()', exact: true })).toBeVisible();
+      await expect.poll(() => ask(page, canvas, 'focusedEntities')).toContain('OrdersPage()');
+      expect(await ask(page, canvas, 'viewportPoint', 'priceList()')).toEqual(before);
+      await find(page).fill('OrderRow');
+      await page.getByRole('option', { name: /^OrderRow\(\)/ }).click();
+      await expect(details(page).getByRole('heading', { name: 'OrderRow()', exact: true })).toBeVisible();
+      await expect
+        .poll(async () => {
+          const box = (await drawing(page, canvas).boundingBox())!;
+          const at = (await ask(page, canvas, 'viewportPoint', 'OrderRow()'))!;
+          return Math.hypot(at.x - box.width / 2, at.y - box.height / 2);
+        })
+        .toBeLessThan(5);
+      expect(await ask(page, canvas, 'mountCount')).toBe(mounts);
+
+      await page.goBack();
+      await page.goBack();
+      const code = details(page).getByRole('link', { name: `${PAGE}:4`, exact: true });
+      await expect(code).toHaveAttribute('href', /\/blob\/web\/src\/pages\/price%20list%20%231%20\(%C3%A9\)\.ts#L4$/);
+      await code.click();
+      await expect(page.getByText('export async function priceList(): Promise<number> {')).toBeVisible({ timeout: 15_000 });
+    });
+  });
+
+  test('Enter waits for the answer to what was typed', async ({ page, request, testUser, testProject }) => {
+    await withCodeGraph(request, testUser.token, testProject.key, async ({ id, setGraph }) => {
+      await setGraph(true);
+      await waitForGraph(request, testUser.token, id);
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      await answer(page, id, '/search', async (route) => {
+        if (new URL(route.request().url()).searchParams.get('q') === 'price') await held;
+        await route.continue();
+      });
+      await page.goto(graphPage(testProject.key, id));
+      await find(page).fill('discount');
+      await expect(page.getByRole('option')).toHaveCount(2);
+
+      // At once, while the request has not even gone out, and again while its answer is on its way.
+      const asked = page.waitForRequest((req) => new URL(req.url()).searchParams.get('q') === 'price');
+      await find(page).fill('price');
+      await find(page).press('Enter');
+      await asked;
+      await find(page).press('Enter');
+      await expect(page.getByText('Nothing matches.')).toHaveCount(0);
+      await expect(details(page)).toHaveText('Click a group to see what is in it.');
+      expect(new URL(page.url()).search).toBe('');
+
+      release();
+      await expect(page.getByRole('option').first()).toHaveAccessibleName(`price list #1 (é).ts ${PAGE}`);
+      await find(page).press('Enter');
+      await expect(details(page).getByRole('heading', { name: 'price list #1 (é).ts', exact: true })).toBeVisible();
+
+      await find(page).fill('zzzz');
+      await expect(page.getByText('Nothing matches.')).toBeVisible();
+      await find(page).fill('x'.repeat(501));
+      await expect(page.getByText('Give a question or a name of at most 500 characters.')).toBeVisible();
+    });
+  });
+
+  test('a shared address opens the same view', async ({ page, request, testUser, testProject }) => {
+    await withCodeGraph(request, testUser.token, testProject.key, async ({ id, setGraph }) => {
+      await setGraph(true);
+      await waitForGraph(request, testUser.token, id);
+      const root = graphPage(testProject.key, id);
+
+      // Its group is not the node's own, as after a build that grouped the code otherwise.
+      await page.goto(`${root}?group=service_order&node=internal_service_orders_discount&draw=1`);
+      for (let visit = 0; visit < 2; visit++) {
+        await expect(details(page).getByRole('heading', { name: 'discount()', exact: true })).toBeVisible({ timeout: 15_000 });
+        expect(await ask(page, 'Graph of OrderService', 'cameraRatio')).toBeLessThanOrEqual(0.3);
+        expect(await ask(page, 'Graph of OrderService', 'focusedEntities')).toContain('discount()');
+        if (visit === 0) await page.reload();
+      }
+
+      const outlines = requests(page, id, '');
+      const gone = page.getByRole('status').filter({ hasText: 'The newest graph no longer has what this link points at, so here are all its groups.' });
+      for (const query of ['?group=nothing_here&draw=1', '?group=service_order&node=nothing_here&draw=1']) {
+        outlines.length = 0;
+        await page.goto(root + query);
+        await expect(gone, query).toBeVisible({ timeout: 15_000 });
+        await opened(page, ALL_GROUPS);
+        await expect(details(page)).toHaveText('Click a group to see what is in it.');
+        // "All its groups" are the newest graph's: the page asked for them once more, and once only.
+        await page.waitForTimeout(1000);
+        expect(outlines, query).toHaveLength(2);
+      }
+      await clickDot(page, ALL_GROUPS, 'EmailSender');
+      await expect(details(page).getByRole('heading', { name: 'EmailSender', exact: true })).toBeVisible();
+      await expect(gone).toHaveCount(0);
+    });
+  });
+
+  test('a graph built while the page is open replaces the one it shows', async ({ page, request, testUser, testProject }) => {
+    await withCodeGraph(request, testUser.token, testProject.key, async ({ id, setGraph }) => {
+      await setGraph(true);
+      await waitForGraph(request, testUser.token, id);
+      let asked = 0;
+      await answer(page, id, '', async (route) => {
+        asked += 1;
+        const response = await route.fetch();
+        const json = await response.json();
+        if (asked === 1) Object.assign(json.data, { built_at: '2020-01-01T00:00:00Z', files: 9, files_read: 9 });
+        await route.fulfill({ response, json });
+      });
+      await page.goto(graphPage(testProject.key, id));
+      await expect(page.getByText('45 functions, types and files in 7 groups, from 9 files')).toBeVisible({ timeout: 15_000 });
+      const mounts = await ask(page, ALL_GROUPS, 'mountCount');
+      await clickDot(page, ALL_GROUPS, 'OrderService');
+      await expect(page.getByText(SUMMARY)).toBeVisible();
+      await expect(details(page).getByRole('list', { name: '13 functions, types and files' })).toBeVisible();
+      await page.waitForTimeout(1000);
+      expect(asked).toBe(2);
+      expect(await ask(page, ALL_GROUPS, 'mountCount')).toBe(mounts);
+    });
+  });
+
+  test('what the page says when there is no graph', async ({ page, request, testUser, testProject }) => {
+    await withCodeGraph(request, testUser.token, testProject.key, async ({ id }) => {
+      await page.goto(graphPage(testProject.key, id));
+      await expect(page.getByRole('status').getByText('The code graph is off for this repository. A system administrator can turn it on.')).toBeVisible({ timeout: 15_000 });
+      await expect(find(page)).toHaveCount(0);
+
+      // The next answer of the graph's route; each visit asks for it anew.
+      let next: (route: Route) => unknown = refusal('code_graph_timeout');
+      await answer(page, id, '', (route) => next(route));
+      await page.reload();
+      await expect(page.getByText('Building the code graph took too long.')).toBeVisible();
+      await expect(page.getByText('Weaver tries again by itself.')).toBeVisible();
+
+      next = data({ ...outlineOf([]), counts: { files: 0, functions: 0, definitions: 0, links: 0, guesses: 0, groups: 0, relations: [] } });
+      await page.reload();
+      await expect(page.getByText('There is no code to map in this repository.')).toBeVisible();
+      await expect(page.getByText('Tests, vendored code, build output and configuration files are left out.')).toBeVisible();
+      await expect(page.getByRole('img', { name: ALL_GROUPS })).toHaveCount(0);
+
+      const behind = { head_commit: HEAD, behind: true };
+      next = data(outlineOf([3, 2], behind));
+      await page.reload();
+      await expect(page.getByText('The default branch is at bbbbbbb. A new graph is on its way.', { exact: true })).toBeVisible();
+      await expect(drawing(page, ALL_GROUPS)).toBeVisible();
+
+      const failed = 'The default branch is at bbbbbbb, and building a new graph failed.';
+      next = data(outlineOf([3, 2], { ...behind, last_error: { error_key: 'code_graph_extract_failed', message: 'not this one' } }));
+      await page.reload();
+      await expect(page.getByText(`${failed} Weaver could not build the code graph. The worker's log has the reason.`, { exact: true })).toBeVisible();
+      // A failure that this page has no text for, from a newer API.
+      next = data(outlineOf([3, 2], { ...behind, last_error: { error_key: 'code_graph_unheard_of', message: 'Something newer failed.' } }));
+      await page.reload();
+      await expect(page.getByText(`${failed} Something newer failed.`, { exact: true })).toBeVisible();
+
+      next = refusal('code_graph_not_ready');
+      await page.reload();
+      const building = page.getByRole('status').getByText('The code graph is being built.', { exact: true });
+      await expect(building).toBeVisible();
+      // The page asks again by itself, every 15 seconds, and a lost connection on the way doesn't stop it.
+      let lost = 2; // a request and its one retry
+      next = (route) => (lost-- > 0 ? route.abort() : data(outlineOf([3, 2]))(route));
+      await expect(drawing(page, ALL_GROUPS)).toBeVisible({ timeout: 60_000 });
+      await expect(page.getByText('5 functions, types and files in 2 groups, from 3 files')).toBeVisible();
+      await expect(building).toHaveCount(0);
+    });
+  });
+
+  test('the page says what it leaves out', async ({ page, request, testUser, testProject }) => {
+    await withCodeGraph(request, testUser.token, testProject.key, async ({ id }) => {
+      // 151 groups, one of them with fewer than ten members, all linked to the first.
+      const sizes = [...Array.from({ length: 150 }, () => 10), 9];
+      const outline = outlineOf(sizes, { files: 5, truncated: true });
+      outline.group_links = [...outline.group_links, [0, 5, 1], [0, 6, 1], [0, 7, 1], [0, 8, 1]];
+      await answer(page, id, '', data(outline));
+      await answer(page, id, '/group', data({
+        ...META,
+        group: { ...outline.groups[0], size: 1200 },
+        nodes: [nodeOf('a'), nodeOf('b')],
+        links: [{ from: 0, to: 1, relation: 'dispatches_to', guess: true }],
+        linked_groups: [],
+        truncated: true,
+      }));
+      await answer(page, id, '/node', data({
+        ...META,
+        node: { ...nodeOf('a'), group: outline.groups[0] },
+        links: [
+          { node: { ...nodeOf('b'), group: outline.groups[0] }, relation: 'dispatches_to', guess: true, out: true },
+          { node: { ...nodeOf('c'), group: outline.groups[1] }, relation: 'calls', guess: false, out: true },
+        ],
+        total: 260,
+      }));
+      await page.goto(graphPage(testProject.key, id));
+      await expect(
+        page.getByText('Only the 151 largest groups are shown. 1 group of fewer than ten is not drawn. Each group shows its three strongest links.', { exact: true }),
+      ).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByText('2 files are missing: over 1 MB, or nothing graphify reads.')).toBeVisible();
+      expect(await ask(page, ALL_GROUPS, 'viewportPoint', 'group149()')).not.toBeNull();
+      expect(await ask(page, ALL_GROUPS, 'viewportPoint', 'group150()')).toBeNull();
+
+      await page.goto(`${graphPage(testProject.key, id)}?group=group_0`);
+      await expect(details(page).getByRole('list', { name: '1,200 functions, types and files' })).toBeVisible();
+      await expect(details(page).getByText('Only the 2 most linked are shown.')).toBeVisible();
+      await details(page).getByRole('link', { name: /^a\(\)/ }).click();
+      await expect(details(page).getByText('258 more links are not listed.')).toBeVisible();
+      const row = details(page).getByRole('listitem').filter({ has: page.getByRole('link', { name: 'b() dispatches to · pkg/a.go:3' }) });
+      await row.getByText('guess', { exact: true }).hover();
+      await expect(page.getByRole('tooltip')).toHaveText('graphify matched the names here, not a resolved reference.');
+      await expect(details(page).getByText('guess', { exact: true })).toHaveCount(1);
+    });
+  });
+
+  test('names and comments are plain text', async ({ page, request, testUser, testProject }) => {
+    await withCodeGraph(request, testUser.token, testProject.key, async ({ id }) => {
+      const image = '<img src=x onerror="window.ran = true">';
+      const comment = `${image} and [a](javascript:window.ran=true) and **bold**`;
+      const outline = outlineOf([2, 1]);
+      const group = { ...outline.groups[0], id: 'constructor', name: `constructor${image}`, place: `pkg/${image}` };
+      outline.groups[0] = group;
+      const node = { ...nodeOf('constructor'), name: `__proto__ [name](javascript:window.ran=true)`, path: `pkg/${image}.ts`, group };
+      await answer(page, id, '', data(outline));
+      await answer(page, id, '/group', data({
+        ...META, group, nodes: [node, nodeOf('discount')], links: [{ from: 0, to: 1, relation: 'calls', guess: false }],
+        linked_groups: [{ ...outline.groups[1], name: image, links: 2 }], truncated: false,
+      }));
+      await answer(page, id, '/node', data({ ...META, node: { ...node, comment }, links: [{ node, relation: image, guess: true, out: true }], total: 1 }));
+      await answer(page, id, '/search', data({ ...META, nodes: [{ ...node, comment }], links: [], matched: 1, unknown: [] }));
+
+      await page.goto(graphPage(testProject.key, id));
+      await find(page).fill('name');
+      await page.getByRole('option').click();
+      await expect(page).toHaveURL(/group=constructor&node=constructor&draw=1$/);
+      await expect(details(page).getByText(comment, { exact: true })).toBeVisible();
+      await expect(details(page).getByRole('heading', { name: node.name, exact: true })).toBeVisible();
+      await expect(details(page).getByRole('link', { name: `pkg/${image}.ts:3`, exact: true })).toBeVisible();
+      expect(await ask(page, `Graph of ${group.name}`, 'focusedEntities')).toEqual([node.name, 'discount()'].sort());
+      await page.getByRole('link', { name: 'All groups', exact: true }).click();
+      await expect(details(page).getByText(`pkg/${image}`, { exact: true })).toBeVisible();
+      await expect(details(page).getByRole('list', { name: 'Linked groups' })).toContainText(image);
+
+      await expect(page.getByRole('main').locator('img[src="x"], a[href^="javascript"], strong')).toHaveCount(0);
+      expect(await page.evaluate(() => (window as unknown as { ran?: boolean }).ran)).toBeUndefined();
+    });
+  });
+
+  test('a canvas that fails to load offers Retry', async ({ page, request, testUser, testProject }) => {
+    // Only a build has the chunk under this name; the Vite dev server serves the module itself.
+    test.skip(BASE_URL.includes('localhost'), 'needs a built web app');
+    await withCodeGraph(request, testUser.token, testProject.key, async ({ id }) => {
+      await answer(page, id, '', data(outlineOf([3, 2])));
+      const chunk = '**/assets/MemoryGraphCanvas-*.js';
+      await page.route(chunk, (route) => route.abort());
+      await page.goto(graphPage(testProject.key, id));
+      const failed = page.getByRole('alert').filter({ hasText: "Couldn't load the code graph" });
+      await expect(failed).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByText('5 functions, types and files in 2 groups')).toBeVisible();
+      await page.unroute(chunk);
+      await failed.getByRole('button', { name: 'Retry', exact: true }).click();
+      await expect(drawing(page, ALL_GROUPS)).toBeVisible();
+      await expect(failed).toHaveCount(0);
     });
   });
 });

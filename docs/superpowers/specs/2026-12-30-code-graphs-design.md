@@ -484,8 +484,8 @@ Tests, vendored code, build output and configuration files are left out.
   among the three strongest of either group; the side panel lists every group one links to, and the
   summary says that weaker lines are left out. The number of links shows when
   either group is pointed at or selected, or when zoomed in, as relation names do in the memory graph,
-  and in the side panel. When there are more than 150 groups, those with fewer than ten members are
-  counted in the summary but not drawn.
+  and in the side panel. When there are more than 150 groups, the 150 largest are drawn and any other
+  with ten members or more; the rest are counted in the summary but not drawn.
 - **A click on a group** shows it in the side panel: its members, most linked first, and
   the groups it links to. **Show as graph** draws its members as dots, with "All groups" to go back.
 - **A click on a function or type**, in the list or the drawing, shows its comment, its file and

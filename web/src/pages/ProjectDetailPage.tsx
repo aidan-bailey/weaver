@@ -21,6 +21,7 @@ import { PullRequestsPage } from './PullRequestsPage'
 import { ProjectCIPage } from './ProjectCIPage'
 import { ProjectCIRunPage } from './ProjectCIRunPage'
 import { RepositoryPullRequestsPage } from './RepositoryPullRequestsPage'
+import { RepositoryCodeGraphPage } from './RepositoryCodeGraphPage'
 import { ProjectAgentsPage } from './ProjectAgentsPage'
 import { QueuesPage } from './QueuesPage'
 import { QueueSettingsPage } from './QueueSettingsPage'
@@ -95,6 +96,7 @@ export function ProjectDetailPage() {
       <Route path="ci/:repoId/:runId" element={<ProjectCIRunPage />} />
       <Route path="repositories" element={<ProjectRepositoriesPage />} />
       <Route path="repositories/:repoId/pull-requests" element={<RepositoryPullRequestsPage />} />
+      <Route path="repositories/:repoId/graph" element={<RepositoryCodeGraphPage />} />
       <Route path="repositories/:repoId/memories/*" element={<RepositoryMemoriesPage />} />
       <Route path="repositories/:repoId/*" element={<RepositoryPage />} />
       <Route path="agents" element={<ProjectAgentsPage />} />

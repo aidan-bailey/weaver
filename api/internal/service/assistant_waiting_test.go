@@ -1683,6 +1683,7 @@ func TestAssistant_WriteArrivesLate(t *testing.T) {
 			e.svc.afterFunc = timers.after
 			conv := e.admin.UserID
 			e.midTurn(t, conv)
+			e.svc.delivering.Wait()      // else the one its start began may write the message again
 			state, arrives := awtHeld, 1 // after which of the runner's answers
 			if settles {
 				state, arrives = awtHanded, 2

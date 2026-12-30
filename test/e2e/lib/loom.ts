@@ -451,6 +451,30 @@ export async function setStubState(
   if (!res.ok()) throw new Error(`Stub state set failed (${res.status()}): ${await res.text()}`);
 }
 
+/** A slash command the stub's session lists; what a chat may do with it follows from its name and source, as in loom. */
+export interface StubCommand {
+  name: string;
+  description?: string;
+  /** Default `user`. A `builtin` other than compact, clear, model and reload-skills is one loom doesn't run. */
+  source?: 'builtin' | 'plugin' | 'user' | 'project' | 'mcp';
+  plugin?: string;
+}
+
+/**
+ * Sets the slash commands the stub's session lists, changed now. Without `commands` they are the stub's own: compact,
+ * clear, model (which needs an argument), review (a plugin's) and help (which loom doesn't run). `refuse` is why loom
+ * has no list: it answers 409 with it for the list and for every command sent. For a loom without the list's route, set
+ * `legacy` with `setStubState`.
+ */
+export async function setStubCommands(
+  request: APIRequestContext,
+  id: number,
+  hook: { commands?: StubCommand[]; refuse?: string },
+): Promise<void> {
+  const res = await request.put(`${LOOM_STUB_URL}/__stub/sessions/${id}/commands`, { data: hook });
+  if (!res.ok()) throw new Error(`Stub commands set failed (${res.status()}): ${await res.text()}`);
+}
+
 /** Takes the stub session's jobs and logs away. */
 export async function clearStubJobs(request: APIRequestContext, id: number): Promise<void> {
   const res = await request.delete(`${LOOM_STUB_URL}/__stub/sessions/${id}/jobs`);

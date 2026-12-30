@@ -21,6 +21,17 @@
 //     queued, held (all but `next_step`)} until the deliver hook takes it. A session reports `undelivered` (null when
 //     empty). With the hook's `legacy` set it is a loom without send modes: no `undelivered` key, and the send takes
 //     any mode and answers no `id`;
+//   - slash commands (ADEVT-625): GET /sessions/{id}/commands answers {commands, at} by loom's own rules: a command is
+//     {name, description, source, plugin, args, runnable, refusal}, and `at` is when the list last changed. By default
+//     they are `compact`, `clear`, `model` (whose args are required), `review` from a plugin and `help`, a built-in that
+//     loom doesn't run. A session that is paused or busy, an empty list and the commands hook's `refuse` are 409, and a
+//     `legacy` session is 404, as a loom without the route. A sent text whose first word is `/name` runs that command and
+//     is refused (409) as loom refuses it: with a mode other than none or `when_finished`, for a name the list lacks
+//     (compact, clear and model run all the same), for a built-in loom doesn't run, for arguments the command takes none
+//     of, and for a `/model` without any. `undelivered` never lists it. Its turn has `command: true`, and comes at once
+//     or, while a turn runs (Running, or `hold`), when that turn ends: by an interrupt, by the state hook, or by a send
+//     that leaves the session Ready. A `/clear` starts no new conversation here;
+//   - the agent answers a message with its words, "Noted: <words>", without the blocks Weaver puts behind them;
 //   - stop and cancel (ADEVT-617): POST /sessions/{id}/interrupt answers {interrupted: false, notices} unless the session
 //     is Running; else it cuts the turn (`interrupted_at`, which the session then reports), every undelivered message
 //     becomes a turn, in order, and the session is Ready. While an ask is open it is 409 `an ask is open`, and the state
@@ -146,6 +157,9 @@
 // whichever of them it names; `ask: true` reopens `ask-1` with the stub's question, `ask: false` clears the asks; `hold`
 // and `legacy` change how a send is taken (see sends above), and `interrupt_refuse` is what an interrupt is refused with
 // ('' for none). 404 for an unknown session.
+// PUT /__stub/sessions/{id}/commands (no auth) with {commands?, refuse?} sets the session's slash commands, changed now:
+// `commands` are {name, description?, source?, plugin?} (source defaults to `user`; the rest of each entry follows from
+// loom's rules) and default to the list above; `refuse` is why loom has no list, and refuses every command sent too.
 // POST /__stub/sessions/{id}/deliver (no auth) with {id, as} takes that message off the session's undelivered list:
 // `as: 'turn'` adds it as a turn "<text>" answered "Noted: <text>", `as: 'step'` adds nothing (read mid-turn). 404 for
 // an unknown session or message.
@@ -176,6 +190,19 @@ const QUESTION = {
     { label: 'Rewrite', description: 'Redo the login flow' },
   ],
 }
+
+// The slash commands a session's Claude lists until the commands hook sets others.
+const COMMANDS = [
+  { name: 'compact', description: 'Summarise the conversation to free up context', source: 'builtin', plugin: '' },
+  { name: 'clear', description: 'Start a new conversation', source: 'builtin', plugin: '' },
+  { name: 'model', description: 'Change the model', source: 'builtin', plugin: '' },
+  { name: 'review', description: 'Review the branch', source: 'plugin', plugin: 'code-review' },
+  { name: 'help', description: 'Show help', source: 'builtin', plugin: '' },
+]
+const COMMAND_SOURCES = ['builtin', 'plugin', 'user', 'project', 'mcp']
+const COMMAND_NAME = /^[A-Za-z0-9_:-]{1,128}$/
+// The built-ins a send runs whether or not they are listed.
+const RUN_UNLISTED = ['compact', 'clear', 'model']
 
 // The base commit a session's patch is against when the hook names none (also STUB_BASE in test/e2e/lib/loom.ts).
 const STUB_BASE = '0123456789abcdef0123456789abcdef01234567'
@@ -327,12 +354,18 @@ function textItem(v) {
   return { kind: 'text', at: now(), blocks: [{ t: 'p', c: [{ t: 'text', v }] }], text: v }
 }
 
-function addTurn(s, text, claudeSays, at = now()) {
+function addTurn(s, text, claudeSays, at = now(), command = false) {
   s.turns.push({
-    id: s.nextTurn, at, from: 'you', name: '', text, cut: false, command: false, partial: false,
+    id: s.nextTurn, at, from: 'you', name: '', text, cut: false, command, partial: false,
     items: [textItem(claudeSays)],
   })
   s.nextTurn += 100
+}
+
+// noted is the agent's answer to a message: its words. The blocks behind them would put each tag and file on the page twice.
+function noted(text) {
+  const blocks = text.search(/(^|\n\n)\[Weaver (tagged context|attachments): /)
+  return `Noted: ${(blocks < 0 ? text : text.slice(0, blocks)) || 'no words'}`
 }
 
 // usage is the session's usage block (loom's Session.usage). It grows with each reply, so a test can watch it change.
@@ -820,6 +853,7 @@ function create(req, res, body) {
     turns: [], nextTurn: 100, created: body, answers: [], replies: [],
     convId: crypto.randomUUID(), paused: false, resumes: 0, createdAt: now(), usageAt: now(),
     undelivered: [], sends: [], hold: false, legacy: false, interrupts: 0, interruptedAt: '', interruptRefuse: '',
+    commands: COMMANDS, commandsAt: now(), commandsRefuse: '', waitingCommands: [],
   }
   addTurn(s, body.prompt.split('\n')[0], 'I read the item and have a question before I start.')
   sessions.set(id, s)
@@ -906,20 +940,88 @@ function answer(res, s, ask, body) {
   send(res, 200, { notices: null })
 }
 
+// parseCommand is the slash command a sent text runs, null for a message: a first word of '/' and a name, so a path is none.
+function parseCommand(text) {
+  const [, name, args] = text.trim().match(/^\/(\S*)([^]*)$/) ?? []
+  return name !== undefined && COMMAND_NAME.test(name) ? { name, args: args.trim() } : null
+}
+
+const isBuiltin = (s, name) => s.commands.some((c) => c.name === name && c.source === 'builtin')
+
+// commandRule is what a chat may do with a command: the arguments it takes, and why a send is refused ('' when it runs).
+function commandRule(name, source, builtin) {
+  const args = name === 'clear' || (name === 'reload-skills' && builtin) ? 'none' : name === 'model' ? 'required' : 'optional'
+  let refusal = ''
+  if (!COMMAND_NAME.test(name)) {
+    refusal = source === 'mcp'
+      ? "loom doesn't run an MCP server's prompt from a chat"
+      : `loom can't send /${name} from a chat: its name has characters a reply can't carry`
+  } else if (builtin && !RUN_UNLISTED.includes(name) && name !== 'reload-skills') {
+    refusal = `/${name} is a built-in loom doesn't run from a reply: it may open a menu or end the session`
+  }
+  return { args, refusal }
+}
+
+// commandRefusal is why the session can't run a sent command, '' when it can.
+function commandRefusal(s, { name, args }) {
+  if (s.commandsRefuse) return s.commandsRefuse
+  if (!RUN_UNLISTED.includes(name) && !s.commands.some((c) => c.name === name)) return `this session's Claude has no /${name} command`
+  const rule = commandRule(name, '', isBuiltin(s, name))
+  if (rule.refusal) return rule.refusal
+  if (rule.args === 'none' && args !== '') return `/${name} takes no arguments`
+  if (rule.args === 'required' && args === '') return '/model needs a model name: a bare /model opens a menu nobody can answer'
+  return ''
+}
+
+// commandsPage answers GET /commands.
+function commandsPage(res, s) {
+  if (s.legacy) return send(res, 404, { error: 'not found' })
+  let why = s.commandsRefuse
+  if (s.status === 'Loading' || s.status === 'Deleting') why = `the session is busy (${s.status})`
+  else if (s.status === 'Paused' || s.status === 'Recoverable') why = `the session is not running (${s.status})`
+  else if (why === '' && s.commands.length === 0) why = "this session's Claude has not listed its commands yet: try again in a moment"
+  if (why) return send(res, 409, { error: `list the commands of ${s.title}: ${why}` })
+  const commands = s.commands.map((c) => {
+    const { args, refusal } = commandRule(c.name, c.source, isBuiltin(s, c.name))
+    return { ...c, args, runnable: refusal === '', refusal }
+  })
+  send(res, 200, { commands, at: s.commandsAt })
+}
+
+const turnRuns = (s) => s.hold || s.status === 'Running'
+
+// runWaitingCommands makes a turn of each command that waited for the running one to end.
+function runWaitingCommands(s, at) {
+  for (const text of s.waitingCommands.splice(0)) addTurn(s, text, noted(text), at, true)
+}
+
 // sendMessage answers POST /send: loom's check of the mode, then a turn at once, or, while the session holds sends, an
 // entry in its undelivered list. A legacy session is a loom without modes, whose answer has no id.
 function sendMessage(res, s, body) {
   if (!body || typeof body.text !== 'string' || body.text.trim() === '') return send(res, 400, { error: 'text is required' })
   const mode = body.mode
+  const command = parseCommand(body.text)
   if (!s.legacy) {
+    if (command && ['next_step', 'now'].includes(mode)) {
+      return send(res, 409, { error: `send to ${s.title}: a slash command runs once Claude is idle, so it takes no other send mode` })
+    }
     if (mode === 'now') return send(res, 409, { error: 'now is not available yet' })
     if (![undefined, '', 'when_finished', 'next_step'].includes(mode)) {
       return send(res, 400, { error: 'mode must be when_finished, next_step or now' })
     }
+    const why = command ? commandRefusal(s, command) : ''
+    if (why) return send(res, 409, { error: `send to ${s.title}: ${why}` })
   }
   s.sends.push({ text: body.text, mode })
-  if (s.legacy) return reply(res, s, body.text, {})
+  if (s.legacy) return reply(res, s, body.text, {}, command !== null)
   const id = crypto.randomBytes(8).toString('hex')
+  if (command) {
+    // As the transcript has it: the name and its arguments.
+    const text = `/${command.name} ${command.args}`.trim()
+    if (!turnRuns(s)) return reply(res, s, text, { id }, true)
+    s.waitingCommands.push(text)
+    return send(res, 200, { id, notices: null })
+  }
   if (s.hold && !body.text.startsWith('[e2e]')) {
     s.undelivered.push({ id, text: body.text, mode: mode || 'when_finished', queued: now(), held: mode !== 'next_step' })
     return send(res, 200, { id, notices: null })
@@ -939,7 +1041,9 @@ function interrupt(res, s) {
   s.interruptedAt = now()
   // They go in once the turn is cut, so their turns begin after it: a millisecond on, or the two could be equal.
   const after = new Date(Date.parse(s.interruptedAt) + 1).toISOString()
-  for (const message of s.undelivered) addTurn(s, message.text, `Noted: ${message.text}`, after)
+  // The commands first: Claude has them in its queue, while loom held the messages back.
+  runWaitingCommands(s, after)
+  for (const message of s.undelivered) addTurn(s, message.text, noted(message.text), after)
   s.undelivered = []
   s.status = 'Ready'
   s.group = 'your_turn'
@@ -957,7 +1061,7 @@ function cancelMessage(res, s, msg) {
 }
 
 // reply runs the turn a message starts, then answers with `answered` and no notices.
-function reply(res, s, text, answered) {
+function reply(res, s, text, answered, command = false) {
   s.replies.push(text)
   s.usageAt = now()
   if (text.trim() === '[e2e] finish') {
@@ -969,8 +1073,8 @@ function reply(res, s, text, answered) {
     s.lastMessage = 'Finished: PR is up'
     return send(res, 200, { ...answered, notices: null })
   }
-  addTurn(s, text, `Noted: ${text}`)
-  s.lastMessage = `Noted: ${text}`
+  addTurn(s, text, noted(text), now(), command)
+  s.lastMessage = noted(text)
   if (text.trim() === '[e2e] busy') {
     s.status = 'Running'
     s.group = 'working'
@@ -980,6 +1084,7 @@ function reply(res, s, text, answered) {
   s.status = 'Ready'
   s.group = 'your_turn'
   s.since = now()
+  if (!turnRuns(s)) runWaitingCommands(s)
   send(res, 200, { ...answered, notices: null })
 }
 
@@ -1066,6 +1171,7 @@ async function stubState(req, res, id) {
     if (typeof body?.[k] === 'boolean') s[k] = body[k]
   }
   if (typeof body?.interrupt_refuse === 'string') s.interruptRefuse = body.interrupt_refuse
+  if (!turnRuns(s)) runWaitingCommands(s)
   send(res, 200, {})
 }
 
@@ -1083,7 +1189,26 @@ async function stubDeliver(req, res, id) {
   const message = s.undelivered.find((m) => m.id === body.id)
   if (!message) return send(res, 404, { error: 'no such message' })
   s.undelivered = s.undelivered.filter((m) => m !== message)
-  if (body.as === 'turn') addTurn(s, message.text, `Noted: ${message.text}`)
+  if (body.as === 'turn') addTurn(s, message.text, noted(message.text))
+  send(res, 200, {})
+}
+
+// stubCommands is the stub's own hook: PUT sets the slash commands the session's Claude lists, or why loom has no list.
+async function stubCommands(req, res, id) {
+  const s = sessions.get(id)
+  if (!s) return send(res, 404, { error: 'no such session' })
+  let body
+  try {
+    body = await readBody(req)
+  } catch {
+    return send(res, 400, { error: 'invalid JSON' })
+  }
+  const list = body?.commands ?? COMMANDS
+  const valid = (c) => typeof c?.name === 'string' && c.name !== '' && (c.source === undefined || COMMAND_SOURCES.includes(c.source))
+  if (!Array.isArray(list) || !list.every(valid)) return send(res, 400, { error: 'commands, each with a name and a source loom knows, are required' })
+  s.commands = list.map(({ name, description = '', source = 'user', plugin = '' }) => ({ name, description, source, plugin }))
+  s.commandsRefuse = typeof body?.refuse === 'string' ? body.refuse : ''
+  s.commandsAt = now()
   send(res, 200, {})
 }
 
@@ -1143,6 +1268,8 @@ const server = http.createServer(async (req, res) => {
   if (stateHook && req.method === 'PUT') return stubState(req, res, Number(stateHook[1]))
   const deliverHook = path.match(/^\/__stub\/sessions\/(\d+)\/deliver$/)
   if (deliverHook && req.method === 'POST') return stubDeliver(req, res, Number(deliverHook[1]))
+  const commandsHook = path.match(/^\/__stub\/sessions\/(\d+)\/commands$/)
+  if (commandsHook && req.method === 'PUT') return stubCommands(req, res, Number(commandsHook[1]))
   if (!path.startsWith('/api/v1/')) return send(res, 404, { error: 'not found' })
   if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(res, 401, { error: 'unknown integration token' })
 
@@ -1173,6 +1300,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && rest === '') return send(res, 200, view(s))
   if (req.method === 'GET' && rest === '/mockup/page') return mockupPage(res, s)
   if (req.method === 'GET' && rest === '/flow/doc') return flowDoc(res, s, url.searchParams)
+  if (req.method === 'GET' && rest === '/commands') return commandsPage(res, s)
   if (req.method === 'GET' && rest === '/diff') return diffPage(res, s, url.searchParams)
   const jl = rest.match(/^\/jobs\/(\d+)\/log$/)
   if (req.method === 'GET' && jl) return jobLog(res, s, Number(jl[1]), url.searchParams)

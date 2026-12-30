@@ -370,8 +370,9 @@ func (s *AssistantService) failLine(ctx context.Context, conv, line uuid.UUID) (
 // settleWaiting decides what became of conv's written messages from lc, what the
 // runner says of the chat now, for when the events that tell it can have been
 // missed. lc is nil when the process is gone or is not followed: every message
-// that was not read fails. Otherwise a line the runner doesn't know never
-// arrived, and its message is held again; a cancelled one fails; one that was
+// that was not read fails. Otherwise a line the runner doesn't know has not
+// arrived, and its message is held again, under the same line id: it may still
+// arrive, and the runner writes one line once; a cancelled one fails; one that was
 // read is taken into the transcript, as its event does, once the state has
 // handled every event the runner had at lc. Until then coming is true and the
 // message stays, as one still queued does, for the events to bring.
@@ -409,9 +410,9 @@ func (s *AssistantService) settleWaiting(ctx context.Context, conv uuid.UUID, lc
 		switch lineState(lc, m.LineID.String()) {
 		case "":
 			if !isHanded(m) {
-				continue // held already; its line id does no harm
+				continue
 			}
-			err = s.repo.SetWaitingState(ctx, m.ID, model.AssistantWaitingHeld, nil)
+			err = s.repo.SetWaitingState(ctx, m.ID, model.AssistantWaitingHeld, m.LineID)
 			changed = changed || err == nil
 		case assistant.LineCancelled:
 			err = s.repo.SetWaitingState(ctx, m.ID, model.AssistantWaitingFailed, nil)
@@ -568,21 +569,20 @@ func (s *AssistantService) knowsProcess(ctx context.Context, conv uuid.UUID) boo
 	return lc != nil
 }
 
-// askProcess is conv's process as the runner tells it, nil when it is gone or is
-// not followed. followed says that a consumer still reads the chat's events, and
-// so will tell of the end. Unless a turn is running, which the events follow, it
-// notes whether the process is free. Events handled since the runner answered
-// make the answer out of date, so it asks again, assistantLiveAsks times at most.
+// askProcess is followedProcess of what the runner says now. Unless a turn is
+// running, which the events follow, it notes whether the process is free. Events
+// handled since the runner answered make the answer out of date, so it asks
+// again, assistantLiveAsks times at most.
 func (s *AssistantService) askProcess(ctx context.Context, conv uuid.UUID, running bool) (lc *assistant.LiveConversation, followed bool, err error) {
 	for range assistantLiveAsks {
 		live, err := s.runner.Live(ctx)
 		if err != nil {
 			return nil, false, fmt.Errorf("listing the runner's conversations: %w", err)
 		}
-		lc := liveConversation(live, conv)
 		s.mu.Lock()
 		st := s.states[conv]
-		if followed := st.follows(live.Epoch); lc == nil || !followed {
+		lc, followed := st.followedProcess(live, conv)
+		if lc == nil {
 			s.mu.Unlock()
 			return nil, followed, nil
 		}
@@ -598,10 +598,21 @@ func (s *AssistantService) askProcess(ctx context.Context, conv uuid.UUID, runni
 	return nil, false, errAssistantAnswerOutdated
 }
 
-// follows is whether the events of a process of the runner's epoch are being
-// read. Call it holding AssistantService.mu; st may be nil.
-func (st *assistantState) follows(epoch string) bool {
-	return st != nil && st.consumer != nil && st.epoch == epoch
+// followedProcess is conv's process in live, nil when it is gone or is not the
+// one whose events the consumer reads: a message is written to no other. followed
+// says that a consumer is attached, whatever epoch it reads. With no process it
+// then decides whether a delivery may fail the messages: not while followed is
+// true, since the last events, of an earlier epoch too, may still tell that one
+// was read. The consumer fails the rest when it ends. Call it holding
+// AssistantService.mu; st may be nil.
+func (st *assistantState) followedProcess(live assistant.LiveList, conv uuid.UUID) (lc *assistant.LiveConversation, followed bool) {
+	if st == nil || st.consumer == nil {
+		return nil, false
+	}
+	if st.epoch != live.Epoch {
+		return nil, true
+	}
+	return liveConversation(live, conv), true
 }
 
 // settleGone fails what a lost process left of conv's waiting messages, when
@@ -696,7 +707,9 @@ func (s *AssistantService) markHanded(ctx context.Context, conv uuid.UUID) (m *m
 
 // writeFailed decides what becomes of m, whose write answered err: on doubt it
 // is never written a second time under another line id, and one the runner would
-// refuse again fails, so the next can go. The process may have read or lost m
+// refuse again fails, so the next can go. A write with no answer stays in doubt
+// even when the runner doesn't list the line, as it may arrive yet: only an
+// answer takes the line id from the row. The process may have read or lost m
 // meanwhile, and then its row is left alone. err alone never says that nothing
 // read m: m may have been written before, to a process that read it and died. So
 // the runner is asked whatever err is. Call it holding the conv lock.
@@ -705,20 +718,16 @@ func (s *AssistantService) writeFailed(ctx context.Context, conv uuid.UUID, m *m
 		return // the API stops: the row stays handed for the next start to sort out
 	}
 	log.Ctx(ctx).Warn().Err(err).Str("conversation_id", conv.String()).Msg("handing a waiting message to the assistant runner")
-	state := model.AssistantWaitingHeld
-	var keep *uuid.UUID // the line id the row keeps
+	state, keep := model.AssistantWaitingHeld, m.LineID // what the row becomes
 	live, lerr := s.runner.Live(ctx)
-	lc := liveConversation(live, conv)
+	s.mu.Lock()
+	lc, followed := s.states[conv].followedProcess(live, conv)
+	s.mu.Unlock()
 	switch {
 	case lerr != nil:
-		keep = m.LineID
+	case lc == nil && followed:
+		return // it may have been read before the exit: the consumer tells
 	case lc == nil:
-		s.mu.Lock()
-		followed := s.states[conv].follows(live.Epoch)
-		s.mu.Unlock()
-		if followed {
-			return // it may have been read before the exit: the consumer tells
-		}
 		if _, err := s.settleWaiting(ctx, conv, nil); err != nil {
 			log.Ctx(ctx).Error().Err(err).Str("conversation_id", conv.String()).Msg("settling the waiting assistant messages")
 			s.deliverLater(conv)
@@ -727,10 +736,12 @@ func (s *AssistantService) writeFailed(ctx context.Context, conv uuid.UUID, m *m
 	case lineState(lc, m.LineID.String()) != "":
 		return // it arrived: its events follow
 	case assistant.IsRefusal(err):
-		state = model.AssistantWaitingFailed
+		state, keep = model.AssistantWaitingFailed, nil
+	case assistant.Answered(err):
+		// ErrNoConversation from a process still listed: it has been killed, and
+		// its exit fails m.
+		keep = nil
 	}
-	// Left: the process runs without the line. With ErrNoConversation it has been
-	// killed and is still listed: m is held, and the exit fails it.
 	view := s.viewLock(conv)
 	view.Lock()
 	defer view.Unlock()

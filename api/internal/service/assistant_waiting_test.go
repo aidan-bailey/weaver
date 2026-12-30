@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -297,8 +298,10 @@ func TestAssistant_FailedWrite(t *testing.T) {
 		{"the runner has the line", lost, func(e *asvEnv, conv uuid.UUID, line string) {
 			e.runner.lines[conv] = []assistant.LiveLine{{ID: line, State: assistant.LineQueued}}
 		}, awtHanded, true, false},
-		{"the runner never got it", lost, func(*asvEnv, uuid.UUID, string) {}, awtHeld, false, true},
+		{"the runner has not got it yet", lost, func(*asvEnv, uuid.UUID, string) {}, awtHeld, true, true},
 		{"the runner cannot say", lost, func(e *asvEnv, _ uuid.UUID, _ string) { e.runner.liveErr = lost }, awtHeld, true, true},
+		{"the runner answered that it is busy", assistant.ErrTurnInFlight, func(*asvEnv, uuid.UUID, string) {}, awtHeld, false, true},
+		{"the runner answered, then cannot say", assistant.ErrNoConversation, func(e *asvEnv, _ uuid.UUID, _ string) { e.runner.liveErr = lost }, awtHeld, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newAsvEnv(t)
@@ -525,24 +528,25 @@ func TestAssistant_WhenFinishedAfterARefusedSend(t *testing.T) {
 	}
 }
 
-// Nothing runs and the runner has no process: no line can follow, so the
-// message fails instead of waiting for ever: with the exit, while the process's
-// events are followed, and at once when the runner started over.
+// Nothing runs and the runner has no process whose events are read: no line can
+// follow, so the message fails instead of waiting for ever, once the consumer has
+// ended. A process of another epoch is not the chat's, so nothing is written to it.
 func TestAssistant_WaitingWithNoProcessFails(t *testing.T) {
-	for _, restarted := range []bool{false, true} {
-		t.Run(fmt.Sprintf("the runner restarted %v", restarted), func(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		restarted, listed bool
+	}{{name: "gone"}, {name: "the runner restarted", restarted: true}, {name: "the runner restarted and lists one", restarted: true, listed: true}} {
+		t.Run(tc.name, func(t *testing.T) {
 			e, timers := newAsvEnv(t), &apTimers{}
 			e.svc.afterFunc = timers.after
 			conv := e.admin.UserID
 			e.firstTurn(t, conv)
 			e.setOnSend(func(assistant.TurnRequest) error {
 				e.wait(t, conv, awtStep, "then this")
-				e.runner.setLive(conv, false)
-				if restarted {
-					e.runner.mu.Lock()
-					e.runner.epoch = "restarted"
-					e.runner.mu.Unlock()
+				if tc.restarted {
+					e.startOver(conv)
 				}
+				e.runner.setLive(conv, tc.listed)
 				return assistant.ErrRunnerUnreachable
 			})
 			if _, err := e.svc.Send(context.Background(), e.admin, conv, "lost", nil); err == nil {
@@ -550,10 +554,12 @@ func TestAssistant_WaitingWithNoProcessFails(t *testing.T) {
 			}
 			e.setOnSend(nil)
 			e.svc.delivering.Wait()
-			if !restarted {
-				if got := e.rows(conv); !slices.Equal(got, []string{"then this held"}) {
-					t.Fatalf("rows %q", got)
-				}
+			if got := e.rows(conv); !slices.Equal(got, []string{"then this held"}) {
+				t.Fatalf("rows %q", got)
+			}
+			if tc.restarted {
+				e.lose(conv, true)
+			} else {
 				e.emit(assistant.Event{Seq: 2, Type: assistant.EventProcessExited})
 			}
 			e.waitRows(t, conv, "then this failed")
@@ -726,6 +732,9 @@ type waitingFailRepo struct {
 	fail map[string]int
 	// late makes a failing "set" store its change all the same: the answer is lost.
 	late bool
+	// onSession, when set, runs inside every SetSession, which the consumer calls
+	// while it handles a session event.
+	onSession func()
 }
 
 func (e *asvEnv) failingRepo() *waitingFailRepo {
@@ -791,6 +800,16 @@ func (r *waitingFailRepo) FailWaiting(ctx context.Context, conv, except uuid.UUI
 		return false, err
 	}
 	return r.asvRepo.FailWaiting(ctx, conv, except)
+}
+
+func (r *waitingFailRepo) SetSession(ctx context.Context, conv uuid.UUID, session string) error {
+	r.mu.Lock()
+	onSession := r.onSession
+	r.mu.Unlock()
+	if onSession != nil {
+		onSession()
+	}
+	return r.asvRepo.SetSession(ctx, conv, session)
 }
 
 // A read or write of the list that fails is tried again: the message still goes.
@@ -973,7 +992,8 @@ func TestAssistant_TakenLateIsTheStretchsPrompt(t *testing.T) {
 	}
 }
 
-// The runner started over while a message was written, and failing it fails.
+// The process's last events are handled while a message is written, so nothing is
+// left to tell of it, and failing it fails.
 func TestAssistant_FailWaitingFailsAfterTheWrite(t *testing.T) {
 	e := newAsvEnv(t)
 	repo, timers := e.failingRepo(), &apTimers{}
@@ -981,19 +1001,25 @@ func TestAssistant_FailWaitingFailsAfterTheWrite(t *testing.T) {
 	conv := e.admin.UserID
 	e.midTurn(t, conv)
 	e.setOnSend(func(assistant.TurnRequest) error {
+		e.runner.setLive(conv, false)
+		e.emit(assistant.Event{Seq: 2, Type: assistant.EventTurnDone}, assistant.Event{Seq: 3, Type: assistant.EventProcessExited})
+		eventually(t, "the consumer's end", func() bool {
+			e.svc.mu.Lock()
+			defer e.svc.mu.Unlock()
+			return e.svc.states[conv].consumer == nil
+		})
 		repo.set("fail", 1)
-		e.startOver(conv)
 		return assistant.ErrNoConversation
 	})
 	e.wait(t, conv, awtStep, "then this")
 	eventually(t, "the timer", func() bool { return timers.count() == 1 })
 	repo.used(t)
-	timers.fire(t, 1)
-	if got := e.rows(conv); !slices.Equal(got, []string{"then this failed"}) || timers.count() != 1 {
-		t.Fatalf("rows %q, %d timers", got, timers.count())
-	}
-	e.lose(conv, true)
+	e.waitRows(t, conv, "then this failed")
 	e.waitFree(t, conv)
+	timers.fire(t, 1)
+	if got := e.rows(conv); !slices.Equal(got, []string{"then this failed"}) || timers.count() != 1 || len(e.runner.turnsCopy()) != 1 {
+		t.Fatalf("rows %q, %d timers, %d turns", got, timers.count(), len(e.runner.turnsCopy()))
+	}
 }
 
 // A message that was read must not read as failed, or a Retry sends it twice.
@@ -1213,7 +1239,7 @@ func TestAssistant_SettleWaiting(t *testing.T) {
 			if !slices.Equal(rows, []string{"then this " + tc.want}) || texts != "first" {
 				t.Fatalf("rows %q, transcript %q", rows, texts)
 			}
-			if got := e.lineOf(conv, 0); (got != "") != (tc.want == awtHanded) {
+			if got := e.lineOf(conv, 0); (got != "") != (tc.want != awtFailed) {
 				t.Fatalf("line %q", got)
 			}
 		})
@@ -1527,6 +1553,111 @@ func TestAssistant_ProcessGoneAfterALostAnswer(t *testing.T) {
 	}
 }
 
+// A write gets no answer, and arrives once the runner has said that it does not
+// list the line: to the failed write, or, when taking the message back failed, to
+// the retry that settles it. The message is written once more under the same line,
+// which the runner writes only once.
+func TestAssistant_WriteArrivesLate(t *testing.T) {
+	for _, settles := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the retry settles it %v", settles), func(t *testing.T) {
+			e := newAsvEnv(t)
+			repo, timers := e.failingRepo(), &apTimers{}
+			e.svc.afterFunc = timers.after
+			conv := e.admin.UserID
+			e.midTurn(t, conv)
+			state, arrives := awtHeld, 1 // after which of the runner's answers
+			if settles {
+				state, arrives = awtHanded, 2
+			}
+			var written []string
+			answers := 0 // since the first write
+			e.setOnSend(func(req assistant.TurnRequest) error {
+				e.runner.mu.Lock()
+				defer e.runner.mu.Unlock()
+				if written = append(written, req.LineID); len(written) > 1 {
+					return nil
+				}
+				if settles {
+					repo.set("set", 1)
+				}
+				e.runner.afterLive = func() {
+					e.runner.mu.Lock()
+					defer e.runner.mu.Unlock()
+					if answers++; answers == arrives {
+						e.runner.lines[conv] = append(e.runner.lines[conv], assistant.LiveLine{ID: req.LineID, State: assistant.LineQueued})
+					}
+				}
+				return assistant.ErrRunnerUnreachable
+			})
+			e.wait(t, conv, awtStep, "then this")
+			e.svc.delivering.Wait()
+			repo.used(t)
+			if got := e.rows(conv); !slices.Equal(got, []string{"then this " + state}) || timers.count() != 1 {
+				t.Fatalf("rows %q, %d timers", got, timers.count())
+			}
+			timers.fire(t, 1)
+			e.waitRows(t, conv, "then this handed")
+			e.runner.mu.Lock()
+			lines := len(e.runner.lines[conv])
+			e.runner.mu.Unlock()
+			if len(written) != 2 || written[0] != written[1] || lines != 2 || e.lineOf(conv, 0) != written[0] {
+				t.Fatalf("written as %q, now %q; the process was given %d lines, want the opening one and this", written, e.lineOf(conv, 0), lines)
+			}
+			e.emit(started(2, written[0]), assistant.Event{Seq: 3, Type: assistant.EventTurnDone})
+			e.waitRows(t, conv)
+			e.waitFree(t, conv)
+			if got := e.texts(t); got != "first, then this" || e.everFailed(t, conv, "then this") || timers.count() != 1 {
+				t.Fatalf("transcript %q, ever failed %v, %d timers", got, e.everFailed(t, conv, "then this"), timers.count())
+			}
+		})
+	}
+}
+
+// The runner starts over while the consumer is held up on an event, and a
+// delivery comes before it reads on. What it has yet to handle may tell that the
+// message was read, so the delivery leaves the message to it.
+func TestAssistant_RunnerRestartsBeforeTheEventsAreHandled(t *testing.T) {
+	for _, read := range []bool{true, false} {
+		t.Run(fmt.Sprintf("read %v", read), func(t *testing.T) {
+			e, repo, timers, conv, line := keptEnv(t)
+			held, release := make(chan struct{}), make(chan struct{})
+			repo.mu.Lock()
+			repo.onSession = func() { close(held); <-release }
+			repo.mu.Unlock()
+			e.emit(assistant.Event{Seq: 3, Type: assistant.EventSession, SessionID: "s1"})
+			<-held
+			e.startOver(conv)
+			asked := make(chan struct{})
+			e.runner.mu.Lock()
+			e.runner.afterLive = sync.OnceFunc(func() { close(asked) })
+			e.runner.mu.Unlock()
+			e.svc.startDeliver(conv)
+			<-asked
+			close(release)
+			e.svc.delivering.Wait()
+			if got := e.rows(conv); !slices.Equal(got, []string{"then this handed"}) || timers.count() != 0 {
+				t.Fatalf("rows %q, %d timers", got, timers.count())
+			}
+			texts, rows := "first", []string{"then this failed"}
+			if read {
+				e.emit(started(4, line))
+				texts, rows = "first, then this", nil
+				e.waitRows(t, conv)
+				e.svc.delivering.Wait()
+			}
+			e.lose(conv, true)
+			e.waitRows(t, conv, rows...)
+			e.waitFree(t, conv)
+			if got := e.texts(t); got != texts || e.everFailed(t, conv, "then this") == read {
+				t.Fatalf("transcript %q, ever failed %v", got, e.everFailed(t, conv, "then this"))
+			}
+			if n := len(e.runner.turnsCopy()); n != 2 || e.crashes(t) != 1 {
+				t.Fatalf("%d turns, %d crash errors", n, e.crashes(t))
+			}
+		})
+	}
+}
+
 // The answer to a write is lost with the runner out of reach, the process reads
 // the message and dies, and the message is written again, under the same line,
 // before the events come: by the timer or by the accept of another message. The
@@ -1587,11 +1718,8 @@ func TestAssistant_ProcessGoneBeforeTheSecondWrite(t *testing.T) {
 				for _, text := range others {
 					failed, left = append(failed, text+" failed"), append(left, text+" held")
 				}
-				texts, tries := "first", 2
-				if end == "the runner restarted" {
-					left, tries = failed, 1 // the first of the two deliveries settled it
-				}
-				if got := e.rows(conv); !slices.Equal(got, left) || len(written) != tries || written[tries-1] != line || timers.count() != 1 {
+				texts := "first"
+				if got := e.rows(conv); !slices.Equal(got, left) || !slices.Equal(written, []string{line, line}) || timers.count() != 1 {
 					t.Fatalf("rows %q, line %q, written %q, %d timers", got, line, written, timers.count())
 				}
 				switch end {
@@ -1607,7 +1735,7 @@ func TestAssistant_ProcessGoneBeforeTheSecondWrite(t *testing.T) {
 				if got := e.texts(t); got != texts || e.everFailed(t, conv, "then this") != (texts == "first") {
 					t.Fatalf("transcript %q, ever failed %v", got, e.everFailed(t, conv, "then this"))
 				}
-				if n := len(e.runner.turnsCopy()); n != 1 || len(written) != tries || e.crashes(t) != 1 {
+				if n := len(e.runner.turnsCopy()); n != 1 || len(written) != 2 || e.crashes(t) != 1 {
 					t.Fatalf("%d turns, written %q, %d crash errors", n, written, e.crashes(t))
 				}
 			})

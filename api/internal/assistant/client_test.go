@@ -278,6 +278,37 @@ func TestClient_SendTurnNoConversation(t *testing.T) {
 	}
 }
 
+func TestAnswered(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   bool
+	}{
+		{http.StatusNotFound, `{"error":"no_conversation"}`, true},
+		{http.StatusConflict, `{"error":"turn_in_flight"}`, true},
+		{http.StatusUnauthorized, "", true},
+		{http.StatusBadRequest, `{"error":"bad_body"}`, true},
+		{http.StatusTooManyRequests, "", true},
+		{http.StatusInternalServerError, `{"error":"internal"}`, false},
+		{http.StatusAccepted, "cut o", false}, // done, and the answer lost
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		_, err := NewClient(srv.URL, "t").SendTurn(context.Background(), uuid.New(), TurnRequest{})
+		srv.Close()
+		if err == nil || Answered(fmt.Errorf("sending: %w", err)) != tc.want {
+			t.Errorf("%d %s: %v, want answered %v", tc.status, tc.body, err, tc.want)
+		}
+	}
+	for _, err := range []error{nil, ErrRunnerUnreachable, context.DeadlineExceeded} {
+		if Answered(err) {
+			t.Errorf("%v is no answer", err)
+		}
+	}
+}
+
 func TestIsRefusal(t *testing.T) {
 	for status, want := range map[int]bool{
 		http.StatusBadRequest: true, http.StatusRequestEntityTooLarge: true,

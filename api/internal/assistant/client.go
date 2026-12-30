@@ -116,6 +116,32 @@ func IsRefusal(err error) bool {
 	return ae.status >= 400
 }
 
+// refusalCodes are the runner's error codes a sentinel stands for.
+var refusalCodes = map[string]error{
+	"turn_in_flight":  ErrTurnInFlight,
+	"key_required":    ErrKeyRequired,
+	"api_key_missing": ErrAPIKeyMissing,
+	"unknown_toolset": ErrUnknownToolSet,
+	"no_conversation": ErrNoConversation,
+	"approval_gone":   ErrApprovalGone,
+}
+
+// Answered reports whether err is the runner's own answer that it did not do
+// what was asked: any 4xx. After every other error the request may have been
+// carried out, or still be on its way.
+func Answered(err error) bool {
+	var ae *answerError
+	if errors.As(err, &ae) || errors.Is(err, ErrRunnerUnauthorized) {
+		return true
+	}
+	for _, refusal := range refusalCodes {
+		if errors.Is(err, refusal) {
+			return true
+		}
+	}
+	return false
+}
+
 // statusError maps a non-2xx response to a sentinel, or an answerError.
 func statusError(resp *http.Response) error {
 	if resp.StatusCode == http.StatusUnauthorized {
@@ -128,19 +154,8 @@ func statusError(resp *http.Response) error {
 		Error string `json:"error"`
 	}
 	_ = json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(&e)
-	switch e.Error {
-	case "turn_in_flight":
-		return ErrTurnInFlight
-	case "key_required":
-		return ErrKeyRequired
-	case "api_key_missing":
-		return ErrAPIKeyMissing
-	case "unknown_toolset":
-		return ErrUnknownToolSet
-	case "no_conversation":
-		return ErrNoConversation
-	case "approval_gone":
-		return ErrApprovalGone
+	if refusal := refusalCodes[e.Error]; refusal != nil {
+		return refusal
 	}
 	return &answerError{resp.StatusCode, e.Error}
 }

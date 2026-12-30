@@ -169,19 +169,21 @@ fact read.
 |---|---|
 | The write to the runner fails or times out, and the runner still has the process | stays `held`; the rule above tries again at the next change |
 | The same, and the process is gone | `failed` |
+| The runner took the line but its answer was lost | the runner is asked about the line: read or waiting there, it is followed as if the answer had come; never given, it is written again under the same line id |
 | Claude Code reports a `handed` line `cancelled` with no `started`, after our own `cancel_queued` | back to `held`, in its place |
 | The same, with no `cancel_queued` of ours | `failed` |
 | A `result` lists a `handed` line that never reported `started` | it was taken in: a transcript row, as on `started` |
 | The process ends before a `handed` line started | `failed` |
 | The runner restarts (every process is gone) | every waiting message of its chats is `failed` |
-| The API restarts | the table stays. `held` messages stay held. For a `handed` one the API asks the runner, which reports each live process's unfinished lines: still unfinished, it stays `handed`; started meanwhile (the missed events are replayed), a transcript row; unknown to the runner, `failed` |
+| The API restarts | the table stays. `held` messages stay held. For a `handed` one the API asks the runner, which reports each live process's unfinished lines: still unfinished, it stays `handed`; started meanwhile (the missed events are replayed), a transcript row; unknown to a process that still runs, written again under the same line id; the process gone, `failed` |
 
 - **The turn's opening line** (a plain send, already a transcript row) is followed like a handed
   line but is never taken back. A Stop or a now that arrives before it has `started` (a new
   process is still starting) waits for that, then acts.
 - **Retry** on a `failed` row is a route, `POST …/waiting/{id}/retry`: the API renders the kept
   message again with the caller's credentials, removes the failed row and sends it as a next-step
-  send (a normal send when nothing runs). **Dismiss** is the cancel route.
+  send (a normal send when nothing runs). If the message has a line id the runner is asked first, and
+  one that was read after all goes to the transcript and is not sent. **Dismiss** is the cancel route.
 
 ## The runner
 
@@ -310,11 +312,26 @@ line to start is right. Two things are new:
 
 - **A line written again needs a new `uuid`.** Claude Code ignores one it has seen, with no output,
   so a message taken back by a now and written again under its own id would wait for ever. The
-  table keeps a line id beside the message's id, made anew at each hand-over, and kept only while
-  it is unknown whether the last write arrived. Nothing the person sees changes.
+  table keeps a line id beside the message's id, made anew once the last one was dropped
+  unread (see "What the building changed"). Nothing the person sees changes.
 - **After a Stop before the first word, the next turn may also do what the stopped message asked**
   (three of three runs, Haiku). The stopped message stays in Claude Code's conversation. This is
   Claude Code's own behaviour and is built as it is; the owner is told, since the person sees it.
+
+### What the building changed (2026-12-30)
+
+The design said "on doubt, never write a message a second time" and left open how a doubt is
+settled. Built, that is one rule and one question; nothing the person sees changes, except that a
+Retry of a message which was read after all sends nothing.
+
+- **The rule:** a waiting message keeps its line id until the runner says that line was dropped
+  unread, and a message with a line id is never written under another. Claude Code ignores a line id
+  it has finished, so the same id twice is safe; two ids are not.
+- **The question:** the runner remembers the lines a chat was given, across the chat's processes, and
+  a new runner route says what became of one. It is asked after a send that got no answer and before
+  a Retry. So a message shown `failed` by mistake costs nothing.
+- **What stays open:** if the runner itself restarts in the middle of a reply, its memory is gone, and
+  a Retry of that message has Claude Code read it again: the restart cut the turn that read it.
 
 ## Left to the builder
 

@@ -109,26 +109,35 @@ function change(state: SendsState, key: string, to: Partial<LocalSend>): SendsSt
 }
 
 /** Whether a turn is under way, one stopped at a dialog included: a command then waits for its end. */
-export function turnUnderWay(status: SessionStatus | undefined): boolean {
+function turnUnderWay(status: SessionStatus | undefined): boolean {
   return status === 'Running' || status === 'Prompting'
 }
 
 /**
- * The POST succeeded. A command's send ends here, unless a turn is under way (`working`), which it waits out; so does
- * one of a message cancelled while the POST was out, and one nothing could follow: on a host with no transcript (`follow` false), or with no id from
- * a loom that has modes. The id is this send's: a failed one that adopted its entry while the POST was out is dropped.
+ * Whether a command loom took waits for a turn: one was under way when it was sent, and still is. One begun since may be
+ * the command's own.
+ */
+export function commandWaits(sentIn: SessionStatus | undefined, answeredIn: SessionStatus | undefined): boolean {
+  return turnUnderWay(sentIn) && turnUnderWay(answeredIn)
+}
+
+/**
+ * The POST succeeded. A command's send ends here, unless it waits for a turn (`waits`); so does one of a message
+ * cancelled while the POST was out, and one nothing could follow: on a host with no transcript (`follow` false), or
+ * with no id from a loom that has modes. The id is this send's: a failed one that adopted its entry while the POST was
+ * out is dropped.
  */
 export function accept(
   state: SendsState,
   key: string,
   answer: { id: string; command: boolean },
-  opts: { follow: boolean; modes: boolean; working?: boolean },
+  opts: { follow: boolean; modes: boolean; waits?: boolean },
   now: number,
 ): SendsState {
   const others = answer.id === '' ? [] : state.sends.filter((s) => s.key !== key && s.id === answer.id)
   const own = others.reduce((held, other) => drop(held, other.key), state)
   const unfollowable = !opts.follow || (answer.id === '' && opts.modes)
-  if (answer.command && opts.follow && opts.working) {
+  if (answer.command && opts.follow && opts.waits) {
     return change(own, key, { state: 'queued_command', id: answer.id, acceptedAt: now })
   }
   if (answer.command || unfollowable || own.hidden.includes(answer.id)) return drop(own, key)

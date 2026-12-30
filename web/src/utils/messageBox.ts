@@ -18,6 +18,20 @@ export function commandHeld(box: { command: boolean; tags: number; files: boolea
 }
 
 /**
+ * The row of a command list that is highlighted at first, and so the one Enter takes: the first, or none (-1) where every
+ * row matches only loosely. Loose ones stand last, so the first tells.
+ */
+export function firstRow(entries: { loose?: boolean }[]): number {
+  return entries[0]?.loose ? -1 : 0
+}
+
+/** The row an arrow key goes to in a list of `count`, round its ends; from none (-1) to the first, or up to the last. */
+export function stepRow(row: number, step: 1 | -1, count: number): number {
+  if (row < 0) return step === 1 ? 0 : count - 1
+  return (row + step + count) % count
+}
+
+/**
  * Whether a field that had the focus when its box locked takes it back as the box opens. `modes`: the box offers send
  * modes, so it is open while a turn runs and locks only for a new chat. `elsewhere`: something else has the focus now.
  * `covered`: a dialog the box is not in is open, which does not take the focus itself. Without `fineHover` (a touch

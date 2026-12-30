@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { commandHeld, holdsBack, putBack, takesFocusBack } from './messageBox'
+import { commandHeld, firstRow, holdsBack, putBack, stepRow, takesFocusBack } from './messageBox'
 
 describe('putBack', () => {
   it('puts an unsent message back into an empty box as it was', () => {
@@ -58,5 +58,31 @@ describe('commandHeld', () => {
   it('is no command alone, and no message', () => {
     expect(commandHeld({ command: true, tags: 0, files: false })).toBe(false)
     expect(commandHeld({ command: false, tags: 2, files: true })).toBe(false)
+  })
+})
+
+describe('firstRow', () => {
+  it('is the first of a list', () => {
+    expect(firstRow([{}, { loose: true }])).toBe(0)
+    expect(firstRow([{}])).toBe(0)
+    expect(firstRow([])).toBe(0)
+  })
+
+  it('is none where every row is a loose match, which nobody typed', () => {
+    expect(firstRow([{ loose: true }, { loose: true }])).toBe(-1)
+  })
+})
+
+describe('stepRow', () => {
+  it('goes round the list', () => {
+    expect(stepRow(0, 1, 3)).toBe(1)
+    expect(stepRow(2, 1, 3)).toBe(0)
+    expect(stepRow(0, -1, 3)).toBe(2)
+  })
+
+  it('goes from no row to the first, or up to the last', () => {
+    expect(stepRow(-1, 1, 3)).toBe(0)
+    expect(stepRow(-1, -1, 3)).toBe(2)
+    expect(stepRow(-1, -1, 1)).toBe(0)
   })
 })

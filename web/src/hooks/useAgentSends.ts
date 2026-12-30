@@ -26,6 +26,7 @@ import {
   begin,
   cancelled,
   carries,
+  commandWaits,
   drop,
   endCommands,
   fail,
@@ -38,7 +39,6 @@ import {
   observe,
   rows as waitingRows,
   settle,
-  turnUnderWay,
   type SendsState,
 } from '@/utils/agentSends'
 import {
@@ -277,10 +277,10 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
         attachments: extras.files.map((file) => file.id),
       })
       const out = getSends(sessionKey).sends.find((s) => s.key === key)
-      // Of now, not of the send: the turn a command waits out may have begun or ended since.
       const now = qc.getQueryData<AgentSessionView | null>(agentSessionQueryKey(projectKey, itemNumber, namespace))
-      const working = turnUnderWay(now?.loom?.status)
-      apply(sessionKey, (s) => accept(s, key, answer, { follow, modes, working }, Date.now()))
+      // `session` is the one of the send.
+      const waits = commandWaits(session.status, now?.loom?.status)
+      apply(sessionKey, (s) => accept(s, key, answer, { follow, modes, waits }, Date.now()))
       if (!follow) record(sessionKey, (list) => recordAfterAnswer(list, out, answer, session.status, Date.now()))
       if (answer.refused) {
         const why = t(`errors.${answer.refused.key}`, { message: answer.refused.message })

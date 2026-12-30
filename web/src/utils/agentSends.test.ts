@@ -9,6 +9,7 @@ import {
   begin,
   cancelled,
   carries,
+  commandWaits,
   drop,
   endCommands,
   fail,
@@ -1074,8 +1075,8 @@ describe('a refusal the person must fix', () => {
 describe('a command sent while the agent works', () => {
   const RAN = { command: true }
   const ran = (id: number, text = '/compact', extra: Partial<Turn> = {}): Turn => ({ ...turn(id, AFTER, text), ...RAN, ...extra })
-  const answer = (state: SendsState, key: string, opts: { working?: boolean; follow?: boolean } = {}) =>
-    accept(state, key, { id: `id-${key}`, command: true }, { follow: true, modes: true, working: true, ...opts }, 1000)
+  const answer = (state: SendsState, key: string, opts: { waits?: boolean; follow?: boolean } = {}) =>
+    accept(state, key, { id: `id-${key}`, command: true }, { follow: true, modes: true, waits: true, ...opts }, 1000)
   const command = (key = 'k', text = '/compact', state: SendsState = NO_SENDS, sinceTurn = 5) =>
     send({ key, text, mode: null, sinceTurn }, state)
   const keys = (state: SendsState) => state.sends.map((s) => s.key)
@@ -1088,8 +1089,18 @@ describe('a command sent while the agent works', () => {
   })
 
   it('keeps none when no turn runs, or where there is no transcript to end it', () => {
-    expect(answer(command(), 'k', { working: false }).sends).toEqual([])
+    expect(answer(command(), 'k', { waits: false }).sends).toEqual([])
     expect(answer(command(), 'k', { follow: false }).sends).toEqual([])
+  })
+
+  it('waits only for a turn that was under way when it was sent and still is', () => {
+    expect(commandWaits('Running', 'Running')).toBe(true)
+    expect(commandWaits('Prompting', 'Running')).toBe(true)
+    expect(commandWaits('Running', 'Prompting')).toBe(true)
+    // Sent to an idle agent: the turn under way since may be its own.
+    expect(commandWaits('Ready', 'Running')).toBe(false)
+    expect(commandWaits('Running', 'Ready')).toBe(false)
+    expect(commandWaits('Running', undefined)).toBe(false)
   })
 
   it('goes once its turn arrives', () => {
@@ -1160,7 +1171,7 @@ describe('a command sent while the agent works', () => {
   it('leaves the turn of a command still out to it, also once that one is gone', () => {
     const state = answer(command('b', '/compact', command('a')), 'b')
     const turns = [ran(6)]
-    const after = answer(settle(state, turns, 0, true).state, 'a', { working: false })
+    const after = answer(settle(state, turns, 0, true).state, 'a', { waits: false })
     expect(keys(after)).toEqual(['b'])
     expect(drawn(after, turns)).toEqual(['b command'])
   })

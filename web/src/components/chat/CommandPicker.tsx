@@ -12,12 +12,14 @@ export interface CommandEntry {
   badge?: string
   /** What to know before picking it. */
   note?: string
+  /** It matches the typed name only loosely, so Enter doesn't take it unless an arrow key went to it. */
+  loose?: boolean
 }
 
 interface CommandPickerProps {
   /** The entries of a group stand together: the arrow keys walk the rows as drawn. */
   entries: CommandEntry[]
-  /** Index into `entries` of the highlighted row. */
+  /** Index into `entries` of the highlighted row, -1 for none. */
   active: number
   /** The list's accessible name. */
   label: string
@@ -40,7 +42,8 @@ export function CommandPicker({ entries, active, label, none, onPick, anchor, on
   const placement = useAnchoredPopover(anchor, list, true, POPOVER, onHidden)
 
   useEffect(() => {
-    activeRef.current?.scrollIntoView?.({ block: 'nearest' })
+    if (active < 0) list.current?.scrollTo?.({ top: 0 })
+    else activeRef.current?.scrollIntoView?.({ block: 'nearest' })
   }, [active, entries])
 
   const row = (entry: CommandEntry, index: number) => (

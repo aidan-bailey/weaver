@@ -17,7 +17,7 @@ import { applySkillPick, pickerQuery } from '@/utils/assistantSkills'
 import { addTagPick, applyTagPick, countedTags, orderTagResults, storedFromResult, tagKeyAction, tagQuery, tagResultsCurrent } from '@/utils/assistantTags'
 import { EMPTY_DRAFT, type BoxDraft, type MessageDraft } from '@/utils/boxDraft'
 import { utf8Length } from '@/utils/loomAsks'
-import { commandHeld, holdsBack, putBack, takesFocusBack } from '@/utils/messageBox'
+import { commandHeld, firstRow, holdsBack, putBack, stepRow, takesFocusBack } from '@/utils/messageBox'
 import { sendModeForKey, type ChatSendMode } from '@/utils/sendMode'
 import { CommandPicker, type CommandEntry } from './CommandPicker'
 import { BeforeLock, MessageField, type MessageFieldHandle } from './MessageField'
@@ -182,7 +182,8 @@ export function MessageBox({
   const initial = draft?.initial ?? EMPTY_DRAFT
   const [text, setText] = useState(initial.text)
   const [caret, setCaret] = useState(0)
-  const [active, setActive] = useState(0)
+  // The row of the open picker an arrow key went to; null until one did, and after each change of the text.
+  const [active, setActive] = useState<number | null>(null)
   // Escape closes the open picker (only one can be open) until the text changes again. A draft starts with it closed:
   // it may end in a tag, which is no search, and the first Enter would pick instead of send.
   const [dismissed, setDismissed] = useState(initial.text !== '')
@@ -264,7 +265,8 @@ export function MessageBox({
     if (el.contains(document.activeElement)) return
     if (!pickerBox.current?.contains(e.relatedTarget)) setDismissed(true)
   }
-  const activeRow = Math.min(active, Math.max(open ? entries.length - 1 : tagResults.length - 1, 0))
+  const activeRow =
+    active === null ? firstRow(open ? entries : []) : Math.min(active, Math.max(open ? entries.length - 1 : tagResults.length - 1, 0))
 
   // A pick moves the caret after the inserted command once the new text is in the box.
   useLayoutEffect(() => {
@@ -278,7 +280,7 @@ export function MessageBox({
     (next: BoxDraft) => {
       write(next.text, next.picks)
       setCaret(next.text.length)
-      setActive(0)
+      setActive(null)
       focusPending.current = true
       focusFrom.current = document.activeElement
       setFocusRequest((n) => n + 1)
@@ -398,7 +400,7 @@ export function MessageBox({
     pendingCaret.current = next.caret
     write(next.text)
     setCaret(next.caret)
-    setActive(0)
+    setActive(null)
     onEdit?.()
   }
 
@@ -408,7 +410,7 @@ export function MessageBox({
     pendingCaret.current = next.caret
     write(next.text, addTagPick(latest.current.picks, r))
     setCaret(next.caret)
-    setActive(0)
+    setActive(null)
     onEdit?.()
   }
 
@@ -425,8 +427,7 @@ export function MessageBox({
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         if (tagResults.length === 0) return
         e.preventDefault()
-        const step = e.key === 'ArrowDown' ? 1 : -1
-        setActive((activeRow + step + tagResults.length) % tagResults.length)
+        setActive(stepRow(activeRow, e.key === 'ArrowDown' ? 1 : -1, tagResults.length))
         return
       }
       // Rows still on their way: Enter and Tab wait (sending now would drop the
@@ -453,13 +454,12 @@ export function MessageBox({
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         if (entries.length === 0) return
         e.preventDefault()
-        const step = e.key === 'ArrowDown' ? 1 : -1
-        setActive((activeRow + step + entries.length) % entries.length)
+        setActive(stepRow(activeRow, e.key === 'ArrowDown' ? 1 : -1, entries.length))
         return
       }
-      // With nothing to pick, Enter sends as usual: the server names an unknown command.
+      // With nothing to pick, or no row highlighted, Enter sends as usual: the server names an unknown command.
       const picks = (e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey
-      if (picks && entries.length > 0) {
+      if (picks && entries.length > 0 && activeRow >= 0) {
         e.preventDefault()
         pick(entries[activeRow])
         return
@@ -561,7 +561,7 @@ export function MessageBox({
             onChange={(next, at) => {
               write(next)
               setCaret(at)
-              setActive(0)
+              setActive(null)
               setDismissed(false)
               onEdit?.()
             }}

@@ -59,6 +59,28 @@ describe('commandEntries', () => {
     expect(names(list, 'zzz')).toEqual([])
   })
 
+  it('puts the typed name first, before the names it starts', () => {
+    const list = [command('review-pr'), command('Reviewer'), command('review'), command('tidy', { description: 'Review it' })]
+    expect(names(list, 'review')).toEqual(['/review', '/review-pr', '/Reviewer', '/tidy'])
+    expect(names(list, 'REVIEW')[0]).toBe('/review')
+    // Of two that differ in their letters' case alone, the one typed.
+    expect(names([command('Tidy'), command('tidy')], 'tidy')).toEqual(['/tidy', '/Tidy'])
+  })
+
+  it("offers nothing for the whole name of a command a chat may not run, so that loom's refusal shows", () => {
+    const list = [command('context-map'), command('context', { runnable: false }), command('compact', { description: 'Free context' })]
+    expect(names(list, 'context')).toEqual([])
+    expect(names(list, 'Context')).toEqual([])
+    expect(names(list, 'contex')).toEqual(['/context-map', '/compact'])
+  })
+
+  it('marks what matches only elsewhere in its name or in its description', () => {
+    const list = [command('plugin:cost'), command('usage', { description: 'What it cost' }), command('costs')]
+    const loose = (query: string) => commandEntries(list, query, '').map((e) => [e.command, e.loose ?? false])
+    expect(loose('cost')).toEqual([['/costs', false], ['/plugin:cost', true], ['/usage', true]])
+    expect(loose('')).toEqual([['/plugin:cost', false], ['/usage', false], ['/costs', false]])
+  })
+
   it('notes a command that needs an argument', () => {
     const list = [command('model', { args: 'required' }), command('clear', { args: 'none' })]
     expect(commandEntries(list, '', 'needs an argument')).toEqual([

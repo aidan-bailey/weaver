@@ -352,7 +352,7 @@ is `person`: no wall and no fence applies to it, as the umbrella says.
 | A project | reading the project and its members, statuses, milestones, queues, labels and repositories |
 | Items | list, create, read, update, delete (walled); labels; sub-items; relations; linked repositories; the split; events, findings and description revisions (read); blockers |
 | Comments, attachments, time entries | read, write, delete (comments and attachments walled) |
-| Search and code | the global item list and search; the list of repositories; a repository's branches, tree, file, search and symbols; CI runs (read) |
+| Search and code | the global item list and search; the list of repositories; a repository's branches, tree, file, search, symbols and code graph; CI runs (read) |
 | Pull requests | read, open, edit, close, reopen, comment, link and unlink items, retry the GitHub send; the session's own `agent-pull-request` |
 | Memories | search, and reading a file and a version |
 | Its session | `GET /user/agent-env`; landing and pushing the item's session (both walled) |

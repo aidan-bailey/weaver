@@ -3,6 +3,7 @@ package codegraph
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -149,6 +150,19 @@ func (g *Graph) encode(limit int) ([]byte, error) {
 		return nil, fmt.Errorf("encoding a graph: %w", t.err)
 	}
 	return out.Bytes(), nil
+}
+
+// The least a gzip stream takes: its header of 10 bytes and its trailer of 8.
+const minGzipBytes = 18
+
+// StoredText is how many bytes a stored graph unpacks to, as gzip's last four bytes say, or 0 for
+// data too short to say. Nothing checks it before Decode does: it is for judging how much memory a
+// graph will take before it is decoded.
+func StoredText(data []byte) int {
+	if len(data) < minGzipBytes {
+		return 0
+	}
+	return int(binary.LittleEndian.Uint32(data[len(data)-4:]))
 }
 
 // Decode reads what Encode gave, and nothing else. Nodes of one file share the text of its path.

@@ -65,6 +65,8 @@ services:
     entrypoint: ["sh", "/fixture/make-fixture.sh"]
     volumes:
       - ./test/e2e/fixtures/git:/fixture:ro
+      # The source of graph.git, which the code graph's specs mirror.
+      - ./api/internal/codegraph/testdata/sample:/sample:ro
       - git-fixtures:/fixtures
     restart: "no"
 
@@ -321,6 +323,7 @@ services:
       GRAPHITI_CURATION_DEBOUNCE: "1s"
       MIRROR_DIR: "/var/lib/weaver/mirrors"
       MIRROR_POLL_INTERVAL: "2s"
+      CODE_GRAPH_POLL_INTERVAL: "2s"
       LOOM_MERGE_INTERVAL: "2s"
       ISSUE_SYNC_POLL_INTERVAL: "2s"
       CI_SYNC_POLL_INTERVAL: "2s"

@@ -41,6 +41,10 @@ var agentOpenRoutes = map[string]bool{
 	"GET /api/v1/repositories/{repoId}/symbols":            true,
 	"GET /api/v1/repositories/{repoId}/symbols/find":       true,
 	"GET /api/v1/repositories/{repoId}/symbols/references": true,
+	"GET /api/v1/repositories/{repoId}/graph":              true,
+	"GET /api/v1/repositories/{repoId}/graph/group":        true,
+	"GET /api/v1/repositories/{repoId}/graph/search":       true,
+	"GET /api/v1/repositories/{repoId}/graph/paths":        true,
 
 	// Memories: the search, a file and a version.
 	"GET /api/v1/memories/search":                                     true,
@@ -314,6 +318,7 @@ var agentClosedRoutes = map[string]bool{
 	"POST /api/v1/portal/{namespace}/projects/{projectKey}/tickets/{itemNumber}/comments":                     true,
 	"GET /api/v1/portal/{namespace}/projects/{projectKey}/tickets/{itemNumber}/events":                        true,
 	"GET /api/v1/repositories/{repoId}/compare":                                                               true,
+	"GET /api/v1/repositories/{repoId}/graph/node":                                                            true,
 	"GET /api/v1/repositories/{repoId}/memories":                                                              true,
 	"GET /api/v1/repositories/{repoId}/memories/facts":                                                        true,
 	"POST /api/v1/repositories/{repoId}/memories/facts/retry":                                                 true,

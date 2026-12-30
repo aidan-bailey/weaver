@@ -44,6 +44,7 @@ type routerDeps struct {
 	search                *handler.SearchHandler
 	memories              *handler.MemoryHandler
 	repoCodeHandler       *handler.RepoCodeHandler
+	codeGraphHandler      *handler.CodeGraphHandler
 	repoSendHandler       *handler.RepoSendHandler
 	namespaces            *handler.NamespaceHandler
 	serverLogs            *handler.ServerLogHandler
@@ -98,6 +99,7 @@ func newRouter(d routerDeps) chi.Router {
 	search := d.search
 	memories := d.memories
 	repoCodeHandler := d.repoCodeHandler
+	codeGraphHandler := d.codeGraphHandler
 	repoSendHandler := d.repoSendHandler
 	namespaces := d.namespaces
 	serverLogs := d.serverLogs
@@ -273,6 +275,11 @@ func newRouter(d routerDeps) chi.Router {
 				r.Get("/symbols", repoCodeHandler.Symbols)
 				r.Get("/symbols/find", repoCodeHandler.FindSymbols)
 				r.Get("/symbols/references", repoCodeHandler.SymbolReferences)
+				r.Get("/graph", codeGraphHandler.Outline)
+				r.Get("/graph/group", codeGraphHandler.Group)
+				r.Get("/graph/search", codeGraphHandler.Search)
+				r.Get("/graph/paths", codeGraphHandler.Paths)
+				r.Get("/graph/node", codeGraphHandler.Node)
 				r.Get("/send", repoSendHandler.State)
 				r.Post("/send", repoSendHandler.Send)
 				r.Route("/"+handler.PathMemories, func(r chi.Router) {

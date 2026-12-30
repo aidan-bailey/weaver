@@ -2689,6 +2689,28 @@ export function codeGet(request: APIRequestContext, token: string, repoId: strin
   });
 }
 
+/** A node in an answer of the code graph routes; `group` and `comment` only where the route sends them. */
+export interface CodeGraphNode {
+  id: string;
+  name: string;
+  path: string;
+  line: number;
+  kind: 'file' | 'function' | 'definition';
+  links: number;
+  comment?: string;
+  group?: { id: string; name: string; place: string };
+}
+
+/**
+ * The `data` of a repository's code graph route (`route` is the path after the repository, with its query, from
+ * `graph` on). Throws when the answer is not a 200.
+ */
+export async function codeGraphData<T>(request: APIRequestContext, token: string, repoId: string, route: string): Promise<T> {
+  const res = await codeGet(request, token, repoId, route);
+  if (res.status() !== 200) throw new Error(`GET ${route} failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data;
+}
+
 const GITHUB_STUB_URL = process.env.GITHUB_STUB_URL || 'http://localhost:8090';
 
 /** Creates an API key for the user (POST /user/api-keys) and returns the key itself, shown only once. */

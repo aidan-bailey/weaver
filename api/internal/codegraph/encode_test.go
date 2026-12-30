@@ -277,3 +277,30 @@ func TestDecode_Limit(t *testing.T) {
 	got, err := decode(packed(t, everythingStored, size+100_000), size+10)
 	refusedAsTooLarge(t, got, err)
 }
+
+// The API weighs a stored graph before it decodes it.
+func TestStoredText(t *testing.T) {
+	for name, g := range map[string]*Graph{"the sample": readSample(t, sampleJSON(t)), "an empty graph": {}} {
+		data, err := g.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		zr, err := gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, err := io.ReadAll(zr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := StoredText(data); got != len(text) {
+			t.Errorf("%s: StoredText() = %d, want %d", name, got, len(text))
+		}
+	}
+	// Data too short to be gzip says nothing.
+	for _, data := range [][]byte{nil, {}, {1, 2, 3}, []byte("not gzip"), bytes.Repeat([]byte{1}, 17)} {
+		if got := StoredText(data); got != 0 {
+			t.Errorf("StoredText(%q) = %d, want 0", data, got)
+		}
+	}
+}

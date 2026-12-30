@@ -315,8 +315,9 @@ lease. The graph is a gzip of Weaver's own compact form, never graphify's file. 
 32 MB (weaver's is 3.6 MB), since the API that reads it has 512 MB, and weaver's text takes about
 12 MB there once decoded and indexed; a larger one fails the build with `code_graph_too_large`.
 
-The API decodes a graph the first time it is asked for and keeps the last four in memory. Each
-request reads the row's commit first, so a new graph is used at once.
+The API decodes a graph the first time it is asked for and keeps the last four in memory, and no more
+than 48 MB of their stored text in all. It loads one graph at a time and works out two answers at a
+time. Each request reads the row's commit first, so a new graph is used at once.
 
 ### 5. How questions, routes and outlines are answered
 
@@ -379,11 +380,17 @@ Read-only routes under `/api/v1/repositories/{repoId}`, with the access rule of 
 
 | Route | Answers | Agent keys |
 |---|---|---|
-| `GET /graph` | the outline: counts, all groups with their three most linked members, the number of links between each pair of groups, the 20 most linked functions and definitions | open |
+| `GET /graph` | the outline: counts, the groups with their three most linked members, the number of links between each pair of groups, the 20 most linked functions and definitions | open |
 | `GET /graph/group?name=` | one group, by its ID or name: members, the links among them, the groups it links to | open |
 | `GET /graph/search?q=&limit=&expand=` | a question's nodes and links; `limit` is 30 by default and at most 100; `expand=false` gives matches only | open |
 | `GET /graph/paths?from=&to=` | up to three routes | open |
 | `GET /graph/node?id=` | one node and its links both ways, at most 200 | closed: only the page asks |
+
+An answer is bounded, since a graph can be made to be large: `GET /graph` sends at most the 2,000
+largest groups, 20,000 pairs of them (those with the most links) and 50 relations, and
+`GET /graph/group` the 1,000 most linked members, 5,000 links among them and 500 linked groups.
+Both say `truncated` when they cut any list, and `GET /graph` says in `counts.groups` how many
+groups the graph has.
 
 Every answer carries `commit`, `built_at`, `head_commit`, `behind`, `last_error` when a newer build
 failed, and `files` with `files_read`: the source files the rule keeps, any over 1 MB included, and those

@@ -7,14 +7,20 @@
 # which the worker's loom.merges task reads off the mirror's default branch. A
 # third, pulls.git, is fixture.git plus branch e2e/pull-work, one commit ("pull
 # work") on top of main adding src/pull.go, served for every weaver-e2e/pulls-*
-# repository: the branch a pull request is opened over.
+# repository: the branch a pull request is opened over. A fourth, graph.git, is
+# the code graph's sample repository (api/internal/codegraph/testdata/sample,
+# mounted at /sample) with four files more, served for every weaver-e2e/graph-*
+# repository: a test, a vendored package and a configuration file, which a graph
+# leaves out, and a page whose name has spaces, "#", brackets and a letter
+# outside ASCII.
 # Runs once per E2E stack in the git-fixture service (image alpine/git).
 set -eu
 out=/fixtures/weaver-e2e/fixture.git
 merged=/fixtures/weaver-e2e/merged.git
 pulls=/fixtures/weaver-e2e/pulls.git
-rm -rf "$out" "$merged" "$pulls" /tmp/work
-mkdir -p /tmp/work "$(dirname "$out")"
+graph=/fixtures/weaver-e2e/graph.git
+rm -rf "$out" "$merged" "$pulls" "$graph" /tmp/work /tmp/graph
+mkdir -p /tmp/work /tmp/graph "$(dirname "$out")"
 cd /tmp/work
 git init --quiet --initial-branch=main
 git -c user.name=E2E -c user.email=e2e@example.test commit --quiet --allow-empty -m first
@@ -60,5 +66,29 @@ cd "$merged"
 git symbolic-ref HEAD refs/heads/main
 git update-server-info
 
+# graph.git: see the top of this file.
+cd /tmp/graph
+cp -R /sample/. .
+mkdir -p vendor/example.test/x
+printf 'package service\n\nimport "testing"\n\nfunc TestPlace(t *testing.T) {}\n' > internal/service/orders_test.go
+printf 'package x\n\nfunc Vendored() {}\n' > vendor/example.test/x/x.go
+printf 'discount: 10\n' > config.yaml
+cat > 'web/src/pages/price list #1 (é).ts' <<'EOF'
+import { fetchOrders } from '@/api/orders'
+
+/** Adds up what the shown orders cost. */
+export async function priceList(): Promise<number> {
+  const orders = await fetchOrders()
+  return orders.reduce((sum, o) => sum + o.cents, 0)
+}
+EOF
+git init --quiet --initial-branch=main
+git add .
+git -c user.name=E2E -c user.email=e2e@example.test commit --quiet -m sample
+git clone --quiet --bare /tmp/graph "$graph"
+cd "$graph"
+git symbolic-ref HEAD refs/heads/main
+git update-server-info
+
 chmod -R a+rX /fixtures
-echo "git fixtures ready at $out, $merged and $pulls"
+echo "git fixtures ready at $out, $merged, $pulls and $graph"

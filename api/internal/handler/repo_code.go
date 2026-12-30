@@ -202,7 +202,7 @@ func repoCodeRetryAfter(key string) string {
 	switch key {
 	case "code_intelligence_busy", "mirror_busy":
 		return "10"
-	case "code_intelligence_warming", "code_intelligence_not_ready":
+	case "code_intelligence_warming", "code_intelligence_not_ready", "code_graph_not_ready":
 		return "30"
 	}
 	return ""

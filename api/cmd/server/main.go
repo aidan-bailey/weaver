@@ -442,6 +442,9 @@ func main() {
 	repoCodeService := service.NewRepoCodeService(repoCodeDeps)
 	pullRequestDeps.Code = repoCodeService
 	repoCodeHandler := handler.NewRepoCodeHandler(repoCodeService)
+	// The worker builds the graphs; who may ask one is decided as for the code.
+	codeGraphHandler := handler.NewCodeGraphHandler(
+		service.NewCodeGraphService(repoCodeService, repository.NewCodeGraphRepository(db)))
 	repoSendService := service.NewRepoSendService(repoSendDeps)
 	pullRequestDeps.Branches = repoSendService
 	repoSendHandler := handler.NewRepoSendHandler(repoSendService)
@@ -990,6 +993,7 @@ func main() {
 		search:                search,
 		memories:              memories,
 		repoCodeHandler:       repoCodeHandler,
+		codeGraphHandler:      codeGraphHandler,
 		repoSendHandler:       repoSendHandler,
 		namespaces:            namespaces,
 		serverLogs:            serverLogs,

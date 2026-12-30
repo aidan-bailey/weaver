@@ -50,8 +50,8 @@ func TestAgentRoutes_OpenListIsTheDesigns(t *testing.T) {
 
 	// Opening a route to agents is a decision about the wall: change the count
 	// with the design's table, not to make the test pass.
-	if len(agentOpenRoutes) != 84 {
-		t.Errorf("agentOpenRoutes has %d routes, want 84", len(agentOpenRoutes))
+	if len(agentOpenRoutes) != 88 {
+		t.Errorf("agentOpenRoutes has %d routes, want 88", len(agentOpenRoutes))
 	}
 	if route := "POST " + project + "/items/{itemNumber}/agent-session/land"; !agentOpenRoutes[route] {
 		t.Errorf("%q is not open", route)

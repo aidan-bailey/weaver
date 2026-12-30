@@ -47,5 +47,5 @@ type CodeGraphState struct {
 	BuiltAt               time.Time
 	FormatVersion         int
 	Building              bool   // a worker holds the lease
-	ErrorKey, ErrorCommit string // the last build's failure; "" when it succeeded
+	ErrorKey, ErrorCommit string // the last build's failure; "" when it succeeded, and while Building
 }

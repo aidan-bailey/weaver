@@ -212,7 +212,9 @@ A repository is due when all of these hold:
 
 So nothing has to announce a sync, and a failed or interrupted build is found again by the same
 check. After a failure the wait starts at 5 minutes and doubles up to 6 hours. A new head commit is
-tried at once.
+tried at once. An attempt counts as failed from its claim until its result is recorded, so that a
+build that ends the worker itself (for its memory, or with a fatal error) waits like any other
+failure, shows as one once its lease is over, and doesn't end the worker again and again.
 
 The task claims one repository and builds it in the background, one build at a time per worker, so
 it never holds up the scheduler. The lease outlives the build's time limit. Shutdown cancels the

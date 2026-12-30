@@ -16,16 +16,32 @@ import (
 // code graph: its switch is on and its mirror is wanted.
 const codeGraphWantedSQL = `sr.code_graph AND ` + mirrorWantedSQL
 
+// codeGraphWaitSQL is when a commit whose builds have failed attempts times in a
+// row is tried again: 5 minutes after the first, doubling to 6 hours. The
+// exponent is bounded too, so that no number of failures overflows the
+// interval. attempts is the column of the row being written, or of candidate.
+const codeGraphWaitSQL = `now() + LEAST(interval '6 hours', interval '5 minutes' * power(2, LEAST(attempts - 1, 7)))`
+
 // claimDueCodeGraphQuery leases one due repository, those without a graph
 // first and then the one with the oldest, in one statement as claimDueQuery
 // does: the ON CONFLICT ... WHERE re-checks the lease, so two workers can't both
 // win. Among those without a graph the least recently touched goes first, so a
-// build that never ends can't keep another from being tried. Every comparison
-// with repository_code_graphs is true or false without a row and before the
-// first graph, when its columns are NULL. $1 = extractor version,
-// $2 = format version, $3 = lease token, $4 = lease length in seconds.
+// build that never reports can't keep another from being tried once its wait is
+// over. Every comparison with repository_code_graphs is true or false without a
+// row and before the first graph, when its columns are NULL.
+//
+// The claim books the build as failed before it runs, and whoever ends it
+// corrects the books: a build that ends the worker itself records nothing, and
+// would otherwise be claimed again as soon as its lease is over, without end.
+// attempts counts the failures of one commit, this one included, so another
+// commit starts at 1.
+//
+// $1 = extractor version, $2 = format version, $3 = lease token,
+// $4 = lease length in seconds, $5 = the key of a build that never reports.
 const claimDueCodeGraphQuery = `WITH candidate AS (
-	SELECT sr.id, m.head_sha FROM source_repositories sr
+	SELECT sr.id, m.head_sha,
+	  CASE WHEN g.error_commit = m.head_sha THEN g.attempts + 1 ELSE 1 END AS attempts
+	FROM source_repositories sr
 	JOIN repository_mirrors m ON m.source_repository_id = sr.id
 	LEFT JOIN repository_code_graphs g ON g.source_repository_id = sr.id
 	WHERE ` + codeGraphWantedSQL + `
@@ -37,10 +53,14 @@ const claimDueCodeGraphQuery = `WITH candidate AS (
 	ORDER BY g.built_at NULLS FIRST, g.updated_at NULLS FIRST
 	LIMIT 1
 ), claimed AS (
-	INSERT INTO repository_code_graphs (source_repository_id, lease_token, lease_until)
-	SELECT id, $3, now() + make_interval(secs => $4) FROM candidate
+	INSERT INTO repository_code_graphs
+	  (source_repository_id, lease_token, lease_until, error_key, error_commit, attempts, next_attempt_at)
+	SELECT id, $3, now() + make_interval(secs => $4), $5, head_sha, attempts, ` + codeGraphWaitSQL + `
+	FROM candidate
 	ON CONFLICT (source_repository_id) DO UPDATE
-	SET lease_token = EXCLUDED.lease_token, lease_until = EXCLUDED.lease_until, updated_at = now()
+	SET lease_token = EXCLUDED.lease_token, lease_until = EXCLUDED.lease_until,
+	    error_key = EXCLUDED.error_key, error_commit = EXCLUDED.error_commit,
+	    attempts = EXCLUDED.attempts, next_attempt_at = EXCLUDED.next_attempt_at, updated_at = now()
 	WHERE repository_code_graphs.lease_until IS NULL OR repository_code_graphs.lease_until < now()
 	RETURNING source_repository_id, lease_token
 )
@@ -56,20 +76,18 @@ const recordCodeGraphQuery = `UPDATE repository_code_graphs
 	    lease_token = NULL, lease_until = NULL, updated_at = now()
 	WHERE source_repository_id = $1 AND lease_token = $2`
 
-// recordCodeGraphFailureQuery keeps the graph that was there. attempts counts
-// the failures of one commit ($4), so another commit starts again at 1. The
-// wait is 5 minutes doubling to 6 hours; the exponent is bounded too, so that
-// no number of failures overflows the interval.
+// recordCodeGraphFailureQuery keeps the graph that was there. The claim has
+// already counted this attempt, so only the wait starts anew, from now.
 const recordCodeGraphFailureQuery = `UPDATE repository_code_graphs
-	SET error_key = $3, error_commit = $4::text,
-	    attempts = CASE WHEN error_commit = $4::text THEN attempts + 1 ELSE 1 END,
-	    next_attempt_at = now() + LEAST(interval '6 hours',
-	        interval '5 minutes' * power(2, LEAST(CASE WHEN error_commit = $4::text THEN attempts ELSE 0 END, 7))),
+	SET error_key = $3, error_commit = $4, next_attempt_at = ` + codeGraphWaitSQL + `,
 	    lease_token = NULL, lease_until = NULL, updated_at = now()
 	WHERE source_repository_id = $1 AND lease_token = $2`
 
+// releaseCodeGraphQuery takes back the failure the claim booked, and any before
+// it, so nothing is left to wait for.
 const releaseCodeGraphQuery = `UPDATE repository_code_graphs
-	SET lease_token = NULL, lease_until = NULL, updated_at = now()
+	SET error_key = NULL, error_commit = NULL, attempts = 0, next_attempt_at = NULL,
+	    lease_token = NULL, lease_until = NULL, updated_at = now()
 	WHERE source_repository_id = $1 AND lease_token = $2`
 
 // deleteUnwantedCodeGraphsQuery ignores the lease on purpose: a build of a
@@ -78,10 +96,12 @@ const deleteUnwantedCodeGraphsQuery = `DELETE FROM repository_code_graphs AS g U
 	WHERE sr.id = g.source_repository_id AND NOT (` + codeGraphWantedSQL + `)`
 
 // codeGraphStateQuery starts at the repository, since the mirror's head is
-// reported whether or not there is a graph row.
+// reported whether or not there is a graph row. While the lease runs, the
+// failure the claim booked isn't one yet, so none is reported.
 const codeGraphStateQuery = `SELECT COALESCE(m.head_sha, ''), COALESCE(g.commit_sha, ''), g.built_at,
 	COALESCE(g.format_version, 0), COALESCE(g.lease_until > now(), false),
-	COALESCE(g.error_key, ''), COALESCE(g.error_commit, '')
+	CASE WHEN g.lease_until > now() THEN '' ELSE COALESCE(g.error_key, '') END,
+	CASE WHEN g.lease_until > now() THEN '' ELSE COALESCE(g.error_commit, '') END
 	FROM source_repositories sr
 	LEFT JOIN repository_mirrors m ON m.source_repository_id = sr.id
 	LEFT JOIN repository_code_graphs g ON g.source_repository_id = sr.id
@@ -109,10 +129,13 @@ func NewCodeGraphRepository(db *sql.DB) *CodeGraphRepository {
 // ClaimDue leases one repository that is switched on, wanted and has a head
 // commit, and whose graph is missing or was built from another commit, extractor
 // version or format. One that failed for this commit is due again once its wait
-// is over. It returns (nil, nil) when nothing is due or another worker won.
+// is over. The attempt counts as failed until its result is recorded, so the
+// caller ends it with RecordGraph, RecordFailure or Release. It returns
+// (nil, nil) when nothing is due or another worker won.
 func (r *CodeGraphRepository) ClaimDue(ctx context.Context, extractor string, format int, lease time.Duration) (*model.CodeGraphClaim, error) {
 	var c model.CodeGraphClaim
-	err := r.db.QueryRowContext(ctx, claimDueCodeGraphQuery, extractor, format, uuid.New(), lease.Seconds()).
+	err := r.db.QueryRowContext(ctx, claimDueCodeGraphQuery, extractor, format, uuid.New(), lease.Seconds(),
+		model.CodeGraphErrExtractFailed).
 		Scan(&c.RepositoryID, &c.Commit, &c.Token)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -131,7 +154,7 @@ func (r *CodeGraphRepository) RecordGraph(ctx context.Context, id, token uuid.UU
 		b.Data, b.Commit, b.ExtractorVersion, b.FormatVersion, b.Files, b.FilesRead)
 }
 
-// RecordFailure stores why building commit failed, sets the wait before that
+// RecordFailure stores why building commit failed, starts the wait before that
 // commit is tried again and releases the lease; the graph stays. It returns
 // model.ErrNotFound as RecordGraph does.
 func (r *CodeGraphRepository) RecordFailure(ctx context.Context, id, token uuid.UUID, commit, key string) error {
@@ -153,8 +176,9 @@ func (r *CodeGraphRepository) endBuild(ctx context.Context, what, query string, 
 	return nil
 }
 
-// Release gives up the lease without a result, so the repository is due again
-// at once. A token that no longer holds the lease changes nothing.
+// Release gives up the lease without a result and forgets the failure, so the
+// repository is due again at once. A token that no longer holds the lease
+// changes nothing.
 func (r *CodeGraphRepository) Release(ctx context.Context, id, token uuid.UUID) error {
 	if _, err := r.db.ExecContext(ctx, releaseCodeGraphQuery, id, token); err != nil {
 		return fmt.Errorf("releasing code graph lease: %w", err)
@@ -178,7 +202,8 @@ func (r *CodeGraphRepository) DeleteUnwanted(ctx context.Context) (int64, error)
 
 // State returns what is stored about the repository's graph, without the graph.
 // What is not there is left empty, and an ID that is no repository gives an
-// empty state.
+// empty state. A build that never reported shows as failed once its lease is
+// over.
 func (r *CodeGraphRepository) State(ctx context.Context, id uuid.UUID) (*model.CodeGraphState, error) {
 	var s model.CodeGraphState
 	var builtAt sql.NullTime

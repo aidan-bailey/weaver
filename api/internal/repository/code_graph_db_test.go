@@ -82,6 +82,24 @@ func cgLeased(t *testing.T, db *sql.DB, id uuid.UUID, in time.Duration) {
 		VALUES ($1, gen_random_uuid(), now() + make_interval(secs => $2))`, id, in.Seconds())
 }
 
+// cgLost stores a row as ClaimDue leaves it when the build of "head" never
+// reports: its lease ends after leaseIn and its wait after waitIn (negative:
+// over).
+func cgLost(t *testing.T, db *sql.DB, id uuid.UUID, leaseIn, waitIn time.Duration) {
+	t.Helper()
+	cgRun(t, db, `INSERT INTO repository_code_graphs
+		(source_repository_id, lease_token, lease_until, error_key, error_commit, attempts, next_attempt_at)
+		VALUES ($1, gen_random_uuid(), now() + make_interval(secs => $2), 'code_graph_extract_failed', 'head', 1,
+		        now() + make_interval(secs => $3))`, id, leaseIn.Seconds(), waitIn.Seconds())
+}
+
+// cgElapse lets d pass for the row's lease and wait, by moving both back.
+func cgElapse(t *testing.T, db *sql.DB, id uuid.UUID, d time.Duration) {
+	t.Helper()
+	cgRun(t, db, `UPDATE repository_code_graphs SET lease_until = lease_until - make_interval(secs => $2),
+		next_attempt_at = next_attempt_at - make_interval(secs => $2) WHERE source_repository_id = $1`, id, d.Seconds())
+}
+
 // cgFailed stores a row whose only build failed for commit, the next try being
 // after in (negative: the wait is over).
 func cgFailed(t *testing.T, db *sql.DB, id uuid.UUID, commit string, in time.Duration) {
@@ -174,8 +192,8 @@ func TestDB_CodeGraph_Due(t *testing.T) {
 		{name: "a new head commit", setup: graph("old", cgExtractor, cgFormat), due: true},
 		{name: "another extractor version", setup: graph("head", "0.9.1", cgFormat), due: true},
 		{name: "another format", setup: graph("head", cgExtractor, cgFormat-1), due: true},
-		{name: "a lease that ended before any graph was stored", setup: func(t *testing.T, id uuid.UUID) {
-			cgLeased(t, db, id, -time.Second)
+		{name: "a lease that ended before any graph was stored, its wait over", setup: func(t *testing.T, id uuid.UUID) {
+			cgLost(t, db, id, -time.Second, -time.Second)
 		}, due: true},
 		{name: "a failure for this commit whose wait is over", setup: failed("head", -time.Second), due: true},
 		{name: "a failure for an older commit", setup: failed("old", time.Hour), due: true},
@@ -197,6 +215,9 @@ func TestDB_CodeGraph_Due(t *testing.T) {
 		{name: "no head commit", setup: func(t *testing.T, id uuid.UUID) { cgHead(t, db, id, "") }},
 		{name: "a graph of this commit, extractor and format", setup: graph("head", cgExtractor, cgFormat)},
 		{name: "a live lease", setup: func(t *testing.T, id uuid.UUID) { cgLeased(t, db, id, time.Hour) }},
+		{name: "a lease that ended, its wait still running", setup: func(t *testing.T, id uuid.UUID) {
+			cgLost(t, db, id, -time.Second, time.Hour)
+		}},
 		{name: "a failure for this commit that still waits", setup: failed("head", time.Hour)},
 	}
 
@@ -245,10 +266,10 @@ func TestDB_CodeGraph_Order(t *testing.T) {
 	cgGraph(t, db, newer, "old", cgExtractor, cgFormat, time.Hour)
 	older := w.newGraphRepo(t, db, "older")
 	cgGraph(t, db, older, "old", cgExtractor, cgFormat, 2*time.Hour)
-	// Without a graph, one whose build never ended comes after one not tried,
-	// so that it can't keep the other from being built.
+	// Without a graph, one whose build never reported comes after one not
+	// tried, so that it can't keep the other from being built.
 	crashed := w.newGraphRepo(t, db, "crashed")
-	cgLeased(t, db, crashed, -time.Second)
+	cgLost(t, db, crashed, -time.Second, -time.Second)
 	untried := w.newGraphRepo(t, db, "untried")
 
 	for _, want := range []uuid.UUID{untried, crashed, older, newer} {
@@ -420,6 +441,110 @@ func TestDB_CodeGraph_RecordFailure(t *testing.T) {
 	}
 }
 
+// A build that ends the worker records nothing: the claim has already counted
+// it as failed.
+func TestDB_CodeGraph_LostBuild(t *testing.T) {
+	db, w, repo := cgSeed(t)
+	ctx := context.Background()
+	const lease = 8 * time.Minute
+	claim := func() *model.CodeGraphClaim {
+		t.Helper()
+		c, err := repo.ClaimDue(ctx, cgExtractor, cgFormat, lease)
+		if err != nil {
+			t.Fatalf("ClaimDue: %v", err)
+		}
+		return c
+	}
+	claimed := func() *model.CodeGraphClaim {
+		t.Helper()
+		c := claim()
+		if c == nil {
+			t.Fatal("claim = nil, want the repository due")
+		}
+		return c
+	}
+	notDue := func() {
+		t.Helper()
+		if c := claim(); c != nil {
+			t.Fatalf("claim = %+v, want nil", c)
+		}
+	}
+	state := func() model.CodeGraphState {
+		t.Helper()
+		s, err := repo.State(ctx, w.Repo)
+		if err != nil {
+			t.Fatalf("State: %v", err)
+		}
+		return *s
+	}
+	booked := func(wantWait time.Duration, wantAttempts int) {
+		t.Helper()
+		if wait, attempts := cgWait(t, db, w.Repo); wait != wantWait || attempts != wantAttempts {
+			t.Errorf("wait, attempts = %v, %d, want %v, %d", wait, attempts, wantWait, wantAttempts)
+		}
+	}
+	building := model.CodeGraphState{HeadCommit: "head", Building: true}
+	lost := model.CodeGraphState{HeadCommit: "head", ErrorKey: model.CodeGraphErrExtractFailed, ErrorCommit: "head"}
+
+	claimed()
+	booked(5*time.Minute, 1)
+	if got := state(); got != building {
+		t.Errorf("state while the lease runs = %+v, want %+v", got, building)
+	}
+
+	cgElapse(t, db, w.Repo, lease)
+	if got := state(); got != lost {
+		t.Errorf("state after a lost build = %+v, want %+v", got, lost)
+	}
+	claimed()
+	booked(10*time.Minute, 2)
+	if got := state(); got != building {
+		t.Errorf("state while building again = %+v, want %+v", got, building)
+	}
+
+	cgElapse(t, db, w.Repo, 8*time.Minute)
+	if got := state(); got != lost {
+		t.Errorf("state after a second lost build = %+v, want %+v", got, lost)
+	}
+	notDue()
+	cgElapse(t, db, w.Repo, 2*time.Minute)
+	claimed()
+	booked(20*time.Minute, 3)
+
+	cgElapse(t, db, w.Repo, 10*time.Minute)
+	notDue()
+	cgElapse(t, db, w.Repo, 10*time.Minute)
+	c := claimed()
+
+	if err := repo.RecordGraph(ctx, w.Repo, c.Token, cgBuild(c.Commit)); err != nil {
+		t.Fatalf("RecordGraph: %v", err)
+	}
+	want := cgRow{Graph: "new graph", Commit: "head", Extractor: cgExtractor, Format: cgFormat,
+		Files: 7, FilesRead: 5, Built: true}
+	if got := cgRead(t, db, w.Repo); got != want {
+		t.Errorf("row after a graph = %+v, want %+v", got, want)
+	}
+
+	cgHead(t, db, w.Repo, "second")
+	c = claimed()
+	if err := repo.RecordFailure(ctx, w.Repo, c.Token, c.Commit, model.CodeGraphErrTimeout); err != nil {
+		t.Fatalf("RecordFailure: %v", err)
+	}
+	booked(5*time.Minute, 1)
+
+	// A new head commit doesn't serve the wait of the lost build before it.
+	cgEndWait(t, db, w.Repo)
+	claimed()
+	booked(10*time.Minute, 2)
+	cgHead(t, db, w.Repo, "third")
+	notDue()
+	cgElapse(t, db, w.Repo, lease)
+	if c = claimed(); c.Commit != "third" {
+		t.Errorf("claim = %+v, want the new head", c)
+	}
+	booked(5*time.Minute, 1)
+}
+
 func TestDB_CodeGraph_Release(t *testing.T) {
 	db, w, repo := cgSeed(t)
 	ctx := context.Background()
@@ -435,7 +560,28 @@ func TestDB_CodeGraph_Release(t *testing.T) {
 	if err := repo.Release(ctx, w.Repo, c.Token); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
-	cgClaimOf(t, repo, w.Repo)
+	c = cgClaimOf(t, repo, w.Repo)
+
+	// After an earlier failure too, a release leaves nothing to wait for, and
+	// the next failure is the first again.
+	if err := repo.RecordFailure(ctx, w.Repo, c.Token, c.Commit, model.CodeGraphErrTimeout); err != nil {
+		t.Fatalf("RecordFailure: %v", err)
+	}
+	cgEndWait(t, db, w.Repo)
+	c = cgClaimOf(t, repo, w.Repo)
+	if err := repo.Release(ctx, w.Repo, c.Token); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	if got := cgRead(t, db, w.Repo); got != (cgRow{}) {
+		t.Errorf("row after a release = %+v, want nothing left", got)
+	}
+	c = cgClaimOf(t, repo, w.Repo)
+	if err := repo.RecordFailure(ctx, w.Repo, c.Token, c.Commit, model.CodeGraphErrTimeout); err != nil {
+		t.Fatalf("RecordFailure: %v", err)
+	}
+	if wait, attempts := cgWait(t, db, w.Repo); wait != 5*time.Minute || attempts != 1 {
+		t.Errorf("wait, attempts after a release = %v, %d, want 5m0s, 1", wait, attempts)
+	}
 
 	if err := repo.Release(ctx, uuid.New(), c.Token); err != nil {
 		t.Errorf("Release without a row = %v, want no error", err)

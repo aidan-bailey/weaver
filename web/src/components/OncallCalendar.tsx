@@ -58,7 +58,7 @@ function formatDate(d: Date): string {
 }
 
 export function OncallCalendar({ members, projectKey, teamId }: OncallCalendarProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const today = new Date()
   const [viewDate, setViewDate] = useState(new Date(today.getFullYear(), today.getMonth(), 1))
 
@@ -219,9 +219,12 @@ export function OncallCalendar({ members, projectKey, teamId }: OncallCalendarPr
 
   const hasOverrides = shifts.some(s => s.is_override)
 
+  // Weaver's language, in the reader's own variant of it where the browser has one: British English writes "22 Dec, 14:00".
+  const dateLocale = navigator.language.split('-')[0] === i18n.language ? navigator.language : i18n.language
+
   function shiftTooltip(span: WeekSpan): string {
-    const start = new Date(span.shiftStart).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
-    const end = new Date(span.shiftEnd).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+    const start = new Date(span.shiftStart).toLocaleString(dateLocale, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+    const end = new Date(span.shiftEnd).toLocaleString(dateLocale, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
     const type = span.isOverride ? t('teams.oncall.calendar.shiftOverride') : t('teams.oncall.calendar.shiftRegular')
     return `${span.memberName}\n${start} — ${end}\n${type}`
   }
@@ -240,22 +243,22 @@ export function OncallCalendar({ members, projectKey, teamId }: OncallCalendarPr
     t('teams.oncall.calendar.sun'),
   ]
 
-  const monthLabel = new Date(year, month).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
+  const monthLabel = new Date(year, month).toLocaleDateString(dateLocale, { month: 'long', year: 'numeric' })
 
   return (
     <div className="space-y-4">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-y-2">
         <h3 className="text-sm font-medium text-gray-700 dark:text-gray-300">{t('teams.oncall.calendar.title')}</h3>
-        <div className="flex items-center gap-2">
-          <Button variant="ghost" size="sm" onClick={prevMonth}>
-            <ChevronLeft className="h-4 w-4" />
+        <div className="ms-auto flex flex-wrap items-center justify-end gap-1 sm:gap-2">
+          <Button variant="ghost" size="sm" onClick={prevMonth} aria-label={t('teams.oncall.calendar.previousMonth')}>
+            <ChevronLeft className="h-4 w-4 rtl:rotate-180" />
           </Button>
-          <span className="text-sm font-medium text-gray-900 dark:text-gray-100 min-w-[140px] text-center">
+          <span className="text-sm font-medium text-gray-900 dark:text-gray-100 whitespace-nowrap sm:min-w-[140px] text-center">
             {monthLabel}
           </span>
-          <Button variant="ghost" size="sm" onClick={nextMonth}>
-            <ChevronRight className="h-4 w-4" />
+          <Button variant="ghost" size="sm" onClick={nextMonth} aria-label={t('teams.oncall.calendar.nextMonth')}>
+            <ChevronRight className="h-4 w-4 rtl:rotate-180" />
           </Button>
           <Button variant="ghost" size="sm" onClick={goToday}>
             {t('teams.oncall.calendar.today')}
@@ -310,8 +313,8 @@ export function OncallCalendar({ members, projectKey, teamId }: OncallCalendarPr
               {/* Span bars */}
               <div className="grid grid-cols-7 pb-1.5" style={{ minHeight: '1.75rem' }}>
                 {weekSpanRows[wi].topSpans.map((span, si) => {
-                  const rl = !span.continuesFromPrev ? 'rounded-l-md' : ''
-                  const rr = !span.continuesToNext ? 'rounded-r-md' : ''
+                  const rs = !span.continuesFromPrev ? 'rounded-s-md' : ''
+                  const re = !span.continuesToNext ? 'rounded-e-md' : ''
                   const barColor = span.isOverride ? OVERRIDE_COLOR : BAR_COLORS[span.colorIdx]
 
                   return (
@@ -320,10 +323,10 @@ export function OncallCalendar({ members, projectKey, teamId }: OncallCalendarPr
                       content={shiftTooltip(span)}
                       position="bottom"
                       maxWidth={220}
-                      className={`h-6 flex items-center px-1.5 text-[0.65rem] font-medium leading-none truncate ${barColor} ${rl} ${rr}`}
+                      className={`h-6 flex items-center px-1.5 text-[0.65rem] font-medium leading-none truncate ${barColor} ${rs} ${re}`}
                       style={{ gridColumn: `${span.startCol + 1} / ${span.endCol + 2}`, gridRow: 1 }}
                     >
-                      {span.isOverride ? `\u26A1 ${span.memberName}` : span.memberName}
+                      <span dir="auto" className="min-w-0 truncate leading-normal">{span.isOverride ? `\u26A1 ${span.memberName}` : span.memberName}</span>
                     </Tooltip>
                   )
                 })}
@@ -339,7 +342,7 @@ export function OncallCalendar({ members, projectKey, teamId }: OncallCalendarPr
                       className={`h-6 flex items-center px-1.5 text-[0.65rem] font-medium leading-none truncate ${barColor} rounded-md mt-0.5`}
                       style={{ gridColumn: `${span.startCol + 1} / ${span.endCol + 2}`, gridRow: 2 }}
                     >
-                      {span.isOverride ? `\u26A1 ${span.memberName}` : span.memberName}
+                      <span dir="auto" className="min-w-0 truncate leading-normal">{span.isOverride ? `\u26A1 ${span.memberName}` : span.memberName}</span>
                     </Tooltip>
                   )
                 })}

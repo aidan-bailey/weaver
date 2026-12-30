@@ -1,8 +1,8 @@
 import { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
+import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { usePublicSettings } from '@/hooks/useSystemSettings'
 import { useNamespaces } from '@/hooks/useNamespaces'
 import { setNamespaceSlug } from '@/api/client'
@@ -16,7 +16,8 @@ const NAMESPACE_KEY = 'weaver_namespace'
 interface NamespaceContextValue {
   namespaces: Namespace[]
   activeNamespace: Namespace | null
-  setActiveNamespace: (slug: string) => void
+  /** Switch to a namespace and open its projects (or settings) page. A page with unsaved text asks first. */
+  setActiveNamespace: (slug: string, page?: 'projects' | 'settings') => void
   /** Sync the active namespace from a URL param (no navigation) */
   syncFromUrl: (slug: string) => void
   showSwitcher: boolean
@@ -32,7 +33,7 @@ function getStoredNamespace(): string | null {
 export function NamespaceProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth()
   const queryClient = useQueryClient()
-  const navigate = useNavigate()
+  const { guardedNavigate } = useNavigationGuard()
   const { data: publicSettings } = usePublicSettings()
   const { data: namespaces, isLoading } = useNamespaces(!!user)
   const [activeSlug, setActiveSlug] = useState<string | null>(getStoredNamespace)
@@ -74,26 +75,28 @@ export function NamespaceProvider({ children }: { children: ReactNode }) {
   const namespacesEnabled = publicSettings?.namespaces_enabled === true
   const showSwitcher = namespacesEnabled
 
-  /** Switch active namespace and navigate to its projects page */
   const setActiveNamespace = useCallback(
-    (slug: string) => {
-      const ns = namespaces?.find((n) => n.slug === slug)
+    (slug: string, page: 'projects' | 'settings' = 'projects') => {
+      const switchTo = () => {
+        const ns = namespaces?.find((n) => n.slug === slug)
 
-      setActiveSlug(slug)
-      localStorage.setItem(NAMESPACE_KEY, slug)
-      // If namespace isn't in the list yet (just created), set slug optimistically
-      const isDefault = ns ? ns.is_default : slug === 'default'
-      setNamespaceSlug(isDefault ? null : slug)
+        setActiveSlug(slug)
+        localStorage.setItem(NAMESPACE_KEY, slug)
+        // If namespace isn't in the list yet (just created), set slug optimistically
+        const isDefault = ns ? ns.is_default : slug === 'default'
+        setNamespaceSlug(isDefault ? null : slug)
 
-      // Clear last project so the nav doesn't show a stale project from the old namespace
-      clearLastProjectKey()
+        // Clear last project so the nav doesn't show a stale project from the old namespace
+        clearLastProjectKey()
 
-      // Remove namespace-scoped query cache so the new namespace starts fresh
-      // (loading state instead of stale data/errors from the old namespace)
-      queryClient.removeQueries({ queryKey: ['projects'] })
-      navigate(`/${toUrlSegment(slug)}/projects`, { state: { autoRedirect: true } })
+        // Remove namespace-scoped query cache so the new namespace starts fresh
+        // (loading state instead of stale data/errors from the old namespace)
+        queryClient.removeQueries({ queryKey: ['projects'] })
+      }
+      // The switch waits for the answer too: a reader who stays keeps working in the old namespace.
+      guardedNavigate(`/${toUrlSegment(slug)}/${page}`, { state: { autoRedirect: true }, before: switchTo })
     },
-    [namespaces, queryClient, navigate],
+    [namespaces, queryClient, guardedNavigate],
   )
 
   /** Sync active namespace from URL param — no navigation, but clears stale cache */

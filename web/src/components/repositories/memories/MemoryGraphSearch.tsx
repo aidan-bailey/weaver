@@ -120,7 +120,7 @@ export function MemoryGraphSearch({
                     onMouseDown={(e) => e.preventDefault()}
                     onMouseEnter={() => setHighlight(i)}
                     onClick={() => choose(entity)}
-                    className={`block w-full break-words px-3 py-2 text-left text-sm text-gray-700 dark:text-gray-300 ${
+                    className={`block w-full break-words px-3 py-2 text-start text-sm text-gray-700 dark:text-gray-300 ${
                       i === active ? 'bg-gray-100 dark:bg-gray-700' : 'hover:bg-gray-50 dark:hover:bg-gray-700'
                     }`}
                   >

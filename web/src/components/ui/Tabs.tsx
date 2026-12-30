@@ -1,4 +1,5 @@
 import type { ComponentType } from 'react'
+import { ScrollableRow } from '@/components/ui/ScrollableRow'
 
 interface Tab {
   key: string
@@ -13,14 +14,24 @@ interface TabsProps {
 }
 
 export function Tabs({ tabs, activeTab, onTabChange }: TabsProps) {
+  // A count that loads late widens its tab and pushes the ones after it along, so the labels bring the open tab
+  // back into view too.
+  const reveal = [activeTab, ...tabs.map((tab) => tab.label)].join('\n')
   return (
-    <div className="flex overflow-x-auto overflow-y-hidden border-b border-gray-200 dark:border-gray-700">
+    <ScrollableRow
+      className="border-b border-gray-200 dark:border-gray-700"
+      // The tabs hang 1px over the border: without overflow-y-hidden that pixel would scroll.
+      contentClassName="!gap-0 overflow-y-hidden"
+      gradientFrom="from-gray-50 dark:from-gray-900"
+      revealCurrentOn={reveal}
+    >
       {tabs.map((tab) => {
         const isActive = tab.key === activeTab
         const Icon = tab.icon
         return (
           <button
             key={tab.key}
+            aria-current={isActive ? 'page' : undefined}
             onClick={() => onTabChange(tab.key)}
             className={`px-4 py-2 text-sm font-medium transition-colors -mb-px inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap ${
               isActive
@@ -33,6 +44,6 @@ export function Tabs({ tabs, activeTab, onTabChange }: TabsProps) {
           </button>
         )
       })}
-    </div>
+    </ScrollableRow>
   )
 }

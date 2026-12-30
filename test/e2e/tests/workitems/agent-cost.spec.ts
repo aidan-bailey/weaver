@@ -20,6 +20,8 @@ async function tabTo(page: Page, content: Locator, max = 150): Promise<void> {
  */
 async function expectDrawnOverCost(page: Page, tooltip: Locator, trigger: Locator): Promise<void> {
   const viewport = page.viewportSize()!;
+  // The tooltip keeps clear of the scrollbar's gutter too, which the window's width counts.
+  const right = await page.evaluate(() => document.documentElement.offsetWidth);
   await expect.poll(async () => {
     const box = await tooltip.boundingBox();
     const cell = await trigger.boundingBox();
@@ -27,7 +29,7 @@ async function expectDrawnOverCost(page: Page, tooltip: Locator, trigger: Locato
     if (box.width > 420.5) return `${box.width} px wide, over the 420 px cap`;
     if (box.x < 0 || box.y < 0 || box.x + box.width > viewport.width || box.y + box.height > viewport.height) return 'outside the window';
     const offCentre = Math.abs(box.x + box.width / 2 - (cell.x + cell.width / 2));
-    const clamped = Math.abs(box.x - 4) < 1 || Math.abs(box.x + box.width - (viewport.width - 4)) < 1;
+    const clamped = Math.abs(box.x - 4) < 1 || Math.abs(box.x + box.width - (right - 4)) < 1;
     return offCentre <= 3 || clamped ? 'placed' : `centred ${offCentre.toFixed(1)} px from the cost`;
   }, { timeout: 5000 }).toBe('placed');
 }

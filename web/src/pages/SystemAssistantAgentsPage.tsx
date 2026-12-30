@@ -41,7 +41,7 @@ export function SystemAssistantAgentsPage() {
       ) : (
         <ul
           aria-label={t('admin.sidebar.assistantAgents')}
-          className="divide-y divide-gray-200 rounded-lg border border-gray-200 dark:divide-gray-700 dark:border-gray-700"
+          className="@container divide-y divide-gray-200 rounded-lg border border-gray-200 dark:divide-gray-700 dark:border-gray-700"
         >
           {(agents ?? []).map((agent) => (
             <li key={agent.key}>
@@ -68,14 +68,17 @@ function AgentRow({ agent, Icon }: { agent: AssistantAgentSummary; Icon: LucideI
     >
       <Icon className="h-5 w-5 shrink-0 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <span className="truncate font-medium text-gray-900 dark:text-gray-100">{agent.name}</span>
-          {agent.builtin && <Badge color="indigo">{t('assistantAgents.builtin')}</Badge>}
-          <Badge color="gray">{t(placeKeys(agent.place ?? 'chat').label)}</Badge>
+        {/* A name too long to share its line with the badges sends them under it, both together. */}
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="max-w-full truncate font-medium text-gray-900 dark:text-gray-100">{agent.name}</span>
+          <span className="flex shrink-0 gap-2 whitespace-nowrap">
+            {agent.builtin && <Badge color="indigo">{t('assistantAgents.builtin')}</Badge>}
+            <Badge color="gray">{t(placeKeys(agent.place ?? 'chat').label)}</Badge>
+          </span>
         </div>
         <p className="truncate text-sm text-gray-500 dark:text-gray-400">{agent.description}</p>
       </div>
-      <div className="hidden shrink-0 text-right text-xs text-gray-500 dark:text-gray-400 sm:block">
+      <div className="hidden shrink-0 text-end text-xs text-gray-500 dark:text-gray-400 @xl:block">
         <p>
           <span className="font-mono">{agent.tool_set}</span>
           {!session && <> · {rule ? t(rule.label) : agent.unattended_rule}</>}

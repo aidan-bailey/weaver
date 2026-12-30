@@ -29,23 +29,24 @@ export function CIGateStrip({ repositories, basePath, linkState, showNamespace }
   return (
     <section
       aria-label={t('ci.gate.label')}
-      className="divide-y divide-gray-200 rounded-lg border border-gray-200 bg-white text-sm dark:divide-gray-700 dark:border-gray-700 dark:bg-gray-900"
+      className="@container divide-y divide-gray-200 rounded-lg border border-gray-200 bg-white text-sm dark:divide-gray-700 dark:border-gray-700 dark:bg-gray-900"
     >
       {repositories.map(({ repository, gate, sync }) => {
         const rowSync = ciGateRowSync(sync, newestSync)
         return (
+          // One line per repository only where the strip itself has room: beside the sidebar a tablet has little.
           <div
             key={repository.id}
             data-ci-gate-repo={repository.id}
-            className="flex flex-col gap-1 px-4 py-2 sm:flex-row sm:items-start sm:gap-4"
+            className="flex flex-col gap-1 px-4 py-2 @min-[44rem]:flex-row @min-[44rem]:items-start @min-[44rem]:gap-4"
           >
-            <div className="flex min-w-0 items-center gap-2 sm:w-56 sm:shrink-0">
+            <div className="flex min-w-0 items-center gap-2 @min-[44rem]:w-56 @min-[44rem]:shrink-0">
               <span className="min-w-0 truncate font-medium text-gray-900 dark:text-gray-100">{repoLabel(repository, repos)}</span>
               {repository.default_branch && (
                 <span className="min-w-0 truncate font-mono text-xs text-gray-500 dark:text-gray-400">{repository.default_branch}</span>
               )}
               {showNamespace && (
-                <span className="ml-auto shrink-0 sm:hidden">
+                <span className="ms-auto shrink-0 @min-[44rem]:hidden">
                   <CINamespaceBadge repo={repository} />
                 </span>
               )}
@@ -76,12 +77,12 @@ export function CIGateStrip({ repositories, basePath, linkState, showNamespace }
               )}
             </div>
             {rowSync && (
-              <span data-ci-gate-sync className="shrink-0 whitespace-nowrap text-xs text-gray-500 dark:text-gray-400 sm:py-0.5">
+              <span data-ci-gate-sync className="shrink-0 whitespace-nowrap text-xs text-gray-500 dark:text-gray-400 @min-[44rem]:py-0.5">
                 {rowSync.syncedAt ? t('ci.gate.syncedAgo', { time: formatRelativeTime(rowSync.syncedAt) }) : t('ci.gate.notSynced')}
               </span>
             )}
             {showNamespace && (
-              <span className="hidden shrink-0 sm:inline-flex">
+              <span className="hidden shrink-0 @min-[44rem]:inline-flex">
                 <CINamespaceBadge repo={repository} />
               </span>
             )}

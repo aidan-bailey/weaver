@@ -26,7 +26,7 @@ export function RepositorySummary({ repo, showSync = false, extra, to }: Reposit
   const { t } = useTranslation()
   const cloneUrl = cloneUrlToShow(repo)
   return (
-    <div className="min-w-0 space-y-1">
+    <div className="w-full min-w-0 flex-1 space-y-1">
       <div className="flex items-center gap-2 min-w-0">
         <FolderGit2 className="w-4 h-4 shrink-0 text-gray-400" aria-hidden="true" />
         {to ? (

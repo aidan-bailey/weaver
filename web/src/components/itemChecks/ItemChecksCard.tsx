@@ -97,7 +97,7 @@ export function ItemChecksCard() {
   return (
     <div className="rounded-lg border border-gray-200 dark:border-gray-700 p-6" data-testid="item-checks-card">
       <div className="flex items-center justify-between gap-4">
-        <div>
+        <div className="min-w-0 break-words">
           <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">
             {t('admin.features.itemChecks.title')}
           </h3>

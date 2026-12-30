@@ -319,7 +319,7 @@ func (t *labelTx) Insert(ctx context.Context, l *model.Label) error {
 	if err := t.tx.QueryRowContext(ctx, insertLabelQuery,
 		l.ID, l.Scope, l.NamespaceID, l.ProjectID, l.RepositoryID, l.Name, l.Color, l.Description, l.CreatedBy,
 	).Scan(&l.CreatedAt, &l.UpdatedAt); err != nil {
-		return mapLabelWriteError(err, "inserting label")
+		return mapUniqueWriteError(err, "inserting label")
 	}
 	return nil
 }
@@ -332,17 +332,7 @@ func (t *labelTx) Update(ctx context.Context, l *model.Label) error {
 		if errors.Is(err, sql.ErrNoRows) {
 			return model.ErrNotFound
 		}
-		return mapLabelWriteError(err, "updating label")
+		return mapUniqueWriteError(err, "updating label")
 	}
 	return nil
-}
-
-// mapLabelWriteError turns a unique violation (the per-scope name indexes)
-// into model.ErrAlreadyExists.
-func mapLabelWriteError(err error, what string) error {
-	var pqErr *pq.Error
-	if errors.As(err, &pqErr) && pqErr.Code == "23505" {
-		return model.ErrAlreadyExists
-	}
-	return fmt.Errorf("%s: %w", what, err)
 }

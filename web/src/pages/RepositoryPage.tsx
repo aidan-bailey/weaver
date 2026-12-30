@@ -138,7 +138,7 @@ export function RepositoryPage() {
           <Button
             size="sm"
             variant="secondary"
-            className="md:hidden shrink-0"
+            className="lg:hidden shrink-0"
             aria-expanded={treeOpen}
             onClick={() => setTreeOpen((v) => !v)}
           >
@@ -148,10 +148,10 @@ export function RepositoryPage() {
         )}
         <RepoBreadcrumbs repoName={repo.name} base={base} refParam={refParam} path={path} />
       </div>
-      <div className="flex flex-col md:flex-row gap-4 items-start">
+      <div className="flex flex-col lg:flex-row gap-4 items-start">
         {showTree && (
           <aside
-            className={`${treeOpen ? 'block' : 'hidden'} md:block w-full md:w-64 shrink-0 max-h-80 md:max-h-[calc(100dvh-12rem)] overflow-y-auto border border-gray-200 dark:border-gray-700 rounded-lg p-1`}
+            className={`${treeOpen ? 'block' : 'hidden'} lg:block w-full lg:w-64 shrink-0 max-h-80 lg:max-h-[calc(100dvh-12rem)] overflow-y-auto border border-gray-200 dark:border-gray-700 rounded-lg p-1`}
           >
             <RepoTreeSidebar repoId={repoId} base={base} refParam={refParam} currentPath={path} mode={mode} />
           </aside>

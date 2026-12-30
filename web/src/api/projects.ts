@@ -77,8 +77,8 @@ export interface CreateProjectInput {
   description?: string
 }
 
-export async function createProject(input: CreateProjectInput) {
-  const res = await api.post<ProjectResponse>(`${nsPrefix()}/projects`, input)
+export async function createProject(input: CreateProjectInput, namespaceSlug?: string) {
+  const res = await api.post<ProjectResponse>(`${nsPrefix(namespaceSlug)}/projects`, input)
   return res.data.data
 }
 

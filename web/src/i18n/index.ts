@@ -10,6 +10,7 @@ import ja from './ja.json'
 import ko from './ko.json'
 import zh from './zh.json'
 import ar from './ar.json'
+import { withPluralForms } from './pluralForms'
 
 export const LANGUAGE_KEY = 'weaver_language'
 
@@ -26,7 +27,7 @@ i18n
       ja: { translation: ja },
       ko: { translation: ko },
       zh: { translation: zh },
-      ar: { translation: ar },
+      ar: { translation: withPluralForms('ar', ar) },
     },
     fallbackLng: 'en',
     interpolation: {

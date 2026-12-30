@@ -167,7 +167,7 @@ func (s *QueueService) Create(ctx context.Context, info *model.AuthInfo, project
 	}
 
 	if err := s.queues.Create(ctx, q); err != nil {
-		return nil, fmt.Errorf("creating queue: %w", err)
+		return nil, nameTakenError(err, q.Name, "creating queue")
 	}
 
 	log.Ctx(ctx).Info().
@@ -306,7 +306,7 @@ func (s *QueueService) Update(ctx context.Context, info *model.AuthInfo, project
 	}
 
 	if err := s.queues.Update(ctx, q); err != nil {
-		return nil, fmt.Errorf("updating queue: %w", err)
+		return nil, nameTakenError(err, q.Name, "updating queue")
 	}
 
 	// Reindex queue embedding
@@ -377,7 +377,7 @@ func (s *QueueService) CreateCategory(ctx context.Context, info *model.AuthInfo,
 	}
 
 	if err := s.categories.Create(ctx, cat); err != nil {
-		return nil, fmt.Errorf("creating queue category: %w", err)
+		return nil, nameTakenError(err, cat.Name, "creating queue category")
 	}
 
 	log.Ctx(ctx).Info().
@@ -457,7 +457,7 @@ func (s *QueueService) UpdateCategory(ctx context.Context, info *model.AuthInfo,
 	}
 
 	if err := s.categories.Update(ctx, cat); err != nil {
-		return nil, fmt.Errorf("updating queue category: %w", err)
+		return nil, nameTakenError(err, cat.Name, "updating queue category")
 	}
 
 	return s.categories.GetByID(ctx, cat.ID)

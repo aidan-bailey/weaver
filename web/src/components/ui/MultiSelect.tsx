@@ -133,15 +133,15 @@ export function MultiSelect({ options, selected, onChange, placeholder = 'All', 
             </div>
           )}
           <div className="flex items-center gap-2 px-3 py-1.5 border-b border-gray-100 dark:border-gray-700">
-            <button type="button" className="text-xs text-indigo-600 hover:text-indigo-800" onClick={selectAll}>
+            <button type="button" className="text-xs text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 dark:hover:text-indigo-300" onClick={selectAll}>
               {t('common.all')}
             </button>
             {groupActions?.map((action) => (
-              <button key={action.label} type="button" className="text-xs text-indigo-600 hover:text-indigo-800" onClick={() => onChange(action.values)}>
+              <button key={action.label} type="button" className="text-xs text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 dark:hover:text-indigo-300" onClick={() => onChange(action.values)}>
                 {action.label}
               </button>
             ))}
-            <button type="button" className="ml-auto text-xs text-gray-400 hover:text-gray-600" onClick={clearAll}>
+            <button type="button" className="ms-auto text-xs text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200" onClick={clearAll}>
               {t('common.none')}
             </button>
           </div>

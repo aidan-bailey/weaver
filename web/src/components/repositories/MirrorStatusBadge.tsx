@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { Badge } from '@/components/ui/Badge'
+import { Tooltip } from '@/components/ui/Tooltip'
 import type { RepoMirror, RepoMirrorStatus } from '@/api/repositories'
 import { mirrorErrorI18nKey } from '@/utils/sourceRepo'
 import { formatFileSize } from '@/utils/fileSize'
@@ -26,11 +27,13 @@ export function MirrorStatusBadge({ mirror }: { mirror: RepoMirror }) {
       })
     : undefined
   return (
-    <span className="inline-flex flex-wrap items-center gap-1.5" title={details}>
-      <Badge color={STATUS_COLORS[mirror.status]}>{t(`repositories.mirror.${mirror.status}`)}</Badge>
-      {mirror.status === 'ok' && synced && <span>{t('repositories.mirror.lastSynced', { time: synced })}</span>}
-      {errorKey && <span className="text-red-600 dark:text-red-400">{t(errorKey)}</span>}
-      {mirror.status === 'error' && synced && <span>{t('repositories.mirror.lastGood', { time: synced })}</span>}
-    </span>
+    <Tooltip content={details} maxWidth={320}>
+      <span className="inline-flex flex-wrap items-center gap-1.5">
+        <Badge color={STATUS_COLORS[mirror.status]}>{t(`repositories.mirror.${mirror.status}`)}</Badge>
+        {mirror.status === 'ok' && synced && <span>{t('repositories.mirror.lastSynced', { time: synced })}</span>}
+        {errorKey && <span className="text-red-600 dark:text-red-400">{t(errorKey)}</span>}
+        {mirror.status === 'error' && synced && <span>{t('repositories.mirror.lastGood', { time: synced })}</span>}
+      </span>
+    </Tooltip>
   )
 }

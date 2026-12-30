@@ -1,4 +1,5 @@
 import { test, expect } from '../../lib/fixtures';
+import * as api from '../../lib/api';
 
 async function attach(page: any, testInfo: any, name: string) {
   const screenshot = await page.screenshot();
@@ -160,4 +161,50 @@ test.describe('Activity Graph Range Selector', () => {
 
     await attach(page, testInfo, '01-30d-no-error');
   });
+});
+
+test('the overview counts every open item, not only the ones a list answers with', async ({ page, request, testUser, testProject }) => {
+  // Tickets and feedback follow a workflow of their own, whose open statuses the project's default one lacks.
+  for (const [title, type] of [['One', 'task'], ['Two', 'task'], ['Three', 'bug'], ['Four', 'feedback'], ['Five', 'ticket']]) {
+    await api.createWorkItem(request, testUser.token, testProject.key, { title, type });
+  }
+  // A list answers with 100 rows at most; one row stands in for a project with more.
+  await page.route(/\/projects\/[^/]+\/items\?/, (route) => {
+    const url = new URL(route.request().url());
+    url.searchParams.set('limit', '1');
+    return route.continue({ url: url.toString() });
+  });
+  await page.goto(`/d/projects/${testProject.key}`);
+  for (const [name, count] of [['Tasks', 2], ['Tickets', 1], ['Bugs', 1], ['Other', 1], ['Total', 5]]) {
+    await expect(page.getByRole('main').getByRole('button', { name: `${name} ${count}`, exact: true })).toBeVisible({ timeout: 15000 });
+  }
+});
+
+test('the overview takes what is open from the workflow of each type, and a card opens the items it counted', async ({ page, request, testUser, testProject }) => {
+  // The project's own workflow for bugs closes them in In Review, where a task is still open.
+  const statuses = [['reported', 'todo'], ['qa', 'in_progress'], ['in_review', 'done']];
+  const workflow = await api.createProjectWorkflow(request, testUser.token, testProject.key, {
+    name: 'Bug flow',
+    statuses: statuses.map(([name, category], position) => ({ name, display_name: name, category, position })),
+    transitions: [{ from_status: 'reported', to_status: 'qa' }, { from_status: 'reported', to_status: 'in_review' }],
+  });
+  await api.setProjectTypeWorkflow(request, testUser.token, testProject.key, 'bug', workflow.id);
+  const items: [string, string, string[]][] = [
+    ['Task in review', 'task', ['open', 'in_progress', 'in_review']],
+    ['Bug in test', 'bug', ['qa']],
+    ['Bug closed', 'bug', ['in_review']],
+  ];
+  for (const [title, type, moves] of items) {
+    const item = await api.createWorkItem(request, testUser.token, testProject.key, { title, type });
+    for (const status of moves) await api.updateWorkItem(request, testUser.token, testProject.key, item.item_number, { status });
+  }
+
+  await page.goto(`/d/projects/${testProject.key}`);
+  const card = (name: string) => page.getByRole('main').getByRole('button', { name, exact: true });
+  for (const name of ['Tasks 1', 'Tickets 0', 'Bugs 1', 'Other 0', 'Total 2']) {
+    await expect(card(name)).toBeVisible({ timeout: 15000 });
+  }
+  await card('Bugs 1').click();
+  await expect(page.getByRole('row').filter({ hasText: 'Bug in test' })).toBeVisible({ timeout: 15000 });
+  await expect(page.getByRole('row').filter({ hasText: 'Bug closed' })).toHaveCount(0);
 });

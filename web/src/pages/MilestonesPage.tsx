@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
+import { Tooltip } from '@/components/ui/Tooltip'
 import { MilestoneDueDate, MilestoneProgress } from '@/components/milestones/MilestoneProgress'
 import { Plus, ChevronDown, ChevronRight, Check, Clock } from 'lucide-react'
 import { formatDuration } from '@/utils/duration'
@@ -49,6 +50,16 @@ export function MilestonesPage() {
     setTimeout(() => setSavedId(null), 2000)
   }
 
+  function openEditor() {
+    setError('')
+    setEditorOpen(true)
+  }
+
+  function closeEditor() {
+    setError('')
+    setEditorOpen(false)
+  }
+
   function handleCreate(input: CreateMilestoneInput) {
     setError('')
     createMutation.mutate(input, {
@@ -64,27 +75,27 @@ export function MilestonesPage() {
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">
-      <div className="sticky-page-header [--page-header-gap:1.5rem] flex items-center justify-between">
+      <div className="sticky-page-header [--page-header-gap:1.5rem] flex items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">{t('milestones.title')}</h2>
           <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('milestones.description')}</p>
         </div>
         {canManage && (
-          <Button onClick={() => setEditorOpen(true)} className="border border-transparent">
+          <Button onClick={openEditor} className="shrink-0 border border-transparent">
             <span className="sm:hidden">{t('workitems.newShort')}</span>
             <span className="hidden sm:inline">{t('milestones.create')}</span>
           </Button>
         )}
       </div>
 
-      {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+      {error && !editorOpen && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
 
       {/* Open milestones */}
       {openMilestones.length === 0 && closedMilestones.length === 0 ? (
         <div className="border border-dashed border-gray-300 dark:border-gray-600 rounded-lg p-6 text-center">
           <p className="text-sm text-gray-500 dark:text-gray-400">{t('milestones.noMilestones')}</p>
           {canManage && (
-            <Button size="sm" variant="secondary" className="mt-3" onClick={() => setEditorOpen(true)}>
+            <Button size="sm" variant="secondary" className="mt-3" onClick={openEditor}>
               <Plus className="h-4 w-4 mr-1" />
               {t('milestones.createFirst')}
             </Button>
@@ -127,13 +138,14 @@ export function MilestonesPage() {
       {/* Create modal */}
       <Modal
         open={editorOpen}
-        onClose={() => setEditorOpen(false)}
+        onClose={closeEditor}
         title={t('milestones.createMilestone')}
       >
         <MilestoneForm
           onSubmit={handleCreate}
-          onCancel={() => setEditorOpen(false)}
+          onCancel={closeEditor}
           isPending={createMutation.isPending}
+          error={error}
         />
       </Modal>
     </div>
@@ -183,7 +195,7 @@ function MilestoneCard({
 
       {/* Time tracking summary */}
       {(milestone.total_estimated_seconds > 0 || milestone.total_spent_seconds > 0) && (
-        <div className="mt-2 flex items-center gap-4 text-xs text-gray-500 dark:text-gray-400">
+        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-500 dark:text-gray-400">
           <Clock className="h-3.5 w-3.5 shrink-0" />
           {milestone.total_estimated_seconds > 0 && (
             <span>
@@ -212,7 +224,7 @@ function TimeProgressBar({ estimated, spent }: { estimated: number; spent: numbe
   const isOver = spent > estimated
 
   return (
-    <div className="flex items-center gap-1.5 flex-1 min-w-0" title={t('milestones.timeProgress', { percent })}>
+    <Tooltip content={t('milestones.timeProgress', { percent })} className="flex items-center gap-1.5 flex-1 min-w-24">
       <div className="flex-1 bg-gray-200 dark:bg-gray-700 rounded-full h-1.5 min-w-[40px]">
         <div
           className={`h-1.5 rounded-full transition-all ${isOver ? 'bg-red-500 dark:bg-red-400' : 'bg-blue-500 dark:bg-blue-400'}`}
@@ -220,7 +232,7 @@ function TimeProgressBar({ estimated, spent }: { estimated: number; spent: numbe
         />
       </div>
       <span className={`shrink-0 ${isOver ? 'text-red-500 dark:text-red-400' : ''}`}>{percent}%</span>
-    </div>
+    </Tooltip>
   )
 }
 
@@ -230,10 +242,12 @@ function MilestoneForm({
   onSubmit,
   onCancel,
   isPending,
+  error,
 }: {
   onSubmit: (input: CreateMilestoneInput) => void
   onCancel: () => void
   isPending: boolean
+  error: string
 }) {
   const { t } = useTranslation()
   const [name, setName] = useState('')
@@ -259,9 +273,6 @@ function MilestoneForm({
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
-      {validationError && (
-        <p className="text-sm text-red-600 dark:text-red-400">{validationError}</p>
-      )}
       <Input
         label={t('milestones.name')}
         value={name}
@@ -289,6 +300,9 @@ function MilestoneForm({
           onChange={(e) => setDueDate(e.target.value)}
         />
       </div>
+      {(validationError || error) && (
+        <p className="text-sm text-red-600 dark:text-red-400">{validationError || error}</p>
+      )}
       <div className="flex justify-end gap-3 pt-2">
         <Button type="button" variant="secondary" onClick={onCancel}>{t('common.cancel')}</Button>
         <Button type="submit" disabled={isPending}>

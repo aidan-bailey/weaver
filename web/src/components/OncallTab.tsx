@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
+import { useInfiniteQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import {
   useOncallRotation,
-  useOncallHistory,
   useCreateOncallRotation,
   useUpdateOncallRotation,
   useDeleteOncallRotation,
@@ -12,16 +12,19 @@ import {
 } from '@/hooks/useOncall'
 import { useTeamMembers } from '@/hooks/useTeams'
 import { useMembers } from '@/hooks/useProjects'
+import { useLoadMore } from '@/hooks/useItemPages'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { Modal } from '@/components/ui/Modal'
+import { LoadMoreButton } from '@/components/ui/LoadMoreButton'
 import { Spinner } from '@/components/ui/Spinner'
 import { Avatar } from '@/components/ui/Avatar'
 import { Badge } from '@/components/ui/Badge'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { UserPicker } from '@/components/ui/UserPicker'
 import { Clock, Plus, Pencil, Trash2, Shuffle, GripVertical, ShieldAlert } from 'lucide-react'
+import { getOncallHistory } from '@/api/oncall'
 import type { OncallRotationWithMembers, OncallOverride, CreateOncallRotationInput, UpdateOncallRotationInput, CreateOncallOverrideInput, UpdateOncallOverrideInput } from '@/api/oncall'
 import type { TeamMemberWithUser } from '@/api/teams'
 import { OncallCalendar } from '@/components/OncallCalendar'
@@ -125,15 +128,15 @@ export function OncallTab({
           </div>
 
           {/* Right column — details sidebar */}
-          <div className="lg:w-[30%] space-y-4">
+          <div className="min-w-0 lg:w-[30%] space-y-4">
             {canManage && (
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button className="flex-1" onClick={() => setEditOpen(true)}>
-                  <Pencil className="h-4 w-4 mr-1.5" />
+                  <Pencil className="h-4 w-4 me-1.5 shrink-0" />
                   {t('teams.oncall.editRotation')}
                 </Button>
                 <Button variant="secondary" className="flex-1" onClick={() => setOverrideOpen(true)}>
-                  <ShieldAlert className="h-4 w-4 mr-1.5" />
+                  <ShieldAlert className="h-4 w-4 me-1.5 shrink-0" />
                   {t('teams.oncall.override.add')}
                 </Button>
               </div>
@@ -182,18 +185,18 @@ function RotationDetailsCard({ data }: { data: OncallRotationWithMembers }) {
         {t('teams.oncall.title')}
       </p>
       <div className="space-y-1 text-xs text-gray-500 dark:text-gray-400">
-        <div className="flex justify-between">
+        <div className="flex justify-between gap-2">
           <span>{t('teams.oncall.periodDays')}</span>
-          <span className="text-gray-700 dark:text-gray-300">{t('teams.oncall.period', { days: data.period_days })}</span>
+          <span className="text-end text-gray-700 dark:text-gray-300">{t('teams.oncall.period', { days: data.period_days })}</span>
         </div>
-        <div className="flex justify-between">
+        <div className="flex justify-between gap-2">
           <span>{t('teams.oncall.timezone')}</span>
-          <span className="text-gray-700 dark:text-gray-300">{data.timezone}</span>
+          <span className="text-end text-gray-700 dark:text-gray-300">{data.timezone}</span>
         </div>
         {data.next_rotation_at && (
-          <div className="flex justify-between">
+          <div className="flex justify-between gap-2">
             <span>{t('teams.oncall.nextRotationLabel')}</span>
-            <span className="text-gray-700 dark:text-gray-300">
+            <span className="text-end text-gray-700 dark:text-gray-300">
               {new Date(data.next_rotation_at).toLocaleDateString()}{' '}
               {(() => { const match = data.rotation_time?.match(/T(\d{2}:\d{2})/); return match ? match[1] : data.rotation_time?.slice(0, 5) })()}
             </span>
@@ -220,13 +223,15 @@ function RotationMembersPanel({ data }: { data: OncallRotationWithMembers }) {
           <div key={member.user_id} className="flex items-center gap-2">
             <span className="text-xs text-gray-400 w-4 text-right shrink-0">{idx + 1}</span>
             <Avatar name={member.display_name} avatarUrl={member.avatar_url} size="xs" />
-            <span className="text-sm text-gray-900 dark:text-gray-100">{member.display_name}</span>
-            {member.user_id === data.current_user_id && !data.is_override && (
-              <Badge color="green">{t('teams.oncall.active')}</Badge>
-            )}
-            {member.user_id === data.current_user_id && data.is_override && (
-              <Badge color="yellow">{t('teams.oncall.override.active')}</Badge>
-            )}
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="min-w-0 break-words text-sm text-gray-900 dark:text-gray-100">{member.display_name}</span>
+              {member.user_id === data.current_user_id && !data.is_override && (
+                <Badge color="green">{t('teams.oncall.active')}</Badge>
+              )}
+              {member.user_id === data.current_user_id && data.is_override && (
+                <Badge color="yellow">{t('teams.oncall.override.active')}</Badge>
+              )}
+            </div>
           </div>
         ))}
       </div>
@@ -572,11 +577,11 @@ function RotationForm({
 
       <div className="flex items-center pt-2">
         {onDelete && (
-          <Button type="button" variant="secondary" onClick={onDelete} className="mr-auto px-2.5">
+          <Button type="button" variant="secondary" onClick={onDelete} className="px-2.5" aria-label={t('teams.oncall.deleteRotation')}>
             <Trash2 className="h-4 w-4 text-red-500" />
           </Button>
         )}
-        <div className="flex gap-3 ml-auto">
+        <div className="flex gap-3 ms-auto">
           <Button type="button" variant="secondary" onClick={onCancel}>{t('common.cancel')}</Button>
           <Tooltip content={
             !canSubmit && !isPending ? [
@@ -642,20 +647,22 @@ function OverridePanel({
               const isActive = new Date(override.start_at) <= now && new Date(override.end_at) > now
               return (
                 <div key={override.id} className="space-y-1">
-                  {/* First row: name + badge + actions */}
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-medium text-gray-900 dark:text-gray-100">
-                      {override.override_user_name}
-                    </span>
-                    <Badge color={isActive ? 'yellow' : 'blue'}>
-                      {isActive ? t('teams.oncall.override.active') : t('teams.oncall.override.upcoming')}
-                    </Badge>
+                  {/* First row: name + badge + actions. The badge drops under the name in a narrow card. */}
+                  <div className="flex items-start gap-2">
+                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+                      <span className="min-w-0 break-words text-sm font-medium text-gray-900 dark:text-gray-100">
+                        {override.override_user_name}
+                      </span>
+                      <Badge color={isActive ? 'yellow' : 'blue'}>
+                        {isActive ? t('teams.oncall.override.active') : t('teams.oncall.override.upcoming')}
+                      </Badge>
+                    </div>
                     {canManage && (
-                      <div className="flex items-center gap-0.5 ml-auto">
-                        <Button variant="ghost" size="sm" onClick={() => setEditTarget(override)}>
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <Button variant="ghost" size="sm" onClick={() => setEditTarget(override)} aria-label={t('teams.oncall.override.editTitle')}>
                           <Pencil className="h-3 w-3" />
                         </Button>
-                        <Button variant="ghost" size="sm" onClick={() => setDeleteTarget(override)}>
+                        <Button variant="ghost" size="sm" onClick={() => setDeleteTarget(override)} aria-label={t('teams.oncall.override.deleteConfirmTitle')}>
                           <Trash2 className="h-3 w-3 text-red-500" />
                         </Button>
                       </div>
@@ -718,6 +725,7 @@ function CreateOverrideModal({
   const { t } = useTranslation()
   const createMutation = useCreateOncallOverride(projectKey, teamId)
   const { data: projectMembers } = useMembers(projectKey)
+  const memberLabelId = useId()
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null)
   const [startAt, setStartAt] = useState('')
   const [endAt, setEndAt] = useState('')
@@ -768,10 +776,11 @@ function CreateOverrideModal({
       {error && <p className="text-sm text-red-600 dark:text-red-400 mb-3">{error}</p>}
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+          <label id={memberLabelId} className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
             {t('teams.oncall.override.coveringMember')}
           </label>
           <UserPicker
+            labelledBy={memberLabelId}
             members={eligibleMembers}
             value={selectedUserId}
             onChange={(id) => setSelectedUserId(id)}
@@ -830,6 +839,7 @@ function EditOverrideModal({
   const { t } = useTranslation()
   const updateMutation = useUpdateOncallOverride(projectKey, teamId)
   const { data: projectMembers } = useMembers(projectKey)
+  const memberLabelId = useId()
   const [selectedUserId, setSelectedUserId] = useState<string | null>(override.override_user_id)
   const [startAt, setStartAt] = useState(() => toDatetimeLocal(override.start_at))
   const [endAt, setEndAt] = useState(() => toDatetimeLocal(override.end_at))
@@ -875,10 +885,11 @@ function EditOverrideModal({
       {error && <p className="text-sm text-red-600 dark:text-red-400 mb-3">{error}</p>}
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+          <label id={memberLabelId} className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
             {t('teams.oncall.override.coveringMember')}
           </label>
           <UserPicker
+            labelledBy={memberLabelId}
             members={eligibleMembers}
             value={selectedUserId}
             onChange={(id) => setSelectedUserId(id)}
@@ -931,6 +942,8 @@ function toDatetimeLocal(iso: string): string {
 
 // --- History Log ---
 
+const HISTORY_PAGE = 10
+
 function HistoryLog({
   projectKey,
   teamId,
@@ -939,22 +952,29 @@ function HistoryLog({
   teamId: string
 }) {
   const { t } = useTranslation()
-  const [limit] = useState(10)
-  const [offset, setOffset] = useState(0)
-  const { data: history, isLoading } = useOncallHistory(projectKey, teamId, limit, offset)
+  const queryKey = ['projects', projectKey, 'teams', teamId, 'oncall', 'history', 'pages']
+  const query = useInfiniteQuery({
+    queryKey,
+    queryFn: ({ pageParam }) => getOncallHistory(projectKey, teamId, HISTORY_PAGE, pageParam),
+    initialPageParam: 0,
+    getNextPageParam: (last, pages) => (pages.length * HISTORY_PAGE < last.total ? pages.length * HISTORY_PAGE : undefined),
+  })
+  const { data, error, isLoading, hasNextPage, isFetchNextPageError } = query
+  const { loadMore, isLoadingMore } = useLoadMore(query, queryKey)
+  const history = data?.pages.flatMap((page) => page.entries) ?? []
 
   if (isLoading) {
     return <Spinner />
   }
 
-  if (!history || history.length === 0) {
+  if (history.length === 0 && !error) {
     return null
   }
 
   return (
     <div className="space-y-3">
       <h3 className="text-sm font-medium text-gray-700 dark:text-gray-300">{t('teams.oncall.history')}</h3>
-      <div className="border border-gray-200 dark:border-gray-700 rounded-lg divide-y divide-gray-200 dark:divide-gray-700">
+      <div className="border border-gray-200 dark:border-gray-700 rounded-lg divide-y divide-gray-200 dark:divide-gray-700 empty:hidden">
         {history.map((entry) => (
           <div key={entry.id} className="p-3 flex items-center gap-3">
             <Avatar name={entry.display_name} avatarUrl={entry.avatar_url} size="xs" />
@@ -967,11 +987,15 @@ function HistoryLog({
           </div>
         ))}
       </div>
-      {history.length === limit && (
+      {/* A failed refetch in the background says nothing: the entries stay. */}
+      {(isFetchNextPageError || (error && history.length === 0)) && (
+        <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+          {getLocalizedError(error, t, 'memories.historyList.loadFailed')}
+        </p>
+      )}
+      {hasNextPage && (
         <div className="flex justify-center">
-          <Button variant="ghost" size="sm" onClick={() => setOffset((prev) => prev + limit)}>
-            {t('common.loadMore')}
-          </Button>
+          <LoadMoreButton loading={isLoadingMore} onClick={() => void loadMore()} />
         </div>
       )}
     </div>

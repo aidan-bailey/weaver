@@ -13,7 +13,6 @@ import { useWorkItem } from '@/hooks/useWorkItems'
 import { paneNamespace } from '@/utils/agentDock'
 import { AgentMark } from '@/components/agent/AgentMark'
 import { agentLaunchValueLabel, agentStartableBy, canCloseAgent, isClosing, isLive, loomSessionUrl } from '@/utils/agentSession'
-import { getLocalizedError } from '@/utils/apiError'
 import { toUrlSegment } from '@/utils/namespaceUrl'
 import { AgentCost } from './AgentCost'
 import { AgentArchives } from './AgentArchives'
@@ -23,6 +22,7 @@ import { AgentQueuedStart } from './AgentQueuedStart'
 import { AgentStatusBadge } from './AgentStatusBadge'
 import { CloseAgentModal } from './CloseAgentModal'
 import { StartAgentModal } from './StartAgentModal'
+import { itemLoadError } from './itemLoadError'
 import { AgentBranchHead, AgentPR, AgentPullRequestLink, AgentWhereabouts } from './AgentWhereabouts'
 import { ATTENTION, ERROR_TEXT, MUTED } from '@/components/ui/styles'
 
@@ -92,7 +92,7 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
   if (error) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <p className={`text-sm ${ERROR_TEXT}`}>{getLocalizedError(error, t, 'agent.loadFailed')}</p>
+        <p className={`text-sm ${ERROR_TEXT}`}>{itemLoadError(error, t, 'agent.loadFailed')}</p>
       </div>
     )
   }
@@ -146,7 +146,7 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
           </Button>
         )}
         {link && (
-          <a href={link} target="_blank" rel="noopener noreferrer" className="ml-auto inline-flex items-center gap-1 text-sm text-indigo-600 dark:text-indigo-400 hover:underline">
+          <a href={link} target="_blank" rel="noopener noreferrer" className="-my-1 ml-auto inline-flex items-center gap-1 py-1 text-sm text-indigo-600 dark:text-indigo-400 hover:underline">
             {t('agent.openInLoom')}
             <ExternalLink className="h-3.5 w-3.5" />
           </a>

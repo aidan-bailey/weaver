@@ -122,7 +122,8 @@ export function useRemoveMember(projectKey: string) {
 export function useCreateProject() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (input: CreateProjectInput) => createProject(input),
+    mutationFn: ({ namespaceSlug, ...input }: CreateProjectInput & { namespaceSlug?: string }) =>
+      createProject(input, namespaceSlug),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['projects'] })
     },

@@ -23,6 +23,26 @@ test.describe('Team CRUD', () => {
     await expect(page.getByText('0 members')).toBeVisible();
   });
 
+  test('a refused team says so in its dialog, and the message is gone when it opens again', async ({ testProject, page }) => {
+    const refusal = 'This name is already taken.';
+    await page.route(/\/teams$/, (route) =>
+      route.request().method() === 'POST'
+        ? route.fulfill({ status: 409, json: { error: { code: 'CONFLICT', message: refusal } } })
+        : route.fallback());
+    await page.goto(`/d/projects/${testProject.key}/settings?tab=teams`);
+    const create = page.getByRole('button', { name: 'Create team', exact: true });
+    await create.click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill('Design');
+    await dialog.getByRole('button', { name: 'Create', exact: true }).click();
+    await expect(dialog.getByText(refusal, { exact: true })).toBeInViewport({ ratio: 1 });
+
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await create.click();
+    await expect(dialog.getByRole('heading', { name: 'Create Team', exact: true })).toBeVisible();
+    await expect(page.getByText(refusal, { exact: true })).toHaveCount(0);
+  });
+
   test('create team via API and verify on teams page', async ({ request, testUser, testProject, page }) => {
     await api.createTeam(request, testUser.token, testProject.key, {
       name: 'API Team',

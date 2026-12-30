@@ -43,7 +43,7 @@ function VersionRow({ version, selected, href }: { version: MemoryVersion; selec
           )}
           <MemoryAuthorBadge author={version.author} />
           {who && <span className="text-gray-700 dark:text-gray-300">{who}</span>}
-          <span className="ml-auto text-xs text-gray-500 dark:text-gray-400">
+          <span className="ms-auto text-xs text-gray-500 dark:text-gray-400">
             <MemoryTime iso={version.created_at} />
           </span>
         </span>
@@ -127,8 +127,10 @@ export function MemoryHistory({
   }
 
   return (
-    <div className="flex flex-col lg:flex-row gap-4 items-start">
-      <div className="w-full lg:w-96 shrink-0 space-y-2">{list}</div>
+    // By the pane's own width, and with a narrow list where the wide one would leave the version less than its
+    // Content / Changes switch needs (a 1280px window with the sidebar open).
+    <div className="flex flex-col @min-[36rem]:flex-row gap-4 items-start">
+      <div className="w-full @min-[36rem]:w-52 @3xl:w-96 shrink-0 space-y-2">{list}</div>
       <div className="min-w-0 flex-1 w-full">
         {selectedId && !history.isPending && !(history.error && versions.length === 0) ? (
           <MemoryVersionDetail

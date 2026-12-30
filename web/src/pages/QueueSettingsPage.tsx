@@ -66,6 +66,7 @@ export function QueueSettingsPage() {
       <div className="sticky-page-header [--page-header-gap:1.5rem] flex items-center gap-3">
         <Link
           to={p(`/projects/${projectKey}/queues`)}
+          aria-label={t('queues.backToQueues')}
           className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
         >
           <ArrowLeft className="h-5 w-5" />
@@ -231,7 +232,7 @@ function GeneralTab({
         disabled={!canManage}
       >
         {PRIORITIES.map((p) => (
-          <option key={p} value={p}>{p.charAt(0).toUpperCase() + p.slice(1)}</option>
+          <option key={p} value={p}>{t(`workitems.priorities.${p}`)}</option>
         ))}
       </Select>
 
@@ -285,8 +286,15 @@ function CategoriesTab({
   }
 
   function openEditor(category?: QueueCategory) {
+    setError('')
     setEditingCategory(category ?? null)
     setEditorOpen(true)
+  }
+
+  function closeEditor() {
+    setError('')
+    setEditorOpen(false)
+    setEditingCategory(null)
   }
 
   function handleSave(input: CreateCategoryInput | UpdateCategoryInput) {
@@ -345,7 +353,7 @@ function CategoriesTab({
         )}
       </div>
 
-      {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+      {error && !editorOpen && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
 
       {sortedCategories.length === 0 ? (
         <div className="border border-dashed border-gray-300 dark:border-gray-600 rounded-lg p-6 text-center">
@@ -368,10 +376,10 @@ function CategoriesTab({
                 {savedId === cat.id && <Check className="h-4 w-4 text-green-500" />}
                 {canManage && (
                   <>
-                    <Button variant="ghost" size="sm" onClick={() => openEditor(cat)}>
+                    <Button variant="ghost" size="sm" aria-label={t('common.edit')} onClick={() => openEditor(cat)}>
                       <Pencil className="h-3.5 w-3.5" />
                     </Button>
-                    <Button variant="ghost" size="sm" onClick={() => setDeleteTarget(cat)}>
+                    <Button variant="ghost" size="sm" aria-label={t('common.delete')} onClick={() => setDeleteTarget(cat)}>
                       <Trash2 className="h-3.5 w-3.5 text-red-500" />
                     </Button>
                   </>
@@ -385,15 +393,16 @@ function CategoriesTab({
       {/* Editor modal */}
       <Modal
         open={editorOpen}
-        onClose={() => { setEditorOpen(false); setEditingCategory(null) }}
+        onClose={closeEditor}
         title={editingCategory ? t('queues.categories.editCategory') : t('queues.categories.createCategory')}
       >
         <CategoryForm
           category={editingCategory}
           nextPosition={sortedCategories.length + 1}
           onSubmit={handleSave}
-          onCancel={() => { setEditorOpen(false); setEditingCategory(null) }}
+          onCancel={closeEditor}
           isPending={createMutation.isPending || updateMutation.isPending}
+          error={error}
         />
       </Modal>
 
@@ -423,12 +432,14 @@ function CategoryForm({
   onSubmit,
   onCancel,
   isPending,
+  error,
 }: {
   category: QueueCategory | null
   nextPosition: number
   onSubmit: (input: CreateCategoryInput | UpdateCategoryInput) => void
   onCancel: () => void
   isPending: boolean
+  error: string
 }) {
   const { t } = useTranslation()
   const [name, setName] = useState(category?.name ?? '')
@@ -468,9 +479,6 @@ function CategoryForm({
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
-      {validationError && (
-        <p className="text-sm text-red-600 dark:text-red-400">{validationError}</p>
-      )}
       <Input
         label={t('queues.categories.name')}
         value={name}
@@ -499,6 +507,9 @@ function CategoryForm({
           onChange={(e) => setPosition(e.target.value)}
         />
       </div>
+      {(validationError || error) && (
+        <p className="text-sm text-red-600 dark:text-red-400">{validationError || error}</p>
+      )}
       <div className="flex justify-end gap-3 pt-2">
         <Button type="button" variant="secondary" onClick={onCancel}>{t('common.cancel')}</Button>
         <Button type="submit" disabled={isPending}>
@@ -617,7 +628,7 @@ function TeamsTab({
               <div className="flex items-center gap-1 shrink-0">
                 {savedId === team.id && <Check className="h-4 w-4 text-green-500" />}
                 {canManage && (
-                  <Button variant="ghost" size="sm" onClick={() => setUnassignTarget(team)}>
+                  <Button variant="ghost" size="sm" aria-label={t('queues.teams.unassign')} onClick={() => setUnassignTarget(team)}>
                     <X className="h-3.5 w-3.5 text-red-500" />
                   </Button>
                 )}

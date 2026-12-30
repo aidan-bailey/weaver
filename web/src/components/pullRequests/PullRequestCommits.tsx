@@ -27,7 +27,7 @@ export function PullRequestCommits({ view }: { view: CompareView }) {
           <ul className="divide-y divide-gray-200 rounded-lg border border-gray-200 bg-white dark:divide-gray-700 dark:border-gray-700 dark:bg-gray-800">
             {commits.map((c) => (
               <li key={c.hash} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm">
-                <span className="min-w-0 flex-1 truncate font-medium text-gray-900 dark:text-gray-100">{c.subject}</span>
+                <span className="min-w-0 basis-full break-words font-medium text-gray-900 dark:text-gray-100 sm:flex-1 sm:truncate">{c.subject}</span>
                 <span className={`truncate text-xs ${MUTED}`}>{c.author}</span>
                 <span className={`text-xs ${MUTED}`}>
                   <PullRequestTime iso={c.authored_at} />

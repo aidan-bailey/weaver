@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -68,6 +69,7 @@ func (m *mockHandlerInboxRepo) List(_ context.Context, userID uuid.UUID, _ bool,
 				Status:         "open",
 				StatusCategory: model.CategoryTodo,
 				Priority:       model.PriorityMedium,
+				ProjectID:      m.projectIDs[item.WorkItemID],
 				ProjectKey:     "TEST",
 				ProjectName:    "Test Project",
 			}
@@ -286,6 +288,60 @@ func TestInboxHandler_List(t *testing.T) {
 	json.Unmarshal(resp["data"], &data)
 	if data.Total != 1 {
 		t.Fatalf("expected 1 item, got %d", data.Total)
+	}
+}
+
+// The inbox spans namespaces, so two rows can carry one project key; each takes
+// its own project's target, whichever namespace the request came from.
+func TestInboxHandler_List_SLAFromOwnProject(t *testing.T) {
+	slaRepo := newMockSLARepo()
+	inboxRepo := newMockHandlerInboxRepo()
+	h := NewInboxHandler(
+		service.NewInboxService(inboxRepo, newMockProjectMemberRepo()),
+		service.NewSLAService(slaRepo, newMockProjectRepo(), newMockProjectMemberRepo(), newMockWorkflowRepo()),
+	)
+	info := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser}
+
+	enteredAt := time.Now().Add(-10 * time.Minute)
+	want := make(map[uuid.UUID]int) // work item ID -> its project's target
+	for _, seconds := range []int{3600, 7200} {
+		projectID, workItemID, targetID := uuid.New(), uuid.New(), uuid.New()
+		inboxRepo.projectIDs[workItemID] = projectID
+		inboxItemID := uuid.New()
+		inboxRepo.items[inboxItemID] = &model.InboxItem{ID: inboxItemID, UserID: info.UserID, WorkItemID: workItemID}
+		slaRepo.targets[targetID] = &model.SLAStatusTarget{
+			ID: targetID, ProjectID: projectID, WorkItemType: model.WorkItemTypeTask, WorkflowID: uuid.New(),
+			StatusName: "open", Priority: model.PriorityMedium, TargetSeconds: seconds, CalendarMode: model.CalendarMode24x7,
+		}
+		slaRepo.elapsed[slaElapsedKey(workItemID, "open")] = &model.SLAElapsed{
+			WorkItemID: workItemID, StatusName: "open", LastEnteredAt: &enteredAt,
+		}
+		want[workItemID] = seconds
+	}
+
+	w := httptest.NewRecorder()
+	h.List(w, authRequest(httptest.NewRequest(http.MethodGet, "/api/v1/user/inbox", nil), info))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var resp struct {
+		Data inboxListResponse `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decoding the list: %v", err)
+	}
+	if len(resp.Data.Items) != len(want) {
+		t.Fatalf("got %d rows, want %d", len(resp.Data.Items), len(want))
+	}
+	for _, row := range resp.Data.Items {
+		if row.SLA == nil {
+			t.Errorf("item %s has no sla, want a target of %d s", row.WorkItemID, want[row.WorkItemID])
+			continue
+		}
+		if row.SLA.TargetSeconds != want[row.WorkItemID] {
+			t.Errorf("item %s: target_seconds = %d, want %d", row.WorkItemID, row.SLA.TargetSeconds, want[row.WorkItemID])
+		}
 	}
 }
 

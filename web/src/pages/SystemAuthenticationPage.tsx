@@ -209,6 +209,7 @@ function OAuthProviderCard({
             type="button"
             disabled={isFirst}
             onClick={onMoveUp}
+            aria-label={t('inbox.moveUp')}
             className="group relative rounded p-0.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 disabled:opacity-30 disabled:cursor-not-allowed"
           >
             <ArrowUp className="h-4 w-4" />
@@ -220,6 +221,7 @@ function OAuthProviderCard({
             type="button"
             disabled={isLast}
             onClick={onMoveDown}
+            aria-label={t('inbox.moveDown')}
             className="group relative rounded p-0.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 disabled:opacity-30 disabled:cursor-not-allowed"
           >
             <ArrowDown className="h-4 w-4" />
@@ -239,6 +241,9 @@ function OAuthProviderCard({
         label={t('admin.authentication.oauth.clientId')}
         value={cfg.client_id}
         onChange={(e) => updateField('client_id', e.target.value)}
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
       />
       <Input
         label={t('admin.authentication.oauth.clientSecret')}
@@ -339,7 +344,7 @@ export function SystemAuthenticationPage() {
 
       {/* Email/Password Login */}
       <div className="rounded-lg border border-gray-200 dark:border-gray-700 p-6">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-4">
           <div>
             <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">
               {t('admin.authentication.emailLogin.title')}
@@ -351,13 +356,14 @@ export function SystemAuthenticationPage() {
           <Toggle
             enabled={emailLoginEnabled}
             onChange={(val) => handleToggle('auth_email_login_enabled', val)}
+            label={t('admin.authentication.emailLogin.title')}
           />
         </div>
       </div>
 
       {/* Email Registration */}
       <div className="rounded-lg border border-gray-200 dark:border-gray-700 p-6">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-4">
           <div>
             <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">
               {t('admin.authentication.emailRegistration.title')}
@@ -370,6 +376,7 @@ export function SystemAuthenticationPage() {
             enabled={emailRegistrationEnabled}
             onChange={(val) => handleToggle('auth_email_registration_enabled', val)}
             disabled={!smtpConfigured}
+            label={t('admin.authentication.emailRegistration.title')}
           />
         </div>
         {!smtpConfigured && (
@@ -390,7 +397,7 @@ export function SystemAuthenticationPage() {
 
       {/* OAuth Sign-up */}
       <div className="rounded-lg border border-gray-200 dark:border-gray-700 p-6">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-4">
           <div>
             <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">
               {t('admin.authentication.oauthRegistration.title')}
@@ -402,6 +409,7 @@ export function SystemAuthenticationPage() {
           <Toggle
             enabled={oauthRegistrationEnabled}
             onChange={(val) => handleToggle('auth_oauth_registration_enabled', val)}
+            label={t('admin.authentication.oauthRegistration.title')}
           />
         </div>
       </div>

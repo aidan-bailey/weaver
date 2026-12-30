@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/Input'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { Badge } from '@/components/ui/Badge'
+import { Tooltip } from '@/components/ui/Tooltip'
 import { useAuth } from '@/contexts/AuthContext'
 import { useConnectedAccounts, useUnlinkConnectedAccount } from '@/hooks/useConnectedAccounts'
 import { setToken } from '@/api/client'
@@ -236,14 +237,16 @@ function ConnectedAccountsTab() {
                     </div>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className="p-1.5 text-gray-400 hover:text-red-600 dark:hover:text-red-400 transition-colors"
-                  onClick={() => setUnlinkTarget(account)}
-                  title={t('preferences.authentication.connectedAccounts.unlink')}
-                >
-                  <Unlink className="h-4 w-4" />
-                </button>
+                <Tooltip content={t('preferences.authentication.connectedAccounts.unlink')}>
+                  <button
+                    type="button"
+                    className="p-1.5 text-gray-400 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+                    onClick={() => setUnlinkTarget(account)}
+                    aria-label={t('preferences.authentication.connectedAccounts.unlink')}
+                  >
+                    <Unlink className="h-4 w-4" />
+                  </button>
+                </Tooltip>
               </div>
             </div>
           ))}
@@ -255,23 +258,21 @@ function ConnectedAccountsTab() {
         onClose={closeUnlinkModal}
         title={t('preferences.authentication.connectedAccounts.unlinkConfirmTitle')}
       >
-        <div className="p-4">
-          <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
-            <Trans
-              i18nKey="preferences.authentication.connectedAccounts.unlinkConfirmBody"
-              values={{ provider: unlinkTarget ? providerLabel(unlinkTarget.provider) : '' }}
-              components={{ bold: <strong className="font-semibold text-gray-900 dark:text-gray-100" /> }}
-            />
-          </p>
-          {unlinkError && (
-            <p className="text-sm text-red-600 dark:text-red-400 mb-4">{unlinkError}</p>
-          )}
-          <div className="flex justify-end gap-2">
-            <Button variant="secondary" onClick={closeUnlinkModal}>{t('common.cancel')}</Button>
-            <Button variant="danger" onClick={handleUnlink} disabled={unlinkMutation.isPending}>
-              {unlinkMutation.isPending ? <Spinner className="h-4 w-4" /> : t('preferences.authentication.connectedAccounts.unlink')}
-            </Button>
-          </div>
+        <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
+          <Trans
+            i18nKey="preferences.authentication.connectedAccounts.unlinkConfirmBody"
+            values={{ provider: unlinkTarget ? providerLabel(unlinkTarget.provider) : '' }}
+            components={{ bold: <strong className="font-semibold text-gray-900 dark:text-gray-100" /> }}
+          />
+        </p>
+        {unlinkError && (
+          <p className="text-sm text-red-600 dark:text-red-400 mb-4">{unlinkError}</p>
+        )}
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={closeUnlinkModal}>{t('common.cancel')}</Button>
+          <Button variant="danger" onClick={handleUnlink} disabled={unlinkMutation.isPending}>
+            {unlinkMutation.isPending ? <Spinner className="h-4 w-4" /> : t('preferences.authentication.connectedAccounts.unlink')}
+          </Button>
         </div>
       </Modal>
     </div>

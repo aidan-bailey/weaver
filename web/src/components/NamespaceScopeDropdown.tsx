@@ -10,7 +10,7 @@ import { CreateNamespaceModal } from '@/components/CreateNamespaceModal'
 
 const DEFAULT_NAMESPACE = 'default'
 
-const ROW_CLASS = 'w-full text-left px-3 py-2 text-sm flex items-center gap-2.5'
+const ROW_CLASS = 'w-full text-start px-3 py-2 text-sm flex items-center gap-2.5'
 const CURRENT_ROW_CLASS = 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300'
 const OTHER_ROW_CLASS = 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
 
@@ -74,7 +74,7 @@ export function NamespaceScopeDropdown({ showLabels }: { showLabels: boolean }) 
           } text-gray-900 dark:text-gray-100 hover:bg-gray-100 dark:hover:bg-gray-800`}
         >
           <NamespaceIcon icon={triggerIcon} color={triggerColor} className="h-5 w-5 shrink-0" />
-          {showLabels && <span className="flex-1 truncate text-left">{triggerName}</span>}
+          {showLabels && <span className="flex-1 truncate text-start">{triggerName}</span>}
           {!showLabels && !open && (
             <span className="pointer-events-none absolute left-full ml-2 rounded bg-gray-900 px-2 py-1 text-xs whitespace-nowrap text-white opacity-0 transition-opacity group-hover/ns:opacity-100 dark:bg-gray-700 z-50">
               {triggerName}
@@ -148,7 +148,7 @@ export function NamespaceScopeDropdown({ showLabels }: { showLabels: boolean }) 
                   setOpen(false)
                   setCreateOpen(true)
                 }}
-                className="w-full text-left px-3 py-2 text-sm text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2.5"
+                className="w-full text-start px-3 py-2 text-sm text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2.5"
               >
                 <Plus className="h-4 w-4" />
                 {t('namespaces.createNew')}
@@ -162,8 +162,7 @@ export function NamespaceScopeDropdown({ showLabels }: { showLabels: boolean }) 
         onClose={() => setCreateOpen(false)}
         onCreated={(ns) => {
           setCreateOpen(false)
-          setActiveNamespace(ns.slug)
-          guardedNavigate(`/${toUrlSegment(ns.slug)}/settings`)
+          setActiveNamespace(ns.slug, 'settings')
         }}
       />
     </>

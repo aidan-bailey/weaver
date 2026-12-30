@@ -22,12 +22,12 @@ func TestUserQueries_JoinTheAgent(t *testing.T) {
 }
 
 // People and agents are two capped lists: an agent takes no person's place. An
-// agent is found by part of its name or by its whole address. The GROUP BY names
-// every column of the agent that userColumns selects, or Postgres refuses it.
+// agent is found by part of its name or by its whole address. A namespace a user
+// only works on a project in is named where the caller can see it, and no other.
 func TestSearchUsersQuery_Shape(t *testing.T) {
 	requireAll(t, "searchUsersQuery", searchUsersQuery,
 		"pm2.user_id = $1", "u.kind = 'person'", "u.kind = 'agent'", "UNION ALL",
-		"lower($2::text) = lower('%' || u.email || '%')", "GROUP BY u.id, a.icon, a.deleted_at",
+		"lower($2::text) = lower('%' || u.email || '%')", "ns.id IN (SELECT id FROM caller_namespaces)",
 		"ORDER BY (u.kind = 'agent'), u.display_name ASC")
 	if n := strings.Count(searchUsersQuery, "u.email ILIKE $2"); n != 1 {
 		t.Errorf("the search matches part of an address %d times, want for people alone", n)

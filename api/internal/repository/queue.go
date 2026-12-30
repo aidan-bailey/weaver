@@ -79,14 +79,15 @@ func (r *QueueRepository) SearchFTS(ctx context.Context, query string, fullProje
 	return results, rows.Err()
 }
 
-// Create inserts a new queue.
+// Create inserts a new queue. A name the project already has is
+// model.ErrAlreadyExists.
 func (r *QueueRepository) Create(ctx context.Context, q *model.Queue) error {
 	_, err := r.db.ExecContext(ctx,
 		`INSERT INTO queues (id, project_id, name, description, queue_type, is_public, default_priority, default_assignee_id, workflow_id)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
 		q.ID, q.ProjectID, q.Name, q.Description, q.QueueType, q.IsPublic, q.DefaultPriority, q.DefaultAssigneeID, q.WorkflowID)
 	if err != nil {
-		return fmt.Errorf("inserting queue: %w", err)
+		return mapUniqueWriteError(err, "inserting queue")
 	}
 	return nil
 }
@@ -112,7 +113,8 @@ func (r *QueueRepository) List(ctx context.Context, projectID uuid.UUID) ([]mode
 	return scanQueues(rows)
 }
 
-// Update modifies a queue's mutable fields.
+// Update modifies a queue's mutable fields. A name another queue of the project
+// has is model.ErrAlreadyExists.
 func (r *QueueRepository) Update(ctx context.Context, q *model.Queue) error {
 	result, err := r.db.ExecContext(ctx,
 		`UPDATE queues SET name = $1, description = $2, queue_type = $3, is_public = $4,
@@ -120,7 +122,7 @@ func (r *QueueRepository) Update(ctx context.Context, q *model.Queue) error {
 		 WHERE id = $8`,
 		q.Name, q.Description, q.QueueType, q.IsPublic, q.DefaultPriority, q.DefaultAssigneeID, q.WorkflowID, q.ID)
 	if err != nil {
-		return fmt.Errorf("updating queue: %w", err)
+		return mapUniqueWriteError(err, "updating queue")
 	}
 	n, err := result.RowsAffected()
 	if err != nil {

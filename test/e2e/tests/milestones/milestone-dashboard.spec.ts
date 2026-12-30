@@ -81,6 +81,20 @@ test.describe('Milestone Dashboard', () => {
     await expect(page.getByText('By Type')).not.toBeVisible();
   });
 
+  test('a chart bar opens the items it counts, not the whole project\'s', async ({ request, testUser, testProject, page }) => {
+    const milestone = await api.createMilestone(request, testUser.token, testProject.key, { name: 'Chart Links' });
+    const counted = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Counted task', type: 'task' });
+    await api.updateWorkItem(request, testUser.token, testProject.key, counted.item_number, { milestone_id: milestone.id });
+    await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Task of no milestone', type: 'task' });
+
+    await page.goto(`/d/projects/${testProject.key}/milestones/${milestone.id}`);
+    await page.getByRole('link', { name: /^Task\s*1$/ }).click();
+    await page.waitForURL(/\/items\?/);
+    const table = page.getByRole('table');
+    await expect(table.getByText('Counted task', { exact: true })).toBeVisible({ timeout: 10000 });
+    await expect(table.getByText('Task of no milestone', { exact: true })).toHaveCount(0);
+  });
+
   test('shows empty state for milestone with no items', async ({ request, testUser, testProject, page }) => {
     const milestone = await api.createMilestone(request, testUser.token, testProject.key, {
       name: 'Empty Milestone',

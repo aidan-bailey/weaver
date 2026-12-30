@@ -95,11 +95,12 @@ export function ProjectRepositoriesTab() {
       ) : (
         <ul className="divide-y divide-gray-100 dark:divide-gray-800 rounded-lg border border-gray-200 dark:border-gray-700">
           {(assigned ?? []).map((repo) => (
-            <li key={repo.id} className="flex items-start justify-between gap-3 px-4 py-3">
+            <li key={repo.id} className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
               <RepositorySummary repo={repo} />
               <Button
                 variant="secondary"
                 size="sm"
+                className="shrink-0 self-end sm:self-auto"
                 disabled={unassignMutation.isPending}
                 onClick={() => {
                   setError('')

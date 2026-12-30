@@ -161,6 +161,11 @@ function closeChatButton(list: Panel, displayId: string) {
   return list.getByRole('button', { name: `Close the ${displayId} chat`, exact: true });
 }
 
+/** The close dialog's confirm button: its X is named Close too, and has no text. */
+function closeConfirm(dialog: Panel) {
+  return dialog.getByRole('button', { name: 'Close', exact: true }).filter({ hasText: 'Close' });
+}
+
 /** The question the loom stub's agent asks on its first turn (test/e2e/stubs/loom). */
 const AGENT_QUESTION = 'Which approach should I take?';
 
@@ -938,7 +943,7 @@ test.describe('AI assistant (admin)', () => {
       await entry(reopenedList, done.displayId).getByTestId('close-item').click();
       const closeItem = page.getByRole('dialog');
       await closeItem.getByRole('checkbox', { name: 'Its agent session', exact: true }).uncheck();
-      await closeItem.getByRole('button', { name: 'Close', exact: true }).click();
+      await closeConfirm(closeItem).click();
       await expect(closeItem).toHaveCount(0);
       await expect(entry(reopenedList, done.displayId).getByTestId('close-item')).toHaveCount(0);
       await expect(row(reopenedList, done.displayId)).toBeVisible();
@@ -989,7 +994,7 @@ test.describe('AI assistant (admin)', () => {
 
       const chatClosed = page.waitForRequest(isChatClose);
       const agentClosed = page.waitForRequest(isAgentClose(key, number));
-      await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+      await closeConfirm(dialog).click();
       await Promise.all([chatClosed, agentClosed]);
       await expect(dialog).toHaveCount(0, { timeout: 15000 });
       await expect(itemRow.getByTestId('close-item')).toHaveCount(0);
@@ -1015,7 +1020,7 @@ test.describe('AI assistant (admin)', () => {
         if (isAgentClose(key, number)(r)) agentCloses++;
       });
       const chatClosed = page.waitForRequest(isChatClose);
-      await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+      await closeConfirm(dialog).click();
       await chatClosed;
       await expect(dialog).toHaveCount(0, { timeout: 15000 });
       expect(agentCloses).toBe(0);
@@ -1037,7 +1042,7 @@ test.describe('AI assistant (admin)', () => {
       await expect(dialog.getByRole('heading', { name: `Close ${displayId}?`, exact: true })).toBeVisible();
 
       const chatClosed = page.waitForRequest(isChatClose);
-      await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+      await closeConfirm(dialog).click();
       await chatClosed;
       // The chat is closed and leaves the dialog; the agent's part stays, ticked, with its error under it.
       await expect(dialog.getByText("Couldn't close the session.", { exact: true })).toBeVisible();
@@ -1046,7 +1051,7 @@ test.describe('AI assistant (admin)', () => {
 
       await page.unroute(`**/projects/${key}/items/${number}/agent-session/close`, refuse);
       const agentClosed = page.waitForRequest(isAgentClose(key, number));
-      await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+      await closeConfirm(dialog).click();
       await agentClosed;
       await expect(dialog).toHaveCount(0, { timeout: 15000 });
     } finally {
@@ -1075,7 +1080,7 @@ test.describe('AI assistant (admin)', () => {
       await dialog.getByTestId('skip-wrap-up').check();
       const chatClosed = page.waitForRequest(isChatClose);
       const agentClosed = page.waitForRequest(isAgentClose(key, number));
-      await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+      await closeConfirm(dialog).click();
       await Promise.all([chatClosed, agentClosed]);
       await expect(dialog).toHaveCount(0, { timeout: 15000 });
 

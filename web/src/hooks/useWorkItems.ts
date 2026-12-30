@@ -39,8 +39,6 @@ import {
   removeWatcher,
   toggleWatch,
   listWatchedItemIDs,
-  listWatchedItems,
-  type WorkItemFilter as WIF,
   listSubItems,
   createSubItem,
   linkSubItem,
@@ -459,14 +457,6 @@ export function useWatchedItemIDs(projectKey?: string) {
   return useQuery({
     queryKey: ['watchedItems', projectKey ?? ''],
     queryFn: () => listWatchedItemIDs(projectKey),
-  })
-}
-
-export function useWatchedItems(projectKeys: string[], filter: WIF = {}, refetchInterval?: number) {
-  return useQuery({
-    queryKey: ['watchedItems', 'list', projectKeys, filter],
-    queryFn: () => listWatchedItems(projectKeys, filter),
-    refetchInterval: refetchInterval || undefined,
   })
 }
 

@@ -7,8 +7,8 @@ const TEST_PASSWORD = 'TestPass123!';
 /**
  * TF-347: Unified Add-user UI for project Settings/Users tab.
  *
- * The Users tab exposes a single search input. Selecting a namespace member
- * stages a chip; clicking Add commits all staged chips with the chosen role.
+ * The Users tab exposes a single search input. Selecting someone in the project's
+ * namespace (anyone, in the default one) stages a chip; clicking Add commits all staged chips with the chosen role.
  * Typing an unknown email surfaces an "Invite by email" row that opens the
  * existing confirmation modal and creates a pending project invite.
  */
@@ -35,10 +35,8 @@ test.describe('Unified Add-user — TF-347', () => {
     const cand2TempLogin = await api.login(request, cand2Email, cand2.temporary_password);
     await api.changePassword(request, cand2TempLogin.token, cand2.temporary_password, TEST_PASSWORD);
 
-    // Add both candidates as namespace members of the default namespace so the
-    // unified UI classifies them as "addable" (chip), not "invite by email".
-    await api.addNamespaceMember(request, adminToken, 'default', cand1.user.id, 'member');
-    await api.addNamespaceMember(request, adminToken, 'default', cand2.user.id, 'member');
+    // Neither is a member of the default namespace: it is open to everyone, so
+    // the UI still classifies them as "addable" (chip), not "invite by email".
 
     // The owner of testProject must share at least one project with each
     // candidate so they show up in the search (search is scoped to co-project

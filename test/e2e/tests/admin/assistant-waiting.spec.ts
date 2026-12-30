@@ -242,7 +242,8 @@ test.describe('AI assistant: a chat waiting on you', () => {
     await expect(entry).toContainText("answer the stub's question");
     await expect(entry).toContainText(`${item.displayId} ${item.title}`);
     await entry.getByRole('link', { name: 'Open chat', exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`/items/${item.displayId.split('-')[1]}\\?tab=assistant`));
+    // The page clears the ?tab=assistant it was opened with; the open chat below shows that it was read.
+    await expect(page).toHaveURL(new RegExp(`/items/${item.displayId.split('-')[1]}(\\?|$)`));
     const opened = page.getByTestId('dock');
     await expect(opened).toBeVisible({ timeout: 15000 });
     await expect(opened.getByTestId('dock-top-line')).toHaveText(`${item.displayId} ${item.title}`, { timeout: 15000 });

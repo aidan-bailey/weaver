@@ -10,7 +10,7 @@ import type { ScopeProjectOption } from '@/utils/scopeProjects'
 import { ProjectKeyBadge } from '@/components/ui/ProjectKeyBadge'
 import { Spinner } from '@/components/ui/Spinner'
 
-const ROW_CLASS = 'w-full text-left px-3 py-2 text-sm flex items-center gap-2.5'
+const ROW_CLASS = 'w-full text-start px-3 py-2 text-sm flex items-center gap-2.5'
 const CURRENT_ROW_CLASS = 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300'
 const OTHER_ROW_CLASS = 'text-gray-700 dark:text-gray-300'
 
@@ -139,8 +139,8 @@ export function ProjectScopeDropdown({ showLabels, customerOnly }: { showLabels:
         ) : (
           <FolderKanban className="h-5 w-5 shrink-0" />
         )}
-        {showLabels && label?.name != null && <span className="flex-1 truncate text-left">{label.name}</span>}
-        {showLabels && label === null && <span className="flex-1 truncate text-left">{emptyTriggerName}</span>}
+        {showLabels && label?.name != null && <span className="flex-1 truncate text-start">{label.name}</span>}
+        {showLabels && label === null && <span className="flex-1 truncate text-start">{emptyTriggerName}</span>}
         {!showLabels && !open && (
           <span className="pointer-events-none absolute left-full ml-2 rounded bg-gray-900 px-2 py-1 text-xs whitespace-nowrap text-white opacity-0 transition-opacity group-hover/proj:opacity-100 dark:bg-gray-700 z-50">
             {triggerName}

@@ -147,7 +147,7 @@ function LiveFilePane({ file, repoId, canWrite, facts, sourceHref, proposalsHref
     })
 
   return (
-    <div className="space-y-4 min-w-0">
+    <div className="@container space-y-4 min-w-0">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <FileHeader path={file.path} version={file.version} author={file.author} iso={file.updated_at} />
         {canWrite && !edit.draft && (
@@ -182,9 +182,10 @@ function LiveFilePane({ file, repoId, canWrite, facts, sourceHref, proposalsHref
           onRestored={onRestored}
         />
       ) : (
-        // The file, with its facts beside it from `md:` up and below it otherwise.
-        <div className="flex flex-col md:flex-row gap-4 items-start">
-          <div className="min-w-0 flex-1">
+        // The file, with its facts beside it when the pane has room for both, and below it otherwise. The pane's own
+        // width decides, since the app's sidebar, the file list and the dock all take from it.
+        <div className="flex flex-col @3xl:flex-row gap-4 items-start">
+          <div className="w-full min-w-0 flex-1">
             {edit.draft ? (
               <MemoryFileEdit
                 repoId={repoId}
@@ -234,7 +235,7 @@ function LiveFilePane({ file, repoId, canWrite, facts, sourceHref, proposalsHref
 /** The pane for a file whose latest version is a deletion: the last live content, and History. */
 function DeletedFilePane({ file, repoId, canWrite, historyActive, contentHref, historyHref, nav, onRestored }: PaneProps & { file: MemoryDeletedFile }) {
   return (
-    <div className="space-y-4 min-w-0">
+    <div className="@container space-y-4 min-w-0">
       <FileHeader path={file.path} version={file.version} author={file.author} iso={file.deleted_at} />
       <TabBar contentHref={contentHref} historyHref={historyHref} historyActive={historyActive} />
       {historyActive ? (
@@ -486,16 +487,16 @@ export function RepositoryMemoriesPage() {
       <Button
         size="sm"
         variant="secondary"
-        className="md:hidden shrink-0"
+        className="lg:hidden shrink-0"
         aria-expanded={filesOpen}
         onClick={() => setFilesOpen((v) => !v)}
       >
         <PanelLeft className="h-4 w-4 mr-1.5" aria-hidden="true" />
         {filesOpen ? t('repositories.code.hideTree') : t('repositories.code.showTree')}
       </Button>
-      <div className="flex flex-col md:flex-row gap-4 items-start">
+      <div className="flex flex-col lg:flex-row gap-4 items-start">
         <aside
-          className={`${filesOpen ? 'block' : 'hidden'} md:block w-full md:w-64 shrink-0 max-h-80 md:max-h-[calc(100dvh-12rem)] overflow-y-auto border border-gray-200 dark:border-gray-700 rounded-lg p-1`}
+          className={`${filesOpen ? 'block' : 'hidden'} lg:block w-full lg:w-64 shrink-0 max-h-80 lg:max-h-[calc(100dvh-12rem)] overflow-y-auto border border-gray-200 dark:border-gray-700 rounded-lg p-1`}
         >
           <MemorySidebar
             base={base}

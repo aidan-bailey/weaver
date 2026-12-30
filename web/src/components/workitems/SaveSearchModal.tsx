@@ -86,7 +86,7 @@ export function SaveSearchModal({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={t('savedSearches.namePlaceholder')}
-              onKeyDown={(e) => { if (e.key === 'Enter') handleSaveNew() }}
+              onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) handleSaveNew() }}
               autoFocus={!showUpdateOption}
             />
           </div>

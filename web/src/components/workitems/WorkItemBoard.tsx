@@ -26,11 +26,14 @@ const COLUMN_WIDTH = 304 // 288px (w-72) + 16px gap (gap-4 = 1rem)
  * The root of a page that shows a board. From lg up the page is as tall as the window allows and the
  * board takes what the rows above it leave, so the cards scroll inside the board, under the column
  * names, with the board's horizontal scrollbar at the foot of the window. Below lg the page scrolls
- * as any other does. The board must be a direct child of this root.
+ * as any other does. The board must be a direct child of this root, or stand in `PAGED_BOARD_CLASS`
+ * (`pagedBoard.ts`), which is one, where a Load more button follows it.
  */
 export const BOARD_PAGE_CLASS = 'space-y-4 lg:flex lg:h-(--app-fill-h) lg:flex-col'
 
-export const BOARD_ROOT_CLASS = 'relative lg:flex lg:min-h-0 lg:flex-1 lg:flex-col'
+// `basis-0`, not `flex-1`, whose 0% counts as the content's height where the page asks how tall the board must be: the
+// answer is then the banner and the columns' least height, and not every card.
+export const BOARD_ROOT_CLASS = 'relative lg:flex lg:grow lg:basis-0 lg:flex-col'
 
 const categoryDot: Record<string, string> = {
   todo: 'bg-gray-400',
@@ -206,7 +209,7 @@ export function WorkItemBoard<T extends WorkItem>({
           </button>
         </div>
       )}
-      <div ref={scrollContainerRef} className="overflow-x-auto pb-4 lg:min-h-80 lg:flex-1">
+      <div ref={scrollContainerRef} className="overflow-x-auto pb-4 lg:min-h-80 lg:grow lg:basis-0">
         {/* At least as tall as the scrolling box, so a short column is a drop target all the way down. */}
         <div className="flex min-h-full gap-4">
           {columns.map((column, index) => {
@@ -363,7 +366,7 @@ function BoardCard<T extends WorkItem>({
                     <button
                       type="button"
                       disabled={disabled}
-                      className={`block w-full text-left px-3 py-1.5 text-sm ${
+                      className={`block w-full text-start px-3 py-1.5 text-sm ${
                         disabled
                           ? 'text-gray-400 dark:text-gray-500 cursor-not-allowed'
                           : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
@@ -414,7 +417,7 @@ function BoardCard<T extends WorkItem>({
         </a>
       </p>
       {item.description && (
-        <p className={`text-xs line-clamp-1 mt-0.5 ${isCompleted ? 'text-gray-300 dark:text-gray-600' : 'text-gray-500 dark:text-gray-400'}`}>{descriptionPreview(item.description)}</p>
+        <p className="text-xs line-clamp-1 mt-0.5 text-gray-500 dark:text-gray-400">{descriptionPreview(item.description)}</p>
       )}
       {(agentSession || isBlocked(item) || item.parent || (item.sub_item_summary && item.sub_item_summary.total > 0) || (item.repositories && item.repositories.length > 0) || item.label_details.length > 0) && (
         <div className="mt-1.5 flex items-center gap-1 flex-wrap">

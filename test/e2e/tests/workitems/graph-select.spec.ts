@@ -12,6 +12,7 @@ import {
   layoutCount,
   nodePagePoint,
   nodeState,
+  panNodeTo,
   findNode,
   itemIn,
   relate,
@@ -19,6 +20,7 @@ import {
   selectedNode,
   selectionCard,
   stage as graphStage,
+  timedClicks,
   waitReady,
 } from '../../lib/workItemGraph';
 
@@ -159,7 +161,7 @@ test.describe('Graph selection card', () => {
   });
 
   test('a double-click opens the item though the selection opens the dock and moves the node', async ({ request, testUser, testProject, page }) => {
-    const { blocker, blocked } = await createBlockedPair(request, testUser.token, testProject.key);
+    const { blocked } = await createBlockedPair(request, testUser.token, testProject.key);
     // Closed: the first click's selection opens the dock (the user has its Agents half), which narrows
     // the canvas and moves every node before the second click lands.
     await api.setPreference(request, testUser.token, 'dock_open', false);
@@ -167,14 +169,66 @@ test.describe('Graph selection card', () => {
 
     await openGraph(page, testProject.key);
     await expect(page.getByTestId('dock')).toBeHidden();
-    // The node farther from the side the dock opens on, so its point stays on the narrowed canvas.
-    const points = await Promise.all([blocker, blocked].map(async (item) => ({ item, at: await nodePagePoint(page, item.display_id) })));
-    const { item, at } = points.sort((p, q) => p.at.x - q.at.x)[0];
-    await page.mouse.click(at.x, at.y);
-    await page.waitForTimeout(150);
-    await page.mouse.click(at.x, at.y);
-    await expect(page).toHaveURL(new RegExp(`/d/projects/${testProject.key}/items/${item.item_number}$`));
+    const at = await nodePagePoint(page, blocked.display_id);
+    const click = await timedClicks(page, at);
+    await click(0);
+    await click(150);
+    await expect(page).toHaveURL(new RegExp(`/d/projects/${testProject.key}/items/${blocked.item_number}$`));
   });
+
+  // The dock the first click opens narrows the canvas and pushes it down (the filters wrap), so the second
+  // click, on the same screen point, lands on something else. Each case puts the node where it lands on that;
+  // the last one stands a disabled button there, which sends no click at all.
+  for (const { lands, x, y } of [
+    { lands: 'filters', x: 0.3, y: 20 },
+    { lands: 'dock', x: 0.95, y: 200 },
+    { lands: 'card', x: 0.3, y: 220 },
+    { lands: 'canvas', x: 0.3, y: 160 },
+    { lands: 'disabled button', x: 0.3, y: 160 },
+  ]) {
+    test(`a double-click opens the item though its second click lands on the ${lands} and is handled late`, async ({
+      request,
+      testUser,
+      testProject,
+      page,
+    }) => {
+      const { blocker, blocked } = await createBlockedPair(request, testUser.token, testProject.key);
+      await api.setPreference(request, testUser.token, 'dock_open', false);
+      await page.setViewportSize({ width: 1280, height: 800 });
+
+      await openGraph(page, testProject.key);
+      await expect(page.getByTestId('dock')).toBeHidden();
+      const width = (await canvas(page).boundingBox())!.width;
+      await panNodeTo(page, blocked.display_id, { x: width * x, y }, [blocker.display_id, blocked.display_id]);
+      const at = await nodePagePoint(page, blocked.display_id);
+
+      // The second click, made 150 ms after the first, is sent only once the dock and the card stand still,
+      // as on a page too busy opening them to handle it sooner.
+      const click = await timedClicks(page, at);
+      await click(0);
+      await expect(page.getByTestId('dock')).toBeVisible();
+      await expect(selectionCard(page)).toBeVisible();
+      await page.waitForTimeout(DOUBLE_CLICK_WINDOW_MS);
+      if (lands === 'disabled button') {
+        await page.evaluate((p) => {
+          const button = document.body.appendChild(document.createElement('button'));
+          button.disabled = true;
+          button.style.cssText = `position:fixed;z-index:99;left:${p.x - 20}px;top:${p.y - 20}px;width:40px;height:40px`;
+        }, at);
+      }
+      const under = await page.evaluate((p) => {
+        const el = document.elementFromPoint(p.x, p.y);
+        const on = (selector: string) => !!el?.closest(selector);
+        if (on(':disabled')) return 'disabled button';
+        if (on('[data-testid="dock"]')) return 'dock';
+        if (on('[data-testid="work-item-graph-card"]')) return 'card';
+        return on('[data-testid="work-item-graph-stage"]') ? 'canvas' : 'filters';
+      }, at);
+      expect(under).toBe(lands);
+      await click(150);
+      await expect(page).toHaveURL(new RegExp(`/d/projects/${testProject.key}/items/${blocked.item_number}$`));
+    });
+  }
 
   test('on a laptop screen with the dock open, the card and its open menu stay reachable inside the canvas', async ({
     request,

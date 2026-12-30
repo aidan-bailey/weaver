@@ -42,6 +42,8 @@ test.describe('Activity diff modal', () => {
 
     // The full diff modal should open with the title
     await expect(page.getByText('Description change')).toBeVisible({ timeout: 5000 });
+    // It draws its own header, so it has to name itself.
+    await expect(page.getByRole('dialog', { name: 'Description change', exact: true })).toBeVisible();
 
     // The modal should contain the full untruncated values
     const modal = page.locator('.fixed.inset-0.z-50');

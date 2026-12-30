@@ -90,7 +90,7 @@ export function AgentRail({ rows, chats, loom, error, current, className = '' }:
     // pr-9 on a row with a close control leaves its corner clear of the title.
     const linkClass = (closable: boolean) => `block space-y-0.5 rounded-md py-2 pl-3 text-sm ${closable ? 'pr-9' : 'pr-3'} ${
       isCurrent
-        ? 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-300 dark:bg-indigo-900/30 dark:text-indigo-300 dark:ring-indigo-700'
+        ? 'bg-indigo-50 text-indigo-700 ring-1 ring-inset ring-indigo-300 dark:bg-indigo-900/30 dark:text-indigo-300 dark:ring-indigo-700'
         : 'text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800'
     }`
     if (entry.kind === 'chat') {

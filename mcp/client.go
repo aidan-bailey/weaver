@@ -93,7 +93,7 @@ type Project struct {
 	MemberCount       int     `json:"member_count,omitempty"`
 	OpenCount         int     `json:"open_count,omitempty"`
 	InProgressCount   int     `json:"in_progress_count,omitempty"`
-	NamespaceSlug     string  `json:"namespace_slug,omitempty"` // set on the cross-namespace list
+	NamespaceSlug     string  `json:"namespace_slug,omitempty"` // the real slug: `default`, never `d`
 	CreatedAt         string  `json:"created_at"`
 	UpdatedAt         string  `json:"updated_at"`
 }

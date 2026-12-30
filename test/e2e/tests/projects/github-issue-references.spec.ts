@@ -104,6 +104,8 @@ test.describe('GitHub issue references', () => {
       await page.getByRole('heading', { name: 'Description', exact: true }).dblclick();
       const field = page.locator('textarea:focus');
       await field.press('@');
+      // The dialog empties its box as it opens, and takes the focus after that.
+      await expect(mentionInput(page)).toBeFocused();
       await mentionInput(page).fill('expired');
       await mentionRow(page, `${repo.name}#1`).click();
       await expect(field).toHaveValue(`[${repo.name}#1](${issuePath(testProject.key, repo.id)})`);

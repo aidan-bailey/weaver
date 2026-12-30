@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, useCallback } from 'react'
 import type { ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
 import { Check, X } from 'lucide-react'
 
 interface Notification {
@@ -17,6 +18,7 @@ const NotificationContext = createContext<NotificationContextValue | null>(null)
 let nextId = 0
 
 export function NotificationProvider({ children }: { children: ReactNode }) {
+  const { t } = useTranslation()
   const [notifications, setNotifications] = useState<Notification[]>([])
 
   const showNotification = useCallback((message: string, type: 'success' | 'error' = 'success') => {
@@ -54,7 +56,7 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
               <button
                 onClick={() => dismiss(n.id)}
                 className="ml-2 opacity-60 hover:opacity-100"
-                aria-label="Dismiss"
+                aria-label={t('common.close')}
               >
                 <X className="h-3.5 w-3.5" />
               </button>

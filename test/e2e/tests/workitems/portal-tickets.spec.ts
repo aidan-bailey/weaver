@@ -215,7 +215,7 @@ test.describe('Portal tickets — comments and attachments', () => {
     await expect(comments.first()).toContainText('Second comment');
 
     // Click sort toggle
-    await page.getByRole('button', { name: /Newest first|Oldest first/ }).click();
+    await page.getByRole('button', { name: 'Showing newest first', exact: true }).click();
 
     // Now oldest first — First comment should appear before Second
     await expect(comments.first()).toContainText('First comment');
@@ -244,7 +244,7 @@ test.describe('Portal tickets — comments and attachments', () => {
     await expect(attachments.first()).toContainText('beta.txt');
 
     // Click sort toggle
-    await page.getByRole('button', { name: /Newest first|Oldest first/ }).click();
+    await page.getByRole('button', { name: 'Showing newest first', exact: true }).click();
 
     // Now oldest first — alpha should appear first
     await expect(attachments.first()).toContainText('alpha.txt');

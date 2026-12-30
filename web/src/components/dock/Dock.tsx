@@ -12,6 +12,7 @@ import { DOCK_ASIDE_CLASS, dockWidthStyle } from '@/components/ui/dockFrame'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
+import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { useScreens } from '@/contexts/ScreensContext'
 import { useAssistantScreens } from '@/hooks/useAssistantScreens'
 import { useDockActions, useDockFrame, useDockHalves, useDockLists } from '@/hooks/useDock'
@@ -70,6 +71,7 @@ export function Dock(): ReactElement {
   const { display, tabs, tabState, unread, agents, agentsError, generalId, mismatch, pagePullRequest } = useDockLists()
   const { setOpen, chooseView, setListOpen, pickGeneral, pickRow, showPageItem, setKeep, chooseChat, closeChats, agentCloseSeen } = useDockActions()
   const { activeNamespace, namespaces } = useNamespaceContext()
+  const { guardLinkClick } = useNavigationGuard()
   const onWorkspace = isWorkspacePath(useLocation().pathname)
   const labels = dockLabelKeys(halves)
   const { width, onResize, onCommit, onReset } = useDockWidth(DOCK_WIDTH_PREF, savedWidth)
@@ -329,7 +331,16 @@ export function Dock(): ReactElement {
         : t('dock.list.loadingAgents')
 
   return (
-    <aside aria-label={t(labels.title)} className={DOCK_ASIDE_CLASS} style={dockWidthStyle(width)} data-testid="dock">
+    <aside
+      aria-label={t(labels.title)}
+      className={DOCK_ASIDE_CLASS}
+      style={dockWidthStyle(width)}
+      data-testid="dock"
+      // A page with unsaved text asks before a link here leaves it. A held click stops: a reply's link navigates by itself.
+      onClickCapture={(e) => {
+        if (guardLinkClick(e)) e.stopPropagation()
+      }}
+    >
       <AssistantResizeHandle
         width={width}
         onResize={onResize}

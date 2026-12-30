@@ -48,7 +48,7 @@ interface WorkItemMobileCardProps {
 export function WorkItemMobileCard({ item, namespaceSlug, idBadge, statuses, showDates, assigneeName, assignee, inboxItemId, isWatching, isCompleted = false, agentSession, onClick, onMiddleClick }: WorkItemMobileCardProps) {
   return (
     <div
-      className="relative w-full text-left rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 shadow-sm hover:border-indigo-300 dark:hover:border-indigo-600 transition-colors cursor-pointer"
+      className="relative w-full text-start rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 shadow-sm hover:border-indigo-300 dark:hover:border-indigo-600 transition-colors cursor-pointer"
       onClick={onClick}
       {...middleClickProps(onMiddleClick)}
       role="button"
@@ -60,9 +60,9 @@ export function WorkItemMobileCard({ item, namespaceSlug, idBadge, statuses, sho
         }
       }}
     >
-      <span className="absolute top-2 right-2 flex flex-col items-center gap-2" onClick={(e) => e.stopPropagation()}>
-        <InboxButton workItemId={item.id} inboxItemId={inboxItemId} />
-        <WatchButton projectKey={item.project_key} itemNumber={item.item_number} namespaceSlug={namespaceSlug} isWatching={isWatching} />
+      <span className="absolute top-0 right-0 flex flex-col items-center" onClick={(e) => e.stopPropagation()}>
+        <InboxButton workItemId={item.id} inboxItemId={inboxItemId} className="p-2" />
+        <WatchButton projectKey={item.project_key} itemNumber={item.item_number} namespaceSlug={namespaceSlug} isWatching={isWatching} className="p-2" />
       </span>
       <ScrollableRow className="mr-5">
         {idBadge ? (
@@ -82,7 +82,7 @@ export function WorkItemMobileCard({ item, namespaceSlug, idBadge, statuses, sho
         )}
       </ScrollableRow>
       {showDates && (
-        <ScrollableRow className={`mr-5 mt-1.5 text-xs ${isCompleted ? 'text-gray-300 dark:text-gray-600' : 'text-gray-400 dark:text-gray-500'}`} contentClassName="gap-3">
+        <ScrollableRow className="mr-5 mt-1.5 text-xs text-gray-500 dark:text-gray-400" contentClassName="gap-3">
           <span className="shrink-0 inline-flex items-center gap-1">
             <AgentAvatar name={assigneeName} user={assignee} fallback={<User className="h-3 w-3" />} />
             <span className="truncate max-w-[8rem]"><UserName name={assigneeName} user={assignee} /></span>
@@ -94,9 +94,10 @@ export function WorkItemMobileCard({ item, namespaceSlug, idBadge, statuses, sho
           {!isCompleted && item.sla && <span className="shrink-0 inline-flex"><SLAIndicator sla={item.sla} /></span>}
         </ScrollableRow>
       )}
-      <p className={`mt-1.5 text-sm font-medium truncate ${isCompleted ? 'line-through text-gray-400 dark:text-gray-500' : 'text-gray-900 dark:text-gray-100'}`}>{item.title}</p>
+      {/* With no date line above it the title is beside the bell, so it ends before it as the first line does. */}
+      <p className={`mt-1.5 text-sm font-medium truncate ${showDates ? '' : 'mr-5'} ${isCompleted ? 'line-through text-gray-400 dark:text-gray-500' : 'text-gray-900 dark:text-gray-100'}`}>{item.title}</p>
       {item.description && (
-        <p className={`mt-0.5 text-xs truncate ${isCompleted ? 'text-gray-300 dark:text-gray-600' : 'text-gray-500 dark:text-gray-400'}`}>{descriptionPreview(item.description)}</p>
+        <p className="mt-0.5 text-xs truncate text-gray-500 dark:text-gray-400">{descriptionPreview(item.description)}</p>
       )}
       {(agentSession || isBlocked(item) || (item.open_findings_count ?? 0) > 0 || item.parent || (item.sub_item_summary && item.sub_item_summary.total > 0) || (item.repositories && item.repositories.length > 0) || item.label_details.length > 0) && (
         <div className="mt-1.5 flex items-center gap-1 flex-wrap">

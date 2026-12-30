@@ -67,6 +67,8 @@ export function MemoryNewFile({
           disabled={write.busy}
           placeholder="notes/topic.md"
           autoComplete="off"
+          autoCapitalize="none"
+          autoCorrect="off"
           spellCheck={false}
           className="font-mono"
           error={pathError}

@@ -121,6 +121,12 @@ html:where(.dark) {
   }
 }
 
+/* The typography plugin draws a backtick on either side of inline code, which reads as Markdown left unrendered. */
+.prose :where(code):not(:where([class~='not-prose'], [class~='not-prose'] *))::before,
+.prose :where(code):not(:where([class~='not-prose'], [class~='not-prose'] *))::after {
+  content: none;
+}
+
 .scrollbar-none {
   -ms-overflow-style: none;
   scrollbar-width: none;

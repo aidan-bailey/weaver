@@ -13,7 +13,7 @@ import { AgentAccountBar } from '@/components/agent/AgentAccountBar'
 import { AgentCost } from '@/components/agent/AgentCost'
 import { AgentRowClose } from '@/components/agent/AgentRowClose'
 import { CloseFinishedButton } from '@/components/agent/CloseFinished'
-import { CLOSE_FINISHED_BUTTON_CLASS } from '@/components/agent/styles'
+import { CLOSE_FINISHED_BUTTON_CLASS, ITEM_CELL, WIDE_CELL } from '@/components/agent/styles'
 import { AgentWorkspaceLink } from '@/components/agent/AgentWorkspaceLink'
 import { AgentStatusBadge } from '@/components/agent/AgentStatusBadge'
 import { GlobalPageBody, GlobalPageHeader } from '@/components/GlobalPage'
@@ -26,7 +26,7 @@ import { workspacePath } from '@/utils/agentWorkspace'
 import { itemPath } from '@/utils/globalView'
 import { formatRelativeTime } from '@/utils/duration'
 
-const TH_CLASS = 'px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase'
+const TH_CLASS = 'px-3 py-3 text-start text-xs font-medium text-gray-500 dark:text-gray-400 uppercase'
 const TD_CLASS = 'px-3 py-3 text-sm align-top'
 
 /** Active agent sessions across the scope. The sidebar links here only while loom is on; a direct visit with loom off gets an empty state. */
@@ -81,16 +81,16 @@ export function GlobalAgentsPage() {
             isFetchingNextPage={query.isFetchingNextPage}
             onLoadMore={() => void query.fetchNextPage()}
           >
-            <div className="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
-              <table className="w-full min-w-[1008px]">
+            <div className="relative overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
+              <table className="w-full md:min-w-[928px]">
                 <thead className="bg-gray-50 dark:bg-gray-800">
                   <tr>
                     <th className={TH_CLASS}>{t('agents.column.item')}</th>
-                    <th className={`${TH_CLASS} w-56`}>{t('agents.column.repository')}</th>
+                    <th className={`${TH_CLASS} ${WIDE_CELL} w-56`}>{t('agents.column.repository')}</th>
                     <th className={`${TH_CLASS} w-44`}>{t('agents.column.status')}</th>
-                    <th className={`${TH_CLASS} w-32`}>{t('agents.column.started')}</th>
-                    <th className={`${TH_CLASS} w-40`}>{t('agents.column.cost')}</th>
-                    <th className={`${TH_CLASS} w-32`}>
+                    <th className={`${TH_CLASS} ${WIDE_CELL} w-32`}>{t('agents.column.started')}</th>
+                    <th className={`${TH_CLASS} ${WIDE_CELL} w-40`}>{t('agents.column.cost')}</th>
+                    <th className={`${TH_CLASS} ${WIDE_CELL} w-32`}>
                       <span className="sr-only">{t('agents.column.actions')}</span>
                     </th>
                   </tr>
@@ -101,33 +101,33 @@ export function GlobalAgentsPage() {
                   ))}
                   {sessions.map((s) => (
                     <tr key={s.id} data-testid="agent-row" className="bg-white dark:bg-gray-900">
-                      <td className={TD_CLASS}>
+                      <td className={`${TD_CLASS} ${ITEM_CELL}`}>
                         <div className="flex min-w-0 items-start gap-1">
                           <Link
                             to={workspacePath({ namespace: s.namespace_slug, projectKey: s.project_key, itemNumber: s.item_number })}
                             className="block min-w-0 space-y-0.5 text-gray-900 hover:text-indigo-600 dark:text-gray-100 dark:hover:text-indigo-400"
                           >
                             <NamespaceBadge slug={s.namespace_slug} name={s.namespace_name} icon={s.namespace_icon} color={s.namespace_color} displayId={s.display_id} />
-                            <span className="block truncate">{s.item_title}</span>
+                            <span className="block break-words md:truncate">{s.item_title}</span>
                             {s.agent && <AgentMark agent={s.agent} className="text-xs text-gray-500 dark:text-gray-400" />}
                           </Link>
                           <AgentOpenItemLink to={itemPath(s.namespace_slug, s.project_key, s.item_number)} displayId={s.display_id} />
                         </div>
                       </td>
-                      <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300 break-all`}>{s.repository_name ?? '—'}</td>
-                      <td className={TD_CLASS}>
+                      <td className={`${TD_CLASS} ${WIDE_CELL} text-gray-700 dark:text-gray-300 break-all`}>{s.repository_name ?? '—'}</td>
+                      <td className={`${TD_CLASS} whitespace-nowrap`}>
                         <AgentStatusBadge session={s} />
-                        {s.wait_reason && <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{s.wait_reason}</p>}
+                        {s.wait_reason && <p className="mt-1 whitespace-normal text-xs text-gray-500 dark:text-gray-400">{s.wait_reason}</p>}
                       </td>
-                      <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300`}>
+                      <td className={`${TD_CLASS} ${WIDE_CELL} whitespace-nowrap text-gray-700 dark:text-gray-300`}>
                         <Tooltip content={new Date(s.created_at).toLocaleString(i18n.language)}>
                           <span className="cursor-default">{formatRelativeTime(s.created_at)}</span>
                         </Tooltip>
                       </td>
-                      <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300`}>
+                      <td className={`${TD_CLASS} ${WIDE_CELL} whitespace-nowrap text-gray-700 dark:text-gray-300`}>
                         <AgentCost usage={s.usage} />
                       </td>
-                      <td className={TD_CLASS}>
+                      <td className={`${TD_CLASS} ${WIDE_CELL}`}>
                         <AgentRowClose session={s} projectKey={s.project_key} itemNumber={s.item_number} namespace={s.namespace_slug} displayId={s.display_id} />
                       </td>
                     </tr>

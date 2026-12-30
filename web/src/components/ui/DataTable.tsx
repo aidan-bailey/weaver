@@ -2,6 +2,18 @@ import { useEffect, useRef, useCallback, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { middleClickProps } from '@/utils/middleClick'
 
+// The classes that hide a column, for its cells and for its `<col>`, which is `table-column`, not `table-cell`. Whole
+// literals: Tailwind generates only classes it finds spelled out, so one built from parts is never emitted. The part of
+// a key after the slash is the table's own width, read by a container query.
+const HIDDEN_BELOW = {
+  xl: { cell: 'hidden xl:table-cell', col: 'hidden xl:table-column' },
+  'xl/46rem': { cell: 'hidden xl:@min-[46rem]:table-cell', col: 'hidden xl:@min-[46rem]:table-column' },
+  'xl/52rem': { cell: 'hidden xl:@min-[52rem]:table-cell', col: 'hidden xl:@min-[52rem]:table-column' },
+  '2xl': { cell: 'hidden 2xl:table-cell', col: 'hidden 2xl:table-column' },
+  '2xl/59rem': { cell: 'hidden 2xl:@min-[59rem]:table-cell', col: 'hidden 2xl:@min-[59rem]:table-column' },
+  '2xl/70rem': { cell: 'hidden 2xl:@min-[70rem]:table-cell', col: 'hidden 2xl:@min-[70rem]:table-column' },
+} as const
+
 export interface Column<T> {
   key: string
   header: string
@@ -12,8 +24,11 @@ export interface Column<T> {
   resizable?: boolean
   /** Hide this column on mobile (below sm breakpoint) */
   hiddenOnMobile?: boolean
-  /** Hide this column below the given breakpoint; wins over hiddenOnMobile. */
-  hiddenBelow?: 'xl' | '2xl'
+  /**
+   * Hide this column below the given breakpoint; wins over hiddenOnMobile. With a width after the slash, hide it above
+   * the breakpoint too while the table is narrower than that, which the dock, the sidebar or a large font size makes it.
+   */
+  hiddenBelow?: keyof typeof HIDDEN_BELOW
 }
 
 interface DataTableProps<T> {
@@ -39,7 +54,7 @@ const MIN_COL_WIDTH = 40
 function SortIndicator({ active, direction }: { active: boolean; direction?: 'asc' | 'desc' }) {
   if (!active) {
     return (
-      <svg className="w-3 h-3 text-gray-300 dark:text-gray-600" viewBox="0 0 10 14" fill="currentColor">
+      <svg className="w-3 h-3 shrink-0 text-gray-300 dark:text-gray-600" viewBox="0 0 10 14" fill="currentColor">
         <path d="M5 0L9 5H1L5 0Z" />
         <path d="M5 14L1 9H9L5 14Z" />
       </svg>
@@ -47,13 +62,13 @@ function SortIndicator({ active, direction }: { active: boolean; direction?: 'as
   }
   if (direction === 'asc') {
     return (
-      <svg className="w-3 h-3 text-indigo-600 dark:text-indigo-400" viewBox="0 0 10 7" fill="currentColor">
+      <svg className="w-3 h-3 shrink-0 text-indigo-600 dark:text-indigo-400" viewBox="0 0 10 7" fill="currentColor">
         <path d="M5 0L10 7H0L5 0Z" />
       </svg>
     )
   }
   return (
-    <svg className="w-3 h-3 text-indigo-600 dark:text-indigo-400" viewBox="0 0 10 7" fill="currentColor">
+    <svg className="w-3 h-3 shrink-0 text-indigo-600 dark:text-indigo-400" viewBox="0 0 10 7" fill="currentColor">
       <path d="M5 7L0 0H10L5 7Z" />
     </svg>
   )
@@ -124,16 +139,12 @@ export function DataTable<T>({
   }, [handleResizeMove, handleResizeEnd])
 
   function mobileHideClass(col: Column<T>): string {
-    if (col.hiddenBelow === 'xl') return 'hidden xl:table-cell'
-    if (col.hiddenBelow === '2xl') return 'hidden 2xl:table-cell'
+    if (col.hiddenBelow) return HIDDEN_BELOW[col.hiddenBelow].cell
     return col.hiddenOnMobile ? 'hidden sm:table-cell' : ''
   }
 
-  // The same classes for the `<col>`, which is `table-column`, not `table-cell`. Whole literals: Tailwind
-  // generates only classes it finds spelled out, so a class built by replacing `table-cell` is never emitted.
   function colHideClass(col: Column<T>): string {
-    if (col.hiddenBelow === 'xl') return 'hidden xl:table-column'
-    if (col.hiddenBelow === '2xl') return 'hidden 2xl:table-column'
+    if (col.hiddenBelow) return HIDDEN_BELOW[col.hiddenBelow].col
     return col.hiddenOnMobile ? 'hidden sm:table-column' : ''
   }
 
@@ -148,7 +159,7 @@ export function DataTable<T>({
   }
 
   return (
-    <div className="overflow-hidden">
+    <div className={`overflow-hidden ${columns.some((col) => col.hiddenBelow?.includes('/')) ? '@container' : ''}`}>
       <table className="w-full table-fixed sm:divide-y sm:divide-gray-200 sm:dark:divide-gray-700 sm:border-b sm:border-gray-200 sm:dark:border-gray-700">
         <colgroup>
           {columns.map((col) => (
@@ -169,11 +180,14 @@ export function DataTable<T>({
                 <th
                   key={col.key}
                   style={getColStyle(col)}
-                  className={`px-3 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider whitespace-nowrap ${columnWidths?.[col.key] ? '' : (col.className ?? '')} ${isSortable ? 'cursor-pointer select-none hover:text-gray-700 dark:hover:text-gray-200' : ''} ${colResizable ? 'relative' : ''} ${mobileHideClass(col)}`}
+                  className={`px-3 sm:px-6 py-3 text-left rtl:text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider whitespace-nowrap ${columnWidths?.[col.key] ? '' : (col.className ?? '')} ${isSortable ? '[&&]:!pe-0 cursor-pointer select-none hover:text-gray-700 dark:hover:text-gray-200' : ''} ${colResizable ? 'relative' : ''} ${mobileHideClass(col)}`}
                   onClick={isSortable ? () => onSort!(col.sortKey!) : undefined}
                 >
-                  <span className="inline-flex items-center gap-1">
-                    {col.header}
+                  {/* A sortable header gives its end padding to the label, whatever a column's class says of it (`[&&]`
+                      outweighs that class). The label shortens before the arrow leaves the cell, or wraps in a column
+                      whose class lets it (so no `truncate`, which would forbid that). */}
+                  <span className="inline-flex max-w-full items-center gap-1">
+                    {isSortable ? <span className="overflow-hidden text-ellipsis">{col.header}</span> : col.header}
                     {isSortable && <SortIndicator active={isActive} direction={isActive ? sortOrder : undefined} />}
                   </span>
                   {colResizable && (

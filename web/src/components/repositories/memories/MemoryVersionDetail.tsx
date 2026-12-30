@@ -219,7 +219,7 @@ export function MemoryVersionDetail({
           <Button
             size="sm"
             variant="secondary"
-            className="ml-auto"
+            className="ms-auto"
             disabled={busy}
             onClick={() => {
               setError(null)

@@ -16,11 +16,17 @@ const PILL: Record<MeaningColor, string> = {
   red: 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300',
 }
 
+interface AgentIndicatorProps {
+  session?: AgentSession
+  /** Below 20rem of the nearest `@container` the pill keeps only its icon; the status word stays for assistive technology. */
+  collapsible?: boolean
+}
+
 /**
  * A compact agent-status pill for a Board card or List row, with the status, wait reason and last
  * update in its tooltip; nothing when the item has no agent session.
  */
-export function AgentIndicator({ session }: { session?: AgentSession }): ReactElement | null {
+export function AgentIndicator({ session, collapsible = false }: AgentIndicatorProps): ReactElement | null {
   const { t, i18n } = useTranslation()
   if (!session) return null
   const badge = agentBadge(session)
@@ -35,7 +41,7 @@ export function AgentIndicator({ session }: { session?: AgentSession }): ReactEl
         className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-xs font-medium shrink-0 ${PILL[MEANING_COLOR[meaning]]}`}
       >
         <Bot className={`h-3 w-3 ${meaning === 'working' ? 'animate-pulse' : ''}`} aria-hidden="true" />
-        {sessionWord(session, t)}
+        <span className={collapsible ? '@max-[20rem]:sr-only' : undefined}>{sessionWord(session, t)}</span>
       </span>
     </Tooltip>
   )

@@ -19,11 +19,14 @@ interface ConfirmOptions {
 /**
  * Asks before a blocked item moves into an in-progress status. `confirm`
  * resolves true on Continue and false on Cancel or dismiss; render `dialog`
- * once in the component that calls it.
+ * once in the component that calls it. A component drawn in a dialog of its own
+ * renders `inline` in place of its content instead: one Escape closes every
+ * dialog that is open.
  */
 export function useStartBlockedConfirm(): {
   confirm: (opts: ConfirmOptions) => Promise<boolean>
   dialog: JSX.Element | null
+  inline: JSX.Element | null
 } {
   const { t } = useTranslation()
   const [pending, setPending] = useState<ConfirmOptions | null>(null)
@@ -54,8 +57,8 @@ export function useStartBlockedConfirm(): {
     staleTime: 0,
   })
 
-  const dialog = pending ? (
-    <Modal open onClose={() => finish(false)} title={t('workitems.startBlocked.title')}>
+  const question = pending && (
+    <>
       <div className="space-y-3 text-sm text-gray-600 dark:text-gray-300" data-testid="start-blocked-confirm">
         {pending.count != null ? (
           <p>{t('workitems.startBlocked.bulkBody', { count: pending.count })}</p>
@@ -88,8 +91,21 @@ export function useStartBlockedConfirm(): {
         </Button>
         <Button onClick={() => finish(true)}>{t('workitems.startBlocked.continue')}</Button>
       </div>
-    </Modal>
-  ) : null
+    </>
+  )
 
-  return { confirm, dialog }
+  return {
+    confirm,
+    dialog: question && (
+      <Modal open onClose={() => finish(false)} title={t('workitems.startBlocked.title')}>
+        {question}
+      </Modal>
+    ),
+    inline: question && (
+      <section aria-label={t('workitems.startBlocked.title')}>
+        <h3 className="mb-3 text-sm font-semibold text-gray-900 dark:text-gray-100">{t('workitems.startBlocked.title')}</h3>
+        {question}
+      </section>
+    ),
+  }
 }

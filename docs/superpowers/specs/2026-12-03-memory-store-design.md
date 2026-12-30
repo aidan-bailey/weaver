@@ -142,10 +142,12 @@ A path is a relative file path inside the memory directory:
 
 ### Limits on a repository's set (my call)
 
-At most 500 live files per repository: a write that would create the 501st live file is
-refused with `memory_file_limit_reached` (409). With 256 KiB per file, the launch fetch is
-bounded at about 125 MiB in the worst case, and real memory dirs hold a few dozen small
-files. No total-size cap beyond that.
+At most 2,000 live files per repository: a write that would create one more is refused with
+`memory_file_limit_reached` (409). The cap was 500 until 2026-12-24, on the assumption that
+real memory dirs hold a few dozen small files; the largest one had 562, so its import was cut
+short and every new file after it was refused. Files average about 5 KB, so a full set is about
+10 MB. No total-size cap: 2,000 files of 256 KiB would pass the 150 MiB Loom accepts in the
+launch fetch, but only files averaging over 75 KB get there.
 
 ### Author
 

@@ -67,9 +67,9 @@ export function ProjectRepositoriesPage() {
       ) : (
         <ul className="border border-gray-200 dark:border-gray-700 rounded-lg divide-y divide-gray-200 dark:divide-gray-700">
           {(repos ?? []).map((repo) => (
-            <li key={repo.id} className="flex items-start justify-between gap-3 p-4">
+            <li key={repo.id} className="flex flex-col gap-2 p-4 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
               <RepositorySummary repo={repo} to={p(`/projects/${projectKey}/repositories/${repo.id}`)} />
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
                 <Link
                   to={memoriesPath(p(`/projects/${projectKey}/repositories/${repo.id}`), '')}
                   className="inline-flex items-center rounded-md px-2 py-1 text-xs font-medium text-indigo-600 hover:bg-gray-100 dark:text-indigo-400 dark:hover:bg-gray-800 transition-colors"

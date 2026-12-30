@@ -167,7 +167,7 @@ export function LabelPicker({
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => (open ? closeAndRefocus() : setOpen(true))}
-        className="flex min-h-[2.375rem] w-full items-center gap-1 rounded-md border border-gray-300 bg-white px-2 py-1.5 text-left text-sm shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800"
+        className="flex min-h-[2.375rem] w-full items-center gap-1 rounded-md border border-gray-300 bg-white px-2 py-1.5 text-start text-sm shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800"
       >
         <span id={chipsId} className="min-w-0 flex-1">
           {selected.length > 0 ? (
@@ -212,7 +212,7 @@ export function LabelPicker({
                     <button
                       type="button"
                       onClick={() => setCreatingName(query.trim())}
-                      className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-indigo-600 hover:bg-gray-100 dark:text-indigo-400 dark:hover:bg-gray-700"
+                      className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-start text-sm text-indigo-600 hover:bg-gray-100 dark:text-indigo-400 dark:hover:bg-gray-700"
                     >
                       <span aria-hidden="true">+</span>
                       <span className="min-w-0 truncate">{t('labels.picker.create', { name: query.trim() })}</span>

@@ -312,9 +312,23 @@ func TestLoginHandler_InvalidCredentials(t *testing.T) {
 
 	h.Login(w, req)
 
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401, got %d", w.Code)
+	assertRefused(t, w, http.StatusUnauthorized, "invalid_credentials")
+}
+
+func TestLoginHandler_AccountDisabled(t *testing.T) {
+	h, authSvc, userRepo := testSetupWithPasswordReset(t)
+	if err := authSvc.SeedAdminUser(context.Background(), "admin@test.com", "adminpass"); err != nil {
+		t.Fatal(err)
 	}
+	userRepo.users["admin@test.com"].IsActive = false
+
+	body := `{"email":"admin@test.com","password":"adminpass"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(body))
+	w := httptest.NewRecorder()
+
+	h.Login(w, req)
+
+	assertRefused(t, w, http.StatusForbidden, "account_disabled")
 }
 
 // TestLoginHandler_PerAccountThrottle is the ADEVT-49 per-account limit: once
@@ -338,10 +352,9 @@ func TestLoginHandler_PerAccountThrottle(t *testing.T) {
 		}
 	}
 
+	// The right password, on a throttled account.
 	w := login("ADMIN@test.com", "adminpass")
-	if w.Code != http.StatusTooManyRequests {
-		t.Fatalf("throttled account with the right password: expected 429, got %d: %s", w.Code, w.Body.String())
-	}
+	assertRefused(t, w, http.StatusTooManyRequests, "too_many_login_attempts")
 	var resp map[string]map[string]string
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
@@ -828,9 +841,7 @@ func TestChangePassword_Handler_401_WrongPassword(t *testing.T) {
 
 	h.ChangePassword(w, req)
 
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401, got %d: %s", w.Code, w.Body.String())
-	}
+	assertRefused(t, w, http.StatusUnauthorized, "invalid_current_password")
 }
 
 func TestChangePassword_Handler_400_MissingNewPassword(t *testing.T) {
@@ -1228,9 +1239,7 @@ func TestVerifyEmailHandler_InvalidToken(t *testing.T) {
 
 	h.VerifyEmail(w, req)
 
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("expected 404, got %d: %s", w.Code, w.Body.String())
-	}
+	assertRefused(t, w, http.StatusNotFound, "invalid_verification_link")
 }
 
 // --- Profile handler tests ---
@@ -1736,9 +1745,7 @@ func TestResetPasswordHandler_InvalidToken(t *testing.T) {
 
 	h.ResetPassword(w, req)
 
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("expected 404, got %d: %s", w.Code, w.Body.String())
-	}
+	assertRefused(t, w, http.StatusNotFound, "invalid_reset_link")
 }
 
 // --- Connected accounts handler tests ---

@@ -63,7 +63,7 @@ export function ProjectPicker({ projects, value, onChange, disabled, error }: Pr
       </label>
       <button
         type="button"
-        className={`block w-full rounded-md border px-3 py-2 text-sm text-left shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 bg-white dark:bg-gray-800 ${
+        className={`block w-full rounded-md border px-3 py-2 text-sm text-start shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 bg-white dark:bg-gray-800 ${
           error ? 'border-red-300' : 'border-gray-300 dark:border-gray-600'
         } ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
         onClick={() => { if (disabled) return; setOpen(!open); setTimeout(() => inputRef.current?.focus(), 0) }}
@@ -112,7 +112,7 @@ export function ProjectPicker({ projects, value, onChange, disabled, error }: Pr
                     <button
                       type="button"
                       aria-label={projectOptionLabel(p, namespaceName(group.slug))}
-                      className={`w-full text-left flex items-center gap-2 px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 ${
+                      className={`w-full text-start flex items-center gap-2 px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 ${
                         p.id === value ? 'bg-indigo-50 dark:bg-indigo-900/30' : ''
                       }`}
                       onClick={() => { onChange(p.id); setOpen(false); setSearch('') }}

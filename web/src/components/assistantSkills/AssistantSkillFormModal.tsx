@@ -79,6 +79,9 @@ export function AssistantSkillFormModal({ scopeRef, skill, onClose }: AssistantS
             label={t('assistantSkills.form.name')}
             requiredMarker
             value={form.name}
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
             onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
             error={fieldError(clientErrors.name)}
             autoFocus

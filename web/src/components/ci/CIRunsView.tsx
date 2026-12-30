@@ -53,7 +53,7 @@ interface CIRunsViewProps {
  * filtered by repository, branch and state through the URL. The route pages only supply the scope.
  */
 export function CIRunsView({ scope, basePath, showNamespace, canManageHref, header }: CIRunsViewProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const navigate = useNavigate()
   const location = useLocation()
   const [params, setParams] = useSearchParams()
@@ -125,13 +125,14 @@ export function CIRunsView({ scope, basePath, showNamespace, canManageHref, head
     {
       key: 'state',
       header: t('ci.column.state'),
-      className: 'w-16',
+      className: 'w-10 sm:w-16',
       render: (run) => <CIStateMark state={run.state} conclusion={run.conclusion} />,
     },
     {
       key: 'run',
       header: t('ci.column.run'),
       // The title has a line of its own and wraps (the cell is nowrap): beside the label it was cut at every width.
+      // Below xl the repository, branch and duration columns would leave this one nothing, so they are a line here.
       render: (run) => (
         <div className="min-w-0">
           <div className="flex items-center gap-2">
@@ -148,6 +149,14 @@ export function CIRunsView({ scope, basePath, showNamespace, canManageHref, head
             )}
           </div>
           {run.title && <p className="line-clamp-3 whitespace-normal break-words text-gray-600 dark:text-gray-300">{run.title}</p>}
+          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 whitespace-normal text-xs text-gray-500 dark:text-gray-400 xl:hidden">
+            <span className="min-w-0 break-words">{repoLabel(run.repository, repos)}</span>
+            {run.head_branch && <span className="min-w-0 break-all font-mono">{run.head_branch}</span>}
+            <span className="hidden sm:inline">
+              <CIDuration run={run} />
+            </span>
+            {showNamespace && <CINamespaceBadge repo={run.repository} />}
+          </div>
         </div>
       ),
     },
@@ -155,7 +164,7 @@ export function CIRunsView({ scope, basePath, showNamespace, canManageHref, head
       key: 'repository',
       header: t('ci.column.repository'),
       className: 'w-36',
-      hiddenOnMobile: true,
+      hiddenBelow: 'xl',
       render: (run) => (
         <div className="flex min-w-0 flex-col">
           <span className="whitespace-normal break-words">{repoLabel(run.repository, repos)}</span>
@@ -167,7 +176,7 @@ export function CIRunsView({ scope, basePath, showNamespace, canManageHref, head
       key: 'branch',
       header: t('ci.column.branch'),
       className: 'w-40',
-      hiddenOnMobile: true,
+      hiddenBelow: 'xl',
       render: (run) => <span className="block truncate font-mono text-xs">{run.head_branch ?? ''}</span>,
     },
     {
@@ -187,14 +196,15 @@ export function CIRunsView({ scope, basePath, showNamespace, canManageHref, head
     {
       key: 'age',
       header: t('ci.column.age'),
-      className: 'w-28',
+      // German months ("vor 11 Monaten") need more than the 112px that hold every English time.
+      className: i18n.resolvedLanguage === 'en' ? 'w-28' : 'w-28 sm:w-32',
       render: (run) => <CITime iso={run.created_at} />,
     },
     {
       key: 'duration',
       header: t('ci.column.duration'),
       className: 'w-28',
-      hiddenOnMobile: true,
+      hiddenBelow: 'xl',
       render: (run) => <CIDuration run={run} />,
     },
   ]
@@ -279,6 +289,10 @@ export function CIRunsView({ scope, basePath, showNamespace, canManageHref, head
               type="text"
               aria-label={t('ci.filter.branch')}
               placeholder={t('ci.filter.branch')}
+              autoComplete="off"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               value={branch}
               onChange={(e) => setBranch(e.target.value)}
             />

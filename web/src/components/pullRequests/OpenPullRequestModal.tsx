@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
@@ -7,6 +7,7 @@ import { Modal } from '@/components/ui/Modal'
 import { Select } from '@/components/ui/Select'
 import { Spinner } from '@/components/ui/Spinner'
 import { ERROR_TEXT, MUTED, TEXT_INPUT } from '@/components/ui/styles'
+import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { useOpenableSessions, useOpenPullRequest } from '@/hooks/usePullRequests'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { getErrorKey, getErrorParams, getLocalizedError } from '@/utils/apiError'
@@ -30,7 +31,7 @@ interface OpenPullRequestModalProps {
 export function OpenPullRequestModal({ projectKey, itemNumber, defaultTitle, onClose, session, namespace, onOpened }: OpenPullRequestModalProps) {
   const { t } = useTranslation()
   const { p } = useNamespacePath()
-  const navigate = useNavigate()
+  const { guardedNavigate } = useNavigationGuard()
   const sessionsQuery = useOpenableSessions(projectKey, itemNumber, { enabled: !session, namespace })
   const openMutation = useOpenPullRequest(projectKey, itemNumber, namespace)
   const [choice, setChoice] = useState('')
@@ -62,7 +63,7 @@ export function OpenPullRequestModal({ projectKey, itemNumber, defaultTitle, onC
       }
       // Close first; the navigation then unmounts the item page, so nothing here updates state afterwards.
       onClose()
-      navigate(pullRequestPath(projectBase, created.repository.id, created.number))
+      guardedNavigate(pullRequestPath(projectBase, created.repository.id, created.number))
     } catch (err) {
       const conflict = openConflictKind(getErrorKey(err), getErrorParams(err))
       // The session's pull request was opened meanwhile (by the agent, or another person): the refetch shows it.

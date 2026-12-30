@@ -40,6 +40,8 @@ test.describe('Modal header overflow on mobile', () => {
     // Wait for the preview modal to open
     const modal = page.locator('.fixed.inset-0.z-50');
     await expect(modal).toBeVisible({ timeout: 5000 });
+    // It draws its own header, so it has to name itself.
+    await expect(page.getByRole('dialog', { name: longFilename, exact: true })).toBeVisible();
 
     // Get the header area within the modal
     const header = modal.locator('div').filter({ has: page.locator('button') }).first();

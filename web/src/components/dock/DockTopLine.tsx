@@ -133,7 +133,7 @@ export function DockTopLine({ shown, who, listId, listOpen, onToggleList, hideLa
           </a>
         )}
         {keepToggleShown(shown.kind, keep) && (
-          <span className="relative group/keep shrink-0">
+          <span className="relative group/keep inline-flex shrink-0">
             <button
               type="button"
               onClick={onKeep}
@@ -166,7 +166,7 @@ export function DockTopLine({ shown, who, listId, listOpen, onToggleList, hideLa
             <Maximize2 className="h-4 w-4" aria-hidden />
           </button>
         )}
-        <span className="relative group/hide shrink-0">
+        <span className="relative group/hide inline-flex shrink-0">
           <button type="button" onClick={onHide} aria-label={hideLabel} data-testid="dock-hide" className={ICON_BUTTON}>
             <PanelRightClose className="h-4 w-4" aria-hidden />
           </button>

@@ -262,7 +262,9 @@ services:
       interval: 3s
       timeout: 5s
       retries: 15
-      start_period: 10s
+      # The API runs every migration before it answers: seconds on an idle
+      # disk, over a minute on a busy one. The first good answer ends the wait.
+      start_period: 180s
     restart: "no"
 
   worker:

@@ -104,7 +104,7 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
   // the menu holds the lock, and only while the menu can show (it is sm:hidden).
   const belowSm = !useMediaQuery(SM_MEDIA_QUERY)
   usePageScrollLock(!!mobileOnly && mobileOpen && belowSm)
-  const navListRef = useRevealActiveNavRow()
+  const navListRef = useRevealActiveNavRow(!mobileOnly || mobileOpen)
 
   // Close the mobile sidebar on route change
   useEffect(() => {
@@ -326,11 +326,11 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
             {/* No taller than the screen below the top bar: the list of pages scrolls inside it, under the
                 scope dropdowns, which a scrolling box would clip. */}
             <nav
-              className="absolute right-[max(1rem,var(--safe-right))] top-(--app-header-h) flex max-h-[calc(100dvh-var(--app-header-h)-1rem-var(--safe-bottom))] w-72 max-w-[calc(100vw-2rem)] flex-col bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 p-2"
+              className="absolute ltr:right-[max(1rem,var(--safe-right))] rtl:left-[max(1rem,var(--safe-left))] top-(--app-header-h) flex max-h-[calc(100dvh-var(--app-header-h)-1rem-var(--safe-bottom))] w-72 max-w-[calc(100vw-2rem)] flex-col bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 p-2"
               onClick={(e) => e.stopPropagation()}
             >
               <ScopeSwitcher showLabels />
-              <div className={SIDEBAR_SCROLL_CLASS}>{renderNav(true)}</div>
+              <div ref={navListRef} className={SIDEBAR_SCROLL_CLASS}>{renderNav(true)}</div>
             </nav>
           </div>
         )}

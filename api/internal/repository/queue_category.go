@@ -19,14 +19,15 @@ func NewQueueCategoryRepository(db *sql.DB) *QueueCategoryRepository {
 	return &QueueCategoryRepository{db: db}
 }
 
-// Create inserts a new queue category.
+// Create inserts a new queue category. A name the queue already has is
+// model.ErrAlreadyExists.
 func (r *QueueCategoryRepository) Create(ctx context.Context, cat *model.QueueCategory) error {
 	_, err := r.db.ExecContext(ctx,
 		`INSERT INTO queue_categories (id, queue_id, name, description, position)
 		 VALUES ($1, $2, $3, $4, $5)`,
 		cat.ID, cat.QueueID, cat.Name, cat.Description, cat.Position)
 	if err != nil {
-		return fmt.Errorf("inserting queue category: %w", err)
+		return mapUniqueWriteError(err, "inserting queue category")
 	}
 	return nil
 }
@@ -52,14 +53,15 @@ func (r *QueueCategoryRepository) ListByQueue(ctx context.Context, queueID uuid.
 	return scanQueueCategories(rows)
 }
 
-// Update modifies a queue category's mutable fields.
+// Update modifies a queue category's mutable fields. A name another category of
+// the queue has is model.ErrAlreadyExists.
 func (r *QueueCategoryRepository) Update(ctx context.Context, cat *model.QueueCategory) error {
 	result, err := r.db.ExecContext(ctx,
 		`UPDATE queue_categories SET name = $1, description = $2, position = $3, updated_at = now()
 		 WHERE id = $4`,
 		cat.Name, cat.Description, cat.Position, cat.ID)
 	if err != nil {
-		return fmt.Errorf("updating queue category: %w", err)
+		return mapUniqueWriteError(err, "updating queue category")
 	}
 	n, err := result.RowsAffected()
 	if err != nil {

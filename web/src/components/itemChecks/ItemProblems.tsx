@@ -107,7 +107,7 @@ export function ItemProblems({ projectKey, itemNumber, readOnly }: ItemProblemsP
               type="button"
               variant="ghost"
               size="sm"
-              className="ml-auto"
+              className="ms-auto"
               disabled={busy}
               data-testid={isDismissed ? 'item-problem-restore' : 'item-problem-dismiss'}
               onClick={() => change(f.id, () => (isDismissed ? restore : dismiss).mutateAsync(f.id))}

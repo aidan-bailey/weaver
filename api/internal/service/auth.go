@@ -380,8 +380,8 @@ func (s *AuthService) GetUser(ctx context.Context, id uuid.UUID) (*model.User, e
 }
 
 // SearchUsers finds active co-project members matching an optional query string.
-// Each result is augmented with the slugs of namespaces the user belongs to,
-// so callers can route between "add directly" and "invite by email" flows.
+// Each result is augmented with the slugs of namespaces the user belongs to
+// (as a member, or through a project the caller's own namespaces hold), so callers can route between "add directly" and "invite by email" flows.
 func (s *AuthService) SearchUsers(ctx context.Context, callerID uuid.UUID, query string) ([]model.UserWithNamespaces, error) {
 	if query != "" && len(query) < 2 {
 		return nil, nil

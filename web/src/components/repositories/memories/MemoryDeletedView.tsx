@@ -103,7 +103,7 @@ export function MemoryDeletedView({
         </span>
         <MemoryTime iso={tombstone?.created_at ?? file.deleted_at} />
         {canWrite && (
-          <Button size="sm" variant="secondary" className="ml-auto" disabled={busy || content === null} onClick={() => void restore(false)}>
+          <Button size="sm" variant="secondary" className="ms-auto" disabled={busy || content === null} onClick={() => void restore(false)}>
             {t('memories.deletedView.restore')}
           </Button>
         )}

@@ -11,11 +11,16 @@ interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
   requiredMarker?: boolean
 }
 
+/** iOS Safari draws the native pickers wider than their box, so those are clipped to it. */
+const PICKER_TYPES = ['date', 'datetime-local', 'time', 'month', 'week']
+
 export const Input = forwardRef<HTMLInputElement, InputProps>(
   ({ label, error, requiredMarker, id, className = '', ...props }, ref) => {
     const inputId = id ?? label?.toLowerCase().replace(/\s+/g, '-')
+    // The clip would cut the focus ring too, which is drawn outside the field, so a picker's ring goes inside.
+    const isPicker = PICKER_TYPES.includes(props.type ?? '')
     return (
-      <div className="overflow-hidden">
+      <div className={isPicker ? 'overflow-hidden' : 'min-w-0'}>
         {label && (
           <label htmlFor={inputId} className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
             {label}{requiredMarker && <span className="text-red-500" aria-hidden="true"> *</span>}
@@ -26,7 +31,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
           id={inputId}
           className={`block w-full min-w-0 rounded-md border px-3 py-2 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 dark:bg-gray-800 dark:border-gray-600 dark:text-gray-100 dark:placeholder-gray-400 disabled:opacity-50 disabled:cursor-not-allowed ${
             error ? 'border-red-300 text-red-900' : 'border-gray-300 text-gray-900 dark:border-gray-600 dark:text-gray-100'
-          } ${className}`}
+          } ${isPicker ? 'focus:ring-inset' : ''} ${className}`}
           {...props}
         />
         {error && <p className="mt-1 text-sm text-red-600 dark:text-red-400">{error}</p>}

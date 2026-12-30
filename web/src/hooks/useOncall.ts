@@ -4,7 +4,6 @@ import {
   createOncallRotation,
   updateOncallRotation,
   deleteOncallRotation,
-  getOncallHistory,
   createOncallOverride,
   updateOncallOverride,
   deleteOncallOverride,
@@ -24,14 +23,6 @@ export function useOncallRotation(projectKey: string, teamId: string, start?: st
       if ((error as { response?: { status?: number } })?.response?.status === 404) return false
       return failureCount < 3
     },
-  })
-}
-
-export function useOncallHistory(projectKey: string, teamId: string, limit?: number, offset?: number) {
-  return useQuery({
-    queryKey: ['projects', projectKey, 'teams', teamId, 'oncall', 'history', limit, offset],
-    queryFn: () => getOncallHistory(projectKey, teamId, limit, offset),
-    enabled: !!projectKey && !!teamId,
   })
 }
 

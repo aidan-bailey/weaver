@@ -19,7 +19,7 @@ const adminTest = test.extend({
   },
 });
 
-/** A pool chip: its label, then its category in brackets; a selected chip starts with a tick. */
+/** A pool chip: its label, then its category as people read it, in brackets; a selected chip starts with a tick. */
 function poolChip(dialog: Locator, label: string, category: string, pressed: boolean): Locator {
   return dialog.getByRole('button', { name: new RegExp(`^✓?\\s*${label}\\s*\\(${category}\\)$`), pressed });
 }
@@ -40,7 +40,7 @@ adminTest('the system editor creates a workflow with a new status and a renamed 
     await dialog.getByLabel('Workflow name', { exact: true }).fill(wfName);
 
     // a picked status gets a display-name box
-    await poolChip(dialog, 'Open', 'todo', false).click();
+    await poolChip(dialog, 'Open', 'To do', false).click();
     await dialog.getByLabel('Display name of open', { exact: true }).fill('Ready');
 
     // a name the pool already has is refused
@@ -49,9 +49,9 @@ adminTest('the system editor creates a workflow with a new status and a renamed 
     await expect(dialog.getByText('done already exists; select it above.', { exact: true })).toBeVisible();
     await expect(dialog.getByLabel('Display name of done', { exact: true })).toHaveCount(0);
     // picking the chip it points to clears the refusal; the chip is put back for the rest of the test
-    await poolChip(dialog, 'Done', 'done', false).click();
+    await poolChip(dialog, 'Done', 'Done', false).click();
     await expect(dialog.getByText('done already exists; select it above.', { exact: true })).toBeHidden();
-    await poolChip(dialog, 'Done', 'done', true).click();
+    await poolChip(dialog, 'Done', 'Done', true).click();
     await expect(dialog.getByLabel('Display name of done', { exact: true })).toHaveCount(0);
 
     // a new status: its name follows the display name
@@ -104,10 +104,10 @@ test('the project editor creates, renames and removes statuses', async ({ page, 
     await dialog.getByLabel('Workflow name', { exact: true }).fill(wfName);
 
     // a picked status can be removed from its row
-    await poolChip(dialog, 'Open', 'todo', false).click();
-    await poolChip(dialog, 'Done', 'done', false).click();
+    await poolChip(dialog, 'Open', 'To do', false).click();
+    await poolChip(dialog, 'Done', 'Done', false).click();
     await dialog.getByRole('button', { name: 'Remove done', exact: true }).click();
-    await expect(poolChip(dialog, 'Done', 'done', false)).toBeVisible();
+    await expect(poolChip(dialog, 'Done', 'Done', false)).toBeVisible();
     await expect(dialog.getByLabel('Display name of done', { exact: true })).toHaveCount(0);
 
     // a name of the longest length wraps in its row instead of being cut off

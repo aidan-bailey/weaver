@@ -13,11 +13,15 @@ import (
 
 // Limits on repository memories (docs/superpowers/specs/2026-12-03-memory-store-design.md).
 const (
-	MemoryMaxPathBytes        = 255
-	MemoryMaxSegments         = 4
-	MemoryMaxContentBytes     = 256 << 10
-	MemoryMaxMetaBytes        = 200
-	MemoryMaxLiveFiles        = 500
+	MemoryMaxPathBytes    = 255
+	MemoryMaxSegments     = 4
+	MemoryMaxContentBytes = 256 << 10
+	MemoryMaxMetaBytes    = 200
+	// MemoryMaxLiveFiles bounds the files of one GET .../memories, which Loom
+	// loads at a session's launch and refuses over 150 MiB. Files average
+	// about 5 KB, so 2,000 are about 10 MB; only files averaging over 75 KB
+	// could pass Loom's limit before this one.
+	MemoryMaxLiveFiles        = 2000
 	MemoryIndexMaxLines       = 200
 	MemoryIndexMaxBytes       = 25000
 	MemoryHistoryDefaultLimit = 50

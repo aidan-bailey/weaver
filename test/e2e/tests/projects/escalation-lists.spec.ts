@@ -78,6 +78,29 @@ test.describe('Escalation Lists', () => {
     await expect(page.getByText('No escalation lists yet.')).toBeVisible();
   });
 
+  test('a taken name says so in the dialog and keeps what was typed', async ({ page, request, testUser, testProject }) => {
+    const helper = await createHelperUser(request, testUser.token, testProject.key);
+    for (const name of ['Nights', 'Weekends']) {
+      await api.createEscalationList(request, testUser.token, testProject.key, {
+        name,
+        levels: [{ threshold_pct: 75, user_ids: [helper.id] }],
+      });
+    }
+
+    await gotoEscalationTab(page, testProject.key);
+    const card = page.getByRole('button', { name: /Weekends/ });
+    await card.locator('xpath=ancestor::div[contains(@class,"p-4")]').getByRole('button', { name: 'Edit' }).click();
+
+    const dialog = page.getByRole('dialog');
+    const nameInput = dialog.getByRole('textbox', { name: 'Name', exact: true });
+    await expect(nameInput).toHaveValue('Weekends');
+    await nameInput.fill('Nights');
+    await dialog.getByRole('button', { name: 'Save' }).click();
+
+    await expect(dialog.getByText('The name “Nights” is already taken. Choose another.')).toBeVisible();
+    await expect(nameInput).toHaveValue('Nights');
+  });
+
   test('create escalation list via UI modal with user search', async ({ page, request, testUser, testProject }) => {
     const helper = await createHelperUser(request, testUser.token, testProject.key);
 

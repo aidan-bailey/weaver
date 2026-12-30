@@ -105,7 +105,7 @@ export function IssuePicker({ projectKey, repositories, exclude, onSelect }: Iss
               type="button"
               // The focus stays in the input, not on an option that is about to go.
               onMouseDown={(e) => e.preventDefault()}
-              className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm ${idx === activeIndex ? 'bg-gray-100 dark:bg-gray-700' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}
+              className={`flex w-full items-center gap-2 px-3 py-2 text-start text-sm ${idx === activeIndex ? 'bg-gray-100 dark:bg-gray-700' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}
               onClick={() => pick(issue)}
               onMouseEnter={() => setHighlightIndex(idx)}
             >

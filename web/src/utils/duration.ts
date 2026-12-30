@@ -1,3 +1,5 @@
+import i18next from 'i18next'
+
 const UNITS: Record<string, number> = {
   w: 7 * 24 * 3600,
   d: 24 * 3600,
@@ -83,28 +85,46 @@ export function formatRemaining(seconds: number): string {
   return `${formatDuration(Math.abs(seconds))} overdue`
 }
 
+type AgoUnit = 'minute' | 'hour' | 'day' | 'week' | 'month'
+
+const ENGLISH_UNITS: Record<AgoUnit, string> = { minute: 'm', hour: 'h', day: 'd', week: 'w', month: 'mo' }
+
+/** `value` units ago in the UI's language; `under` words it as less than that. */
+function ago(value: number, unit: AgoUnit, under = false): string {
+  const language = i18next.resolvedLanguage ?? 'en'
+  // English has its own form, shorter than Intl's and the same in every browser.
+  if (language === 'en') return `${under ? '< ' : ''}${value}${ENGLISH_UNITS[unit]} ago`
+  // Months are spelled out: abbreviated they read as minutes in Spanish ("hace 3 m"), and as the future in Arabic.
+  const format = new Intl.RelativeTimeFormat(language, { style: unit === 'month' ? 'long' : 'short', numeric: 'always' })
+  return format
+    .formatToParts(-value, unit)
+    .map((part) => (under && part.type === 'integer' ? `< ${part.value}` : part.value))
+    .join('')
+}
+
 /**
- * Format a date as relative time from now.
- * Examples: "2m ago", "3h ago", "5d ago", "2w ago", "3mo ago"
+ * Format a date as relative time from now, in the UI's language; '' when it doesn't parse.
+ * Examples: "2m ago", "3h ago", "5d ago", "2w ago", "3mo ago"; in German "vor 3 Std."
  */
 export function formatRelativeTime(date: string | Date): string {
   const then = typeof date === 'string' ? new Date(date) : date
   const seconds = Math.floor((Date.now() - then.getTime()) / 1000)
+  // Intl throws on NaN.
+  if (Number.isNaN(seconds)) return ''
 
-  if (seconds < 60) return '< 1m ago'
+  if (seconds < 60) return ago(1, 'minute', true)
 
   const months = Math.floor(seconds / (30 * UNITS.d))
-  if (months > 0) return `${months}mo ago`
+  if (months > 0) return ago(months, 'month')
 
   const weeks = Math.floor(seconds / UNITS.w)
-  if (weeks > 0) return `${weeks}w ago`
+  if (weeks > 0) return ago(weeks, 'week')
 
   const days = Math.floor(seconds / UNITS.d)
-  if (days > 0) return `${days}d ago`
+  if (days > 0) return ago(days, 'day')
 
   const hours = Math.floor(seconds / UNITS.h)
-  if (hours > 0) return `${hours}h ago`
+  if (hours > 0) return ago(hours, 'hour')
 
-  const minutes = Math.floor(seconds / UNITS.m)
-  return `${minutes}m ago`
+  return ago(Math.floor(seconds / UNITS.m), 'minute')
 }

@@ -20,7 +20,18 @@ test.describe('Login', () => {
     await page.getByLabel('Password').fill('wrongpassword');
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 
-    await expect(page.getByText('invalid email or password')).toBeVisible({ timeout: 5000 });
+    await expect(page.getByText('Invalid email or password.', { exact: true })).toBeVisible({ timeout: 5000 });
     await expect(page).toHaveURL(/login/);
+  });
+
+  test('says in the reader\'s language that the credentials are wrong', async ({ testUser, page }) => {
+    await page.addInitScript(() => localStorage.setItem('weaver_language', 'de'));
+    await page.goto('/');
+
+    await page.getByLabel('E-Mail').fill(testUser.email);
+    await page.getByLabel('Passwort').fill('wrongpassword');
+    await page.getByRole('button', { name: 'Anmelden', exact: true }).click();
+
+    await expect(page.getByText('Ungültige E-Mail-Adresse oder ungültiges Passwort.', { exact: true })).toBeVisible({ timeout: 5000 });
   });
 });

@@ -103,8 +103,8 @@ function AssistantModelSettings({ st, cfg }: { st: AssistantStatusView; cfg: Mod
     <div className="space-y-2 pt-2">
       {cfg.heading && <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300">{cfg.heading}</h4>}
       <div className="flex flex-wrap items-end gap-4">
-        <div className="flex items-end gap-2">
-          <div className="w-48">
+        <div className="flex max-w-full items-end gap-2">
+          <div className="w-48 min-w-0">
             <Select
               id={`${cfg.idPrefix}-effort`}
               data-testid={`${cfg.idPrefix}-effort`}
@@ -123,8 +123,8 @@ function AssistantModelSettings({ st, cfg }: { st: AssistantStatusView; cfg: Mod
           </div>
           {savedField === 'effort' && <Check className="mb-2.5 h-4 w-4 text-green-500" />}
         </div>
-        <form className="flex items-end gap-2" onSubmit={submitModel}>
-          <div className="w-56">
+        <form className="flex max-w-full flex-wrap items-end gap-2" onSubmit={submitModel}>
+          <div className="w-56 max-w-full">
             <Input
               id={`${cfg.idPrefix}-model-input`}
               data-testid={`${cfg.idPrefix}-model-input`}
@@ -188,7 +188,7 @@ function AssistantAuthSetting({ st }: { st: AssistantStatusView }): ReactElement
     <div className="space-y-1 pt-2">
       <div className="flex items-center gap-3">
         <Toggle enabled={useKey} onChange={save} disabled={!apiKeyToggleEnabled(st) || setSetting.isPending} label={t('assistant.useApiKey')} />
-        <span className="text-sm text-gray-700 dark:text-gray-300">{t('assistant.useApiKey')}</span>
+        <span className="min-w-0 break-words text-sm text-gray-700 dark:text-gray-300">{t('assistant.useApiKey')}</span>
         {saved && <Check className="h-4 w-4 text-green-500" />}
       </div>
       <p className="text-xs text-gray-500 dark:text-gray-400">{t('assistant.authHint')}</p>
@@ -264,9 +264,9 @@ function AssistantLimitSetting({ st, cfg }: { st: AssistantStatusView; cfg: Limi
 
   const fallback = st[cfg.defaultField]
   return (
-    <form className="space-y-1" onSubmit={submit}>
-      <div className="flex items-end gap-2">
-        <div className="w-56">
+    <form className="max-w-full space-y-1" onSubmit={submit}>
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="w-56 max-w-full">
           <Input
             id={cfg.id}
             data-testid={cfg.id}
@@ -379,7 +379,7 @@ function AssistantContext7Setting({ st }: { st: AssistantStatusView }): ReactEle
     <div className="space-y-1 pt-2">
       <div className="flex items-center gap-3">
         <Toggle enabled={on} onChange={save} disabled={setSetting.isPending} label={t('assistant.context7')} />
-        <span className="text-sm text-gray-700 dark:text-gray-300">{t('assistant.context7')}</span>
+        <span className="min-w-0 break-words text-sm text-gray-700 dark:text-gray-300">{t('assistant.context7')}</span>
         {saved && <Check className="h-4 w-4 text-green-500" />}
       </div>
       <p className="text-xs text-gray-500 dark:text-gray-400">{t('assistant.context7Hint')}</p>

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1806,6 +1807,7 @@ func TestAssistant_StreamBreaksBeforeTheExit(t *testing.T) {
 // epoch, that the process is gone. A new process starts it again too.
 func TestAssistant_LastEventsCannotBeRead(t *testing.T) {
 	bad := errors.New("decoding runner event")
+	unanswered := 0
 	for _, tc := range []struct {
 		name   string
 		onLive func(e *asvEnv, conv uuid.UUID, reads int)
@@ -1818,12 +1820,13 @@ func TestAssistant_LastEventsCannotBeRead(t *testing.T) {
 				close(e.runner.stream)
 			}
 		}, 5 + 5},
-		{"the runner is out of reach twice", func(e *asvEnv, _ uuid.UUID, reads int) {
+		{"the runner is out of reach after the third", func(e *asvEnv, _ uuid.UUID, reads int) {
 			e.runner.liveErr = nil
-			if reads == 3 || reads == 4 {
+			if reads == 3 && unanswered < 4 {
+				unanswered++
 				e.runner.liveErr = assistant.ErrRunnerUnreachable
 			}
-		}, 1 + 5 + 2},
+		}, 1 + 5},
 		{"another process ran meanwhile", func(e *asvEnv, conv uuid.UUID, reads int) {
 			e.runner.live[conv] = reads == 4
 		}, 5 + 5},
@@ -1850,6 +1853,183 @@ func TestAssistant_LastEventsCannotBeRead(t *testing.T) {
 			e.runner.mu.Unlock()
 			if reads != tc.reads || e.crashes(t) != 1 {
 				t.Fatalf("%d reads, want %d; %d crash errors", reads, tc.reads, e.crashes(t))
+			}
+		})
+	}
+}
+
+// holdLive holds the next answer of Live from when asked closes until release
+// is closed, and then has it fail when fails is set. Other calls are answered.
+func (e *asvEnv) holdLive(fails bool) (asked, release chan struct{}) {
+	asked, release = make(chan struct{}), make(chan struct{})
+	set := func(err error) {
+		e.runner.mu.Lock()
+		defer e.runner.mu.Unlock()
+		e.runner.liveErr = err
+	}
+	var held atomic.Bool
+	e.runner.mu.Lock()
+	defer e.runner.mu.Unlock()
+	e.runner.onLive = func() {
+		if !held.CompareAndSwap(false, true) {
+			return
+		}
+		close(asked)
+		<-release
+		if fails {
+			e.runner.mu.Lock()
+			e.runner.afterLive = sync.OnceFunc(func() { set(nil) })
+			e.runner.mu.Unlock()
+			set(assistant.ErrRunnerUnreachable)
+		}
+	}
+	return asked, release
+}
+
+// The runner starts over while the consumer of an idle chat can't reach it, and a
+// plain send whose answer is lost starts a process of the chat there. That
+// process's stream would stay open and bring the consumer nothing, so it is never
+// opened: the consumer ends, and with it a message that waited for the send.
+func TestAssistant_NoStreamOfAnotherEpoch(t *testing.T) {
+	for _, late := range []bool{false, true} { // whether the message is stored once the send has failed
+		t.Run(fmt.Sprintf("stored after the send %v", late), func(t *testing.T) {
+			e, timers := newAsvEnv(t), &apTimers{}
+			e.svc.afterFunc = timers.after
+			conv := e.admin.UserID
+			e.firstTurn(t, conv)
+			asked, release := e.holdLive(true)
+			old := e.streamOf(conv)
+			e.runner.mu.Lock()
+			e.runner.streamErr = assistant.ErrRunnerUnreachable
+			e.runner.mu.Unlock()
+			close(old)
+			<-asked // the consumer asks, and will hear that nobody answers
+
+			e.startOver(conv)
+			e.newStream()
+			accepted, accept := make(chan struct{}), make(chan struct{})
+			e.setOnSend(func(assistant.TurnRequest) error {
+				if late {
+					var stores chan struct{}
+					stores, accept = e.holdLive(false)
+					go func() {
+						defer close(accepted)
+						e.wait(t, conv, awtStep, "then this")
+					}()
+					<-stores
+				} else {
+					e.wait(t, conv, awtStep, "then this")
+					close(accepted)
+				}
+				e.runner.setLive(conv, true)
+				return assistant.ErrRunnerUnreachable
+			})
+			if _, err := e.svc.Send(context.Background(), e.admin, conv, "lost", nil); err == nil {
+				t.Fatal("the send succeeded")
+			}
+			if late {
+				close(accept)
+			}
+			<-accepted
+			e.svc.delivering.Wait()
+			if got := e.rows(conv); !slices.Equal(got, []string{"then this held"}) || e.turnState(t, conv).inFlight != late {
+				t.Fatalf("rows %q, state %+v", got, e.turnState(t, conv))
+			}
+			close(release)
+
+			e.waitRows(t, conv, "then this failed")
+			e.waitFree(t, conv)
+			crashes := 0
+			if late {
+				crashes = 1 // the turn was in flight for it
+			}
+			e.runner.mu.Lock()
+			reads := len(e.runner.afters)
+			e.runner.mu.Unlock()
+			if n := len(e.runner.turnsCopy()); n != 1 || reads != 1 || timers.count() != 0 || e.crashes(t) != crashes {
+				t.Fatalf("%d turns, %d reads, %d timers, %d crash errors", n, reads, timers.count(), e.crashes(t))
+			}
+		})
+	}
+}
+
+// The runner still lists the process after the break, and starts over, with a new
+// process of the chat, before the consumer's pause is over: an answer from before
+// the pause opens no stream. Nor does a send that had asked the consumer to read
+// on, since its process went with the epoch.
+func TestAssistant_RunnerStartsOverDuringThePause(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a send's process follows %v", restart), func(t *testing.T) {
+			e := newAsvEnv(t)
+			conv := e.admin.UserID
+			e.firstTurn(t, conv)
+			old := e.streamOf(conv)
+			e.svc.mu.Lock()
+			e.svc.states[conv].restart = restart
+			e.svc.mu.Unlock()
+			e.runner.mu.Lock()
+			e.runner.streamErr = assistant.ErrRunnerUnreachable
+			e.runner.afterLive = sync.OnceFunc(func() {
+				e.startOver(conv)
+				e.runner.setLive(conv, true)
+				e.newStream()
+			})
+			e.runner.mu.Unlock()
+			close(old)
+			eventually(t, "the consumer's end", func() bool {
+				e.svc.mu.Lock()
+				defer e.svc.mu.Unlock()
+				return e.svc.states[conv].consumer == nil
+			})
+			e.runner.mu.Lock()
+			defer e.runner.mu.Unlock()
+			if reads := len(e.runner.afters); reads != 1 {
+				t.Fatalf("%d reads, the last of another epoch", reads)
+			}
+		})
+	}
+}
+
+// The runner is out of reach for several pauses and comes back as it was: what
+// it reported meanwhile is read then, and nothing fails.
+func TestAssistant_RunnerComesBack(t *testing.T) {
+	for _, gone := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the process ended meanwhile %v", gone), func(t *testing.T) {
+			e, _, timers, conv, line := keptEnv(t)
+			missed := []assistant.Event{started(3, line), {Seq: 4, Type: assistant.EventTextDone, Text: "the reply"}, {Seq: 5, Type: assistant.EventTurnDone}}
+			if gone {
+				missed = append(missed, assistant.Event{Seq: 6, Type: assistant.EventProcessExited})
+			}
+			e.runner.mu.Lock()
+			e.runner.streamErr = assistant.ErrRunnerUnreachable
+			e.runner.live[conv] = !gone
+			e.runner.mu.Unlock()
+			asks, readsMeanwhile := 0, 0
+			e.onLive(func(reads int) {
+				e.runner.liveErr = assistant.ErrRunnerUnreachable
+				if asks++; asks == 5 {
+					readsMeanwhile = reads
+					e.runner.stream, e.runner.streamErr = streamWith(missed...), nil
+				}
+				if asks >= 5 {
+					e.runner.liveErr = nil
+				}
+			})
+			close(e.streamOf(conv))
+			e.waitRows(t, conv)
+			e.waitPublished(t, conv, missed[len(missed)-1].Seq)
+			e.waitFree(t, conv)
+			if got := e.texts(t); got != "first, then this" || e.everFailed(t, conv, "then this") || e.crashes(t) != 0 || timers.count() != 0 {
+				t.Fatalf("transcript %q, ever failed %v, %d crash errors, %d timers", got, e.everFailed(t, conv, "then this"), e.crashes(t), timers.count())
+			}
+			msgs := e.repo.messages()
+			if last := msgs[len(msgs)-1]; content(t, last)["text"] != "the reply" {
+				t.Fatalf("the transcript ends in %s", last.Content)
+			}
+			e.runner.mu.Lock()
+			defer e.runner.mu.Unlock()
+			if readsMeanwhile != 1 || e.runner.afters[len(e.runner.afters)-1] != 2 {
+				t.Fatalf("%d reads by the time the runner answered, then from %v", readsMeanwhile, e.runner.afters)
 			}
 		})
 	}

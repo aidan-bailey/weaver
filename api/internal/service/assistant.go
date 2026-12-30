@@ -2177,6 +2177,11 @@ var errProcessExited = errors.New("assistant process exited")
 // the runner's to give, unless it started over or knows no such conversation.
 // Reading them is not tried for ever: one of them may be an event this can't
 // decode.
+//
+// A stream that broke is opened again only once the runner has answered, after
+// any pause, that its epoch is still this one. A runner that started over may
+// have a later process of the conversation: its stream would stay open with every
+// event dropped as already read.
 func (s *AssistantService) consume(ctx context.Context, conv uuid.UUID, gen int, epoch string, from int64) {
 	last := from
 	backoff := s.retryBase
@@ -2197,28 +2202,37 @@ func (s *AssistantService) consume(ctx context.Context, conv uuid.UUID, gen int,
 		if ctx.Err() != nil {
 			return
 		}
-		crashed := false
+		crashed, sameEpoch := false, true
 		if !errors.Is(err, errProcessExited) {
-			live, lerr := s.runner.Live(ctx)
-			gone := lerr == nil && !(live.Epoch == epoch && isLive(live, conv))
-			crashed = gone && (live.Epoch != epoch || errors.Is(err, assistant.ErrNoConversation) ||
-				rereads > 0 && err == nil || rereads >= assistantMaxRereads)
-			switch {
-			case gone && !crashed:
-				if rereads++; rereads == 1 {
-					continue
+			judged := false // the read that broke has been judged, which it is once
+			for paused := false; ; paused = true {
+				live, lerr := s.runner.Live(ctx)
+				if lerr == nil {
+					sameEpoch = live.Epoch == epoch
+					switch {
+					case !sameEpoch:
+						crashed = true
+					case judged:
+					case isLive(live, conv):
+						rereads = 0 // this one's, or a later send's process
+					case errors.Is(err, assistant.ErrNoConversation), rereads > 0 && err == nil, rereads >= assistantMaxRereads:
+						crashed = true
+					default:
+						rereads++
+					}
+					judged = true
+					if crashed || paused || rereads == 1 {
+						break
+					}
 				}
-			case lerr == nil && !gone:
-				rereads = 0 // a later send's process
-			}
-			if !crashed {
-				// Still live, or the runner cannot say yet: reconnect after a pause.
 				select {
 				case <-ctx.Done():
 					return
 				case <-time.After(backoff):
 				}
 				backoff = min(backoff*2, assistantMaxRetry)
+			}
+			if !crashed {
 				continue
 			}
 		}
@@ -2229,7 +2243,7 @@ func (s *AssistantService) consume(ctx context.Context, conv uuid.UUID, gen int,
 			s.mu.Unlock()
 			return // dropped by a new chat or replaced
 		}
-		if st.restart { // a Send arrived as the process ended: its events follow
+		if st.restart && sameEpoch { // a Send arrived as the process ended: its events follow
 			st.restart, rereads = false, 0
 			s.mu.Unlock()
 			continue

@@ -69,7 +69,8 @@ prints `2.1.334 (Claude Code)`.
 ## Mid-turn messages and interrupt (2026-12-22, `2.1.355`)
 
 - **Version:** every run here is on 2.1.355, except those under "On 2.1.334", the version the image pins
-  (`docker/Dockerfile.assistant`), and under "Four arrangements for the assistant's send modes" (2.1.358). What the runner should do is under "Verdicts".
+  (`docker/Dockerfile.assistant`), and under "Four arrangements for the assistant's send modes" (2.1.358),
+  and the runs under "Kill and resume" that name their versions. What the runner should do is under "Verdicts".
 - A script started `claude` with the runner's flags plus `--model haiku --setting-sources ""`, a one-sentence
   `--system-prompt` and `--allowedTools mcp__probe__read_thing`, in an empty directory with a clean environment.
 - It wrote the second stdin line when a named stdout line came, or a set time after `read_thing`'s MCP server logged the
@@ -242,6 +243,18 @@ P, and SIGKILL after the third `text_delta`; then a new process with `--resume <
   not read.
 - The killed process wrote no `result`.
 
+What becomes of the killed process's lines (2026-12-30, 2.1.358 and the image's 2.1.334; no fixtures). These runs had no account and no tools:
+a fake API on localhost never answered the first turn, the process was killed, and the resumed one got an answer to each request.
+
+- **A line that was `queued` and not `started` at the kill is not run by the resumed process.** A new line was written to it, and only that one
+  got a `command_lifecycle`; the waiting line's text was in none of the requests to the model. Ten runs: a plain line (three on
+  2.1.358, two on 2.1.334) and one with `"priority":"later"` (the same).
+- **Its `uuid` still works.** The line that had only been queued, written again to the resumed process with its own `uuid`, ran: `queued`,
+  `started`, `completed`, and a request with its text (two runs on each version).
+- **A line whose turn the kill cut runs again when it is written again with its `uuid`**, with the same three states and a request with its text
+  (one run on each version). A line whose turn had finished is ignored ("Four arrangements").
+- Not run: a line waiting during a tool call; a kill while an interrupt was unanswered.
+
 ### On 2.1.334
 
 `npm install @anthropic-ai/claude-code@2.1.334` into a scratch directory; it started and printed 2.1.334. One run each:
@@ -261,7 +274,7 @@ P, and SIGKILL after the third `text_delta`; then a new process with `--resume <
 - The raw `system/init` (the scrub cuts it) has a `capabilities` list; both versions list `interrupt_receipt_v1`,
   `interrupt_cancel_queued_v1` and `msg_lifecycle_v1`.
 - Not run on 2.1.334: a plain interrupt mid-call, with or without a line waiting; an interrupt with no turn running; `now` during
-  text or an approval; and kill and resume.
+  text or an approval; and what a resumed model knows of the cut text ("Kill and resume" has the runs about lines).
 
 ### Four arrangements for the assistant's send modes
 
@@ -301,7 +314,8 @@ opened, F 1.5 s after the `result`; two runs).
   `result` instead of the old one (one run, no fixture).
 - The same signed out, one run each on 2.1.334, 2.1.355 and 2.1.358: a dropped line written again with its `uuid` was ignored, and so was a
   line whose turn had failed. A new `uuid` was taken each time (no fixtures).
-- **A resumed process knows the old `uuid`s too** (one run, signed out, no fixture). A line whose turn had failed, written with its `uuid` to
+- **A resumed process knows the `uuid` of a line whose turn was over** (one run, signed out, no fixture), but runs one that was only queued or
+  whose turn a kill cut ("Kill and resume"). A line whose turn had failed, written with its `uuid` to
   a new process started with `--resume`, got a single `command_lifecycle` `completed`, with no `queued`, no `started`, no turn and no
   `result`. That `completed` doesn't mean the line was answered.
 - `cancel_queued` written together with the first line and F drops both: both ended `cancelled` with no `started`, the response lists both
@@ -338,8 +352,9 @@ not run.
 **For all four:**
 
 - Write every user line with a `uuid` that Weaver keeps with the message, and follow each line by its `command_lifecycle`:
-  `queued`, `started`, then `completed` or `cancelled`. A line dropped by `cancel_queued` gets no `started`. A line written again needs
-  a new `uuid`: one the conversation has seen is ignored without a word, or, in a resumed process, reported `completed` with no turn.
+  `queued`, `started`, then `completed` or `cancelled`. A line dropped by `cancel_queued` gets no `started`. A line that was dropped, or
+  whose turn is over, needs a new `uuid` to be read again: with its own it is ignored without a word, or, in a resumed process, reported
+  `completed` with no turn. One that a killed process had only queued, or whose turn the kill cut, runs again under its own.
 - A `result` ends one turn, not the conversation's work: another line may be waiting, and `queued_turn_count` doesn't say so.
   `Manager`'s single `inFlight` flag, cleared on the first `result`, can't carry this.
 - Inferred: the process is free when every line written has reached `completed` or `cancelled`. Every line with a `uuid` did in these
@@ -400,7 +415,7 @@ not run.
 - Read: the running turn's `result`, its line's `completed`, then this line's `started` and a new `system/init`.
 - Weaver: with one message waiting, the CLI keeps it until the turn ends, and Weaver need not. It must hold the message itself if
   the user can edit or withdraw it while it waits, or if it must outlive the process: a control request `cancel_async_message` with
-  a `message_uuid` is in the SDK's types, but not confirmed, and what becomes of a waiting line when the process dies was not tried.
+  a `message_uuid` is in the SDK's types, but not confirmed. A waiting line dies with its process ("Kill and resume").
 - Not confirmed: two or more waiting lines and their order (Weaver would have to hold all but one to be sure of it), `later` during
   text, and `later` while an approval waits.
 

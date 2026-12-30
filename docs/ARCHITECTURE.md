@@ -2261,13 +2261,15 @@ never passes through a page with no item) beside the shown one, set in the same 
   is another (`showPageItem`); else to the assistant view with that half, or hiding the dock
   without. A failed close moves nothing, and a session that ends with no ask moves nothing. Both chats type into one message box,
   `MessageBox` (`web/src/components/chat/MessageBox.tsx`): the assistant's `AssistantInput` (the panel and the
-  temp chat) turns on its `/` and `@` pickers, and the agent's `ReplyBox` sets loom's byte limit, the
-  kept draft, the Send menu and Stop; its text field sits behind `MessageField`, the one place a
+  temp chat) turns on its `/` and `@` pickers, the agent's `ReplyBox` sets loom's byte limit and the
+  kept draft, and both can set the Send menu and Stop; its text field sits behind `MessageField`, the one place a
   richer editor would replace the textarea. The Send menu (`SendMenu`,
   `web/src/components/chat/SendMenu.tsx`) sends in a chosen mode and sets the mode Enter sends in, the
   user preference `chat_send_mode` (default `next_step`; Ctrl or Cmd+Enter sends `now`). Stop, which Esc
-  in the field also presses, shows while a turn runs. Both are drawn only for a session whose loom has send modes.
-  A sent message is drawn at once: `ReplyBox` hands it to `useAgentSends`
+  in the field also presses, shows while a turn runs. Both are drawn only for a session whose loom has send modes, and
+  for an assistant chat that can be steered (`assistantBox`, `web/src/utils/assistantBox.ts`). An assistant chat's
+  waiting messages are the API's list ("Messages while it replies", below).
+  In the agent chat a sent message is drawn at once: `ReplyBox` hands it to `useAgentSends`
   (`web/src/hooks/useAgentSends.ts`), and `WaitingRows` (`web/src/components/chat/WaitingRows.tsx`)
   draws it under the transcript as sending, not sent, waiting in loom's `undelivered` or handed over,
   until its turn takes its place; the dock's pin and the Inbox draw the rows above their reply box.
@@ -2343,7 +2345,16 @@ never passes through a page with no item) beside the shown one, set in the same 
   process per conversation (work dir `WorkRoot/<conversation id>`, stream-json in and out, stopped
   after 15 idle minutes) and is the only code that parses Claude's `stream-json`. Everything above
   it speaks `assistant.Event` (`api/internal/assistant/types.go`): session, text, tool, approval,
-  turn and error events, numbered per conversation within one runner epoch.
+  turn, line and error events, numbered per conversation within one runner epoch.
+- Each message the runner writes to `claude` is a line with an id, which it follows by Claude Code's own
+  reports (`lineList`, `api/internal/assistant/runner/lines.go`): queued, started, then ended or cancelled. A
+  process is busy while any line is not over, so `turn_done` says `busy` when another turn follows, and `idle`
+  says that the process became free with no `turn_done`. A turn request with `steer` is taken while a turn runs,
+  on the process as it is; one without is refused then (`turn_in_flight`). `POST
+  /v1/conversations/{conversation}/interrupt` stops the running turn and keeps the process (`Manager.Interrupt`;
+  a `claude` that does not answer is killed), and `GET /v1/conversations/{conversation}/lines/{line}` says what
+  became of a line, whichever of the chat's processes it was given to, for as long as the runner runs. `steer` in
+  the runner's status and live list tells the API that it can do this; an older runner lacks it.
 - A process starts with `--model`/`--effort` from the `assistant_model`/`assistant_effort` system
   settings (the Features card), which the API sends with every turn, else from the runner's
   `ASSISTANT_MODEL`/`ASSISTANT_EFFORT`, default `opus` at `medium`. A temp chat reads its own pair,
@@ -2392,6 +2403,21 @@ never passes through a page with no item) beside the shown one, set in the same 
   `assistant_messages` and progress in `assistant_conversations`, and fans events to the
   browser's SSE stream through a hub. The worker's `assistant.sweep` (60 s) revokes the keys of
   processes the runner no longer has.
+- **Messages while it replies.** A send may name a `mode`: `next_step`, `now` or `when_finished`. With no turn
+  running it is a turn of its own (201 with the stored message). While one runs it answers 202 with a waiting
+  message, a row of `assistant_waiting_messages` (migration `000131_assistant_waiting_messages`: the mode, the
+  state `held`, `handed` or `failed`, the order, the line it was last written as, the rendered text, and the
+  request for a Retry), at most 20 a chat. A send without a mode is refused while a turn runs
+  (`assistant_turn_in_flight`). The service hands Claude Code one unread line at a time
+  (`api/internal/service/assistant_waiting.go`), and a message becomes a transcript row when its line starts.
+  Under both route families, `/assistant/conversation` and `/assistant/conversations/{conversationId}`: `POST
+  …/interrupt` stops the turn, and `POST …/waiting/{waitingId}/cancel`, `…/now` and `…/retry` act on a waiting
+  message (`api/internal/service/assistant_interrupt.go`). The conversation view carries `waiting`,
+  `running_tools` and `can_steer`, which is false for an older runner and while a run's turn is in flight. Two
+  events are the API's own and have no sequence number: `user_message` (a stored user message, with the
+  `waiting_id` it had) and `waiting` (the whole list). A stopped turn leaves an assistant message marked
+  `interrupted`. Guide: [`docs/claude/assistant-chat-sends.md`](claude/assistant-chat-sends.md); design:
+  [send while it replies](superpowers/specs/2026-12-22-assistant-send-while-it-replies-design.md).
 - The API caps a user's live chats at the `assistant_max_chats` system setting (1 to 16, default
   4 when unset; the Features page's Assistant card sets it), which `makeRoom` reads on each Send
   that needs a process. Such a Send at the cap stops the user's least recently active idle chats
@@ -2709,20 +2735,22 @@ comes from a cheap model call through the model provider, behind the `feature_as
 while `modelprovider.LoadConfig` fails, with `feature_assistant_waiting_needs_provider`; a key lost later leaves
 the switch on and each call is skipped.
 
-- **When a turn is judged.** `AssistantService.handle` judges an item chat's turn (never General or a temp chat)
-  when its `turn_done` arrives after at least one `text_done` and no `error` event, the service has a judge
-  (`AssistantDeps.Judge`, `*AttentionJudge` in `api/internal/service/assistant_attention.go`) and the switch is
+- **When a turn is judged.** An item chat (never General or a temp chat) is judged once per busy stretch: the
+  turns from a send to a free process until the process is free again (`freeProcess`,
+  `api/internal/service/assistant_turn_state.go`), on the last reply. It is not when the last turn was stopped or had
+  an `error` event, or no reply came. The service must have a judge
+  (`AssistantDeps.Judge`, `*AttentionJudge` in `api/internal/service/assistant_attention.go`) and the switch be
   on. A turn the process lost (`processGone`) is never judged. The judgement runs on its own goroutine after the
   state's lock is released: at most 3 calls at once, 30 s each with the wait for a slot, effort `low`.
 - **What is sent.** The item's display ID and title, who started the turn (`person`, `move` for a run a status
-  move started, `""` for a turn resumed after an API restart) and the turn's last reply (its last 8 KiB). The
-  prompt is the text the person typed (its first 2 KiB), never the expanded request (no skill body, page context
+  move started, `""` for a turn resumed after an API restart) and the last reply (its last 8 KiB). The
+  prompt is the text the person typed (its first 2 KiB; the last message read, when more were sent meanwhile), never the expanded request (no skill body, page context
   or tag blocks); a run's is `attention.MovePrompt` of the move's names and the skill's name. The request, the
   system prompt and the answer check are `api/internal/attention`.
 - **Storing it.** `assistant_conversations` holds `attention_verdict` (`needs_you`, `done` or `stopped`),
   `attention_gist` (one line, at most 100 characters), `attention_at` (when the judged turn ended, UTC) and
-  `attention_turn`, a counter. `ClearAttention` drops the verdict and bumps the counter: `send` calls it after
-  claiming a turn and before `SendTurn` and keeps the new value on the chat's state, and New chat and close call
+  `attention_turn`, a counter. `ClearAttention` drops the verdict and bumps the counter: the start of a busy
+  stretch calls it (`startJudgedTurn`) and keeps the new value on the chat's state, and New chat and close call
   it too. `SetAttention` writes only while the row is still at the turn it judged and open, so the answer of a
   judgement still running when the user sends again matches no row and is dropped.
 - **The list.** `GET /assistant/conversations` gives an item chat's verdict as `attention`
@@ -3608,6 +3636,10 @@ web, Playwright, a GitHub API stub, `test/e2e/stubs/github/server.mjs` (apps, re
 `admin-assistant-agents-dock` (`test/e2e/tests/admin/assistant-agents-dock.spec.ts`, whose tests make a second assistant agent, which changes every admin's dock while it exists) →
 `admin-assistant-agent-runs` (`test/e2e/tests/admin/assistant-agent-runs.spec.ts`, whose agent a transition action names and whose runs the stub's `stub-run-prompt` script plays) →
 `admin-assistant-agents` (`test/e2e/tests/admin/assistant-agents.spec.ts`, which edits the global agents and the built-in Assistant's instructions, after the dock and agent-run specs, which make agents of their own) →
+`admin-assistant-screens` (`test/e2e/tests/admin/assistant-screens.spec.ts`, which makes an agent that shows screens) →
+`admin-session-agents` (`test/e2e/tests/admin/session-agents.spec.ts`, which makes an agent that loom sessions run as) →
+`admin-agent-users` (`test/e2e/tests/admin/agent-users.spec.ts`, which makes session agents for their users) →
+`admin-assistant-steer` (`test/e2e/tests/admin/assistant-steer.spec.ts`, which holds the assistant stub's turns and makes the stub an older runner) →
 `chromium-setup` (`test/e2e/tests/chromium.setup.ts`) → `chromium` and `namespace` →
 `namespace-toggle` → `cleanup` (`test/e2e/tests/cleanup.teardown.ts`), as
 `test/e2e/playwright.config.ts` declares. Fixtures (`test/e2e/lib/fixtures.ts`) give each test

@@ -198,3 +198,22 @@ export function readAgentMessage(text: string, cut = false): MessagePart[] {
   parts[parts.length - 1].cut = cut
   return parts
 }
+
+/** Whether a line that loom may have cut can be the file's: it goes by the name, as the API writes it, and the id. */
+function mayNameFile(line: string, file: MessageFile): boolean {
+  const name = file.name.replace(/\p{Cc}+/gu, ' ')
+  const id = /\) attachment_id ([0-9a-f-]*)$/.exec(line)?.[1] ?? ''
+  return sharesStart(line, `- ${name.trim() === '' ? 'file' : name} (`) && file.id.startsWith(id)
+}
+
+/**
+ * Whether `rest`, all that a cut text holds behind a message's words, may be the start of a block of these files, cut
+ * before it names one whole. A tag block's start is told apart as soon as it differs from a file block's.
+ */
+export function mayStartFiles(rest: string, files: MessageFile[]): boolean {
+  if ('\n\n'.startsWith(rest)) return true
+  if (!rest.startsWith('\n\n')) return false
+  const [opening, line, ...more] = rest.slice(2).split('\n')
+  if (line === undefined) return opensFiles(opening, true)
+  return opensFiles(opening) && more.length === 0 && files.some((file) => mayNameFile(line, file))
+}

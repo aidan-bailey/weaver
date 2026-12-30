@@ -3,7 +3,7 @@
 // docs/superpowers/specs/2026-12-22-agent-chat-sends-stop-modes-design.md, "The message's life". A text from loom
 // also holds the message's files and tags, so it is only read through `readAgentMessage`.
 import type { Turn, Undelivered } from '@/api/loomTypes'
-import { readAgentMessage, type MessageFile, type MessagePart, type SendExtras } from './agentMessage'
+import { mayStartFiles, readAgentMessage, type MessageFile, type MessagePart, type SendExtras } from './agentMessage'
 import { getErrorKey } from './apiError'
 import type { ChatSendMode } from './sendMode'
 import type { WaitingRow } from './waitingRow'
@@ -266,19 +266,32 @@ function notBefore(send: Matched): number | null {
   return send.sinceTurn === -1 && send.sentAt !== undefined ? send.sentAt - CLOCK_MARGIN_MS : null
 }
 
-/**
- * The end of a turn's words where loom cut the words themselves, null where it cut behind them: words that are whole
- * are not the start of a longer message.
- */
-function cutWords(turn: Turn, last: MessagePart): string | null {
-  if (!last.cut || last.said === '' || last.files.length > 0 || last.tags.length > 0) return null
-  // Read as a text that is not cut, what is left of a block's start counts as words.
-  if (readAgentMessage(turn.text).at(-1)?.said !== last.said) return null
-  return last.said + turn.text.slice(turn.text.trimEnd().length)
+/** Whether the reader would take the words apart: they hold a pasted block, or end as a block's opening line begins. */
+function holdsMarker(words: string): boolean {
+  return readAgentMessage(words, true)[0].said !== words
 }
 
-function holdsBlock(words: string): boolean {
-  return readAgentMessage(words).some((part) => part.files.length > 0 || part.tags.length > 0)
+/** Whether a cut turn ends inside the message's words. Words that are whole are not the start of a longer message. */
+function cutInWords(text: string, words: string): boolean {
+  if (text.trim() === '') return false
+  if (words.startsWith(text)) return true
+  // The words behind the last block, of a turn of several messages. Read as a text that is not cut, so what is left
+  // of a block's start counts as words, which the message's own then don't start with.
+  const parts = readAgentMessage(text)
+  const last = parts[parts.length - 1]
+  if (last.files.length > 0 || last.tags.length > 0) return false
+  const end = last.said + text.slice(text.trimEnd().length)
+  // Behind an empty line it is the next block of the same message; Claude joins messages with one line break.
+  return words.startsWith(end) && !text.endsWith(`\n\n${end}`)
+}
+
+/**
+ * Whether a cut turn ends behind the message's words, before its file block names a file whole. The block comes first
+ * behind the words, so a tag block there is another message's, and Claude starts each message on a line of its own.
+ */
+function cutInFiles(text: string, words: string, files: MessageFile[]): boolean {
+  const starts = [0, ...Array.from(text.matchAll(/\n/g), (match) => match.index + 1)]
+  return starts.some((at) => text.startsWith(words, at) && mayStartFiles(text.slice(at + words.length), files))
 }
 
 /** Whether a part holds the message's file block, or what loom's cut left of it. */
@@ -301,19 +314,13 @@ export function carries(turn: Turn, send: Pick<LocalSend, 'text' | 'files'> & Ma
   if (!after) return false
   const words = send.text.trim()
   const parts = readAgentMessage(turn.text, turn.cut)
-  const last = parts[parts.length - 1]
   if (send.files.length > 0) {
     if (parts.some((part) => holdsFiles(part, send.files))) return true
-    if (!last.cut || last.files.length > 0 || last.tags.length > 0) return false
-    // Its block would come right behind its words.
-    if (words !== '' && last.said.endsWith(words)) return true
-  } else if (words !== '') {
-    if (parts.some((part) => part.said.includes(words))) return true
-    // Words that hold a pasted block are taken apart by the reader.
-    if (holdsBlock(words) && turn.text.includes(words)) return true
+    return turn.cut && words !== '' && (cutInWords(turn.text, words) || cutInFiles(turn.text, words, send.files))
   }
-  const cut = cutWords(turn, last)
-  return cut !== null && words.startsWith(cut)
+  if (words === '') return false
+  if (parts.some((part) => part.said.includes(words)) || (holdsMarker(words) && turn.text.includes(words))) return true
+  return turn.cut && cutInWords(turn.text, words)
 }
 
 /** Whether loom may have the message though the POST has given no answer: a turn that carries it shows it did. */

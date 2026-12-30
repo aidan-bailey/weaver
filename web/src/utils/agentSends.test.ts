@@ -937,6 +937,81 @@ describe('a turn loom cut', () => {
     expect(carries(cutAt(left), message('Look', { files: [file(2)] }))).toBe(false)
   })
 
+  it('carries no message with files once it shows that its own message had none', () => {
+    const others = [message('Look', { files: [file(3)] }), message('too', { files: [file(3)] })]
+    for (const words of ['Look', 'Look at this too', 'Look\n[1] a list']) {
+      const whole = composed(words, { tags: [tag] })
+      // A shorter cut may be of a file block: both blocks open with "[Weaver ".
+      for (let n = `${words}\n\n[Weaver t`.length; n <= whole.length; n++) {
+        for (const other of others) expect(carries(cutAt(whole.slice(0, n)), other), `${words} cut at ${n}`).toBe(false)
+      }
+    }
+  })
+
+  it('carries a message with files only where its words start a line', () => {
+    const whole = composed('Look at this too', { tags: [tag] })
+    for (let n = 1; n <= whole.length; n++) {
+      expect(carries(cutAt(whole.slice(0, n)), message('too', { files: [file(3)] })), `cut at ${n}`).toBe(false)
+    }
+    const merged = `First.\n${composed('too', { files: [file(3)] })}`
+    for (let n = 'First.\ntoo'.length; n <= merged.length; n++) {
+      expect(carries(cutAt(merged.slice(0, n)), message('too', { files: [file(3)] })), `cut at ${n}`).toBe(true)
+    }
+  })
+
+  it('carries, of two messages with the same words, not the one whose file the cut line does not name', () => {
+    const whole = composed('Look', { files: [file(1)] })
+    for (let n = whole.indexOf('- 1.') + '- 1'.length; n <= whole.length; n++) {
+      expect(carries(cutAt(whole.slice(0, n)), message('Look', { files: [file(1)] })), `cut at ${n}`).toBe(true)
+      expect(carries(cutAt(whole.slice(0, n)), message('Look', { files: [file(3)] })), `cut at ${n}`).toBe(false)
+    }
+  })
+
+  it('goes by the id where the cut line names a file of the same name', () => {
+    const whole = composed('Look', { files: [file(1)] })
+    const same = message('Look', { files: [{ ...file(3), name: '1.png' }] })
+    expect(carries(cutAt(whole.slice(0, whole.indexOf(' attachment_id'))), same)).toBe(true)
+    expect(carries(cutAt(upTo(whole, file(1).id)), same)).toBe(false)
+    const other = message('Look', { files: [{ ...file(3), name: '1.png', id: `ff${file(3).id.slice(2)}` }] })
+    expect(carries(cutAt(upTo(whole, 'attachment_id 0')), other)).toBe(false)
+  })
+
+  it('finds a file by the name the API writes for it', () => {
+    const typed = message('Look', { files: [{ ...file(1), name: 'a\n\tb.png' }] })
+    expect(carries(cutAt(upTo(composed('Look', { files: [{ ...file(1), name: 'a b.png' }] }), 'a b.p')), typed)).toBe(true)
+    const blank = message('Look', { files: [{ ...file(1), name: ' ' }] })
+    expect(carries(cutAt(upTo(composed('Look', { files: [{ ...file(1), name: 'file' }] }), '- file (')), blank)).toBe(true)
+  })
+
+  it('carries a plain message wherever it was cut, also in a line that begins as a marker does', () => {
+    for (const words of ['Look\n[1] a list', 'Look\n[Weaver is down', 'Look\n[Weaver tagged me\n[', '[1] a list']) {
+      for (let n = 1; n <= words.length; n++) {
+        expect(carries(cutAt(words.slice(0, n)), message(words)), `${words} cut at ${n}`).toBe(true)
+      }
+      const merged = `${composed('First.', { tags: [tag] })}\n${words}`
+      for (let n = merged.length - words.length + 1; n <= merged.length; n++) {
+        expect(carries(cutAt(merged.slice(0, n)), message(words)), `${words} cut at ${n}`).toBe(true)
+      }
+    }
+  })
+
+  it('carries a plain message that ends as a marker begins', () => {
+    expect(carries(cutAt('First.\nLook\n['), message('Look\n['))).toBe(true)
+  })
+
+  it('tells the next block of a message from a next message that begins as one', () => {
+    const files = composed('Look', { files: [file(1)] })
+    expect(carries(cutAt(`${files}\n\n[`), message('[1] a list'))).toBe(false)
+    expect(carries(cutAt(`${files}\n[`), message('[1] a list'))).toBe(true)
+  })
+
+  it('carries a message whose pasted block was cut', () => {
+    const pasted = `Why did this say\n\n${text}`
+    for (let n = 1; n <= pasted.length; n++) {
+      expect(carries(cutAt(pasted.slice(0, n)), message(pasted)), `cut at ${n}`).toBe(true)
+    }
+  })
+
   it('leaves the row of the send whose words its own start', () => {
     const two = send({ key: 'two', text: 'Look at this too' }, send({ key: 'one', text: 'Look', tags: [tag] }))
     const state = fail(fail(two, 'one', httpError(503)), 'two', httpError(503))

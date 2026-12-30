@@ -103,6 +103,37 @@ describe('readAgentMessage', () => {
     }
   })
 
+  // The shapes of itemPath, projectPath and their siblings in api/internal/service/assistant_tags.go.
+  const REPO = '/my-team2/projects/A1/repositories/01a2b3c4-0000-7000-8000-000000000001'
+  const PATHS = {
+    work_item: '/d/projects/ADEVT/items/12',
+    project: '/d/projects/WEB',
+    namespace: '/my-team2/projects',
+    milestone: '/d/projects/WEB/milestones/01a2b3c4-0000-7000-8000-000000000001',
+    repository: REPO,
+    memories: `${REPO}/memories`,
+  }
+  const pathOf = (kind: string, path: string) =>
+    readAgentMessage(`${TAGS_OPENING}\n${tagLine({ kind, label: 'x', path })}\n[End tagged context]`)[0].tags[0].path
+
+  it("keeps the path Weaver writes for a tag's kind", () => {
+    for (const [kind, path] of Object.entries(PATHS)) expect(pathOf(kind, path), kind).toBe(path)
+  })
+
+  it('gives a tag no path of another shape', () => {
+    for (const [kind, path] of Object.entries(PATHS)) {
+      for (const other of Object.values(PATHS)) if (other !== path) expect(pathOf(kind, other), `${kind} ${other}`).toBeUndefined()
+      for (const end of ['/', '?tab=agent', '#x', '/settings', '/../../../auth/github/callback', '\n', ' ']) {
+        expect(pathOf(kind, path + end), `${kind} ${path + end}`).toBeUndefined()
+      }
+    }
+    for (const path of ['/auth/github/callback?code=x', '/auth/github/callback', '/user/inbox', '/D/projects/WEB', '/d/projects/web', '/d/projects/%2e%2e']) {
+      expect(pathOf('project', path), path).toBeUndefined()
+    }
+    expect(pathOf('work_item', '/d/projects/WEB/items/0')).toBeUndefined()
+    expect(pathOf('work_item', '/d/projects/WEB/items/new')).toBeUndefined()
+  })
+
   it('keeps as words a tag list with a kind Weaver does not have', () => {
     for (const kind of ['sprint', 'toString', '']) {
       const text = `${TAGS_OPENING}\nTags: ${JSON.stringify([project, { ...project, kind }])}\n[End tagged context]`

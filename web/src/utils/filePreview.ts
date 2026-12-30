@@ -20,11 +20,35 @@ export function getPreviewType(contentType: string, filename: string): PreviewTy
 }
 
 // There are no server thumbnails, so a thumbnail loads the whole file.
-const THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024
+export const THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024
 
 /** Whether a file is drawn as a thumbnail: an image that is not an SVG, and not a large one. */
 export function hasThumbnail(contentType: string, size: number): boolean {
   return contentType.startsWith('image/') && !contentType.startsWith('image/svg') && size <= THUMBNAIL_MAX_BYTES
+}
+
+// The most files the API takes with one message.
+const MESSAGE_THUMBNAILS = 10
+
+/**
+ * Which files of a message are drawn as thumbnails, for each of its parts: the first ones, at most `max` over all the
+ * parts. A text can name any number of files, and each thumbnail is a download.
+ */
+export function markThumbnails(parts: { contentType: string; size: number }[][], max = MESSAGE_THUMBNAILS): boolean[][] {
+  let left = max
+  return parts.map((files) => files.map((file) => hasThumbnail(file.contentType, file.size) && left-- > 0))
+}
+
+/**
+ * Whether a file whose type is only claimed may be previewed as `kind`, by the type the server gave with it. The API
+ * names images, PDFs and plain text, and calls the rest application/octet-stream, other kinds of text included. Text
+ * and markdown are drawn as text whatever the file holds, so for them that answer is enough.
+ */
+export function servedAs(kind: PreviewType, servedType: string): boolean {
+  const type = servedType.split(';')[0].trim().toLowerCase()
+  if (kind === 'image') return type.startsWith('image/')
+  if (kind === 'pdf') return type === 'application/pdf'
+  return type.startsWith('text/') || type === 'application/octet-stream'
 }
 
 export function isPreviewable(attachment: Attachment): boolean {

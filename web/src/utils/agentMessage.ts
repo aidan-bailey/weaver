@@ -3,7 +3,6 @@
 // the two in step. Spec: docs/superpowers/specs/2026-12-23-agent-chat-tags-commands-attachments-design.md, "The text
 // Weaver sends".
 import type { AssistantStoredTag, AssistantTagKind } from '@/api/assistantTypes'
-import { isSafeRedirectPath } from './safeRedirect'
 
 /** A file the message names, as its line in the text has it. */
 export interface MessageFile {
@@ -42,14 +41,18 @@ const FILE_LINE = /^- (.+) \(([^()]*), (\d+) bytes\) attachment_id ([0-9a-f]{8}-
 const TAGS_OPENING = '[Weaver tagged context: entities the user tagged in this message]'
 const TAGS_END = '[End tagged context]'
 const TAGS_PREFIX = 'Tags: '
-// A record, so that the compiler asks for a new kind here: a tag list with a kind that is missing is read as words.
-const TAG_KINDS: Record<AssistantTagKind, true> = {
-  work_item: true,
-  project: true,
-  namespace: true,
-  milestone: true,
-  repository: true,
-  memories: true,
+const NAMESPACE_PATH = '/(?:d|[a-z][a-z0-9-]{1,29})/projects'
+const PROJECT_PATH = `${NAMESPACE_PATH}/[A-Z][A-Z0-9]{1,4}`
+const UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+// The page the API gives each kind of tag (itemPath and its siblings in api/internal/service/assistant_tags.go). A
+// record, so that the compiler asks for a new kind here: a tag list with a kind that is missing is read as words.
+const TAG_PATHS: Record<AssistantTagKind, RegExp> = {
+  work_item: new RegExp(`^${PROJECT_PATH}/items/[1-9][0-9]*$`),
+  project: new RegExp(`^${PROJECT_PATH}$`),
+  namespace: new RegExp(`^${NAMESPACE_PATH}$`),
+  milestone: new RegExp(`^${PROJECT_PATH}/milestones/${UUID}$`),
+  repository: new RegExp(`^${PROJECT_PATH}/repositories/${UUID}$`),
+  memories: new RegExp(`^${PROJECT_PATH}/repositories/${UUID}/memories$`),
 }
 
 /** A block found in the lines; `next` is the index of the line after it. */
@@ -132,19 +135,19 @@ function readTags(line: string): AssistantStoredTag[] | null {
 }
 
 /**
- * One tag. A person can type the line, so a kind Weaver doesn't have is no tag, only an in-app path is kept, and `ref`
- * is always an object.
+ * One tag. A person can type the line, so a kind Weaver doesn't have is no tag, and `ref` is always an object. Only a
+ * path of the shape Weaver writes for the kind is kept: another page of the app may act as soon as it opens.
  */
 function readTag(value: unknown): AssistantStoredTag | null {
   if (typeof value !== 'object' || value === null) return null
   const { kind, label, path, ref } = value as Partial<Record<keyof AssistantStoredTag, unknown>>
-  if (typeof kind !== 'string' || !Object.hasOwn(TAG_KINDS, kind) || typeof label !== 'string') return null
+  if (typeof kind !== 'string' || !Object.hasOwn(TAG_PATHS, kind) || typeof label !== 'string') return null
   const tag = {
     kind,
     label,
     ref: typeof ref === 'object' && ref !== null ? ref : { kind },
   } as AssistantStoredTag
-  if (typeof path === 'string' && isSafeRedirectPath(path)) tag.path = path
+  if (typeof path === 'string' && TAG_PATHS[tag.kind].test(path)) tag.path = path
   return tag
 }
 

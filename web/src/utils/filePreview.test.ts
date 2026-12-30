@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { Attachment } from '@/api/workitems'
-import { getPreviewType, hasThumbnail, isPreviewable } from './filePreview'
+import { getPreviewType, hasThumbnail, isPreviewable, markThumbnails, servedAs } from './filePreview'
 
 function attachment(filename: string, content_type: string): Attachment {
   return {
@@ -46,6 +46,42 @@ describe('hasThumbnail', () => {
   it('takes no SVG and nothing that is not an image', () => {
     expect(hasThumbnail('image/svg+xml', 100)).toBe(false)
     expect(hasThumbnail('application/pdf', 100)).toBe(false)
+  })
+})
+
+describe('markThumbnails', () => {
+  const image = { contentType: 'image/png', size: 7 }
+  const other = { contentType: 'application/zip', size: 7 }
+
+  it('counts the thumbnails over all the lists, and only those', () => {
+    expect(markThumbnails([[image, other, image], [], [image, image]], 3)).toEqual([[true, false, true], [], [true, false]])
+  })
+
+  it('takes 10 of a message', () => {
+    expect(markThumbnails([Array(800).fill(image)])[0].filter(Boolean)).toHaveLength(10)
+  })
+})
+
+describe('servedAs', () => {
+  it('holds an image and a PDF to the type the server gave', () => {
+    expect(servedAs('image', 'image/png')).toBe(true)
+    expect(servedAs('pdf', 'application/pdf')).toBe(true)
+    expect(servedAs('pdf', 'Application/PDF; x=1')).toBe(true)
+    for (const type of ['application/octet-stream', 'text/plain', 'application/pdfx', '']) {
+      expect(servedAs('image', type), type).toBe(false)
+      expect(servedAs('pdf', type), type).toBe(false)
+    }
+    expect(servedAs('pdf', 'image/png')).toBe(false)
+    expect(servedAs('image', 'application/pdf')).toBe(false)
+  })
+
+  it('takes text and markdown from a text type, or where the server names none', () => {
+    for (const kind of ['text', 'markdown'] as const) {
+      expect(servedAs(kind, 'text/plain; charset=utf-8')).toBe(true)
+      expect(servedAs(kind, 'application/octet-stream')).toBe(true)
+      expect(servedAs(kind, 'image/png')).toBe(false)
+      expect(servedAs(kind, 'application/pdf')).toBe(false)
+    }
   })
 })
 

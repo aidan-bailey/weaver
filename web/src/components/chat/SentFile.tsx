@@ -2,12 +2,12 @@ import { useState, type ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Paperclip } from 'lucide-react'
 import { getAttachmentDownloadURL } from '@/api/workitems'
-import { AuthImage } from '@/components/ui/AuthImage'
+import { AuthImage, type ImageFailure } from '@/components/ui/AuthImage'
 import { BORDER, ERROR_TEXT, MUTED } from '@/components/ui/styles'
 import { FilePreviewModal, type PreviewTarget } from '@/components/workitems/FilePreviewModal'
 import { useFileDownload } from '@/hooks/useFileDownload'
 import type { MessageFile } from '@/utils/agentMessage'
-import { getPreviewType, hasThumbnail } from '@/utils/filePreview'
+import { getPreviewType, THUMBNAIL_MAX_BYTES } from '@/utils/filePreview'
 import { formatFileSize } from '@/utils/fileSize'
 
 /** Where a message's files live. */
@@ -39,15 +39,15 @@ function NameAndSize({ file }: { file: MessageFile }): ReactElement {
 
 /**
  * One file of a sent message: a thumbnail or a chip that opens its preview, or downloads it where its type has none.
- * Its name, type and size are what the message's text says; only its id goes into the URL. Without a `home` there is
- * nothing to open.
+ * Its name, type and size are only what the message's text claims, so the server's answer decides whether it is small
+ * enough for a thumbnail and whether it is previewed; only its id goes into the URL. Without a `home` there is nothing
+ * to open.
  */
-export function SentFile({ file, home }: { file: MessageFile; home?: MessageHome }): ReactElement {
+export function SentFile({ file, home, thumbnail: wanted }: { file: MessageFile; home?: MessageHome; thumbnail: boolean }): ReactElement {
   const { t } = useTranslation()
   const [preview, setPreview] = useState<PreviewTarget | null>(null)
   const [previewMissing, setPreviewMissing] = useState(false)
-  // The status the thumbnail failed with, 0 for one with no answer or no image in it.
-  const [thumbnailFailed, setThumbnailFailed] = useState<number | null>(null)
+  const [thumbnailFailed, setThumbnailFailed] = useState<ImageFailure | null>(null)
   const { download, failed } = useFileDownload()
 
   if (!home) {
@@ -61,9 +61,9 @@ export function SentFile({ file, home }: { file: MessageFile; home?: MessageHome
 
   const { projectKey, itemNumber, namespace } = home
   const url = getAttachmentDownloadURL(projectKey, itemNumber, file.id, namespace)
-  const thumbnail = hasThumbnail(file.contentType, file.size)
+  const thumbnail = wanted && thumbnailFailed !== 'too_large'
   const goneOnClick = previewMissing || failed?.missing === true
-  const gone = goneOnClick || thumbnailFailed === 404
+  const gone = goneOnClick || thumbnailFailed === 'missing'
 
   function open() {
     if (getPreviewType(file.contentType, file.name) === null) {
@@ -96,8 +96,9 @@ export function SentFile({ file, home }: { file: MessageFile; home?: MessageHome
             src={url}
             alt={file.name}
             className="max-h-full max-w-full object-contain"
+            maxBytes={THUMBNAIL_MAX_BYTES}
             onFetchFailed={setThumbnailFailed}
-            onError={() => setThumbnailFailed(0)}
+            onError={() => setThumbnailFailed('other')}
           />
         ) : (
           <span className="line-clamp-6 px-2 text-center text-xs text-gray-700 wrap-anywhere dark:text-gray-200">
@@ -130,6 +131,10 @@ export function SentFile({ file, home }: { file: MessageFile; home?: MessageHome
           onMissing={() => {
             setPreview(null)
             setPreviewMissing(true)
+          }}
+          onOtherType={() => {
+            setPreview(null)
+            void download(url, file.name)
           }}
         />
       )}

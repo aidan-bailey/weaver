@@ -7,7 +7,7 @@ import { getToken } from '@/api/client'
 import { getAttachmentDownloadURL } from '@/api/workitems'
 import { useFileDownload } from '@/hooks/useFileDownload'
 import type { Attachment } from '@/api/workitems'
-import { getPreviewType } from '@/utils/filePreview'
+import { getPreviewType, servedAs } from '@/utils/filePreview'
 import type { PreviewType } from '@/utils/filePreview'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -25,6 +25,11 @@ interface FilePreviewModalProps {
   onClose: () => void
   /** Called when the API no longer has the file. */
   onMissing?: () => void
+  /**
+   * For a target whose type is only claimed: called, and nothing is drawn, when the server gives the file another.
+   * Absent, the target's type is taken as it is.
+   */
+  onOtherType?: () => void
 }
 
 function getTargetInfo(target: PreviewTarget): { url: string; filename: string; comment?: string; previewType: PreviewType } {
@@ -38,7 +43,7 @@ function getTargetInfo(target: PreviewTarget): { url: string; filename: string; 
   return { url, filename: attachment.filename, comment: attachment.comment || undefined, previewType }
 }
 
-export function FilePreviewModal({ target, onClose, onMissing }: FilePreviewModalProps) {
+export function FilePreviewModal({ target, onClose, onMissing, onOtherType }: FilePreviewModalProps) {
   const { t } = useTranslation()
   const containerRef = useRef<HTMLDivElement>(null)
   const [blobUrl, setBlobUrl] = useState<string | null>(null)
@@ -71,6 +76,10 @@ export function FilePreviewModal({ target, onClose, onMissing }: FilePreviewModa
       .then((res) => {
         if (res.status === 404 && !revoked) onMissing?.()
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        if (onOtherType && !servedAs(info.previewType, res.headers.get('Content-Type') ?? '')) {
+          if (!revoked) onOtherType()
+          return res.body?.cancel()
+        }
         if (info.previewType === 'markdown' || info.previewType === 'text') {
           return res.text().then((text) => {
             if (!revoked) setTextContent(text)

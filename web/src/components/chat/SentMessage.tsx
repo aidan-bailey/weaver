@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { MUTED } from '@/components/ui/styles'
 import type { MessagePart } from '@/utils/agentMessage'
 import { tagSegments } from '@/utils/assistantTags'
+import { markThumbnails } from '@/utils/filePreview'
 import { FOLD_LINES, foldMessage } from '@/utils/messageLines'
 import { SentFile, type MessageHome } from './SentFile'
 
@@ -29,6 +30,7 @@ export function SentMessage({ parts, home, cut = false, command = false }: SentM
   const [open, setOpen] = useState(false)
   const folds = foldMessage(parts.map((part) => part.said), open ? Infinity : FOLD_LINES)
   const foldedAt = folds.findIndex((fold) => fold.more > 0)
+  const thumbnails = markThumbnails(parts.map((part) => part.files))
   const more = folds.reduce((sum, fold) => sum + fold.more, 0)
 
   return (
@@ -71,7 +73,7 @@ export function SentMessage({ parts, home, cut = false, command = false }: SentM
               <div className="flex flex-wrap items-start gap-2">
                 {part.files.map((file, n) => (
                   // The text may name one file twice.
-                  <SentFile key={`${n} ${file.id}`} file={file} home={home} />
+                  <SentFile key={`${n} ${file.id}`} file={file} home={home} thumbnail={thumbnails[i][n]} />
                 ))}
                 {cutFiles && <span className={`text-sm ${MUTED}`}>…</span>}
               </div>

@@ -2,6 +2,7 @@ import { createContext } from 'react'
 import type { MyAgentSession } from '@/api/agentSessions'
 import type { AssistantAgent, AssistantTab } from '@/api/assistantTypes'
 import type { DockItem } from '@/utils/agentDock'
+import type { BoxDraft } from '@/utils/boxDraft'
 import type { ListRow } from '@/utils/assistantList'
 import type { DockView, TabState } from '@/utils/assistantTabs'
 import type { DockDisplay, DockHalves, PageMismatch } from '@/utils/dock'
@@ -76,10 +77,10 @@ export interface DockActions {
   openWithPrefill: (text: string) => void
   /** The box took the prefill: drops it, unless a newer one replaced it. */
   clearPrefill: (seq: number) => void
-  /** The kept reply draft for a Weaver agent session ID; '' when none. */
-  getDraft: (sessionId: string) => string
-  /** Keeps (or, for '', forgets) a reply draft until a reload. */
-  saveDraft: (sessionId: string, text: string) => void
+  /** The kept reply draft for a Weaver agent session ID, its picked tags included; `EMPTY_DRAFT` when none. */
+  getDraft: (sessionId: string) => BoxDraft
+  /** Keeps (or, for an empty one, forgets) a reply draft until a reload. */
+  saveDraft: (sessionId: string, draft: BoxDraft) => void
   /** Folds or unfolds the pin and saves dock_pin_folded. */
   setPinFolded: (folded: boolean) => void
   /** A close request for `sessionId` was accepted on `item`: the dock keeps the ask, until the close is seen to end or fail. Every close goes through useCloseAgents, which calls it. */

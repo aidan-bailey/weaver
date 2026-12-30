@@ -1923,6 +1923,8 @@
   "chat.waiting.notSent": "لم تُرسل: {{error}}",
   "chat.waiting.failed": "لم تُسلَّم: {{why}}",
   "chat.waiting.retry": "إعادة المحاولة",
+  "chat.waiting.edit": "تعديل",
+  "chat.waiting.editBusy": "أفرغ مربع الرسالة أولًا",
   "chat.waiting.dismiss": "تجاهل",
   "chat.waiting.sendWhenFinished": "الإرسال عند الانتهاء",
   "chat.waiting.cancel": "إلغاء",

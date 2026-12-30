@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { PickChips } from '@/components/assistant/PickChips'
 import { Button } from '@/components/ui/Button'
 import { BORDER, ERROR_TEXT, MUTED } from '@/components/ui/styles'
+import { Tooltip } from '@/components/ui/Tooltip'
 import { getLocalizedError } from '@/utils/apiError'
 import { FOLD_LINES } from '@/utils/messageLines'
 import { CHAT_SEND_MODES } from '@/utils/sendMode'
@@ -14,6 +15,10 @@ export interface WaitingRowActions {
   onDismiss: (row: WaitingRow) => void
   onCancel?: (row: WaitingRow) => void
   onSendNow?: (row: WaitingRow) => void
+  /** Puts the row's message back in the box, which takes the focus. */
+  onEdit?: (row: WaitingRow) => void
+  /** The box is empty: Edit is off while it is not. */
+  canEdit?: boolean
 }
 
 interface WaitingRowsProps {
@@ -52,6 +57,8 @@ function Row({ row, actions, working, disabled, busy, errorFallback, home, takeF
   const acts = waits && !row.pending
   const sendNow = acts && working ? actions?.onSendNow : undefined
   const cancel = acts && row.held ? actions?.onCancel : undefined
+  const edit = row.edit ? actions?.onEdit : undefined
+  const editBusy = !actions?.canEdit
 
   // Every row's buttons have the same names: the description says which message each is for.
   const press = (action: (row: WaitingRow) => void) => ({
@@ -123,6 +130,27 @@ function Row({ row, actions, working, disabled, busy, errorFallback, home, takeF
                 <Button variant="ghost" size="sm" disabled={disabled} {...press(actions.onRetry)}>
                   {t(row.retry === 'when_finished' ? 'chat.waiting.sendWhenFinished' : 'chat.waiting.retry')}
                 </Button>
+              )}
+              {edit && (
+                <Tooltip content={editBusy ? t('chat.waiting.editBusy') : undefined}>
+                  {/* Not `disabled` while the box holds something, so the keyboard gets to it and to the reason. */}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={disabled}
+                    aria-disabled={editBusy || undefined}
+                    aria-describedby={editBusy ? `${textId} ${textId}-busy` : textId}
+                    className={editBusy ? 'cursor-not-allowed opacity-50' : ''}
+                    onClick={() => {
+                      if (!editBusy) edit(row)
+                    }}
+                  >
+                    {t('chat.waiting.edit')}
+                  </Button>
+                  <span id={`${textId}-busy`} hidden>
+                    {t('chat.waiting.editBusy')}
+                  </span>
+                </Tooltip>
               )}
               <Button variant="ghost" size="sm" disabled={disabled} {...press(actions.onDismiss)}>
                 {t('chat.waiting.dismiss')}

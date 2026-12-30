@@ -1,9 +1,9 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { Check, ChevronDown } from 'lucide-react'
 import { BORDER, MUTED } from '@/components/ui/styles'
-import { placePopover, type PopoverPlacement } from '@/utils/popoverPlacement'
+import { useAnchoredPopover } from '@/hooks/useAnchoredPopover'
 import type { ChatSendMode } from '@/utils/sendMode'
 
 interface SendMenuProps {
@@ -46,7 +46,6 @@ export function SendMenu({
   const shown = open && !disabled
   const caretRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
-  const [placement, setPlacement] = useState<PopoverPlacement | null>(null)
   const ctrlEnter = /Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘+Enter' : 'Ctrl+Enter'
 
   const menuItems = (): HTMLElement[] =>
@@ -54,40 +53,8 @@ export function SendMenu({
       menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled), [role="menuitemradio"]') ?? [],
     )
 
-  // The menu is portalled to the body and fixed against the caret: a box may sit in a scroller (the dock's pin),
-  // which would clip it. It is placed before the first paint, and again whenever the caret has moved or the menu's
-  // height has changed. That is looked for each frame while it is open: rows arriving above the box move the caret
-  // with no scroll or resize, and choosing a default can rewrap a hint.
-  useLayoutEffect(() => {
-    const caret = caretRef.current
-    const menu = menuRef.current
-    if (!shown || !caret || !menu) return
-    let placedFor = ''
-    let frame = 0
-    const follow = () => {
-      // A box hidden by an ancestor takes its menu with it.
-      if (caret.getClientRects().length === 0) {
-        setOpen(false)
-        return
-      }
-      const trigger = caret.getBoundingClientRect()
-      const viewport = document.documentElement
-      const bounds = { top: 0, bottom: viewport.clientHeight, left: 0, right: viewport.clientWidth }
-      // The natural height: the content's, though capped, plus the borders.
-      const height = menu.scrollHeight + menu.offsetHeight - menu.clientHeight
-      const now = [trigger.top, trigger.left, height, bounds.bottom, bounds.right].join()
-      if (now !== placedFor) {
-        placedFor = now
-        setPlacement(placePopover(trigger, height, bounds, POPOVER))
-      }
-      frame = requestAnimationFrame(follow)
-    }
-    follow()
-    return () => {
-      cancelAnimationFrame(frame)
-      setPlacement(null)
-    }
-  }, [shown])
+  // Portalled to the body, so the dock's pin, a scroller, does not clip it.
+  const placement = useAnchoredPopover(caretRef, menuRef, shown, POPOVER, () => setOpen(false))
 
   // The menu opens with focus on its first item.
   useEffect(() => {

@@ -16,7 +16,7 @@ import {
 import { getNamespaceSlug } from '@/api/client'
 import type { Session } from '@/api/loomTypes'
 import { NO_EXTRAS, type SendExtras } from '@/utils/agentMessage'
-import { agentSessionQueryKey } from '@/utils/agentSession'
+import { agentSessionQueryKey, canReply } from '@/utils/agentSession'
 import { getSends, subscribeSends, updateSends } from '@/utils/agentSendStore'
 import {
   accept,
@@ -51,9 +51,11 @@ import {
   type SteeredMessage,
 } from '@/utils/agentSteered'
 import { getLocalizedError } from '@/utils/apiError'
+import type { MessageDraft } from '@/utils/boxDraft'
 import type { HeldTurns } from '@/utils/loomTurns'
 import type { ChatSendMode } from '@/utils/sendMode'
 import type { WaitingRow } from '@/utils/waitingRow'
+import { useReplyDraft, type ReplyDraft } from './useReplyDraft'
 
 /** The longest a POST waits for the transcript's first page. */
 const FIRST_PAGE_WAIT_MS = 3000
@@ -114,6 +116,12 @@ export interface AgentSends {
   /** Sends the row's message again, its tags and files with it; `row.retry` says in which mode. */
   retry: (row: WaitingRow) => void
   dismiss: (row: WaitingRow) => void
+  /** Moves the row's message back into the box, to be changed; absent while the session has no box. */
+  edit?: (row: WaitingRow) => void
+  /** The box is empty, so a message can go back in it. */
+  canEdit: boolean
+  /** What the box holds, for `ReplyBox`. */
+  box: ReplyDraft
   /** The messages read mid-turn, by the id of the turn each is drawn after. */
   steered: Map<number, SteeredMessage[]>
   /** The turn after which to say it was stopped, null for none. */
@@ -138,11 +146,14 @@ interface UseAgentSendsArgs {
   session: Session
   /** The transcript, absent where there is none: there a message is not followed once loom no longer lists it. */
   turns?: { held: HeldTurns | undefined; readAt: number; refresh: () => void }
+  /** The box's draft, for a host that keeps one longer than it is mounted (the dock, across a switch of item). */
+  replyDraft?: MessageDraft
 }
 
-export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, session, turns }: UseAgentSendsArgs): AgentSends {
+export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, session, turns, replyDraft }: UseAgentSendsArgs): AgentSends {
   const { t } = useTranslation()
   const qc = useQueryClient()
+  const box = useReplyDraft(replyDraft)
   const subscribe = useCallback((listener: () => void) => subscribeSends(sessionKey, listener), [sessionKey])
   const state = useSyncExternalStore(subscribe, () => getSends(sessionKey))
   const [sent, setSent] = useState(0)
@@ -306,6 +317,13 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
     send(last?.text ?? row.text, mode, last)
   }
 
+  function edit(row: WaitingRow): void {
+    const last = getSends(sessionKey).sends.find((s) => s.key === row.key)
+    // The box can't hold files yet: a message with some keeps its row, rather than lose them without a word.
+    if (last === undefined || last.files.length > 0) return
+    if (box.putBack(last)) dismiss(row)
+  }
+
   /** A notice about no particular message. */
   function say(text: string): void {
     setNotice({ text, id: '', since: Date.now() })
@@ -368,6 +386,9 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
     send,
     retry,
     dismiss,
+    edit: canReply(session) ? edit : undefined,
+    canEdit: !box.holds,
+    box,
     steered,
     stopAfter: held === undefined ? null : stopAfter(session.interrupted_at, held.turns),
     stop: () => void stop(),

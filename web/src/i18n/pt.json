@@ -1923,6 +1923,8 @@
   "chat.waiting.notSent": "Não enviada: {{error}}",
   "chat.waiting.failed": "Não entregue: {{why}}",
   "chat.waiting.retry": "Tentar novamente",
+  "chat.waiting.edit": "Editar",
+  "chat.waiting.editBusy": "Esvazie primeiro a caixa de mensagem",
   "chat.waiting.dismiss": "Dispensar",
   "chat.waiting.sendWhenFinished": "Enviar ao terminar",
   "chat.waiting.cancel": "Cancelar",

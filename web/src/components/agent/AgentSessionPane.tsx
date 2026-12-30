@@ -191,7 +191,7 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
                 readOnly={closingNow || !roleKnown}
                 canAnswer={canManage || !roleKnown}
                 cover={cover}
-                replyDraft={{ initialText: getDraft(session.id), onTextChange: (text) => saveDraft(session.id, text) }}
+                replyDraft={{ initial: getDraft(session.id), onChange: (draft) => saveDraft(session.id, draft) }}
               />
             ) : (
               !view.loom_error && <p className={`text-sm ${MUTED}`}>{t('agent.waitingForLoom')}</p>

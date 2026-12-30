@@ -70,7 +70,7 @@ export function DockPin({ row, namespace }: DockPinProps): ReactElement | null {
             view={view}
             readFailed={readFailed}
             namespace={namespace}
-            replyDraft={{ initialText: getDraft(draftId), onTextChange: (text) => saveDraft(draftId, text) }}
+            replyDraft={{ initial: getDraft(draftId), onChange: (draft) => saveDraft(draftId, draft) }}
           />
         </div>
       )}

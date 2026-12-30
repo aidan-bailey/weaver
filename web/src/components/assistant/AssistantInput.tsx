@@ -2,9 +2,16 @@ import type { ReactElement, ReactNode, Ref } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AssistantSkillsInEffect } from '@/api/assistantSkillTypes'
 import type { AssistantStoredTag } from '@/api/assistantTypes'
-import { MessageBox, type MessageBoxHandle, type MessageBoxProps, type TagContext } from '@/components/chat/MessageBox'
+import { searchAssistantTags } from '@/api/assistant'
+import { MessageBox, type MessageBoxHandle, type MessageBoxProps } from '@/components/chat/MessageBox'
 import type { AssistantPrefill } from '@/contexts/dockContext'
 import type { ChatSendMode } from '@/utils/sendMode'
+
+/** The namespace and project an `@` search is scoped to. */
+interface TagContext {
+  namespace?: string
+  projectKey?: string
+}
 
 interface AssistantInputProps {
   boxRef?: Ref<MessageBoxHandle>
@@ -81,7 +88,10 @@ export function AssistantInput({
       notice={notice}
       onEdit={onEdit}
       skillPicker={{ skills }}
-      tagPicker={{ context: tagContext }}
+      tagPicker={{
+        search: (q, signal) => searchAssistantTags(q, tagContext, signal),
+        searchKey: (q) => ['assistant-tags', q, tagContext.namespace ?? '', tagContext.projectKey ?? ''],
+      }}
       prefill={prefill}
       onPrefillApplied={onPrefillApplied}
       clearOnSend

@@ -1433,6 +1433,8 @@
   "chat.waiting.notSent": "Not sent: {{error}}",
   "chat.waiting.failed": "Not delivered: {{why}}",
   "chat.waiting.retry": "Retry",
+  "chat.waiting.edit": "Edit",
+  "chat.waiting.editBusy": "Empty the box first",
   "chat.waiting.dismiss": "Dismiss",
   "chat.waiting.sendWhenFinished": "Send when finished",
   "chat.waiting.cancel": "Cancel",

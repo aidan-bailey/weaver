@@ -12,6 +12,7 @@ import { usePublicSettings } from '@/hooks/useSystemSettings'
 import { dockItemFromPath, type DockItem } from '@/utils/agentDock'
 import { dockRouteItem, isWorkspacePath } from '@/utils/agentWorkspace'
 import type { ListRow } from '@/utils/assistantList'
+import { EMPTY_DRAFT, isEmptyDraft, type BoxDraft } from '@/utils/boxDraft'
 import {
   findChat,
   finishedTurns,
@@ -769,11 +770,11 @@ export function DockProvider({ children }: { children: ReactNode }) {
   const clearPrefill = useCallback((seq: number) => setPrefill((p) => (p?.seq === seq ? null : p)), [])
 
   // Reply drafts live until a reload; a ref, so typing never re-renders the provider.
-  const drafts = useRef(new Map<string, string>())
-  const getDraft = useCallback((sessionId: string) => drafts.current.get(sessionId) ?? '', [])
-  const saveDraft = useCallback((sessionId: string, text: string) => {
-    if (text === '') drafts.current.delete(sessionId)
-    else drafts.current.set(sessionId, text)
+  const drafts = useRef(new Map<string, BoxDraft>())
+  const getDraft = useCallback((sessionId: string) => drafts.current.get(sessionId) ?? EMPTY_DRAFT, [])
+  const saveDraft = useCallback((sessionId: string, draft: BoxDraft) => {
+    if (isEmptyDraft(draft)) drafts.current.delete(sessionId)
+    else drafts.current.set(sessionId, draft)
   }, [])
 
   // The close each item's user last asked for, itemKey -> Weaver session ID; a ref, so a close re-renders nothing.

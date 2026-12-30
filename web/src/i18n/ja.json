@@ -1923,6 +1923,8 @@
   "chat.waiting.notSent": "送信できませんでした: {{error}}",
   "chat.waiting.failed": "配信できませんでした: {{why}}",
   "chat.waiting.retry": "再試行",
+  "chat.waiting.edit": "編集",
+  "chat.waiting.editBusy": "先に入力欄を空にしてください",
   "chat.waiting.dismiss": "閉じる",
   "chat.waiting.sendWhenFinished": "完了後に送信",
   "chat.waiting.cancel": "キャンセル",

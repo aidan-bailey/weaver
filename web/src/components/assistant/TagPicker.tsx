@@ -1,8 +1,9 @@
 import { useEffect, useRef } from 'react'
-import type { ReactElement } from 'react'
+import type { ReactElement, RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Brain, Building2, FileText, Flag, FolderKanban, GitBranch, type LucideIcon } from 'lucide-react'
 import type { AssistantTagKind, AssistantTagResult } from '@/api/assistantTypes'
+import { useAnchoredPopover } from '@/hooks/useAnchoredPopover'
 import { tagRowKey } from '@/utils/assistantTags'
 
 interface TagPickerProps {
@@ -15,7 +16,14 @@ interface TagPickerProps {
   /** The localized reason the search failed, or null. */
   error: string | null
   onPick: (r: AssistantTagResult) => void
+  /** With it the list is fixed against this element, for a caller that portals it out of a scroller; else it lies above its parent. */
+  anchor?: RefObject<HTMLElement | null>
+  /** The anchor is no longer on screen. */
+  onHidden: () => void
 }
+
+/** Where `max-h-56 mb-1` put it, as numbers. */
+const POPOVER = { minWidth: 0, gap: 4, inset: 8, above: true, maxHeight: 224 }
 
 const KIND_ICON: Record<AssistantTagKind, LucideIcon> = {
   work_item: FileText,
@@ -27,9 +35,11 @@ const KIND_ICON: Record<AssistantTagKind, LucideIcon> = {
 }
 
 /** The list of things an `@` in the message offers to tag. */
-export function TagPicker({ results, active, loading, error, onPick }: TagPickerProps): ReactElement {
+export function TagPicker({ results, active, loading, error, onPick, anchor, onHidden }: TagPickerProps): ReactElement {
   const { t } = useTranslation()
   const activeRef = useRef<HTMLDivElement | null>(null)
+  const list = useRef<HTMLDivElement | null>(null)
+  const placement = useAnchoredPopover(anchor, list, anchor !== undefined, POPOVER, onHidden)
 
   useEffect(() => {
     activeRef.current?.scrollIntoView?.({ block: 'nearest' })
@@ -39,10 +49,14 @@ export function TagPicker({ results, active, loading, error, onPick }: TagPicker
 
   return (
     <div
+      ref={list}
       role="listbox"
       aria-label={t('assistant.tags.picker')}
       aria-busy={loading}
-      className="absolute bottom-full left-0 right-0 z-10 mb-1 max-h-56 overflow-y-auto rounded-md border border-gray-200 bg-white py-1 shadow-lg dark:border-gray-700 dark:bg-gray-800"
+      style={anchor && (placement ?? { top: 0, left: 0 })}
+      className={`${
+        anchor ? 'fixed z-[60] overscroll-contain' : 'absolute bottom-full left-0 right-0 z-10 mb-1'
+      } max-h-56 overflow-y-auto rounded-md border border-gray-200 bg-white py-1 shadow-lg dark:border-gray-700 dark:bg-gray-800`}
     >
       {error ? (
         <p className="px-3 py-2 text-sm text-red-600 dark:text-red-400">{error}</p>

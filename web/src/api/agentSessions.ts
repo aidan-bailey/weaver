@@ -5,7 +5,7 @@ import { createSSEParser, type SSEFrame } from '@/utils/sseParser'
 import type { AnswerBody, JobLog, Landed, MdNode, Patch, Pushed, Session, Turn, Turns, TurnsParams } from './loomTypes'
 import type { DocumentKind } from '@/utils/agentDocuments'
 import type { AgentEnvOption } from './agentEnvTypes'
-import type { AssistantAgentRef, AssistantTagRef } from './assistantTypes'
+import type { AssistantAgentRef, AssistantTagRef, AssistantTagResult } from './assistantTypes'
 import type { PullRequestState } from './pullRequests'
 import type { ChatSendMode } from '@/utils/sendMode'
 
@@ -621,6 +621,21 @@ export async function sendAgentReply(
       ...(attachments.length > 0 && { attachments }),
     },
   )
+  return res.data.data
+}
+
+/** What the agent chat's `@` picker offers for `q`, ranked for the item's namespace and project. */
+export async function searchAgentTags(
+  projectKey: string,
+  itemNumber: number,
+  q: string,
+  namespace: string | undefined,
+  signal: AbortSignal,
+): Promise<AssistantTagResult[]> {
+  const res = await api.get<DataResponse<AssistantTagResult[]>>(`${sessionPath(projectKey, itemNumber, namespace)}/tags`, {
+    params: { q },
+    signal,
+  })
   return res.data.data
 }
 

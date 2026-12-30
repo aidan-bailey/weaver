@@ -26,7 +26,7 @@ const UNPLACED: React.CSSProperties = { position: 'fixed', top: 0, left: 0, visi
 // What a tap already answers: a dialog, a menu, a page, a tick. A tap there opens no tooltip, which would lie over the
 // answer with no mouse to leave it. A tap anywhere else (a badge, a date, a disabled button) does open it: that is a
 // phone's only way to read it.
-const ANSWERS_TAP = 'a[href], button:enabled, [role="button"]:not([aria-disabled="true"])'
+const ANSWERS_TAP = 'a[href], button:enabled:not([aria-disabled="true"]), [role="button"]:not([aria-disabled="true"])'
 
 // --arrow-x points the arrow at the trigger where a window's edge keeps the box from centring on it.
 const arrowStyle: Record<string, React.CSSProperties> = {

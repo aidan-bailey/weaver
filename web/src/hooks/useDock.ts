@@ -11,6 +11,7 @@ import {
 } from '@/contexts/dockContext'
 import type { DockItem } from '@/utils/agentDock'
 import { initialTabState } from '@/utils/assistantTabs'
+import { EMPTY_DRAFT } from '@/utils/boxDraft'
 import type { DockHalves } from '@/utils/dock'
 
 // Outside a DockProvider the dock is closed and unavailable. Read only the hooks for what a component
@@ -39,7 +40,7 @@ const closedActions: DockActions = {
   retryTabs: () => {},
   openWithPrefill: () => {},
   clearPrefill: () => {},
-  getDraft: () => '',
+  getDraft: () => EMPTY_DRAFT,
   saveDraft: () => {},
   setPinFolded: () => {},
   noteAgentClose: () => {},

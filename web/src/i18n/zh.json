@@ -1923,6 +1923,8 @@
   "chat.waiting.notSent": "未发送：{{error}}",
   "chat.waiting.failed": "未送达：{{why}}",
   "chat.waiting.retry": "重试",
+  "chat.waiting.edit": "编辑",
+  "chat.waiting.editBusy": "请先清空输入框",
   "chat.waiting.dismiss": "忽略",
   "chat.waiting.sendWhenFinished": "完成后发送",
   "chat.waiting.cancel": "取消",

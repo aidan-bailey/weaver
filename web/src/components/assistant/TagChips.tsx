@@ -13,7 +13,7 @@ export function TagChips({ tags }: { tags: AssistantTagResult[] }): ReactElement
       {tags.map((tag) => (
         <li key={tag.label} className={CHIP_CLASS} data-testid="assistant-tag-chip">
           <span className="shrink-0 font-mono">{tag.label}</span>
-          <span className="truncate text-gray-500 dark:text-gray-400">{tag.title}</span>
+          {tag.title !== '' && <span className="truncate text-gray-500 dark:text-gray-400">{tag.title}</span>}
         </li>
       ))}
     </ul>

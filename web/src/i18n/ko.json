@@ -1923,6 +1923,8 @@
   "chat.waiting.notSent": "전송되지 않음: {{error}}",
   "chat.waiting.failed": "전달되지 않음: {{why}}",
   "chat.waiting.retry": "다시 시도",
+  "chat.waiting.edit": "편집",
+  "chat.waiting.editBusy": "먼저 입력란을 비우세요",
   "chat.waiting.dismiss": "닫기",
   "chat.waiting.sendWhenFinished": "완료 후 보내기",
   "chat.waiting.cancel": "취소",

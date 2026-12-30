@@ -10,6 +10,7 @@ import { useAgentSends } from '@/hooks/useAgentSends'
 import { useSendAgentReply, useSkipAgentWrapUp } from '@/hooks/useAgentSession'
 import { agentBadge, isCloseFailed, isClosing, isLive } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
+import type { MessageDraft } from '@/utils/boxDraft'
 import { APPROVE_TEXT, entryBody, entryReason } from '@/utils/needsYou'
 import { CloseAgentButton } from './CloseAgentButton'
 import { NeedsYou } from './NeedsYou'
@@ -31,7 +32,7 @@ interface NeedsYouAnswerProps {
   /** The namespace every request passes: the Inbox passes the row's slug, the dock `paneNamespace`'s value. */
   namespace: string | undefined
   /** The dock's kept reply draft, shared with the agent view; the Inbox keeps none. */
-  replyDraft?: { initialText: string; onTextChange: (text: string) => void }
+  replyDraft?: MessageDraft
 }
 
 interface ReplyWithRowsProps {
@@ -40,25 +41,33 @@ interface ReplyWithRowsProps {
   itemNumber: number
   namespace: string | undefined
   session: Session
-  draft?: NeedsYouAnswerProps['replyDraft']
+  replyDraft?: MessageDraft
 }
 
 /** The reply box of an answer, with the rows of its sends above it: there is no transcript to draw them in. */
-function ReplyWithRows({ sessionKey, projectKey, itemNumber, namespace, session, draft }: ReplyWithRowsProps): ReactElement {
-  const sends = useAgentSends({ sessionKey, projectKey, itemNumber, namespace, session })
+function ReplyWithRows({ sessionKey, projectKey, itemNumber, namespace, session, replyDraft }: ReplyWithRowsProps): ReactElement {
+  const sends = useAgentSends({ sessionKey, projectKey, itemNumber, namespace, session, replyDraft })
+  const home = { projectKey, itemNumber, namespace }
   const box = useRef<MessageBoxHandle>(null)
   return (
     <>
       <WaitingRows
         rows={sends.rows}
-        actions={{ onRetry: sends.retry, onDismiss: sends.dismiss, onCancel: sends.cancel, onSendNow: sends.sendNow }}
+        actions={{
+          onRetry: sends.retry,
+          onDismiss: sends.dismiss,
+          onCancel: sends.cancel,
+          onSendNow: sends.sendNow,
+          onEdit: sends.edit,
+          canEdit: sends.canEdit,
+        }}
         working={session.status === 'Running'}
         acting={sends.acting}
         errorFallback="agent.reply.failed"
-        home={{ projectKey, itemNumber, namespace }}
+        home={home}
         takeFocus={() => box.current?.takeFocus()}
       />
-      <ReplyBox boxRef={box} sessionKey={sessionKey} session={session} sends={sends} draft={draft} />
+      <ReplyBox boxRef={box} sessionKey={sessionKey} session={session} sends={sends} home={home} />
     </>
   )
 }
@@ -187,7 +196,7 @@ export function NeedsYouAnswer({ row, view, readFailed, namespace, replyDraft }:
             itemNumber={row.item_number}
             session={view.loom}
             namespace={namespace}
-            draft={replyDraft}
+            replyDraft={replyDraft}
           />
         </>
       )}

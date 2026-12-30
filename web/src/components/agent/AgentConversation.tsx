@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/Button'
 import { useAgentSends } from '@/hooks/useAgentSends'
 import { useAgentTurns } from '@/hooks/useAgentSession'
 import { getLocalizedError } from '@/utils/apiError'
+import type { MessageDraft } from '@/utils/boxDraft'
 import type { HeldTurns } from '@/utils/loomTurns'
 import { NeedsYou } from './NeedsYou'
 import { ReplyBox } from './ReplyBox'
@@ -46,7 +47,7 @@ interface AgentConversationProps {
   readOnly?: boolean
   canAnswer?: boolean
   /** The reply box's kept draft, when the host stores one. */
-  replyDraft?: { initialText: string; onTextChange: (text: string) => void }
+  replyDraft?: MessageDraft
   /** Shown in the turns' place, above the asks and the reply box; the turns stay mounted, hidden. */
   cover?: ReactNode
 }
@@ -56,7 +57,7 @@ export function AgentConversation({ sessionKey, projectKey, itemNumber, namespac
   const working = session.status === 'Running'
   const { held, landed, readAt, error, load } = useAgentTurns(projectKey, itemNumber, working, namespace)
   const refresh = useCallback(() => load('refresh'), [load])
-  const sends = useAgentSends({ sessionKey, projectKey, itemNumber, namespace, session, turns: { held, readAt, refresh } })
+  const sends = useAgentSends({ sessionKey, projectKey, itemNumber, namespace, session, turns: { held, readAt, refresh }, replyDraft })
   const home = { projectKey, itemNumber, namespace }
   const box = useRef<MessageBoxHandle>(null)
 
@@ -170,7 +171,14 @@ export function AgentConversation({ sessionKey, projectKey, itemNumber, namespac
           rows={sends.rows}
           actions={
             canAnswer
-              ? { onRetry: sends.retry, onDismiss: sends.dismiss, onCancel: sends.cancel, onSendNow: sends.sendNow }
+              ? {
+                  onRetry: sends.retry,
+                  onDismiss: sends.dismiss,
+                  onCancel: sends.cancel,
+                  onSendNow: sends.sendNow,
+                  onEdit: sends.edit,
+                  canEdit: sends.canEdit,
+                }
               : undefined
           }
           working={working}
@@ -198,7 +206,7 @@ export function AgentConversation({ sessionKey, projectKey, itemNumber, namespac
           </div>
         )}
         {canAnswer ? (
-          <ReplyBox boxRef={box} sessionKey={sessionKey} session={session} sends={sends} draft={replyDraft} />
+          <ReplyBox boxRef={box} sessionKey={sessionKey} session={session} sends={sends} home={home} />
         ) : (
           <p className={`text-xs ${MUTED}`}>{t('feed.needsYou.readOnly')}</p>
         )}

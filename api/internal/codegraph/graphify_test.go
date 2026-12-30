@@ -353,7 +353,7 @@ func TestFromGraphify_HostileNodes(t *testing.T) {
 	links := []map[string]any{link("long", "method", "m"), link("r", "rationale_for", "l_last")}
 	code := fstest.MapFS{"a.ts": {Data: []byte("one\n// two\nthree\n")}}
 
-	g, community, err := read(bytes.NewReader(graphJSON(t, nodes, links)), code, []string{"a.ts"})
+	g, community, err := read(bytes.NewReader(graphJSON(t, nodes, links)), code, []string{"a.ts"}, graphifyLimits)
 	if err != nil {
 		t.Fatalf("read() error = %v", err)
 	}
@@ -612,7 +612,7 @@ func TestFromGraphify_TooLarge(t *testing.T) {
 		{
 			"the words of links", text,
 			`"links": [{"source": "a` + x(99) + `", "target": "b` + x(99) + `", "relation": ""}, {"source": "a` + x(99) + `", "target": "a` + x(99) + `", "relation": ""}]`,
-			`"links": [{"source": "a` + x(99) + `", "target": "b` + x(99) + `", "relation": "c` + x(99) + `"}, {"source": "d", "target": "", "relation": ""}]`,
+			`"links": [{"source": "a` + x(99) + `", "target": "b` + x(99) + `", "relation": ""}, {"source": "c` + x(99) + `", "target": "", "relation": ""}]`,
 		},
 		{
 			"labels", text, // the words "n" and "a.ts" cost 69
@@ -638,13 +638,70 @@ func TestFromGraphify_TooLarge(t *testing.T) {
 		})
 	}
 
+	// What reading adds to the file's own nodes and links counts as they do.
+	for _, tt := range []struct {
+		name   string
+		limits extractionLimits
+		graph  func(n int) (nodes, links []map[string]any)
+		within int
+	}{
+		// Each method of a type takes up to 800 bytes of the type's name into its own.
+		{"the names of methods", extractionLimits{nodes: 100, links: 100, value: 1 << 20, text: 10 * 900, stored: 1 << 20}, func(n int) (nodes, links []map[string]any) {
+			nodes = append(nodes, node("t", strings.Repeat("\U0001F600", 200), "a.ts", ""))
+			for i := range n {
+				id := strconv.Itoa(i)
+				nodes, links = append(nodes, node(id, ".m()", "a.ts", "")), append(links, link("t", "method", id))
+			}
+			return nodes, links
+		}, 8},
+		// Each dispatch from an interface's method to a type's gives the two types a link as well.
+		{"links between types", extractionLimits{nodes: 100, links: 4 + 2*10, value: 1 << 20, text: 1 << 20, stored: 1 << 20}, func(n int) (nodes, links []map[string]any) {
+			for _, id := range []string{"i", "i_m", "i_n", "a", "a_m"} {
+				nodes = append(nodes, node(id, id, "a.ts", ""))
+			}
+			links = append(links, link("i", "method", "i_m"), link("i", "method", "i_n"), link("a", "method", "a_m"), link("i", "calls", "a"))
+			for range n {
+				links = append(links, link("i_m", "dispatches_to", "a_m"))
+			}
+			return nodes, links
+		}, 10},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for n, want := range map[int]error{tt.within: nil, tt.within + 3: ErrTooLarge} {
+				nodes, links := tt.graph(n)
+				_, _, err := read(bytes.NewReader(graphJSON(t, nodes, links)), fstest.MapFS{}, []string{"a.ts"}, tt.limits)
+				if !errors.Is(err, want) {
+					t.Errorf("%d of them: %v, want %v", n, err, want)
+				}
+			}
+		})
+	}
+
+	// What no stored graph could hold is refused before its comments and groups are made.
+	t.Run("what can't be stored", func(t *testing.T) {
+		sample, files := sampleJSON(t), sampleFiles(t)
+		g := readSample(t, sample)
+		least := g.leastStored()
+		for i := range g.Nodes {
+			least -= len(g.Nodes[i].Comment)
+		}
+		for stored, want := range map[int]error{least - 1: ErrTooLarge, 1 << 20: nil} {
+			limits := graphifyLimits
+			limits.stored = stored
+			if _, _, err := read(bytes.NewReader(sample), fstest.MapFS{}, files, limits); !errors.Is(err, want) {
+				t.Errorf("room for %d bytes: %v, want %v", stored, err, want)
+			}
+		}
+	})
+
 	// A comment is shared by the definitions under it, so a small file can give each of many nodes
-	// the longest one: more in all than a graph may hold when it is stored.
+	// the longest one: more in all than a graph may hold when it is stored. The rest of a node
+	// takes 26 bytes there.
 	t.Run("comments", func(t *testing.T) {
 		code := fstest.MapFS{"a.ts": {Data: []byte("// " + strings.Repeat("\U0001F600", 400) + "\nfunction a() {}\n")}}
-		nodes := make([]map[string]any, maxStoredBytes/1600+1)
+		nodes := make([]map[string]any, maxStoredBytes/1626+1)
 		for i := range nodes {
-			nodes[i] = node(strconv.Itoa(i), "a()", "a.ts", "L2")
+			nodes[i] = node(strconv.Itoa(10_000+i), "a()", "a.ts", "L2")
 		}
 		_, err := FromGraphify(bytes.NewReader(graphJSON(t, nodes, nil)), code, []string{"a.ts"})
 		if !errors.Is(err, ErrTooLarge) {
@@ -655,9 +712,41 @@ func TestFromGraphify_TooLarge(t *testing.T) {
 		}
 	})
 
-	// Weaver's own graph.json at commit 34fe02eb: 15,949 nodes, 89,896 links, 17,472 words that
-	// take 716 KB, 253 KB of labels, and no value over 5 KB.
-	if l := graphifyLimits; l.nodes < 25*15_949 || l.links < 25*89_896 || l.text < 25*(715_985+253_098+17_472*wordCost) || l.value < 25*5_000 {
+	// Weaver's own graph.json at commit 34fe02eb: 15,949 nodes; 89,896 links, 1,510 of them
+	// dispatches; 17,472 words that take 716 KB, 253 KB of labels and 132 KB of joined names; and
+	// no value over 5 KB.
+	if l := graphifyLimits; l.nodes < 25*15_949 || l.links < 25*(89_896+1_510) || l.text < 25*(715_985+17_472*wordCost+253_098+131_533) || l.value < 25*5_000 {
 		t.Errorf("the limits are %+v, want room for 25 times Weaver's own", l)
+	}
+}
+
+// Every answer repeats an ID or a relation at each node or link it stands with. The longest in
+// three real graphs have 120 and 14 bytes.
+func TestFromGraphify_LeavesOutOverlongNames(t *testing.T) {
+	id500, id501 := strings.Repeat("i", 500), strings.Repeat("j", 501)
+	calls50, calls51 := strings.Repeat("r", 50), strings.Repeat("s", 51)
+	nodes := []map[string]any{
+		node("a", "A", "a.ts", ""), node(id500, "B", "a.ts", ""), node("c", "C", "a.ts", ""),
+		node(id501, "left", "b.ts", ""), // all there is in b.ts
+	}
+	links := []map[string]any{
+		link("a", calls50, id500), link("a", calls51, "c"), link("a", "calls", id501), link(id501, "calls", "c"),
+	}
+	g, err := FromGraphify(bytes.NewReader(graphJSON(t, nodes, links)), fstest.MapFS{}, []string{"a.ts", "b.ts"})
+	if err != nil {
+		t.Fatalf("FromGraphify() error = %v", err)
+	}
+	var names []string
+	for _, n := range g.Nodes {
+		names = append(names, n.Name)
+	}
+	if want := []string{"A", "C", "B"}; !slices.Equal(names, want) { // by ID
+		t.Errorf("nodes = %v, want %v", names, want)
+	}
+	if want := []string{"A -" + calls50 + "> B"}; !slices.Equal(printed(g), want) {
+		t.Errorf("links = %v, want %v", printed(g), want)
+	}
+	if got := g.FilesRead(); got != 1 {
+		t.Errorf("FilesRead() = %d, want 1", got)
 	}
 }

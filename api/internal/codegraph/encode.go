@@ -92,6 +92,28 @@ func (t *textWriter) list(before string, n int, record func(i int) any) {
 	}
 }
 
+// leastStored is what the graph's text takes at the least when it is stored: known before its
+// groups are, and without writing it.
+func (g *Graph) leastStored() int {
+	digits := func(n int) int {
+		count := 1
+		for ; n > 9; n /= 10 {
+			count++
+		}
+		return count
+	}
+	const node, link = 18, 11 // a record without its texts, or without the numbers of its ends
+	size := 0
+	for i := range g.Nodes {
+		n := &g.Nodes[i]
+		size += node + len(n.ID) + len(n.Name) + len(n.Comment)
+	}
+	for i := range g.Links {
+		size += link + digits(g.Links[i].From) + digits(g.Links[i].To)
+	}
+	return size
+}
+
 // Encode gives the form in which a graph is stored. The same graph gives the same bytes. A graph
 // that would unpack to more than Decode reads gives ErrTooLarge.
 func (g *Graph) Encode() ([]byte, error) { return g.encode(maxStoredBytes) }

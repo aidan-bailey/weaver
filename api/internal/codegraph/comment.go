@@ -20,10 +20,19 @@ const (
 var openingMark = regexp.MustCompile(`^(/\*\*?|\*/|\*|//+|#+!?|--)\s?`)
 
 // addComments gives each definition that has no comment the one above it, reading each file
-// once. A line past the end of its file is no line. Comments that no stored graph could hold are
-// ErrTooLarge.
-func addComments(g *Graph, code fs.FS) error {
-	size := 0
+// once. A line past the end of its file is no line. A graph whose text, with its comments, would
+// take more than limit bytes when it is stored is ErrTooLarge.
+func addComments(g *Graph, code fs.FS, limit int) error {
+	size := g.leastStored()
+	tooLarge := func() error {
+		if size > limit {
+			return fmt.Errorf("%w: storing it would take more than %d bytes", ErrTooLarge, limit)
+		}
+		return nil
+	}
+	if err := tooLarge(); err != nil {
+		return err
+	}
 	inFile := make(map[string][]int)
 	for i, n := range g.Nodes {
 		if n.Line > 0 {
@@ -52,8 +61,9 @@ func addComments(g *Graph, code fs.FS) error {
 				above[n.Line] = comment
 			}
 			n.Comment = comment
-			if size += len(comment); size > maxStoredBytes {
-				return fmt.Errorf("%w: its comments take more than %d bytes", ErrTooLarge, maxStoredBytes)
+			size += len(comment)
+			if err := tooLarge(); err != nil {
+				return err
 			}
 		}
 	}

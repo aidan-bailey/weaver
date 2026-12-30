@@ -215,6 +215,17 @@ func refusedAsTooLarge(t *testing.T, got any, err error) {
 	}
 }
 
+// It must never be more, or a graph that can be stored would be refused; nor much less, or it
+// would refuse nothing.
+func TestLeastStored(t *testing.T) {
+	for name, g := range map[string]*Graph{"everything": everything(), "the sample": readSample(t, sampleJSON(t)), "nothing": {}} {
+		stored := len(unpacked(t, encoded(t, g)))
+		if least := g.leastStored(); least > stored || least < stored/2 && len(g.Nodes) > 3 {
+			t.Errorf("%s: leastStored() = %d of %d bytes", name, least, stored)
+		}
+	}
+}
+
 func TestEncode_Limit(t *testing.T) {
 	g := readSample(t, sampleJSON(t))
 	data := encoded(t, g)

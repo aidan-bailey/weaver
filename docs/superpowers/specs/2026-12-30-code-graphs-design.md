@@ -516,8 +516,9 @@ The view around it is new, because its filters, panel and states differ. It is l
 
 The agent prompt's "Finding code" section (`api/internal/service/agent_prompt.tmpl`) names the graph
 tools for the session's repositories whose switch is on, as it names the symbol tools: use the graph
-to find your way around, the symbol tools for exact definitions and callers, and your worktree for
-anything your branch changed. The assistant needs no new text: its tools describe themselves.
+to find your way around, the symbol tools for exact definitions and callers where they answer (else
+`grep` in the worktree, and `search_code` for a linked repository), and your worktree for anything
+your branch changed. The assistant needs no new text: its tools describe themselves.
 
 ### 10. Image and settings
 

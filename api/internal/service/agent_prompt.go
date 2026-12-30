@@ -48,7 +48,48 @@ var agentPromptSource string
 
 // agentPromptTemplate is parsed once and only read afterwards.
 var agentPromptTemplate = template.Must(template.New("agent_prompt").
-	Funcs(template.FuncMap{"join": strings.Join}).Parse(agentPromptSource))
+	Funcs(template.FuncMap{"join": strings.Join, "graphExact": graphExact}).Parse(agentPromptSource))
+
+// graphExact is what the code graph's paragraph says to use for exact
+// definitions and callers, which differs among the repositories it names: the
+// symbol tools where they answer for one (it is in symbols), else grep for the
+// session's own, which the worktree holds, and search_code for a linked one.
+// own says the first name in graph is the session's own repository.
+func graphExact(graph, symbols []string, own bool) string {
+	var tools, grep, search bool
+	for i, name := range graph {
+		switch {
+		case slices.Contains(symbols, name):
+			tools = true
+		case own && i == 0:
+			grep = true
+		default:
+			search = true
+		}
+	}
+	if !grep && !search {
+		return "the symbol tools"
+	}
+	var parts []string
+	if tools {
+		parts = append(parts, "the symbol tools for the repositories they answer for")
+	}
+	if grep {
+		parts = append(parts, "grep in your worktree")
+	}
+	if search {
+		parts = append(parts, "search_code for the others")
+	}
+	if len(parts) == 1 {
+		// One way for all of them: no "in your worktree" or "for the others".
+		if grep {
+			return "grep"
+		}
+		return "search_code"
+	}
+	last := len(parts) - 1
+	return strings.Join(parts[:last], ", ") + ", and " + parts[last]
+}
 
 // agentPromptData is what agent_prompt.tmpl renders.
 type agentPromptData struct {

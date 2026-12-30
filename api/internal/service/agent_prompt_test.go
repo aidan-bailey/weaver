@@ -531,6 +531,14 @@ func TestRenderAgentPrompt_FindingCode(t *testing.T) {
 	}
 	const own = "acme/weaver"
 	linked := []string{"acme/a", "acme/b"}
+	// What the graph's paragraph names for exact definitions and callers when
+	// the symbol tools answer for only some of its repositories, or none.
+	const (
+		where        = "the symbol tools for the repositories they answer for"
+		grepOwn      = "grep in your worktree"
+		searchOthers = "search_code for the others"
+	)
+	all := []string{own, "acme/a", "acme/b"}
 	cases := []struct {
 		name           string
 		graphRepos     []string
@@ -543,7 +551,7 @@ func TestRenderAgentPrompt_FindingCode(t *testing.T) {
 		{name: "graph, own repository", graphRepos: []string{own}, graphWorktree: true,
 			paragraphs: []string{graph(own, "grep", own)}},
 		{name: "graph, own and linked", graphRepos: []string{own, "acme/a"}, graphWorktree: true,
-			paragraphs: []string{graph(own+", acme/a", "grep", own)}},
+			paragraphs: []string{graph(own+", acme/a", grepOwn+", and "+searchOthers, own)}},
 		{name: "graph, linked only", graphRepos: linked,
 			paragraphs: []string{graph("acme/a, acme/b", "search_code", "")}},
 		{name: "symbols, own repository", symbolRepos: []string{own}, symbolWorktree: true,
@@ -555,9 +563,23 @@ func TestRenderAgentPrompt_FindingCode(t *testing.T) {
 		{name: "both, linked only", graphRepos: linked, symbolRepos: linked,
 			paragraphs: []string{graph("acme/a, acme/b", "the symbol tools", ""), symbols("acme/a, acme/b", "")}},
 		{name: "graph on the own repository, symbols on a linked one", graphRepos: []string{own}, graphWorktree: true, symbolRepos: []string{"acme/a"},
-			paragraphs: []string{graph(own, "the symbol tools", own), symbols("acme/a", "")}},
+			paragraphs: []string{graph(own, "grep", own), symbols("acme/a", "")}},
 		{name: "symbols on the own repository, graph on a linked one", graphRepos: []string{"acme/a"}, symbolRepos: []string{own}, symbolWorktree: true,
-			paragraphs: []string{graph("acme/a", "the symbol tools", ""), symbols(own, own)}},
+			paragraphs: []string{graph("acme/a", "search_code", ""), symbols(own, own)}},
+		{name: "symbol tools for every graph repository", graphRepos: []string{own, "acme/a"}, graphWorktree: true,
+			symbolRepos: all, symbolWorktree: true,
+			paragraphs: []string{graph(own+", acme/a", "the symbol tools", own), symbols(strings.Join(all, ", "), own)}},
+		{name: "symbol tools for the linked ones, not the own", graphRepos: []string{own, "acme/a"}, graphWorktree: true,
+			symbolRepos: []string{"acme/a"},
+			paragraphs:  []string{graph(own+", acme/a", where+", and "+grepOwn, own), symbols("acme/a", "")}},
+		{name: "symbol tools for the own and a linked one, not another", graphRepos: all, graphWorktree: true,
+			symbolRepos: []string{own, "acme/a"}, symbolWorktree: true,
+			paragraphs: []string{graph(strings.Join(all, ", "), where+", and "+searchOthers, own), symbols(own+", acme/a", own)}},
+		{name: "symbol tools for one of the linked graph repositories", graphRepos: linked, symbolRepos: []string{"acme/a"},
+			paragraphs: []string{graph("acme/a, acme/b", where+", and "+searchOthers, ""), symbols("acme/a", "")}},
+		{name: "symbol tools for one linked one, not the own or another", graphRepos: all, graphWorktree: true,
+			symbolRepos: []string{"acme/a"},
+			paragraphs:  []string{graph(strings.Join(all, ", "), where+", "+grepOwn+", and "+searchOthers, own), symbols("acme/a", "")}},
 	}
 	after := []struct {
 		next string

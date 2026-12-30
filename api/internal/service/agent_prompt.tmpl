@@ -34,7 +34,7 @@ You work in {{.RepoName}}, the project's home repository, because this item is l
 ## Finding code
 {{- if .GraphRepos}}
 
-Weaver's code graph tools answer for {{join .GraphRepos ", "}}; pass a name as repository, or in repositories for get_graph. Use them to find your way around: search_graph takes questions in plain English and gives the functions, types and files that match, with what they call and use; find_graph_paths shows how two of them connect; get_graph outlines a repository's groups of closely linked code. For exact definitions and callers use {{if .SymbolRepos}}the symbol tools{{else if .GraphWorktree}}grep{{else}}search_code{{end}}. The graph leaves out tests and configuration files, and each answer names its commit.{{if .GraphWorktree}} For {{.RepoName}} that is the default branch, not your worktree: grep for anything your branch changed.{{end}}
+Weaver's code graph tools answer for {{join .GraphRepos ", "}}; pass a name as repository, or in repositories for get_graph. Use them to find your way around: search_graph takes questions in plain English and gives the functions, types and files that match, with what they call and use; find_graph_paths shows how two of them connect; get_graph outlines a repository's groups of closely linked code. For exact definitions and callers use {{graphExact .GraphRepos .SymbolRepos .GraphWorktree}}. The graph leaves out tests and configuration files, and each answer names its commit.{{if .GraphWorktree}} For {{.RepoName}} that is the default branch, not your worktree: grep for anything your branch changed.{{end}}
 {{- end}}
 {{- if .SymbolRepos}}
 

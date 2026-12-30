@@ -3919,7 +3919,7 @@ func TestAgentStart_PromptNamesGraphRepos(t *testing.T) {
 	p = startHome(t, e)
 	for _, want := range []string{
 		"Weaver's code graph tools answer for acme/home; pass",
-		"For exact definitions and callers use the symbol tools.",
+		"For exact definitions and callers use grep.",
 		"For acme/home that is the default branch, not your worktree",
 		"\n\nWeaver's symbol tools answer for repo1; pass",
 		"use search_code instead.",
@@ -3941,6 +3941,7 @@ func TestAgentStart_PromptNamesGraphRepos(t *testing.T) {
 	p = startHome(t, e)
 	for _, want := range []string{
 		"Weaver's code graph tools answer for repo1; pass",
+		"For exact definitions and callers use search_code.",
 		"\n\nWeaver's symbol tools answer for acme/home; pass",
 		"For acme/home that is not your worktree",
 	} {
@@ -3950,6 +3951,40 @@ func TestAgentStart_PromptNamesGraphRepos(t *testing.T) {
 	}
 	if strings.Contains(p, "that is the default branch") {
 		t.Errorf("the graph is off for the session's repository:\n%s", p)
+	}
+
+	// The symbol tools answer for some of the graph's linked repositories: the
+	// graph's paragraph says what to use for the others, and grep for the
+	// session's own when the graph has it too.
+	for _, tc := range []struct {
+		homeGraph bool
+		repos     string
+		exact     string
+	}{
+		{repos: "repo0, repo1, repo2",
+			exact: "the symbol tools for the repositories they answer for, and search_code for the others."},
+		{homeGraph: true, repos: "acme/home, repo0, repo1, repo2",
+			exact: "the symbol tools for the repositories they answer for, grep in your worktree, and search_code for the others."},
+	} {
+		e = newASEnv(t)
+		e.linkRepos(3)
+		for i := range e.links.links {
+			e.links.links[i].SourceRepo.CodeGraph = true
+			e.links.links[i].SourceRepo.CodeIntelligence = i < 2
+		}
+		home = e.homeRepo(true)
+		home.CodeGraph = tc.homeGraph
+		e.home.repo = home
+		p = startHome(t, e)
+		for _, want := range []string{
+			"code graph tools answer for " + tc.repos + "; pass",
+			"For exact definitions and callers use " + tc.exact,
+			"symbol tools answer for repo0, repo1; pass",
+		} {
+			if !strings.Contains(p, want) {
+				t.Errorf("some linked repositories with both switches, home graph %t: lacks %q:\n%s", tc.homeGraph, want, p)
+			}
+		}
 	}
 
 	// A repository linked twice, and the home repository linked too, are each

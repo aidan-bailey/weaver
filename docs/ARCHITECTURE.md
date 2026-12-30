@@ -1596,12 +1596,14 @@ mutation, asking to confirm first as the pane does) in place of the reply, and o
   sessions.
 - The prompt gains a "Finding code" section when the session's repository or a linked one has the
   code graph or code intelligence on (`agentReposWith`, `api/internal/service/agent_session.go`,
-  once per switch). It has a paragraph for the code graph tools, then one for the symbol tools,
-  each naming only the repositories with its own switch on; the symbol tools' paragraph says to use
-  them before grep. A paragraph that names the session's own repository adds that its tools read
-  the default branch, not the worktree, and falls back to `grep`; one that doesn't falls back to
-  `search_code`. With the symbol tools' paragraph there, the graph's sends the agent to them for
-  exact definitions and callers instead.
+  once per switch). It has a paragraph for each set of tools that has a repository, the graph's
+  first, each naming only the repositories with its own switch on; the symbol tools' paragraph says
+  to use them before grep. A paragraph that names the session's own repository adds that its tools
+  read the default branch, not the worktree. The symbol tools' paragraph falls back to `grep` when
+  it names the session's own repository, else to `search_code`. For exact definitions and callers
+  the graph's names what works for the repositories it lists (`graphExact`,
+  `api/internal/service/agent_prompt.go`): the symbol tools where they answer, else `grep` for the
+  session's own repository and `search_code` for a linked one.
 - Memory sync: at each start the API alone (`LoomWeaverConnector`,
   `api/internal/service/loom_weaver.go`, started from `api/cmd/server/main.go` beside
   the HTTP server) mints the bot a read+write key with no expiry, named `loom memory sync`, and sends it

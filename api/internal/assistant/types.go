@@ -189,6 +189,11 @@ type InterruptRequest struct {
 
 // InterruptResult is the runner's answer to an interrupt.
 type InterruptResult struct {
+	// Interrupted says that Claude Code took the interrupt, or was Killed for not
+	// taking it. It does not say how the turn ended, which the events do: the turn
+	// may have ended by itself just before, and the process may still crash after.
+	// False means that nothing was stopped: no turn ran, or the turn or the
+	// process ended first.
 	Interrupted bool     `json:"interrupted"`
 	Cancelled   []string `json:"cancelled,omitempty"` // the line ids dropped
 	Killed      bool     `json:"killed,omitempty"`    // no answer came: the process was killed

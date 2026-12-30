@@ -49,8 +49,10 @@ func (m *Manager) until(ctx context.Context, c *conversation, limit time.Duratio
 
 // Interrupt stops conv's running turn and keeps the process; what waits runs
 // next, unless cancelQueued drops it. With no process or a free one it does
-// nothing. It returns once the turn has ended. A claude that doesn't answer is
-// killed instead, and the next plain turn resumes the session.
+// nothing, nor when the turn ends by itself before the interrupt is written: the
+// next turn is not the one to stop. It returns once the turn has ended. A claude
+// that doesn't answer is killed instead, and the next plain turn resumes the
+// session.
 func (m *Manager) Interrupt(ctx context.Context, conv uuid.UUID, cancelQueued bool) (assistant.InterruptResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -60,18 +62,20 @@ func (m *Manager) Interrupt(ctx context.Context, conv uuid.UUID, cancelQueued bo
 	}
 	p := c.proc
 	gone := func() bool { return c.proc != p || p.ending }
+	// The turn to stop is the first to end from here on.
+	ended, freed := p.ended, p.freed
+	over := func() bool { return p.ended != ended || p.freed != freed }
 
 	// An interrupt before the opening line has started drops that line too.
-	freed := p.freed
 	ready, err := m.until(ctx, c, m.cfg.StartWait, func() bool {
-		return gone() || p.freed != freed || (!p.writing && p.lines.started())
+		return gone() || over() || (!p.writing && p.lines.started())
 	})
 	switch {
 	case err != nil:
 		return assistant.InterruptResult{}, err
 	case gone():
 		return m.killed(ctx, c, p)
-	case p.freed != freed:
+	case over():
 		return assistant.InterruptResult{}, nil
 	case !ready:
 		return m.kill(ctx, c, p)
@@ -80,8 +84,6 @@ func (m *Manager) Interrupt(ctx context.Context, conv uuid.UUID, cancelQueued bo
 	id := uuid.NewString()
 	p.asked[id] = nil
 	defer delete(p.asked, id)
-	ended, freed := p.ended, p.freed
-	over := func() bool { return p.ended != ended || p.freed != freed }
 	// The write may block for as long as claude doesn't read, so InterruptWait
 	// runs beside it. writing is set here, before anyone else can get m.mu.
 	p.writing = true

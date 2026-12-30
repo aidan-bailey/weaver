@@ -124,16 +124,22 @@ func TestInterrupt_WaitingLineRuns(t *testing.T) {
 	wantSteps(t, r.waitFor(t, assistant.EventTurnDone, 2), "started "+lineOne, "turn_done stopped busy", "started "+lineTwo, "turn_done")
 }
 
+// The dropped line is told once and holds up no later turn, also when only the
+// interrupt's answer names it.
 func TestInterrupt_CancelQueued(t *testing.T) {
-	h := newHarness(t, nil)
-	h.sendLine(t, lineOne, "hold", false)
-	r := h.record(t, 0)
-	r.waitFor(t, assistant.EventToolStarted, 1)
-	h.sendLine(t, lineTwo, "also", true)
-	h.wantInterrupt(t, true, assistant.InterruptResult{Interrupted: true, Cancelled: []string{lineTwo}})
-	h.sendLine(t, lineThree, "hello", false)
-	wantSteps(t, r.waitFor(t, assistant.EventTurnDone, 2),
-		"started "+lineOne, "cancelled "+lineTwo, "turn_done stopped", "started "+lineThree, "turn_done")
+	for _, text := range []string{"hold", "tacit hold"} {
+		t.Run(text, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.sendLine(t, lineOne, text, false)
+			r := h.record(t, 0)
+			r.waitFor(t, assistant.EventToolStarted, 1)
+			h.sendLine(t, lineTwo, "also", true)
+			h.wantInterrupt(t, true, assistant.InterruptResult{Interrupted: true, Cancelled: []string{lineTwo}})
+			h.sendLine(t, lineThree, "hello", false)
+			wantSteps(t, r.waitFor(t, assistant.EventTurnDone, 2),
+				"started "+lineOne, "cancelled "+lineTwo, "turn_done stopped", "started "+lineThree, "turn_done")
+		})
+	}
 }
 
 // The card is closed with a deny, which claude must not read before the
@@ -183,8 +189,9 @@ func TestInterrupt_Killed(t *testing.T) {
 		// written is whether claude gets to read an interrupt.
 		written bool
 	}{
-		"no answer":             {text: "mute hold", written: true, cfg: func(c *Config) { c.InterruptWait = 50 * time.Millisecond }},
-		"refused":               {text: "refuse hold", written: true, cfg: func(c *Config) { c.InterruptWait = time.Hour }},
+		// The fake has this long to read the interrupt and log it.
+		"no answer":             {text: "mute hold", written: true, cfg: func(c *Config) { c.InterruptWait = 2 * time.Second }},
+		"refused":               {text: "refuse hold", written: true},
 		"the line never starts": {text: "stuck", cfg: func(c *Config) { c.StartWait = 50 * time.Millisecond }},
 		"the write blocks": {
 			text: "hold", cfg: func(c *Config) { c.InterruptWait = 50 * time.Millisecond },
@@ -230,7 +237,8 @@ func TestInterrupt_Killed(t *testing.T) {
 
 // A stopped turn has one stopped text: the kill adds none to the turn's own.
 func TestInterrupt_KillAfterTheStoppedText(t *testing.T) {
-	h := newHarness(t, func(c *Config) { c.InterruptWait = 200 * time.Millisecond })
+	// The fake has this long to read the interrupt and give the text.
+	h := newHarness(t, func(c *Config) { c.InterruptWait = 2 * time.Second })
 	h.sendLine(t, lineOne, "halfway stoptext", false)
 	r := h.record(t, 0)
 	r.waitFor(t, assistant.EventTextDelta, 3)
@@ -296,13 +304,12 @@ func TestInterrupt_KillClosesTheApproval(t *testing.T) {
 // The turn may end by itself just before claude reads the interrupt. Then no
 // stopped result follows the answer, and nothing is left to kill for one.
 func TestInterrupt_TurnEndedFirst(t *testing.T) {
-	long := func(c *Config) { c.StartWait, c.InterruptWait, c.SettleWait = time.Hour, time.Hour, time.Hour }
 	for text, want := range map[string]assistant.InterruptResult{
 		"overtaken stoptext":        {Interrupted: true},
 		"overtaken refuse stoptext": {},
 	} {
 		t.Run(text, func(t *testing.T) {
-			h := newHarness(t, long)
+			h := newHarness(t, nil)
 			h.sendLine(t, lineOne, text, false)
 			r := h.record(t, 0)
 			r.waitFor(t, assistant.EventTextDelta, 3)
@@ -318,7 +325,7 @@ func TestInterrupt_TurnEndedFirst(t *testing.T) {
 
 // The process becomes free with no turn while the interrupt waits for a start.
 func TestInterrupt_LineDroppedBeforeItStarted(t *testing.T) {
-	h := newHarness(t, func(c *Config) { c.StartWait = time.Hour })
+	h := newHarness(t, nil)
 	h.sendLine(t, lineOne, "stuck", false)
 	h.waitTexts(t, "stuck")
 	ctx := newWatchedContext()
@@ -330,6 +337,100 @@ func TestInterrupt_LineDroppedBeforeItStarted(t *testing.T) {
 	h.m.mu.Unlock()
 	checkInterrupt(t, <-done, assistant.InterruptResult{})
 	h.waitTexts(t, "stuck")
+}
+
+// heldStdin holds a write until begin is closed, and its return until end is.
+type heldStdin struct {
+	io.WriteCloser
+	begin, end chan struct{}
+}
+
+func (s heldStdin) Write(b []byte) (int, error) {
+	<-s.begin
+	n, err := s.WriteCloser.Write(b)
+	<-s.end
+	return n, err
+}
+
+// While the interrupt waits for another write to end, the turn it was meant for
+// may end and the next one start. That one is left alone.
+func TestInterrupt_NextTurnStartedMeanwhile(t *testing.T) {
+	// With "late" the first turn has not started yet when the interrupt comes.
+	for _, text := range []string{"stoptext", "late stoptext"} {
+		t.Run(text, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.sendLine(t, lineOne, text, false)
+			r := h.record(t, 0)
+			if text == "stoptext" {
+				r.waitFor(t, assistant.EventTextDelta, 3)
+			}
+			begin, end := make(chan struct{}), make(chan struct{})
+			h.m.mu.Lock()
+			p := h.m.convs[h.conv].proc
+			p.stdin = heldStdin{p.stdin, begin, end}
+			h.m.mu.Unlock()
+			sent := make(chan error, 1)
+			go func() {
+				_, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{Text: "hold", LineID: lineTwo, Steer: true})
+				sent <- err
+			}()
+			for !h.writing() {
+				time.Sleep(time.Millisecond)
+			}
+			ctx := newWatchedContext()
+			done := h.startInterrupt(ctx, false)
+			<-ctx.waits
+			r.waitFor(t, assistant.EventTextDelta, 3)
+			close(begin)
+			r.waitFor(t, assistant.EventToolStarted, 1)
+			close(end)
+			if err := <-sent; err != nil {
+				t.Fatal(err)
+			}
+			checkInterrupt(t, <-done, assistant.InterruptResult{})
+			h.sendLine(t, lineThree, "go", true)
+			wantSteps(t, r.waitFor(t, assistant.EventTurnDone, 2),
+				"started "+lineOne, "turn_done busy", "started "+lineTwo, "started "+lineThree, "turn_done")
+			h.waitTexts(t, text, "hold", "go")
+		})
+	}
+}
+
+// writing is whether a write to the conversation's process is out.
+func (h *harness) writing() bool {
+	h.m.mu.Lock()
+	defer h.m.mu.Unlock()
+	return h.m.convs[h.conv].proc.writing
+}
+
+// A dropped line is named by its lifecycle line and by the interrupt's answer.
+// Whichever comes first is told, once, and frees the process.
+func TestManager_LineDroppedByAnAnswer(t *testing.T) {
+	line := Output{Line: &LineState{ID: lineOne, State: "cancelled"}}
+	answer := Output{Control: &ControlAnswer{RequestID: "r1", OK: true, Cancelled: []string{lineOne}}}
+	for name, outs := range map[string][]Output{"answer first": {answer, line}, "line first": {line, answer}} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.sendLine(t, lineOne, "stuck", false)
+			r := h.record(t, 0)
+			h.m.mu.Lock()
+			c := h.m.convs[h.conv]
+			for i, out := range outs {
+				h.m.handle(c, c.proc, out)
+				if c.proc.busy() {
+					t.Errorf("busy after output %d", i)
+				}
+			}
+			h.m.mu.Unlock()
+			if !h.idleArmed() {
+				t.Fatal("the idle timer is not armed on a free process")
+			}
+			if err := h.m.Stop(context.Background(), h.conv); err != nil {
+				t.Fatal(err)
+			}
+			wantSteps(t, r.waitFor(t, assistant.EventProcessExited, 1), "cancelled "+lineOne, "idle")
+		})
+	}
 }
 
 func TestInterrupt_TwoAtOnce(t *testing.T) {
@@ -376,7 +477,7 @@ func TestInterrupt_ProcessGoneMeanwhile(t *testing.T) {
 	}
 	for name, end := range cases {
 		t.Run(name, func(t *testing.T) {
-			h := newHarness(t, func(c *Config) { c.InterruptWait = time.Hour })
+			h := newHarness(t, nil)
 			h.sendLine(t, lineOne, "mute hold", false)
 			r := h.record(t, 0)
 			done := h.startInterrupt(context.Background(), false)
@@ -411,7 +512,7 @@ func TestInterrupt_WriteFails(t *testing.T) {
 
 // A caller that gives up leaves the turn as it is.
 func TestInterrupt_ContextEnds(t *testing.T) {
-	h := newHarness(t, func(c *Config) { c.InterruptWait = time.Hour })
+	h := newHarness(t, nil)
 	h.sendLine(t, lineOne, "mute hold", false)
 	r := h.record(t, 0)
 	ctx, cancel := context.WithCancel(context.Background())

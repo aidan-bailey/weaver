@@ -115,6 +115,7 @@ type fakeInput struct {
 //   - "mute" never answers a control request, "refuse" answers it with an error;
 //     both carry on.
 //   - "halfway" gives a stopped turn's text, then no answer and no result.
+//   - "tacit" names the lines an interrupt drops in its answer alone.
 //   - "overtaken" ends the turn well and answers the interrupt after it.
 type fakeCLI struct {
 	mu       sync.Mutex // out
@@ -229,7 +230,9 @@ func (f *fakeCLI) answer(in fakeInput) {
 	dropped := []string{}
 	if in.Request.CancelQueued {
 		for _, w := range f.waiting {
-			f.lifecycle(w.UUID, "cancelled")
+			if !f.said("tacit") {
+				f.lifecycle(w.UUID, "cancelled")
+			}
 			dropped = append(dropped, w.UUID)
 		}
 		f.waiting = nil
@@ -416,6 +419,9 @@ func newHarness(t *testing.T, mut func(*Config)) *harness {
 		ClaudePath: os.Args[0], WeaverMCPPath: "weaver-mcp", WeaverURL: "http://api:8080", SelfPath: "assistant",
 		WorkRoot: t.TempDir(), ApprovalSocket: filepath.Join(sockDir, "a.sock"),
 		IdleTimeout: time.Hour, ApprovalTimeout: time.Hour, BufferTurns: 2,
+		// No interrupt runs into a limit, however slow the machine, unless its
+		// test sets a short one.
+		StartWait: time.Hour, InterruptWait: time.Hour, SettleWait: time.Hour,
 	}
 	if mut != nil {
 		mut(&cfg)
@@ -544,6 +550,22 @@ func (r *recorder) waitFor(t *testing.T, typ assistant.EventType, n int) []assis
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %d %s; got %v", n, typ, types(r.snapshot()))
+	return nil
+}
+
+// waitForTurnOf waits until the turn that took the line in has ended.
+func (r *recorder) waitForTurnOf(t *testing.T, id string) []assistant.Event {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		evs := r.snapshot()
+		started := slices.IndexFunc(evs, func(e assistant.Event) bool {
+			return e.LineID == id && e.State == assistant.LineStarted
+		})
+		if started >= 0 && count(evs[started:], assistant.EventTurnDone) > 0 {
+			return evs
+		}
+	}
+	t.Fatalf("timed out waiting for the turn of line %s; got %q", id, steps(r.snapshot()))
 	return nil
 }
 
@@ -1911,10 +1933,8 @@ func TestManager_SteerRacesAStop(t *testing.T) {
 			}
 			var evs []assistant.Event
 			if err == nil {
-				evs = r.waitFor(t, assistant.EventTurnDone, 2)
-				if !slices.Contains(steps(evs), "started "+lineTwo) {
-					t.Fatalf("the accepted steer never ran: %v", types(evs))
-				}
+				// The turn on other settings may have run before it.
+				evs = r.waitForTurnOf(t, lineTwo)
 			} else {
 				evs = r.waitFor(t, assistant.EventProcessExited, 1)
 			}

@@ -62,6 +62,12 @@ func mcpApprove(ctx context.Context) error {
 	return runner.ServeApprovalMCP(ctx, env("ASSISTANT_APPROVAL_SOCKET", "/tmp/assistant-approve.sock"), user, os.Stdin, os.Stdout)
 }
 
+// loggerContext is the base context of a server's requests. It carries the
+// logger, without which log.Ctx in a handler writes nothing.
+func loggerContext(net.Listener) context.Context {
+	return log.Logger.WithContext(context.Background())
+}
+
 func serve(ctx context.Context) error {
 	token := strings.TrimSpace(os.Getenv("ASSISTANT_TOKEN"))
 	if token == "" {
@@ -98,7 +104,7 @@ func serve(ctx context.Context) error {
 	if err := os.Chmod(socket, 0o600); err != nil {
 		return fmt.Errorf("restricting the approval socket: %w", err)
 	}
-	approvals := &http.Server{Handler: runner.NewApprovalSocketHandler(m), ReadHeaderTimeout: 10 * time.Second}
+	approvals := &http.Server{Handler: runner.NewApprovalSocketHandler(m), ReadHeaderTimeout: 10 * time.Second, BaseContext: loggerContext}
 	go func() {
 		if err := approvals.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error().Err(err).Msg("approval socket")
@@ -112,6 +118,7 @@ func serve(ctx context.Context) error {
 		Addr:              env("ASSISTANT_LISTEN", ":7431"),
 		Handler:           runner.NewServer(m, token, 15*time.Second, status),
 		ReadHeaderTimeout: 10 * time.Second,
+		BaseContext:       loggerContext,
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- api.ListenAndServe() }()

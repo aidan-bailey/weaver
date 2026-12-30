@@ -436,16 +436,26 @@ func (m *Manager) read(c *conversation, p *process, stdout io.Reader) {
 // subscribers and whoever waits. Caller holds m.mu.
 func (m *Manager) handle(c *conversation, p *process, out Output) {
 	wasBusy := p.busy()
+	apply := func(id, state string) {
+		if state := p.lines.apply(id, state); state != "" {
+			m.emit(c, assistant.Event{Type: assistant.EventLine, LineID: id, State: state})
+		}
+	}
 	if l := out.Line; l != nil {
-		if state := p.lines.apply(l.ID, l.State); state != "" {
-			m.emit(c, assistant.Event{Type: assistant.EventLine, LineID: l.ID, State: state})
+		apply(l.ID, l.State)
+	}
+	if a := out.Control; a != nil {
+		// Each dropped line has a lifecycle line of its own too. Whichever comes
+		// second changes nothing.
+		for _, id := range a.Cancelled {
+			apply(id, "cancelled")
 		}
-		// A turn's last lifecycle line comes after its result, which already
-		// ended the line; this is a line dropped with no result to follow.
-		if wasBusy && !p.busy() {
-			m.emit(c, assistant.Event{Type: assistant.EventIdle})
-			m.armIdle(c, p)
-		}
+	}
+	// A turn's last lifecycle line comes after its result, which already ended
+	// the line; this is a line dropped with no result to follow.
+	if out.TurnEnd == nil && wasBusy && !p.busy() {
+		m.emit(c, assistant.Event{Type: assistant.EventIdle})
+		m.armIdle(c, p)
 	}
 	if end := out.TurnEnd; end != nil {
 		p.ended++

@@ -4,7 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"regexp"
-	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -24,6 +24,7 @@ const (
 	MemoryMaxLiveFiles        = 2000
 	MemoryIndexMaxLines       = 200
 	MemoryIndexMaxBytes       = 25000
+	MemoryIndexShortLineBytes = 250 // a longer line is shortened when the index doesn't fit whole
 	MemoryHistoryDefaultLimit = 50
 	MemoryHistoryMaxLimit     = 100
 	MemorySearchDefaultLimit  = 10
@@ -159,39 +160,106 @@ func memoryScalar(v string) string {
 }
 
 // buildMemoryIndex generates MEMORY.md from the live files: one
-// "- [name](path) — description" line per file, by path, within 200 lines and
-// 25,000 bytes. truncated reports dropped lines.
-func buildMemoryIndex(files []model.MemoryVersion) (index string, truncated bool) {
-	sorted := make([]model.MemoryVersion, len(files))
-	copy(sorted, files)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Path < sorted[j].Path })
-	return writeMemoryIndex(sorted)
+// "- [name](path) — description" line per file, in the order of
+// rankMemoryFiles, within 200 lines and 25,000 bytes. When the lines don't fit
+// whole, long ones are shortened; when they still don't, the index is cut and
+// its last line says what is missing. truncated reports a cut index.
+func buildMemoryIndex(files []model.MemoryVersion, view *memoryFactView) (index string, truncated bool) {
+	ranked := rankMemoryFiles(files, view)
+	lines := make([]string, len(ranked))
+	for _, limit := range []int{0, MemoryIndexShortLineBytes} {
+		size := 0
+		for i, r := range ranked {
+			lines[i] = memoryIndexLine(r.file, limit) + "\n"
+			size += len(lines[i])
+		}
+		if len(lines) <= MemoryIndexMaxLines && size <= MemoryIndexMaxBytes {
+			return strings.Join(lines, ""), false
+		}
+	}
+	n, size := 0, 0
+	for n < len(lines) && n < MemoryIndexMaxLines-1 && size+len(lines[n]) <= MemoryIndexMaxBytes {
+		size += len(lines[n])
+		n++
+	}
+	closing := memoryIndexClosing(ranked[n:])
+	for n > 0 && size+len(closing) > MemoryIndexMaxBytes {
+		n--
+		size -= len(lines[n])
+		closing = memoryIndexClosing(ranked[n:])
+	}
+	return strings.Join(lines[:n], "") + closing, true
 }
 
-// writeMemoryIndex writes one index line per file in the given order, stopping
-// at the line and byte caps; truncated reports that a line was dropped.
-func writeMemoryIndex(ordered []model.MemoryVersion) (index string, truncated bool) {
-	var b strings.Builder
-	lines := 0
-	for _, f := range ordered {
-		content := ""
-		if f.Content != nil {
-			content = *f.Content
-		}
-		name, desc := memoryFrontmatter(content)
-		if name == "" {
-			name = strings.TrimSuffix(f.Path, ".md")
-		}
-		line := "- [" + name + "](" + f.Path + ")"
-		if desc != "" {
-			line += " — " + desc
-		}
-		line += "\n"
-		if lines == MemoryIndexMaxLines || b.Len()+len(line) > MemoryIndexMaxBytes {
-			return b.String(), true
-		}
-		b.WriteString(line)
-		lines++
+// memoryIndexLine is a file's index line, without its newline: its frontmatter
+// name (else its path without .md) linked to its path, and its description.
+// With a positive limit a longer line has its description cut to fit, or
+// dropped; the link is always whole, so a very long path can pass the limit.
+func memoryIndexLine(f model.MemoryVersion, limit int) string {
+	name, desc := memoryFrontmatter(memoryContent(f))
+	if name == "" {
+		name = strings.TrimSuffix(f.Path, ".md")
 	}
-	return b.String(), false
+	link := "- [" + name + "](" + f.Path + ")"
+	line := link
+	if desc != "" {
+		line += " — " + desc
+	}
+	if limit <= 0 || len(line) <= limit {
+		return line
+	}
+	if len(link) > limit {
+		if len(f.Path) < len(name) {
+			name = f.Path
+		}
+		return "- [" + name + "](" + f.Path + ")"
+	}
+	short := cutAtWord(desc, limit-len(link)-len(" — ")-len("…"))
+	if short == "" {
+		return link
+	}
+	return link + " — " + short + "…"
+}
+
+// cutAtWord returns the longest first part of s that is at most limit bytes and
+// ends with a whole word, without the punctuation after it. Text with no space
+// in that part is cut between characters.
+func cutAtWord(s string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	if len(s) <= limit {
+		return s
+	}
+	end := limit
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	if s[end] != ' ' {
+		if i := strings.LastIndexByte(s[:end], ' '); i > 0 {
+			end = i
+		}
+	}
+	return strings.TrimRight(s[:end], " ,;:")
+}
+
+// memoryIndexClosing is the last line of a cut index: how many files of each
+// type it doesn't list, and what to do about it.
+func memoryIndexClosing(rest []rankedMemory) string {
+	var counts [len(memoryTypeNames)]int
+	for _, r := range rest {
+		counts[r.typ]++
+	}
+	var parts []string
+	for typ, n := range counts {
+		if n > 0 {
+			parts = append(parts, strconv.Itoa(n)+" "+memoryTypeNames[typ])
+		}
+	}
+	files := " more memory files are"
+	if len(rest) == 1 {
+		files = " more memory file is"
+	}
+	return "(" + strconv.Itoa(len(rest)) + files + " not listed here: " + strings.Join(parts, ", ") +
+		". Search the memory folder for a topic before concluding that nothing is recorded about it.)\n"
 }

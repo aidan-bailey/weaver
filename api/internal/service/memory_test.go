@@ -214,7 +214,7 @@ func TestMemoryList_BuildsIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, _ := buildMemoryIndex(e.store.current)
+	want := "- [a](a.md)\n- [Bee](b.md)\n"
 	if len(set.Files) != 2 || set.Index != want || set.IndexTruncated {
 		t.Errorf("set = %+v, want two files and index %q", set, want)
 	}

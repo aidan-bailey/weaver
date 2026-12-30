@@ -75,7 +75,7 @@ func TestRankedIndex_TypeOrder(t *testing.T) {
 		rankFile("d-user.md", "user", 1), rankFile("e-fb.md", "feedback", 1),
 		memFile("f-none.md", "no frontmatter"),
 	}
-	idx, trunc := buildRankedMemoryIndex(files, computeFactView(newFactFixture().g))
+	idx, trunc := buildMemoryIndex(files, computeFactView(newFactFixture().g))
 	want := []string{"e-fb.md", "d-user.md", "c-proj.md", "b-ref.md", "a-other.md", "f-none.md"}
 	if got := indexPaths(idx); !samePaths(got, want) || trunc {
 		t.Errorf("order = %v (truncated %v), want %v", got, trunc, want)
@@ -92,7 +92,7 @@ func TestRankedIndex_FlaggedSinkWithinType(t *testing.T) {
 		rankFile("fb-flagged.md", "feedback", 9),
 		rankFile("fb-clean.md", "feedback", 1),
 	}
-	idx, _ := buildRankedMemoryIndex(files, computeFactView(x.g))
+	idx, _ := buildMemoryIndex(files, computeFactView(x.g))
 	// A flagged feedback file sinks below the unflagged feedback one, but stays above user.
 	want := []string{"fb-clean.md", "fb-flagged.md", "user-clean.md"}
 	if got := indexPaths(idx); !samePaths(got, want) {
@@ -105,7 +105,7 @@ func TestRankedIndex_RecencyThenPathTiebreak(t *testing.T) {
 		rankFile("old.md", "project", 1), rankFile("z-same.md", "project", 5),
 		rankFile("a-same.md", "project", 5), rankFile("new.md", "project", 9),
 	}
-	idx, _ := buildRankedMemoryIndex(files, computeFactView(newFactFixture().g))
+	idx, _ := buildMemoryIndex(files, computeFactView(newFactFixture().g))
 	want := []string{"new.md", "a-same.md", "z-same.md", "old.md"}
 	if got := indexPaths(idx); !samePaths(got, want) {
 		t.Errorf("order = %v, want %v", got, want)
@@ -120,51 +120,110 @@ func TestRankedIndex_LeavesOutAllInvalid(t *testing.T) {
 		rankFile("dead.md", "feedback", 1), rankFile("fine.md", "feedback", 1),
 		rankFile("nofacts.md", "feedback", 1), // not in the graph at all
 	}
-	idx, _ := buildRankedMemoryIndex(files, computeFactView(x.g))
+	idx, _ := buildMemoryIndex(files, computeFactView(x.g))
 	want := []string{"fine.md", "nofacts.md"}
 	if got := indexPaths(idx); !samePaths(got, want) {
 		t.Errorf("paths = %v, want %v (dead.md left out, a file with no facts kept)", got, want)
 	}
 }
 
-func TestRankedIndex_Caps(t *testing.T) {
-	view := computeFactView(newFactFixture().g)
-	var files []model.MemoryVersion
-	for i := 0; i < 201; i++ {
-		files = append(files, memFile(fmt.Sprintf("f%03d.md", i), ""))
+func TestMemoryWrittenAt(t *testing.T) {
+	received := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	wrote := time.Date(2026, 8, 5, 9, 30, 0, 123e6, time.UTC)
+	const old = "2026-08-05T09:30:00.123Z"
+	for _, c := range []struct {
+		name     string
+		version  int
+		agent    string
+		modified string
+		want     time.Time
+	}{
+		{"an edited file: when the edit arrived", 2, "loom-watcher", old, received},
+		{"never edited: the date it records", 1, "loom-watcher", old, wrote},
+		{"an import: the date it records", 1, "loom-import", old, wrote},
+		{"a recorded date after the version", 1, "claude", "2027-01-01T00:00:00Z", received},
+		{"an import with a date after the version", 1, "loom-import", "2027-01-01T00:00:00Z", received},
+		{"no recorded date", 1, "claude", "", received},
+		{"a malformed date", 1, "claude", "last Tuesday", received},
+		{"no recorded date and no agent", 1, "", "", received},
+		{"an import with no recorded date", 1, "loom-import", "", time.Time{}},
+		{"an import with a malformed date", 1, "loom-import", "last Tuesday", time.Time{}},
+	} {
+		f := memFile("a.md", "---\nmetadata:\n  modified: "+c.modified+"\n---\n")
+		f.Version, f.CreatedAt = c.version, received
+		if c.agent != "" {
+			f.Agent = &c.agent
+		}
+		if got := memoryWrittenAt(f); !got.Equal(c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
 	}
-	idx, trunc := buildRankedMemoryIndex(files, view)
-	if n := strings.Count(idx, "\n"); n != 200 || !trunc {
-		t.Errorf("lines = %d, truncated = %v; want 200, true", n, trunc)
-	}
-
-	files = nil
-	desc := strings.Repeat("d", 300)
-	for i := 0; i < 100; i++ {
-		files = append(files, memFile(fmt.Sprintf("f%03d.md", i), "---\ndescription: "+desc+"\n---\n"))
-	}
-	idx, trunc = buildRankedMemoryIndex(files, view)
-	if len(idx) > 25000 || !trunc || !strings.HasSuffix(idx, "\n") {
-		t.Errorf("bytes = %d, truncated = %v, whole lines = %v", len(idx), trunc, strings.HasSuffix(idx, "\n"))
+	top := memFile("a.md", "---\nmodified: "+old+"\n---\n")
+	top.Version, top.CreatedAt = 1, received
+	if got := memoryWrittenAt(top); !got.Equal(wrote) {
+		t.Errorf("top-level modified: %v, want %v", got, wrote)
 	}
 }
 
-func TestRankedIndex_LineMatchesFrontmatterIndex(t *testing.T) {
-	files := []model.MemoryVersion{memFile("b.md", "---\nname: Bee\ndescription: \"the b one\"\n---\nbody"), memFile("a.md", "plain")}
-	ranked, _ := buildRankedMemoryIndex(files, computeFactView(newFactFixture().g))
-	plain, _ := buildMemoryIndex(files)
-	// Same two lines, in the ranked order (both untyped and equally old: by path).
-	if ranked != plain {
-		t.Errorf("ranked = %q, plain = %q", ranked, plain)
+func rankedPaths(files []model.MemoryVersion, view *memoryFactView) []string {
+	var out []string
+	for _, r := range rankMemoryFiles(files, view) {
+		out = append(out, r.file.Path)
+	}
+	return out
+}
+
+func TestRankMemoryFiles_DealsInTurns(t *testing.T) {
+	var files []model.MemoryVersion
+	for _, c := range []struct {
+		typ string
+		n   int
+	}{{"", 1}, {"reference", 1}, {"project", 3}, {"user", 2}, {"feedback", 5}} {
+		for i := 1; i <= c.n; i++ {
+			letter := "o"
+			if c.typ != "" {
+				letter = c.typ[:1]
+			}
+			files = append(files, rankFile(fmt.Sprintf("%s%d.md", letter, i), c.typ, 1))
+		}
+	}
+	want := []string{
+		"f1.md", "f2.md", "u1.md", "p1.md", "r1.md", "o1.md",
+		"f3.md", "f4.md", "u2.md", "p2.md",
+		"f5.md", "p3.md",
+	}
+	if got := rankedPaths(files, nil); !samePaths(got, want) {
+		t.Errorf("order = %v, want %v", got, want)
+	}
+}
+
+func TestRankMemoryFiles_WithinType(t *testing.T) {
+	x := newFactFixture()
+	flagFact(x, "flagged.md", true, false)
+	imported := func(path string) model.MemoryVersion {
+		f, agent := rankFile(path, "project", 20), "loom-import"
+		f.Version, f.Agent = 1, &agent
+		return f
+	}
+	files := []model.MemoryVersion{
+		rankFile("flagged.md", "project", 28), imported("b-undated.md"), imported("a-undated.md"),
+		rankFile("older.md", "project", 2), rankFile("newest.md", "project", 9),
+	}
+	want := []string{"newest.md", "older.md", "a-undated.md", "b-undated.md", "flagged.md"}
+	if got := rankedPaths(files, computeFactView(x.g)); !samePaths(got, want) {
+		t.Errorf("order = %v, want %v", got, want)
 	}
 }
 
 func TestMemoryService_ListRankedOnlyWhenCaughtUp(t *testing.T) {
 	ctx := context.Background()
 	x := newFactFixture()
+	flagFact(x, "dead.md", true, true)
 	x.file("a.md", 1)
 	x.file("b.md", 1)
-	files := []model.MemoryVersion{rankFile("a.md", "project", 1), rankFile("b.md", "feedback", 1)}
+	files := []model.MemoryVersion{
+		rankFile("a.md", "project", 1), rankFile("b.md", "feedback", 1), rankFile("dead.md", "feedback", 1),
+	}
 
 	for _, c := range []struct {
 		name       string
@@ -173,7 +232,7 @@ func TestMemoryService_ListRankedOnlyWhenCaughtUp(t *testing.T) {
 		wantOrder  []string
 	}{
 		{"caught up", true, "ranked", []string{"b.md", "a.md"}},
-		{"still catching up", false, "frontmatter", []string{"a.md", "b.md"}},
+		{"still catching up", false, "frontmatter", []string{"b.md", "dead.md", "a.md"}},
 	} {
 		e := newFactsEnv(&memFacts{graph: x.g, status: &model.MemoryGraphRepoStatus{CaughtUp: c.caughtUp}}, &memGraphStatus{up: true})
 		e.store.current = files
@@ -186,11 +245,11 @@ func TestMemoryService_ListRankedOnlyWhenCaughtUp(t *testing.T) {
 		}
 	}
 
-	// Graphiti off: the frontmatter order.
+	// Graphiti off: the same order, with no facts to leave a file out.
 	e := newFactsEnv(nil, nil)
 	e.store.current = files
 	set, err := e.svc.List(ctx, e.info, e.repoID, false)
-	if err != nil || set.IndexSource != "frontmatter" || !samePaths(indexPaths(set.Index), []string{"a.md", "b.md"}) {
+	if err != nil || set.IndexSource != "frontmatter" || !samePaths(indexPaths(set.Index), []string{"b.md", "dead.md", "a.md"}) {
 		t.Errorf("disabled: %+v, %v", set, err)
 	}
 }

@@ -413,7 +413,7 @@ func (s *MemoryService) factsForList(ctx context.Context, repoID uuid.UUID, set 
 	}
 	set.OpenProposals = st.OpenProposals
 	if st.CaughtUp {
-		set.Index, set.IndexTruncated = buildRankedMemoryIndex(set.Files, view)
+		set.Index, set.IndexTruncated = buildMemoryIndex(set.Files, view)
 		set.IndexSource = MemoryIndexRanked
 	}
 	return nil

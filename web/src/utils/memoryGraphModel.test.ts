@@ -122,6 +122,25 @@ describe('graphModel', () => {
   })
 })
 
+describe('graphModel on a filled stage', () => {
+  const many = (count: number, weight?: number) => ({
+    entities: Array.from({ length: count }, (_, i) => ({ id: `e${i}`, name: `n${i}`, weight })),
+    facts: [],
+  })
+  const first = (count: number, weight?: number) => graphModel(many(count, weight), true).nodes.get('e0')!
+  it('sizes a dot and its name by its share of all dots, so more dots are smaller ones', () => {
+    expect(first(100, 24)).toMatchObject({ size: 7, labelSize: nodeLabelSize(25), facts: 0 })
+    expect(first(400, 24).size).toBe(4.5)
+    expect(first(4, 24).size).toBe(14) // the cap
+  })
+  it('keeps a dot without links from being a speck', () => {
+    expect(first(1).size).toBe(12)
+  })
+  it('is off by default', () => {
+    expect(graphModel(many(400, 24)).nodes.get('e0')!.size).toBe(nodeRadius(24))
+  })
+})
+
 describe('diffModels', () => {
   const next: MemoryGraph = {
     ...fixture,

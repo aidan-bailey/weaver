@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { boxOf, connectedComponents, packBlock, placeMainRow, splitComponents, unitPerPixel, usableView } from './memoryGraphPacking'
+import {
+  boxOf,
+  cameraToFill,
+  connectedComponents,
+  nameSide,
+  packBlock,
+  placeMainRow,
+  splitComponents,
+  unitPerPixel,
+  upright,
+  usableView,
+} from './memoryGraphPacking'
 
 describe('usableView', () => {
   it('falls back to 1200×600 for a 0×0 container, then takes off the stage padding', () => {
@@ -80,5 +91,46 @@ describe('placeMainRow', () => {
     const positions = { a: { x: 0, y: 0 }, b: { x: 100, y: 50 }, c: { x: 7, y: 7 } }
     const placed = placeMainRow([['a', 'b'], ['c']], positions)
     expect(placed.c.x - 100).toBeCloseTo(4)
+  })
+})
+
+describe('cameraToFill', () => {
+  // 740×540 inside the padding
+  const stage = { width: 800, height: 600 }
+  const flat = { minX: 0, minY: 0, maxX: 1, maxY: 0.25 }
+  it('looks at the middle of the box, at the ratio that fits its width or its height, whichever needs more', () => {
+    expect(cameraToFill(flat, 740, stage, 30)).toEqual({ x: 0.5, y: 0.125, ratio: 1 })
+    expect(cameraToFill(flat, 1110, stage, 30).ratio).toBeCloseTo(1.5)
+    expect(cameraToFill({ minX: 0, minY: 0, maxX: 0.25, maxY: 1 }, 540, stage, 30).ratio).toBeCloseTo(1)
+  })
+  it('gives ratio 1 where there is nothing to fit: a box without extent, a stage without a size', () => {
+    expect(cameraToFill({ minX: 0.3, minY: 0.7, maxX: 0.3, maxY: 0.7 }, 540, stage, 30)).toEqual({ x: 0.3, y: 0.7, ratio: 1 })
+    expect(cameraToFill(flat, 0, { width: 0, height: 0 }, 30).ratio).toBe(1)
+  })
+})
+
+describe('upright', () => {
+  it('turns the positions a quarter clockwise, so what stood left stands on top (y points up)', () => {
+    // -0 is the negation of an x of 0.
+    expect(upright({ left: { x: 0, y: 1 }, right: { x: 10, y: 3 } })).toEqual({ left: { x: 1, y: -0 }, right: { x: 3, y: -10 } })
+  })
+  it('turns an entity whose ID is a name of Object.prototype', () => {
+    expect(upright({ constructor: { x: 2, y: 5 } })).toEqual({ constructor: { x: 5, y: -2 } })
+  })
+})
+
+describe('nameSide', () => {
+  const side = (name: string, x: number, stageWidth: number) => nameSide(name, 12, 5, x, stageWidth)
+  it('leaves a name on the right while it fits there', () => {
+    expect(side('main()', 700, 800)).toBe('right')
+    expect(side('AgentSessionService.takeOver()', 560, 800)).toBe('right')
+  })
+  it('puts a name the right edge would cut on the left', () => {
+    expect(side('AgentSessionService.takeOver()', 600, 800)).toBe('left')
+    expect(side('AgentSessionService.takeOver()', 120, 200)).toBe('left')
+  })
+  it('keeps it on the right while the left has no more room', () => {
+    expect(side('AgentSessionService.takeOver()', 80, 200)).toBe('right')
+    expect(side('AgentSessionService.takeOver()', 100, 200)).toBe('right')
   })
 })

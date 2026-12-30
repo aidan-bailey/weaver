@@ -1,6 +1,8 @@
-// The geometry of the memory Graph view's layout, pure and free of any rendering library so the
-// layout worker and a Vitest suite can share it: connected components, the split into main
-// components and a block of small ones, and where each is placed. Sigma's y axis points up.
+// The geometry of the memory Graph view's layout and of a drawing that fills its stage, pure and free
+// of any rendering library so the layout worker, the canvas and a Vitest suite can share it: connected
+// components, the split into main components and a block of small ones, where each is placed, and for
+// a filled stage the turn for an upright one, the camera and the side of each name. Sigma's y axis
+// points up.
 import type { Point } from './memoryGraphModel'
 
 export interface View {
@@ -28,6 +30,9 @@ const BLOCK_MIN_WIDTH_PX = 120
 const PAIR_GAP_PX = 6
 const MAIN_GAP_FRACTION = 0.04
 const BLOCK_WIDTH_FRACTION = 0.3
+const NAME_GAP_PX = 4
+/** What a character of a name takes, as a share of its font size: an estimate, not a measure. */
+const NAME_CHAR_WIDTH = 0.6
 
 /** The part of the view graph units can fill: a 0×0 or non-finite view is `DEFAULT_VIEW`; the padding comes off each side. */
 export function usableView(view: View): View {
@@ -77,17 +82,21 @@ export function splitComponents(components: string[][]): { main: string[][]; sma
   return { main, small }
 }
 
-/** The bounding box of the positions of `ids`. */
-export function boxOf(positions: Record<string, Point>, ids: string[]): Box {
+/** The bounding box of the points. */
+export function boxAround(points: Point[]): Box {
   const box: Box = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity }
-  for (const id of ids) {
-    const p = positions[id]
+  for (const p of points) {
     box.minX = Math.min(box.minX, p.x)
     box.minY = Math.min(box.minY, p.y)
     box.maxX = Math.max(box.maxX, p.x)
     box.maxY = Math.max(box.maxY, p.y)
   }
   return box
+}
+
+/** The bounding box of the positions of `ids`. */
+export function boxOf(positions: Record<string, Point>, ids: string[]): Box {
+  return boxAround(ids.map((id) => positions[id]))
 }
 
 /** Graph units per pixel when the box is fitted to the usable view; a zero extent counts as 1. */
@@ -176,4 +185,30 @@ export function packBlock(small: string[][], radiusPx: (id: string) => number, u
     x += cell.w + gap
   }
   return positions
+}
+
+/** The positions turned a quarter clockwise, so what stood left stands on top. */
+export function upright(positions: Record<string, Point>): Record<string, Point> {
+  return Object.fromEntries(Object.entries(positions).map(([id, p]) => [id, { x: p.y, y: -p.x }]))
+}
+
+/**
+ * The camera that draws the box as large as the stage allows, with `padding` pixels free on every
+ * side. The box is in the renderer's framed units, of which one measures `pixelsPerUnit` at ratio 1.
+ * With nothing to fit (a box without extent, a stage without a size) the ratio is 1.
+ */
+export function cameraToFill(box: Box, pixelsPerUnit: number, stage: View, padding: number): { x: number; y: number; ratio: number } {
+  const across = ((box.maxX - box.minX) * pixelsPerUnit) / Math.max(1, stage.width - 2 * padding)
+  const up = ((box.maxY - box.minY) * pixelsPerUnit) / Math.max(1, stage.height - 2 * padding)
+  return { x: (box.minX + box.maxX) / 2, y: (box.minY + box.maxY) / 2, ratio: Math.max(across, up) || 1 }
+}
+
+/**
+ * The side of its dot a name goes to: right, or left where the stage's edge would cut it and the left
+ * has more room. `x` is the dot's middle and `radius` its radius, both in pixels on the stage.
+ */
+export function nameSide(name: string, labelSize: number, radius: number, x: number, stageWidth: number): 'left' | 'right' {
+  const needed = radius + NAME_GAP_PX + NAME_CHAR_WIDTH * labelSize * name.length
+  const room = stageWidth - x
+  return room < needed && x > room ? 'left' : 'right'
 }

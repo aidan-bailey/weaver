@@ -118,9 +118,12 @@ export function relationText(relation: string): string {
 /**
  * The model for a graph. A fact counts towards its source and, if different, its target, and only
  * when both entities exist; a fact naming a missing entity makes no edge. Parallel facts each keep
- * an edge. A node is sized by its entity's `weight`, else by that count.
+ * an edge. A node is sized by its entity's `weight`, else by that count. With `fillStage`, for a
+ * drawing that fills its stage, one is added to that and it is sized by its share of 100 among the
+ * entities: all dots together keep about the same area however many they are, and a dot without links
+ * is no speck.
  */
-export function graphModel(g: CanvasGraph): GraphModel {
+export function graphModel(g: CanvasGraph, fillStage = false): GraphModel {
   const known = new Set(g.entities.map((e) => e.id))
   const counts = new Map<string, number>()
   const edges = new Map<string, FactAttrs>()
@@ -140,7 +143,8 @@ export function graphModel(g: CanvasGraph): GraphModel {
   const nodes = new Map<string, EntityAttrs>()
   for (const e of g.entities) {
     const facts = counts.get(e.id) ?? 0
-    const weight = e.weight ?? facts
+    const own = e.weight ?? facts
+    const weight = fillStage ? ((own + 1) * 100) / g.entities.length : own
     nodes.set(e.id, { label: e.name, size: nodeRadius(weight), labelSize: nodeLabelSize(weight), facts })
   }
   return { nodes, edges }

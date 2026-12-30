@@ -2,7 +2,8 @@
 // graph. This module is the only one that imports `sigma`, `graphology`, `@sigma/node-border` and
 // `@sigma/utils`, and a view loads it with React.lazy, so none of them reach the main bundle. The
 // layout and the clustering run in the layout worker; this module imports only types from the layout
-// module, so ForceAtlas2, Louvain and Noverlap stay out of this chunk too.
+// module, so ForceAtlas2, Louvain and Noverlap stay out of this chunk too. From the packing module,
+// which imports no library, it takes the geometry of a filled stage.
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { MultiDirectedGraph } from 'graphology'
@@ -22,7 +23,7 @@ import {
   type NodePaint,
 } from '@/utils/memoryGraph'
 import { adoptCluster, assignClusterSlots, clusterSizes } from '@/utils/memoryGraphClusters'
-import type { LayoutRequest, LayoutResponse } from '@/utils/memoryGraphLayout'
+import type { LayoutPositions, LayoutRequest, LayoutResponse } from '@/utils/memoryGraphLayout'
 import {
   activeFocus,
   diffModels,
@@ -43,6 +44,7 @@ import {
   type IdSets,
   type Point,
 } from '@/utils/memoryGraphModel'
+import { boxAround, cameraToFill, nameSide, unitPerPixel, upright, type View } from '@/utils/memoryGraphPacking'
 
 export interface MemoryGraphCanvasProps {
   graph: CanvasGraph
@@ -57,6 +59,12 @@ export interface MemoryGraphCanvasProps {
   label: string
   /** Whether links end in an arrowhead (by default they do). Read once, at mount. */
   arrowheads?: boolean
+  /**
+   * Draws over the whole stage, for graphs of any size: the camera fills it, a stage taller than wide
+   * gets its layout upright, dots are sized by how many there are, small ones may be named, and a name
+   * the right edge would cut goes left. Off by default. Read once, at mount.
+   */
+  fillStage?: boolean
   onFactClick: (factId: string) => void
   onEntityClick: (entityId: string) => void
   onBackgroundClick: () => void
@@ -90,7 +98,8 @@ export interface MemoryGraphTestHandle {
 // Every node and link also carries its colours for the theme (see `paint`); a node also carries its
 // cluster and the palette slot that cluster was given (both null while it has none).
 type Flat<T> = { [K in keyof T]: T[K] }
-type NodeAttrs = Flat<EntityAttrs & Point & NodePaint & { cluster: number | null; slot: number | null }>
+type NameSide = ReturnType<typeof nameSide>
+type NodeAttrs = Flat<EntityAttrs & Point & NodePaint & { cluster: number | null; slot: number | null; labelPosition?: NameSide }>
 type EdgeAttrs = Flat<FactAttrs & LinkPaint>
 type Graph = MultiDirectedGraph<NodeAttrs, EdgeAttrs>
 type Handlers = Pick<MemoryGraphCanvasProps, 'onFactClick' | 'onEntityClick' | 'onBackgroundClick'>
@@ -144,13 +153,16 @@ function paint(graph: Graph, colors: GraphColors) {
  * forced on only for an `anchor`; a link's label shows when `focused`, or `zoomed` in (the camera past
  * `RELATION_LABEL_RATIO`).
  *
- * No style value is a function: colours come from the attributes `paint` sets, and the rest from
- * item state (`whenState`). Sigma then classes the styles as depending on item state only, so a
- * state change restyles just the items whose state changed, and graph-state flips (its own
- * `hasHovered`, `isPanning`, `isZooming`) restyle nothing. A link's colours by kind are worked out
- * once per link, by `linkPaint`, so the styles only choose among its resting, focused and faded ones.
+ * With `fillStage` the dots may be small, so the density rule alone chooses which are named.
+ *
+ * No style value is a function: colours come from the attributes `paint` sets, a name's side from the
+ * node's `labelPosition` (the right without one), and the rest from item state (`whenState`). Sigma
+ * then classes the styles as depending on item state only, so a state change restyles just the items
+ * whose state changed, and graph-state flips (its own `hasHovered`, `isPanning`, `isZooming`) restyle
+ * nothing. A link's colours by kind are worked out once per link, by `linkPaint`, so the styles only
+ * choose among its resting, focused and faded ones.
  */
-function createRenderer(graph: Graph, container: HTMLElement, arrowheads: boolean) {
+function createRenderer(graph: Graph, container: HTMLElement, { arrowheads, fillStage }: { arrowheads: boolean; fillStage: boolean }) {
   const fontFamily = getComputedStyle(document.body).fontFamily
   return new Sigma(graph, container, {
     settings: {
@@ -163,7 +175,7 @@ function createRenderer(graph: Graph, container: HTMLElement, arrowheads: boolea
       // Lets the 0.6 px faded links draw (the default minimum is 1 px).
       minEdgeThickness: 0.5,
       // At the overview the hubs are named; zooming in names more.
-      labelRenderedSizeThreshold: 7,
+      labelRenderedSizeThreshold: fillStage ? 0 : 7,
       labelDensity: 0.6,
       labelGridCellSize: 120,
     },
@@ -211,6 +223,7 @@ function createRenderer(graph: Graph, container: HTMLElement, arrowheads: boolea
         label: { attribute: 'label' },
         labelColor: { attribute: 'labelColor' },
         labelSize: { attribute: 'labelSize' },
+        labelPosition: { attribute: 'labelPosition', defaultValue: 'right' },
         labelBackgroundColor: { attribute: 'labelBackgroundColor' },
         labelBackgroundPadding: 3,
         labelFont: fontFamily,
@@ -270,6 +283,39 @@ function fitTo(renderer: Renderer, nodes: string[], animate: boolean, onError?: 
   fitViewportToNodes(renderer as unknown as Sigma, nodes, { animate }).catch((err: unknown) => {
     onError?.(err instanceof Error ? err : new Error(String(err)))
   })
+}
+
+/**
+ * `fitTo` for a canvas that fills its stage, which `fitTo` can't do: `fitViewportToNodes` applies a
+ * correction for the graph's and the stage's shapes that Sigma's projection applies already, so a graph
+ * flatter than a wide stage is drawn into the stage's shorter side.
+ */
+function fillTo(renderer: Renderer, nodes: string[], animate: boolean) {
+  const points = nodes.flatMap((id) => renderer.getNodeDisplayData(id) ?? [])
+  if (points.length === 0) return
+  // What one framed unit measures at ratio 1, by Sigma's own projection.
+  const cameraState = { x: 0, y: 0, angle: 0, ratio: 1 }
+  const onStage = (x: number) => renderer.framedGraphToViewport({ x, y: 0 }, { cameraState }).x
+  const fill = cameraToFill(boxAround(points), onStage(1) - onStage(0), renderer.getDimensions(), renderer.getStagePadding())
+  const camera = renderer.getCamera()
+  if (animate) void camera.animate({ ...fill, angle: 0 })
+  else camera.setState({ ...fill, angle: 0 })
+}
+
+/**
+ * The side of each laid-out dot's name on a stage the graph fills: `fillTo` puts the middle of the
+ * positions' box in the middle of the stage, at the scale `unitPerPixel` gives.
+ */
+function nameSides(nodes: Map<string, EntityAttrs>, positions: LayoutPositions, stage: View): Map<string, NameSide> {
+  const box = boxAround(Object.values(positions))
+  const units = unitPerPixel(box, stage)
+  const middle = (box.minX + box.maxX) / 2
+  const sides = new Map<string, NameSide>()
+  for (const [id, n] of nodes) {
+    const p = positions[id]
+    if (p) sides.set(id, nameSide(n.label, n.labelSize, n.size, stage.width / 2 + (p.x - middle) / units, stage.width))
+  }
+  return sides
 }
 
 /** The closest the camera zooms for a found entity (a smaller ratio is closer); it never zooms back out. */
@@ -420,6 +466,7 @@ export default function MemoryGraphCanvas({
   onEntityClick,
   onBackgroundClick,
   arrowheads = true,
+  fillStage = false,
 }: MemoryGraphCanvasProps) {
   const { t } = useTranslation()
   const containerRef = useRef<HTMLDivElement>(null)
@@ -428,9 +475,10 @@ export default function MemoryGraphCanvas({
   const workerRef = useRef<Worker | null>(null)
   // Replaces the layout worker with a fresh one, dropping whatever it was computing.
   const respawnRef = useRef<(() => void) | null>(null)
-  // The model drawn, or null until the first layout lands; the latest layout request.
+  // The model drawn, or null until the first layout lands; the latest layout request, and whether its
+  // answer is to be turned upright.
   const modelRef = useRef<GraphModel | null>(null)
-  const pendingRef = useRef<{ id: number; model: GraphModel } | null>(null)
+  const pendingRef = useRef<{ id: number; model: GraphModel; turned: boolean } | null>(null)
   // The first layout's cluster slots and sizes, which a merge reads to place a new node in a cluster.
   const clustersRef = useRef<ClusterState>({ slots: new Map(), sizes: new Map() })
   const nextRequestRef = useRef(1)
@@ -442,8 +490,8 @@ export default function MemoryGraphCanvas({
   const handlers = useRef<Handlers>({ onFactClick, onEntityClick, onBackgroundClick })
   const colorsRef = useRef(colors)
   const visibleRef = useRef(visible)
-  // Never updated: the renderer is made once, at mount, so a later change of `arrowheads` does nothing.
-  const arrowheadsRef = useRef(arrowheads)
+  // Never updated: the renderer is made once, at mount, so a later change of either does nothing.
+  const lookRef = useRef({ arrowheads, fillStage })
   // The hovered entity, the selection and what they light, for the hover handlers and the effects.
   const focusRef = useRef<FocusTracker>({ hovered: null, selected, lit: null, anchors: null })
   // Whether the camera is zoomed in past `RELATION_LABEL_RATIO`, which every link's `zoomed` state follows.
@@ -465,7 +513,7 @@ export default function MemoryGraphCanvas({
     let live = true
     mounts += 1
     const g: Graph = new MultiDirectedGraph<NodeAttrs, EdgeAttrs>()
-    const renderer = createRenderer(g, container, arrowheadsRef.current)
+    const renderer = createRenderer(g, container, lookRef.current)
     container.style.background = colorsRef.current.background
     const fail = (err: Error) => {
       if (live) setLayoutError(err)
@@ -481,7 +529,9 @@ export default function MemoryGraphCanvas({
         if (!live || !pending || e.data.id !== pending.id) return
         pendingRef.current = null
         try {
-          const { model } = pending
+          const { model, turned } = pending
+          const positions = turned ? upright(e.data.positions) : e.data.positions
+          const sides = lookRef.current.fillStage ? nameSides(model.nodes, positions, renderer.getDimensions()) : null
           const scale = seedScale(model.nodes.size)
           const { clusters } = e.data
           const slots = assignClusterSlots(clusters, (id) => model.nodes.get(id)?.facts ?? 0)
@@ -489,7 +539,15 @@ export default function MemoryGraphCanvas({
           for (const [id, attrs] of model.nodes) {
             const cluster = clusters[id] ?? null
             const slot = cluster === null ? null : (slots.get(cluster) ?? null)
-            g.addNode(id, { ...attrs, ...(e.data.positions[id] ?? seedPosition(id, scale)), ...nodePaint(colorsRef.current, slot), cluster, slot })
+            const side = sides?.get(id)
+            g.addNode(id, {
+              ...attrs,
+              ...(positions[id] ?? seedPosition(id, scale)),
+              ...nodePaint(colorsRef.current, slot),
+              cluster,
+              slot,
+              ...(side && { labelPosition: side }),
+            })
           }
           for (const [id, attrs] of model.edges) g.addEdgeWithKey(id, attrs.source, attrs.target, { ...attrs, ...edgePaintBetween(g, colorsRef.current, attrs) })
           modelRef.current = model
@@ -501,7 +559,8 @@ export default function MemoryGraphCanvas({
           // outside it rescales the frame, and the whole picture shifts under a still camera.
           const { x, y } = renderer.getBBox()
           renderer.setCustomBBox({ x: [x[0], x[1]], y: [y[0], y[1]] })
-          fitTo(renderer, [...visibleIds(visibleRef.current).entities], false, fail)
+          const fit = lookRef.current.fillStage ? fillTo : fitTo
+          fit(renderer, [...visibleIds(visibleRef.current).entities], false, fail)
           layoutCountRef.current += 1
           setLaidOut(true)
         } catch (err) {
@@ -654,22 +713,25 @@ export default function MemoryGraphCanvas({
     const g = graphRef.current
     const renderer = rendererRef.current
     if (!g || !renderer || !workerRef.current) return
-    const next = graphModel(graph)
+    const next = graphModel(graph, lookRef.current.fillStage)
     const prev = modelRef.current
     if (prev === null) {
       // A request still running is stale now: restart the worker so only the latest request runs.
       if (pendingRef.current !== null) respawnRef.current?.()
       const scale = seedScale(next.nodes.size)
+      const stage = { width: containerRef.current?.clientWidth ?? 0, height: containerRef.current?.clientHeight ?? 0 }
+      // A filled stage taller than wide is laid out on its side, and the answer turned upright.
+      const turned = lookRef.current.fillStage && stage.height > stage.width
       const request: LayoutRequest = {
         id: nextRequestRef.current++,
         input: {
           // The radius that is drawn, which a weight and not the number of links may set.
           nodes: [...next.nodes].map(([id, n]) => ({ id, ...seedPosition(id, scale), radius: n.size })),
           edges: [...next.edges.values()].map((e): [string, string] => [e.source, e.target]),
-          view: { width: containerRef.current?.clientWidth ?? 0, height: containerRef.current?.clientHeight ?? 0 },
+          view: turned ? { width: stage.height, height: stage.width } : stage,
         },
       }
-      pendingRef.current = { id: request.id, model: next }
+      pendingRef.current = { id: request.id, model: next, turned }
       workerRef.current?.postMessage(request)
       return
     }
@@ -702,7 +764,8 @@ export default function MemoryGraphCanvas({
     if (!renderer || modelRef.current === null) return
     // Only a filter change moves the camera; `visible` alone changes on every refetch, so it is read
     // from the ref (the effect above has already updated it in this commit).
-    fitTo(renderer, [...visibleIds(visibleRef.current).entities], true)
+    const fit = lookRef.current.fillStage ? fillTo : fitTo
+    fit(renderer, [...visibleIds(visibleRef.current).entities], true)
   }, [fitKey])
 
   useEffect(() => {

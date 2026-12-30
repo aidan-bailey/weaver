@@ -10,7 +10,7 @@ import { useAgentTurns } from '@/hooks/useAgentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import type { MessageDraft } from '@/utils/boxDraft'
 import type { HeldTurns } from '@/utils/loomTurns'
-import { measure, shrankFromEnd, type Metrics } from '@/utils/scrollEnd'
+import { place, shrankFromEnd, type Metrics } from '@/utils/scrollEnd'
 import { NeedsYou } from './NeedsYou'
 import { ReplyBox } from './ReplyBox'
 import { TurnList } from './TurnList'
@@ -58,7 +58,8 @@ export function AgentConversation({ sessionKey, projectKey, itemNumber, namespac
   const metrics = useRef<Metrics>({ atBottom: true, fromBottom: 0, top: 0, height: 0 })
   const anchored = useRef<HeldTurns | undefined>(undefined)
   // While a cover hides the list it has no size: it is not measured, anchored or scrolled then, and the offset the
-  // reader last left it at (`metrics.top`) is put back when the cover goes.
+  // reader last left it at (`metrics.top`) is put back when the cover goes. A host may hide the chat too, which nothing
+  // here is told of (the earlier sessions do): `place` leaves a pane without a size alone.
   const covered = cover != null
   const wasCovered = useRef(false)
   useLayoutEffect(() => {
@@ -73,26 +74,16 @@ export function AgentConversation({ sessionKey, projectKey, itemNumber, namespac
     const el = pane.current
     if (el === null || covered || held === anchored.current) return
     anchored.current = held
-    if (landed === 'newest' || (landed === 'refresh' && metrics.current.atBottom)) {
-      el.scrollTop = el.scrollHeight
-    } else if (landed === 'earlier') {
-      el.scrollTop = el.scrollHeight - metrics.current.fromBottom
-    }
-    metrics.current = measure(el)
+    const toEnd = landed === 'newest' || (landed === 'refresh' && metrics.current.atBottom)
+    metrics.current = place(el, metrics.current, toEnd ? 'end' : landed === 'earlier' ? 'fromBottom' : 'here')
   }, [held, landed, covered])
-  // A send shows its row at the end, wherever the reader was; under a cover, once the cover goes.
+  // A send shows its row at the end, wherever the reader was; in a hidden pane, once it shows.
   const seenSent = useRef(sends.sent)
   useLayoutEffect(() => {
     if (sends.sent === seenSent.current) return
     seenSent.current = sends.sent
-    const el = pane.current
-    if (el === null || covered) {
-      metrics.current = { atBottom: true, fromBottom: 0, top: Number.MAX_SAFE_INTEGER, height: 0 }
-      return
-    }
-    el.scrollTop = el.scrollHeight
-    metrics.current = measure(el)
-  }, [sends.sent, covered])
+    if (pane.current !== null) metrics.current = place(pane.current, metrics.current, 'end')
+  }, [sends.sent])
   // Opening a fold changes the pane's height with no scroll event, and a reader at the end would still be taken for one
   // at the next refresh, which scrolls past what they opened. Every fold opens by a click (a key press makes one too),
   // and has its height by the next frame. A fold's `toggle` event won't do: it also comes when a turn opens or closes
@@ -102,20 +93,17 @@ export function AgentConversation({ sessionKey, projectKey, itemNumber, namespac
   const measureAfterClick = () =>
     requestAnimationFrame(() => {
       const el = pane.current
-      if (el === null || el.hidden) return
-      if (shrankFromEnd(metrics.current, el)) el.scrollTop = el.scrollHeight
-      metrics.current = measure(el)
+      if (el === null) return
+      metrics.current = place(el, metrics.current, shrankFromEnd(metrics.current, el) ? 'end' : 'here')
     })
   // The box grows by chips, a warning or an error, and the pane shrinks from below with no scroll event: a reader at the
-  // end is put back there, and one who scrolled up stays. Scrolling changes no size, so this can't call itself again.
+  // end is put back there, and one who scrolled up stays. So is a pane that shows again, with what came while it was
+  // hidden. Scrolling changes no size, so this can't call itself again.
   useEffect(() => {
     const el = pane.current
     if (el === null) return
     const observer = new ResizeObserver(() => {
-      // Hidden, by a cover or by the host, it has no height.
-      if (el.clientHeight === 0 || !metrics.current.atBottom) return
-      el.scrollTop = el.scrollHeight
-      metrics.current = measure(el)
+      if (metrics.current.atBottom) metrics.current = place(el, metrics.current, 'end')
     })
     observer.observe(el)
     return () => observer.disconnect()
@@ -132,8 +120,7 @@ export function AgentConversation({ sessionKey, projectKey, itemNumber, namespac
     const el = pane.current
     if (el === null || covered || drawnRows === seenRows.current) return
     seenRows.current = drawnRows
-    if (metrics.current.atBottom) el.scrollTop = el.scrollHeight
-    metrics.current = measure(el)
+    metrics.current = place(el, metrics.current, metrics.current.atBottom ? 'end' : 'here')
   }, [drawnRows, covered])
 
   return (
@@ -144,7 +131,7 @@ export function AgentConversation({ sessionKey, projectKey, itemNumber, namespac
         onScroll={() => {
           const el = pane.current
           // The event of a scroll made here comes a frame later, when the box may have grown: it is no move of the reader's.
-          if (el !== null && el.scrollTop !== metrics.current.top) metrics.current = measure(el)
+          if (el !== null && el.scrollTop !== metrics.current.top) metrics.current = place(el, metrics.current, 'here')
         }}
         onClick={measureAfterClick}
         hidden={covered}

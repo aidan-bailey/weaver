@@ -1,8 +1,9 @@
 // Sends from the agent chat: draws each message at once, posts it, and follows it in loom's list and the loaded
 // turns until its turn takes its place. The rules are pure, in `utils/agentSends.ts`; the record is in
 // `utils/agentSendStore.ts`, outside React, so a send outlives the component that made it. A `next_step` message is
-// also kept in `localStorage` (`utils/agentSteered.ts`), for the one Claude reads mid-turn. It also stops a turn, and
-// cancels or sends on a waiting message.
+// also kept in `localStorage` (`utils/agentSteered.ts`), for the one Claude reads mid-turn, and so is one of any mode that
+// loom's cut may have taken from its turn, once `settle` finds that. It also stops a turn, and cancels or sends on a
+// waiting message.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -89,7 +90,7 @@ function newestTurn(held: HeldTurns | undefined): number {
   return held?.turns[held.turns.length - 1]?.id ?? -1
 }
 
-/** Changes the browser's stored record of the session's `next_step` messages. */
+/** Changes the browser's stored record of the session's `next_step` messages and of those drawn as read mid-turn. */
 function record(sessionKey: string, fn: (list: SteeredMessage[]) => SteeredMessage[]): void {
   const list = loadSteered(localStorage, sessionKey)
   const next = fn(list)

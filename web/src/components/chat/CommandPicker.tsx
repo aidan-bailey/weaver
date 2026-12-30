@@ -24,20 +24,20 @@ interface CommandPickerProps {
   /** What an empty list says. */
   none?: string
   onPick: (entry: CommandEntry) => void
-  /** With it the list is fixed against this element, for a caller that portals it out of a scroller; else it lies above its parent. */
-  anchor?: RefObject<HTMLElement | null>
+  /** The list is fixed against this element: the caller portals it to the body, out of any scroller. */
+  anchor: RefObject<HTMLElement | null>
   /** The anchor is no longer on screen. */
   onHidden: () => void
 }
 
-/** Where `max-h-56 mb-1` put it, as numbers. */
+/** `maxHeight` is the list's own `max-h-56`. */
 const POPOVER = { minWidth: 0, gap: 4, inset: 8, above: true, maxHeight: 224 }
 
 /** The list of commands a `/` at the start of the message offers. */
 export function CommandPicker({ entries, active, label, none, onPick, anchor, onHidden }: CommandPickerProps): ReactElement {
   const activeRef = useRef<HTMLDivElement | null>(null)
   const list = useRef<HTMLDivElement | null>(null)
-  const placement = useAnchoredPopover(anchor, list, anchor !== undefined, POPOVER, onHidden)
+  const placement = useAnchoredPopover(anchor, list, true, POPOVER, onHidden)
 
   useEffect(() => {
     activeRef.current?.scrollIntoView?.({ block: 'nearest' })
@@ -76,10 +76,9 @@ export function CommandPicker({ entries, active, label, none, onPick, anchor, on
       ref={list}
       role="listbox"
       aria-label={label}
-      style={anchor && (placement ?? { top: 0, left: 0 })}
-      className={`${
-        anchor ? 'fixed z-[60] overscroll-contain' : 'absolute bottom-full left-0 right-0 z-10 mb-1'
-      } max-h-56 overflow-y-auto rounded-md border border-gray-200 bg-white py-1 shadow-lg dark:border-gray-700 dark:bg-gray-800`}
+      style={placement ?? { top: 0, left: 0 }}
+      // Above a <Modal> (z-50): the temp chat's box is in one.
+      className="fixed z-[60] max-h-56 overflow-y-auto overscroll-contain rounded-md border border-gray-200 bg-white py-1 shadow-lg dark:border-gray-700 dark:bg-gray-800"
     >
       {entries.length === 0 && <p className="px-3 py-2 text-sm text-gray-500 dark:text-gray-400">{none}</p>}
       {groups.map((group) => {

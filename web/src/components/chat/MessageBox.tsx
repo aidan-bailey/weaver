@@ -29,8 +29,8 @@ interface Look {
   error: string
   errorIsAlert: boolean
   send: 'icon' | 'button'
-  /** The pickers are drawn outside the box, which may sit in a scroller (the dock's pin) that would clip it. */
-  pickerFloats: boolean
+  /** The `@` picker is drawn outside the box, as the `/` one always is: the box may sit in a scroller (the dock's pin) that would clip it. */
+  tagsFloat: boolean
   testIds?: { field: string; send: string; error: string }
 }
 
@@ -44,7 +44,7 @@ const LOOKS = {
     error: `text-xs ${ERROR_TEXT}`,
     errorIsAlert: true,
     send: 'icon',
-    pickerFloats: false,
+    tagsFloat: false,
     testIds: { field: 'assistant-input', send: 'assistant-send', error: 'assistant-input-error' },
   },
   agent: {
@@ -53,7 +53,7 @@ const LOOKS = {
     error: `text-sm ${ERROR_TEXT}`,
     errorIsAlert: false,
     send: 'button',
-    pickerFloats: true,
+    tagsFloat: true,
   },
 } satisfies Record<string, Look>
 
@@ -500,7 +500,6 @@ export function MessageBox({
     takeFocus()
   }
 
-  const pickerAnchor = styles.pickerFloats ? fieldRow : undefined
   const picker = anyOpen && (
     // A press on a heading or the scrollbar must not take the focus from the field either: that would close the picker.
     <div ref={pickerBox} className="contents" onMouseDown={(e) => e.preventDefault()}>
@@ -511,7 +510,7 @@ export function MessageBox({
           label={commandPicker?.label ?? ''}
           none={commandPicker?.none}
           onPick={pick}
-          anchor={pickerAnchor}
+          anchor={fieldRow}
           onHidden={() => setDismissed(true)}
         />
       ) : (
@@ -521,7 +520,7 @@ export function MessageBox({
           loading={!tagCurrent}
           error={tagError}
           onPick={pickTag}
-          anchor={pickerAnchor}
+          anchor={styles.tagsFloat ? fieldRow : undefined}
           onHidden={() => setDismissed(true)}
         />
       )}
@@ -554,7 +553,7 @@ export function MessageBox({
         <TagChips tags={tagged} />
         {extraChips}
         <div ref={fieldRow} onBlur={onFieldBlur} className="relative flex items-end gap-2">
-          {picker && styles.pickerFloats ? createPortal(picker, document.body) : picker}
+          {picker && (open || styles.tagsFloat) ? createPortal(picker, document.body) : picker}
           <BeforeLock locked={blocked} onLock={noteFocus} />
           <MessageField
             ref={field}

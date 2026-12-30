@@ -92,17 +92,19 @@ func (l *lineList) trim() {
 	})
 }
 
-// adopt takes over the lines of a process that has ended: one that was still
-// queued was read by nobody, and the turn of one that had started is over.
+// adopt takes over the lines of a process that has ended. The turn of one that
+// had started is over. One that was still queued is forgotten: this process
+// didn't read it, but one of an earlier runner may have, and what claude does with
+// its id when it is written again says which (apply).
 func (l *lineList) adopt(ended lineList) {
 	for _, x := range ended.lines {
-		switch x.State {
-		case assistant.LineQueued:
-			x.State = assistant.LineCancelled
-		case assistant.LineStarted:
+		l.remove(x.ID)
+		if x.State == assistant.LineQueued {
+			continue
+		}
+		if x.State == assistant.LineStarted {
 			x.State = assistant.LineEnded
 		}
-		l.remove(x.ID)
 		l.lines = append(l.lines, x)
 	}
 	l.trim()

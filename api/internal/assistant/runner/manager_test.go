@@ -1736,8 +1736,8 @@ func (h *harness) line(t *testing.T, id string) assistant.LineAnswer {
 	return ans
 }
 
-// A chat knows what became of each line, whichever process had it, and a plain
-// send of one writes nothing and starts nothing.
+// A chat knows what became of each line, whichever process had it, and a send of
+// one, a steer too, writes nothing and starts nothing.
 func TestManager_LineAcrossProcesses(t *testing.T) {
 	h := newHarness(t, nil)
 	if got := h.line(t, lineOne); got != (assistant.LineAnswer{Epoch: h.m.Epoch()}) {
@@ -1771,14 +1771,20 @@ func TestManager_LineAcrossProcesses(t *testing.T) {
 	last := lastOf(r.waitFor(t, assistant.EventProcessExited, 1), assistant.EventProcessExited).Seq
 	check := func(when string) {
 		t.Helper()
-		for id, state := range map[string]string{lineOne: assistant.LineEnded, lineTwo: assistant.LineEnded, lineThree: assistant.LineCancelled} {
+		// Unread by this process, which says nothing of an earlier runner's.
+		if got := h.line(t, lineThree); got != (assistant.LineAnswer{Epoch: h.m.Epoch(), LastSeq: last}) {
+			t.Fatalf("%s, the line that waited: %+v", when, got)
+		}
+		for id, state := range map[string]string{lineOne: assistant.LineEnded, lineTwo: assistant.LineEnded} {
 			want := assistant.LineAnswer{Epoch: h.m.Epoch(), LastSeq: last, State: state, After: afters[id]}
 			if got := h.line(t, id); got != want {
 				t.Fatalf("%s, %s: %+v, want %+v", when, id, got, want)
 			}
-			acc, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{Text: "again", LineID: id})
-			if err != nil || assistant.LineAnswer(acc) != want {
-				t.Fatalf("%s, %s sent again: %+v %v, want %+v", when, id, acc, err, want)
+			for _, steer := range []bool{false, true} {
+				acc, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{Text: "again", LineID: id, Steer: steer})
+				if err != nil || assistant.LineAnswer(acc) != want {
+					t.Fatalf("%s, %s sent again, a steer %v: %+v %v, want %+v", when, id, steer, acc, err, want)
+				}
 			}
 		}
 	}
@@ -1789,7 +1795,9 @@ func TestManager_LineAcrossProcesses(t *testing.T) {
 	h.sendLine(t, "", "hello again", false)
 	last = r.waitFor(t, assistant.EventTurnDone, 3)[len(r.snapshot())-1].Seq
 	check("with the next process")
-	if got := h.texts(t); !slices.Equal(got, []string{"hello", "hold", "also", "hello again"}) {
+	h.sendLine(t, lineThree, "also again", true) // so this is a write
+	r.waitForTurnOf(t, lineThree)
+	if got := h.texts(t); !slices.Equal(got, []string{"hello", "hold", "also", "hello again", "also again"}) {
 		t.Fatalf("claude read %q", got)
 	}
 }

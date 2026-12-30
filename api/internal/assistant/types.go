@@ -37,8 +37,8 @@ const (
 const (
 	LineQueued    = "queued"
 	LineStarted   = "started"
-	LineCancelled = "cancelled"
-	LineEnded     = "ended" // LiveLine, LineAnswer and TurnAccepted only
+	LineCancelled = "cancelled" // claude reported it dropped, unread
+	LineEnded     = "ended"     // LiveLine, LineAnswer and TurnAccepted only
 )
 
 // Approval outcomes, carried by EventApprovalResolved.
@@ -140,6 +140,8 @@ type LineAnswer struct {
 	// LastSeq is the chat's last event so far.
 	LastSeq int64 `json:"last_seq"`
 	// State is a Line constant, or empty for a line this runner was never given.
+	// One whose process ended with it unread counts as never given: an
+	// earlier runner's process may have read it, so that is no LineCancelled.
 	State string `json:"state"`
 	// After is the sequence number the line's events come after.
 	After int64 `json:"after"`

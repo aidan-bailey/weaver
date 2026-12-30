@@ -230,11 +230,11 @@ func (m *Manager) startTurn(c *conversation) {
 // the running one is on the other credential, Context7 value or tool set, and
 // is ErrTurnInFlight while the process is busy. A steer goes to the running
 // process as it is, mid-turn too, and is ErrNoConversation with none, or with
-// one that has been killed. A line the process was already given, or for a plain
-// turn the chat, by whichever process, is accepted and not written again, once
-// its first write has ended well: the answer is then Line's, so its events may
-// already be behind LastSeq. A tool set the runner does not know is
-// assistant.ErrUnknownToolSet.
+// one that has been killed. A line the chat was already given, by whichever
+// process, is accepted and never written again, once its first write has ended
+// well: a request can be slow enough to come after the line's process has read it
+// and ended. The answer is then Line's, so its events may already be behind
+// LastSeq. A tool set the runner does not know is assistant.ErrUnknownToolSet.
 func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRequest) (assistant.TurnAccepted, error) {
 	var none assistant.TurnAccepted
 	set, ok := assistant.ToolSetByName(normToolSet(req.ToolSet))
@@ -254,17 +254,15 @@ func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRe
 	c := m.conv(conv)
 	// Waiting for a write or an exit lets go of m.mu, so each round looks again.
 	for {
-		if _, given := c.line(req.LineID); given && !req.Steer && !c.writing(req.LineID) {
+		if _, given := c.line(req.LineID); given && !c.writing(req.LineID) {
 			return assistant.TurnAccepted(m.answer(c, req.LineID)), nil
 		}
 		if c.proc == nil {
 			break
 		}
 		p := c.proc
-		known := p.lines.known(req.LineID)
+		known := p.lines.known(req.LineID) // so its first write is under way
 		switch {
-		case known && !p.writing:
-			return assistant.TurnAccepted(m.answer(c, req.LineID)), nil
 		case !known && p.busy() && !req.Steer:
 			return none, ErrTurnInFlight
 		case !known && p.ending && req.Steer:
@@ -313,7 +311,8 @@ func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRe
 
 // Line says what became of a line of the chat, whichever process it was given
 // to. It waits for a write of the line that is under way. A chat or a line this
-// manager was never given has no State.
+// manager was never given has no State, nor has a line that was still queued when
+// its process ended.
 func (m *Manager) Line(ctx context.Context, conv uuid.UUID, id string) (assistant.LineAnswer, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Code shared by search_graph, find_graph_paths and get_graph, which ask the
@@ -25,7 +26,38 @@ const (
 	// graphLeftOut ends the lines an answer opens with. It names what the
 	// graph's builder leaves out (api/internal/codegraph/files.go).
 	graphLeftOut = `Tests, vendored code, build output and configuration files are left out. "~" marks a guess.`
+	// graphEchoMax is the most of a caller's own text (a question, a name, a
+	// repository) that a heading or a note repeats, so that the headings of a
+	// whole call leave room for the answers. A printed call keeps all of it.
+	graphEchoMax = 200
+	// graphFailureMax is the most of one failure's text: with it a failure
+	// asked alone always fits a result, so asking again ends.
+	graphFailureMax = 8000
 )
+
+// graphCut is s, or when it is over limit bytes its start, cut at a character
+// and ending in "…".
+func graphCut(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	end := limit
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + "…"
+}
+
+// graphEcho is the caller's own text as a heading or a note repeats it.
+func graphEcho(s string) string { return graphCut(oneLineWhole(s), graphEchoMax) }
+
+func graphEchoes(items []string) []string {
+	out := make([]string, len(items))
+	for i, s := range items {
+		out[i] = graphEcho(s)
+	}
+	return out
+}
 
 // graphTargetKeys are the error keys that are about the question, pair or
 // group asked, so the next one may be. Any other error is about the
@@ -39,10 +71,11 @@ var graphTargetKeys = map[string]bool{
 func graphTargetFailure(err error) bool { return graphTargetKeys[apiErrorKey(err)] }
 
 // graphSentinels are what the API's message of a keyed error ends in.
-var graphSentinels = []string{": conflict", ": not found", ": validation error"}
+var graphSentinels = []string{": conflict", ": not found", ": validation error", ": dependency unavailable"}
 
 // graphErrorText is why there is no answer. A keyed error of the API is its
-// message alone, whole: an ambiguous name's lists what the name fits.
+// message alone, whole up to graphFailureMax: an ambiguous name's lists what
+// the name fits.
 func graphErrorText(err error) string {
 	// A body that is not JSON: the server has no such route.
 	if symbolRoutesMissing(err) {
@@ -59,7 +92,7 @@ func graphErrorText(err error) string {
 			break
 		}
 	}
-	return oneLineWhole(message)
+	return graphCut(oneLineWhole(message), graphFailureMax)
 }
 
 // graphStopNote says why a repository stopped answering and what it left
@@ -78,11 +111,11 @@ func graphHeader(label string, m CodeGraphMeta) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "%s, code graph at %s, built %s.\n", oneLineWhole(label), shortCommit(m.Commit), graphTime(m.BuiltAt))
 	if m.Behind {
-		why := "a new graph is on its way."
+		why := " and a new graph is on its way."
 		if m.LastError != nil && m.LastError.Message != "" {
-			why = oneLineWhole(m.LastError.Message)
+			why = ", and building its graph failed: " + oneLineWhole(m.LastError.Message)
 		}
-		fmt.Fprintf(&sb, "Behind: the default branch is at %s and %s\n", shortCommit(m.HeadCommit), why)
+		fmt.Fprintf(&sb, "Behind: the default branch is at %s%s\n", shortCommit(m.HeadCommit), why)
 	}
 	sb.WriteString(graphLeftOut)
 	if missing := m.Files - m.FilesRead; missing > 0 {

@@ -89,7 +89,11 @@ func handleSearchGraph(_ context.Context, request mcp.CallToolRequest) (*mcp.Cal
 			break
 		}
 	}
-	noCode := header != nil && header.FilesRead == 0
+	// A graph with code may land, or one go, in the middle of the call, so it
+	// is said once only when no answer had code.
+	noCode := header != nil && !slices.ContainsFunc(answers, func(a symbolAnswer[*CodeGraphAnswer]) bool {
+		return a.asked && a.err == nil && a.res.FilesRead > 0
+	})
 	if noCode {
 		out.add(graphNoCode + "\n")
 	} else if header != nil {
@@ -99,13 +103,18 @@ func handleSearchGraph(_ context.Context, request mcp.CallToolRequest) (*mcp.Cal
 	var blocks []*searchGraphBlock
 	var unanswered []string
 	for i, a := range answers {
-		title := "## " + oneLineWhole(questions[i]) + "\n"
+		title := "## " + graphEcho(questions[i]) + "\n"
 		switch {
 		case !a.asked || (a.err != nil && !graphTargetFailure(a.err)):
-			unanswered = append(unanswered, questions[i])
+			unanswered = append(unanswered, graphEcho(questions[i]))
 		case a.err != nil:
 			blocks = append(blocks, &searchGraphBlock{question: questions[i], head: title + "FAILED: " + graphErrorText(a.err) + "\n"})
-		case !noCode:
+		case a.res.FilesRead == 0:
+			if !noCode {
+				head := title + graphCommitNote(*header, a.res.CodeGraphMeta) + graphNoCode + "\n"
+				blocks = append(blocks, &searchGraphBlock{question: questions[i], head: head})
+			}
+		default:
 			b := planSearchGraph(a.res)
 			b.question = questions[i]
 			b.head = title + graphCommitNote(*header, a.res.CodeGraphMeta)
@@ -157,7 +166,7 @@ func planSearchGraph(res *CodeGraphAnswer) *searchGraphBlock {
 	}
 	switch {
 	case len(res.Unknown) > 0:
-		b.tail = "Not in this graph: " + oneLineWhole(strings.Join(res.Unknown, ", ")) + ". Try other words.\n"
+		b.tail = "Not in this graph: " + capList(graphEchoes(res.Unknown), graphEchoMax) + ". Try other words.\n"
 	case len(res.Nodes) == 0:
 		b.tail = "Nothing matched. Ask with the words the code would use.\n"
 	}
@@ -250,9 +259,9 @@ func searchGraphLeftOut(out *output, args searchGraphArgs, asked int, blocks []*
 	if call := graphCall(args); len(call) <= restCallMax {
 		out.left("for more of them, ask one question at a time, starting with: search_graph " + call)
 	} else {
-		out.left("for more of them, ask one question at a time, starting with: " + capList(cut[:1], 600))
+		out.left("for more of them, ask one question at a time, starting with: " + graphEcho(cut[0]))
 	}
 	if len(cut) > 1 {
-		out.left(fmt.Sprintf("and the same way for: %s", capList(cut[1:], 500)))
+		out.left(fmt.Sprintf("and the same way for: %s", capList(graphEchoes(cut[1:]), 500)))
 	}
 }

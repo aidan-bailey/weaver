@@ -37,21 +37,23 @@ type findGraphPathsArgs struct {
 }
 
 // label is how a pair is named in headings and notes.
-func (p graphPair) label() string { return oneLineWhole(p.From) + " to " + oneLineWhole(p.To) }
+func (p graphPair) label() string { return graphEcho(p.From) + " to " + graphEcho(p.To) }
 
 // graphPathsBlock is what one pair prints: its heading, what each name fits
-// when it fits several, the routes, and the line that says why there are none.
+// when it fits several, and the routes or the line that says why there are
+// none.
 type graphPathsBlock struct {
-	pair       graphPair
-	head, tail string
-	fits       graphList
-	first      graphList // the first route, without which the pair is not printed
-	others     graphList // the second and third
+	pair graphPair
+	fits graphList
+	// first is the one line the pair is not printed without: its first route,
+	// or why it has none. Its title is the pair's heading, so a pair that does
+	// not fit prints nothing and is asked again.
+	first  graphList
+	others graphList // the second and third routes
 }
 
-// reached reports whether there was room for the block: a pair with routes is
-// printed with at least one.
-func (b *graphPathsBlock) reached() bool { return b.first.n > 0 || len(b.first.lines) == 0 }
+// reached reports whether there was room for the pair.
+func (b *graphPathsBlock) reached() bool { return b.first.n > 0 }
 
 func handleFindGraphPaths(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	var args findGraphPathsArgs
@@ -105,10 +107,11 @@ func handleFindGraphPaths(_ context.Context, request mcp.CallToolRequest) (*mcp.
 		case !a.asked || (a.err != nil && !graphTargetFailure(a.err)):
 			unanswered = append(unanswered, pairs[i].label())
 		case a.err != nil:
-			blocks = append(blocks, &graphPathsBlock{pair: pairs[i], head: title + "FAILED: " + graphErrorText(a.err) + "\n"})
+			failed := "FAILED: " + graphErrorText(a.err) + "\n"
+			blocks = append(blocks, &graphPathsBlock{pair: pairs[i], first: graphList{title: title, lines: []string{failed}}})
 		default:
 			b := planGraphPaths(pairs[i], a.res)
-			b.head = title + graphCommitNote(*header, a.res.CodeGraphMeta)
+			b.first.title = title + graphCommitNote(*header, a.res.CodeGraphMeta)
 			blocks = append(blocks, b)
 		}
 	}
@@ -119,7 +122,7 @@ func handleFindGraphPaths(_ context.Context, request mcp.CallToolRequest) (*mcp.
 	shareGraphPaths(out.room()-len(stopNote), blocks)
 	for _, b := range blocks {
 		if b.reached() {
-			out.addCut(b.head + b.fits.text() + b.first.text() + b.others.text() + b.tail + "\n")
+			out.addCut(b.first.title + b.fits.text() + b.first.lines[0] + b.others.text() + "\n")
 		}
 	}
 	out.addCut(stopNote)
@@ -152,7 +155,7 @@ func planGraphPaths(pair graphPair, res *CodeGraphRoutes) *graphPathsBlock {
 		places []int
 	}{{pair.From, res.From}, {pair.To, res.To}} {
 		if len(end.places) > 1 {
-			b.fits.lines = append(b.fits.lines, fmt.Sprintf("%s fits %d: %s\n", oneLineWhole(end.name), len(end.places), list(end.places)))
+			b.fits.lines = append(b.fits.lines, fmt.Sprintf("%s fits %d: %s\n", graphEcho(end.name), len(end.places), list(end.places)))
 		}
 	}
 	for k, route := range res.Routes {
@@ -174,25 +177,25 @@ func planGraphPaths(pair graphPair, res *CodeGraphRoutes) *graphPathsBlock {
 			b.others.lines = append(b.others.lines, sb.String())
 		}
 	}
-	if len(res.Routes) > 0 {
+	if len(b.first.lines) > 0 {
 		return b
 	}
 	// The API gives no route from a node to itself: a node that both names fit
 	// is a start only.
 	if !slices.ContainsFunc(res.To, func(p int) bool { return !slices.Contains(res.From, p) }) {
-		b.tail = "Both names fit the same: " + list(res.To) + ". There is no route between them.\n"
+		b.first.lines = []string{"Both names fit the same: " + list(res.To) + ". There is no route between them.\n"}
 	} else {
-		b.tail = fmt.Sprintf("No route of at most %d steps. The graph has no links across HTTP or between languages, so this does not prove them unrelated.\n", graphMaxSteps)
+		b.first.lines = []string{fmt.Sprintf("No route of at most %d steps. The graph has no links across HTTP or between languages, so this does not prove them unrelated.\n", graphMaxSteps)}
 	}
 	return b
 }
 
-// shareGraphPaths gives every pair its first route before anything else, then
+// shareGraphPaths gives every pair its first line before anything else, then
 // what its names fit, then the other routes.
 func shareGraphPaths(room int, blocks []*graphPathsBlock) {
 	var first, fits, others []*graphList
 	for _, b := range blocks {
-		room -= len(b.head) + len(b.tail) + len("\n")
+		room -= len("\n")
 		first, fits, others = append(first, &b.first), append(fits, &b.fits), append(others, &b.others)
 	}
 	room = shareGraphRoom(room, first...)
@@ -248,11 +251,12 @@ func graphPathsLeftOut(out *output, repository string, asked int, blocks []*grap
 		if asked == 1 {
 			notes = append(notes, what+": read the lines shown with read_code")
 		} else {
-			call := graphCall(findGraphPathsArgs{Paths: cutPairs[:1], Repository: repository})
-			if len(call) > 600 {
-				call = cut[0]
+			// A call too long to print gives way to the pair's name.
+			start := cut[0]
+			if call := graphCall(findGraphPathsArgs{Paths: cutPairs[:1], Repository: repository}); len(call) <= 600 {
+				start = "find_graph_paths " + call
 			}
-			notes = append(notes, what+"; ask one pair at a time, starting with: find_graph_paths "+call)
+			notes = append(notes, what+"; ask one pair at a time, starting with: "+start)
 			if len(cut) > 1 {
 				notes = append(notes, "and the same way for: "+capList(cut[1:], 250))
 			}

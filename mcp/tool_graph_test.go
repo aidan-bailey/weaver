@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/mark3labs/mcp-go/server"
 )
@@ -801,7 +802,7 @@ func TestGraphTools_SayWhereItComesFrom(t *testing.T) {
 			"behind": true, "head_commit": graphHead,
 			// codeGraphFailureJSON, whose message has no sentinel.
 			"last_error": map[string]any{"error_key": "code_graph_timeout", "message": "Building the code graph took too long."},
-		}, line1 + "Behind: the default branch is at 283378e and Building the code graph took too long.\n" + graphLeftOutText},
+		}, line1 + "Behind: the default branch is at 283378e, and building its graph failed: Building the code graph took too long.\n" + graphLeftOutText},
 		{"files missing", map[string]any{"files": 1496, "files_read": 1494},
 			line1 + strings.TrimSuffix(graphLeftOutText, "\n") + " 2 of 1,496 files are missing: over 1 MB, or nothing graphify reads.\n"},
 		{"one file missing", map[string]any{"files": 1496, "files_read": 1495},
@@ -1355,4 +1356,515 @@ func TestGetGraph_StaysUnderTheLimit(t *testing.T) {
 			t.Errorf("%d lines of groups and most linked, want 40 and 20", n)
 		}
 	})
+}
+
+// Nothing a result had to say may be missing without a line that says so and
+// the call that returns it. The tests below are about results too small for
+// what they have to say.
+
+// wantWhole checks a result's size, whether or not anything answered.
+func wantWhole(t *testing.T, text string) {
+	t.Helper()
+	if len(text) > maxResultChars {
+		t.Errorf("result is %d bytes, over the %d limit", len(text), maxResultChars)
+	}
+	if strings.Contains(text, "(more was left out)") {
+		t.Errorf("the trailer was cut:\n%s", clip(text))
+	}
+}
+
+// followRest runs a tool, then every "call that returns the rest" its results
+// print, and returns all the results.
+func followRest(t *testing.T, tool server.ToolHandlerFunc, name string, args map[string]any) []string {
+	t.Helper()
+	var results []string
+	for {
+		text, _ := runTool(t, tool, args)
+		wantWhole(t, text)
+		results = append(results, text)
+		at := strings.Index(text, "the call that returns the rest: "+name+" ")
+		if at < 0 {
+			return results
+		}
+		if len(results) == 10 {
+			t.Fatalf("the calls do not end:\n%s", clip(text))
+		}
+		args = callIn(t, text[at:], name)
+	}
+}
+
+// wantNoBareHeading checks that every heading has something under it.
+func wantNoBareHeading(t *testing.T, text string) {
+	t.Helper()
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(line, "## ") && (i+1 >= len(lines) || lines[i+1] == "") {
+			t.Errorf("a bare heading: %.80q", line)
+		}
+	}
+}
+
+// ambiguousName is the reason a name that fits ten long paths gives, about
+// 2,700 bytes.
+func ambiguousName(name string) string {
+	candidates := make([]string, 10)
+	for i := range candidates {
+		candidates[i] = fmt.Sprintf("%s %s/c%d.go:%d", name, strings.Repeat("d", 250), i, i+1)
+	}
+	return name + " fits too many things in the code graph. Some of them: " + strings.Join(candidates, ", ")
+}
+
+func gAmbiguous(message string) graphFails {
+	return graphFails{http.StatusConflict, "code_graph_name_ambiguous", message + ": conflict"}
+}
+
+func TestFindGraphPaths_EveryReasonIsSaidOverTheCalls(t *testing.T) {
+	for name, routed := range map[string]bool{"twenty ambiguous names": false, "a pair with a route last": true} {
+		t.Run(name, func(t *testing.T) {
+			api := newFakeAPI(t)
+			serveGraphRepos(api)
+			api.on(graphRoute(codeRepoWeaverID, "paths"), func(w http.ResponseWriter, r *http.Request) {
+				if to := r.URL.Query().Get("to"); to != "routed" {
+					gAmbiguous(ambiguousName(to)).write(w)
+					return
+				}
+				writeAPIData(w, gPaths([]map[string]any{gNode("a", "a.go", 1), gNode("b", "b.go", 1)}, []int{0}, []int{1},
+					gRoute([]int{0, 1}, gLink(0, 1, "calls", false))), nil)
+			})
+			var pairs []any
+			var names []string
+			for i := 0; i < 20; i++ {
+				to := fmt.Sprintf("T%02d", i)
+				if routed && i == 19 {
+					to = "routed"
+				} else {
+					names = append(names, to)
+				}
+				pairs = append(pairs, map[string]any{"from": "a", "to": to})
+			}
+			results := followRest(t, handleFindGraphPaths, "find_graph_paths", map[string]any{"repository": "shop", "paths": pairs})
+			if len(results) < 2 {
+				t.Errorf("the test wants more than one result can hold, got %d", len(results))
+			}
+			all := strings.Join(results, "\n")
+			for _, to := range names {
+				if h, r := strings.Count(all, "## a to "+to+"\n"), strings.Count(all, "FAILED: "+ambiguousName(to)+"\n"); h != 1 || r != 1 {
+					t.Errorf("%s: %d headings and %d reasons over the calls, want one of each", to, h, r)
+				}
+			}
+			for _, text := range results {
+				wantNoBareHeading(t, text)
+			}
+			if routed {
+				if n := strings.Count(all, "## a to routed\nRoute 1\n"); n != 1 {
+					t.Errorf("the pair with a route is printed %d times", n)
+				}
+			}
+		})
+	}
+}
+
+func TestGetGraph_EveryGroupsReasonIsSaidOverTheCalls(t *testing.T) {
+	api := newFakeAPI(t)
+	serveGraphRepos(api)
+	groups := []string{"good"}
+	answers := map[string]any{"good": gGroup("good", "pkg", 2, []map[string]any{gNode("x()", "x.go", 1), gNode("y()", "y.go", 2)}, false)}
+	for i := 0; i < 19; i++ {
+		g := fmt.Sprintf("G%02d", i)
+		groups = append(groups, g)
+		answers[g] = gAmbiguous(ambiguousName(g))
+	}
+	serveGraph(t, api, graphRoute(codeRepoWeaverID, "group"), "name", answers)
+	results := followRest(t, handleGetGraph, "get_graph", map[string]any{"repositories": []string{"shop"}, "groups": groups})
+	if len(results) < 2 {
+		t.Errorf("the test wants more than one result can hold, got %d", len(results))
+	}
+	all := strings.Join(results, "\n")
+	for _, g := range groups[1:] {
+		if h, r := strings.Count(all, "## "+g+"\n"), strings.Count(all, "FAILED: "+ambiguousName(g)+"\n"); h != 1 || r != 1 {
+			t.Errorf("%s: %d headings and %d reasons over the calls, want one of each", g, h, r)
+		}
+	}
+	if n := strings.Count(all, "## good · pkg (2)\nx()  x.go:1\ny()  y.go:2\n"); n != 1 {
+		t.Errorf("the good group is printed %d times", n)
+	}
+	for _, text := range results {
+		wantNoBareHeading(t, text)
+	}
+}
+
+// headings are a result's heading lines.
+func headings(text string) []string {
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "## ") {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func TestSearchGraph_LongQuestionsCrowdNothingOut(t *testing.T) {
+	// The longest heading: "## ", 200 bytes of the question and "…".
+	const longest = 3 + 200 + len("…")
+	wantCutHeadings := func(t *testing.T, text string, n int) {
+		t.Helper()
+		got := headings(text)
+		if len(got) != n {
+			t.Errorf("%d headings, want %d", len(got), n)
+		}
+		for _, h := range got {
+			if len(h) > longest || !strings.HasSuffix(h, "…") || !utf8.ValidString(h) {
+				t.Errorf("a heading of %d bytes: %.80q", len(h), h)
+			}
+		}
+	}
+	t.Run("one question of 45,000 characters", func(t *testing.T) {
+		api := newFakeAPI(t)
+		serveGraphRepos(api)
+		api.on(graphRoute(codeRepoWeaverID, "search"), func(w http.ResponseWriter, _ *http.Request) { gBadQuery.write(w) })
+		text, _ := runTool(t, handleSearchGraph, map[string]any{"repository": "shop", "questions": []string{strings.Repeat("x", 45000)}})
+		wantWhole(t, text)
+		wantContains(t, text, "FAILED: Give a question or a name of at most 500 characters.\n")
+		wantCutHeadings(t, text, 1)
+	})
+	t.Run("twenty questions whose words are all unknown", func(t *testing.T) {
+		api := newFakeAPI(t)
+		serveGraphRepos(api)
+		api.on(graphRoute(codeRepoWeaverID, "search"), func(w http.ResponseWriter, r *http.Request) {
+			writeAPIData(w, gSearch(nil, nil, strings.Fields(r.URL.Query().Get("q"))...), nil)
+		})
+		var questions []string
+		for i := 0; i < 20; i++ {
+			questions = append(questions, fmt.Sprintf("q%02d %s", i, strings.Repeat("я", 496)))
+		}
+		text, isErr := runTool(t, handleSearchGraph, map[string]any{"repository": "shop", "questions": questions})
+		wantUnderLimit(t, text, isErr)
+		wantCutHeadings(t, text, 20)
+		for i := 0; i < 20; i++ {
+			wantContains(t, text, fmt.Sprintf("Not in this graph: q%02d", i))
+		}
+		if n := strings.Count(text, "Try other words.\n"); n != 20 {
+			t.Errorf("%d last lines, want 20", n)
+		}
+		// A last line repeats the question's words, so it is bounded as a
+		// heading is: unbounded, twenty of them could fill a result.
+		for _, line := range strings.Split(text, "\n") {
+			if strings.HasPrefix(line, "Not in this graph: ") && len(line) > 300 {
+				t.Errorf("a last line of %d bytes", len(line))
+				break
+			}
+		}
+	})
+}
+
+// A repository that stops half-way through a result that is otherwise full
+// still says why, and what it did not answer.
+func TestGraphTools_AStopIsSaidInAFullResult(t *testing.T) {
+	// Names long enough to make the note longer than what sharing leaves over.
+	long := make([]string, 4)
+	for i := range long {
+		long[i] = fmt.Sprintf("s%d-%s", i, strings.Repeat("n", 190))
+	}
+	note := func(label func(string) string) string {
+		return "acme/shop: The code graph is being built. Try again in a minute.\nNot answered: " +
+			label(long[0]) + ", " + label(long[1]) + ", " + label(long[2]) + " and 1 more.\n\n"
+	}
+	same := func(s string) string { return s }
+	wantNote := func(t *testing.T, text string, isErr bool, want string) {
+		t.Helper()
+		wantUnderLimit(t, text, isErr)
+		trailerOf(t, text) // the result is full
+		wantContains(t, text, want)
+	}
+
+	t.Run("search_graph", func(t *testing.T) {
+		api := newFakeAPI(t)
+		serveGraphRepos(api)
+		answers := map[string]any{long[0]: gNotReady}
+		var questions []string
+		for i := 0; i < 6; i++ {
+			q := fmt.Sprintf("q%d", i)
+			questions = append(questions, q)
+			answers[q] = searchOf(strings.ToUpper(q), 100)
+		}
+		serveGraph(t, api, graphRoute(codeRepoWeaverID, "search"), "q", answers)
+		text, isErr := runTool(t, handleSearchGraph, map[string]any{
+			"repository": "shop", "questions": append(questions, long...), "max_nodes": 100})
+		wantNote(t, text, isErr, note(same))
+	})
+	t.Run("find_graph_paths", func(t *testing.T) {
+		// What is left over after sharing depends on the routes' size, so
+		// several sizes are tried.
+		for pad := 0; pad <= 1200; pad += 100 {
+			api := newFakeAPI(t)
+			serveGraphRepos(api)
+			dir := strings.Repeat("d", 600+pad)
+			api.on(graphRoute(codeRepoWeaverID, "paths"), func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("to") == long[0] {
+					gNotReady.write(w)
+					return
+				}
+				nodes := []map[string]any{gNode("a", dir, 1), gNode("b", dir, 1)}
+				route := gRoute([]int{0, 1}, gLink(0, 1, "calls", false))
+				writeAPIData(w, gPaths(nodes, []int{0}, []int{1}, route, route, route), nil)
+			})
+			var pairs []any
+			for i := 0; i < 16; i++ {
+				pairs = append(pairs, map[string]any{"from": "a", "to": fmt.Sprintf("T%02d", i)})
+			}
+			for _, to := range long {
+				pairs = append(pairs, map[string]any{"from": "a", "to": to})
+			}
+			text, isErr := runTool(t, handleFindGraphPaths, map[string]any{"repository": "shop", "paths": pairs})
+			wantNote(t, text, isErr, note(func(s string) string { return "a to " + s }))
+			if t.Failed() {
+				t.Fatalf("at pad %d", pad)
+			}
+		}
+	})
+	t.Run("get_graph", func(t *testing.T) {
+		api := newFakeAPI(t)
+		serveGraphRepos(api)
+		serveGraph(t, api, graphRoute(codeRepoWeaverID, "group"), "name", map[string]any{
+			"Big": gGroup("Big", "pkg", 600, manyMembers(600), false), long[0]: gNotReady,
+		})
+		text, isErr := runTool(t, handleGetGraph, map[string]any{
+			"repositories": []string{"shop"}, "groups": append([]string{"Big"}, long...)})
+		wantNote(t, text, isErr, note(same))
+	})
+}
+
+// Headings repeat what the caller gave, so long names could take the whole
+// result, the note's room with it.
+func TestGraphTools_AStopIsSaidUnderLongNames(t *testing.T) {
+	var names []string
+	for i := 0; i < 16; i++ {
+		names = append(names, fmt.Sprintf("t%02d-%s", i, strings.Repeat("n", 3000)))
+	}
+	const note = "acme/shop: The code graph is being built. Try again in a minute.\nNot answered: "
+	names = append(names, "stop")
+	for _, run := range []struct {
+		name, route, param string
+		tool               server.ToolHandlerFunc
+		answer             any
+		args               func() map[string]any
+	}{
+		{"search_graph", "search", "q", handleSearchGraph, gSearch(nil, nil), func() map[string]any {
+			return map[string]any{"repository": "shop", "questions": names}
+		}},
+		{"find_graph_paths", "paths", "to", handleFindGraphPaths,
+			gPaths([]map[string]any{gNode("a", "a.go", 1), gNode("b", "b.go", 1)}, []int{0}, []int{1}), func() map[string]any {
+				var pairs []any
+				for _, n := range names {
+					pairs = append(pairs, map[string]any{"from": "a", "to": n})
+				}
+				return map[string]any{"repository": "shop", "paths": pairs}
+			}},
+		{"get_graph", "group", "name", handleGetGraph, gBadQuery, func() map[string]any {
+			return map[string]any{"repositories": []string{"shop"}, "groups": names}
+		}},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			api := newFakeAPI(t)
+			serveGraphRepos(api)
+			api.on(graphRoute(codeRepoWeaverID, run.route), func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get(run.param) == "stop" {
+					gNotReady.write(w)
+					return
+				}
+				if f, ok := run.answer.(graphFails); ok {
+					f.write(w)
+					return
+				}
+				writeAPIData(w, run.answer, nil)
+			})
+			text, _ := runTool(t, run.tool, run.args())
+			wantWhole(t, text)
+			unanswered := "stop"
+			if run.route == "paths" {
+				unanswered = "a to stop"
+			}
+			wantContains(t, text, note+unanswered+".\n\n")
+		})
+	}
+}
+
+// One failure asked alone is printed as far as a result can hold it: asking
+// again would not end.
+func TestGraphTools_AFailureLongerThanAResultIsCut(t *testing.T) {
+	message := "new fits too many things in the code graph. Some of them: " + strings.Repeat("ü", 30000)
+	for _, run := range []struct {
+		name, route string
+		tool        server.ToolHandlerFunc
+		args        map[string]any
+	}{
+		{"find_graph_paths", "paths", handleFindGraphPaths,
+			map[string]any{"repository": "shop", "paths": []any{map[string]any{"from": "a", "to": "new"}}}},
+		{"get_graph", "group", handleGetGraph,
+			map[string]any{"repositories": []string{"shop"}, "groups": []string{"new"}}},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			api := newFakeAPI(t)
+			serveGraphRepos(api)
+			api.on(graphRoute(codeRepoWeaverID, run.route), func(w http.ResponseWriter, _ *http.Request) {
+				gAmbiguous(message).write(w)
+			})
+			text, _ := runTool(t, run.tool, run.args)
+			wantWhole(t, text)
+			_, reason, found := strings.Cut(text, "\nFAILED: ")
+			if !found {
+				t.Fatalf("no reason:\n%s", clip(text))
+			}
+			reason, _, _ = strings.Cut(reason, "\n")
+			kept, cut := strings.CutSuffix(reason, "…")
+			if !cut || !strings.HasPrefix(message, kept) || !utf8.ValidString(kept) || len(kept) < 7999 || len(kept) > 8000 {
+				t.Errorf("%d bytes of the reason, cut %v", len(kept), cut)
+			}
+			if strings.Contains(text, run.name+" {") || strings.Contains(text, "Left out") {
+				t.Errorf("asking again would give the same:\n%s", clip(text))
+			}
+		})
+	}
+}
+
+func TestGraphTools_ANameTooLongDoesNotStopTheRest(t *testing.T) {
+	api := newFakeAPI(t)
+	serveGraphRepos(api)
+	api.on(graphRoute(codeRepoWeaverID, "paths"), func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("to") == "long" {
+			gBadQuery.write(w)
+			return
+		}
+		writeAPIData(w, gPaths([]map[string]any{gNode("a", "a.go", 1), gNode("b", "b.go", 1)}, []int{0}, []int{1}), nil)
+	})
+	serveGraph(t, api, graphRoute(codeRepoWeaverID, "group"), "name", map[string]any{
+		"long": gBadQuery,
+		"good": gGroup("good", "pkg", 1, []map[string]any{gNode("a()", "a.go", 1)}, false),
+	})
+	text, _ := runTool(t, handleFindGraphPaths, map[string]any{"repository": "shop", "paths": []any{
+		map[string]any{"from": "a", "to": "long"}, map[string]any{"from": "a", "to": "b"},
+	}})
+	wantContains(t, text, "## a to long\nFAILED: Give a question or a name of at most 500 characters.\n\n", "## a to b\nNo route")
+	text, _ = runTool(t, handleGetGraph, map[string]any{"repositories": []string{"shop"}, "groups": []string{"long", "good"}})
+	wantContains(t, text, "## long\nFAILED: Give a question or a name of at most 500 characters.\n\n", "## good · pkg (1)\na()  a.go:1\n")
+}
+
+// longFits answers every pair with a first name that fits ten paths of dir
+// bytes, and three routes of nine steps.
+func longFits(api *fakeAPI, fitDir, stepDir int) {
+	api.on(graphRoute(codeRepoWeaverID, "paths"), func(w http.ResponseWriter, r *http.Request) {
+		to := r.URL.Query().Get("to")
+		var nodes []map[string]any
+		var from []int
+		for i := 0; i < 10; i++ {
+			from = append(from, i)
+			nodes = append(nodes, gNode(fmt.Sprintf("fit%d", i), strings.Repeat("f", fitDir), i+1))
+		}
+		var routes []map[string]any
+		for route := 0; route < 3; route++ {
+			var places []int
+			var links []map[string]any
+			for step := 0; step < 9; step++ {
+				if step > 0 {
+					links = append(links, gLink(len(nodes)-1, len(nodes), "calls", false))
+				}
+				places = append(places, len(nodes))
+				nodes = append(nodes, gNode(fmt.Sprintf("%.3s.r%d.step%d()", to, route, step), strings.Repeat("s", stepDir), step+1))
+			}
+			routes = append(routes, gRoute(places, links...))
+		}
+		writeAPIData(w, gPaths(nodes, from, []int{len(nodes) - 1}, routes...), nil)
+	})
+}
+
+func TestFindGraphPaths_NamesACutListOfWhatANameFits(t *testing.T) {
+	api := newFakeAPI(t)
+	serveGraphRepos(api)
+	longFits(api, 1200, 10)
+	var pairs []any
+	for i := 0; i < 4; i++ {
+		pairs = append(pairs, map[string]any{"from": "a", "to": fmt.Sprintf("T%02d", i)})
+	}
+	text, isErr := runTool(t, handleFindGraphPaths, map[string]any{"repository": "shop", "paths": pairs})
+	wantUnderLimit(t, text, isErr)
+	wantContains(t, trailerOf(t, text), "1 list of what a name fits did not fit; ask one pair at a time, starting with: find_graph_paths {")
+	call := callIn(t, trailerOf(t, text), "find_graph_paths")
+	again, isErr := runTool(t, handleFindGraphPaths, call)
+	wantUnderLimit(t, again, isErr)
+	wantContains(t, again, "a fits 10: fit0  ")
+}
+
+// A call too long to print gives way to the pair's name, said in words: after
+// the tool's name it would read as a call that is malformed.
+func TestFindGraphPaths_NamesAPairWhoseCallIsTooLong(t *testing.T) {
+	api := newFakeAPI(t)
+	serveGraphRepos(api)
+	longFits(api, 10, 1200)
+	from := strings.Repeat("ж", 400) // 800 bytes: no call that holds it is under 600
+	text, isErr := runTool(t, handleFindGraphPaths, map[string]any{"repository": "shop", "paths": []any{
+		map[string]any{"from": from, "to": "T00"}, map[string]any{"from": from, "to": "T01"},
+	}})
+	wantUnderLimit(t, text, isErr)
+	trailer := trailerOf(t, text)
+	wantContains(t, trailer, "did not fit; ask one pair at a time, starting with: "+strings.Repeat("ж", 100)+"… to T00\n")
+	if strings.Contains(trailer, "find_graph_paths "+from[:20]) {
+		t.Errorf("the name stands where a call would:\n%s", trailer)
+	}
+}
+
+// A graph with code may land, or one go, in the middle of a call.
+func TestSearchGraph_SaysWhichAnswersHadNoCode(t *testing.T) {
+	const none = "There is no code to map in this repository."
+	empty := gSearch(nil, nil, "discount")
+	empty["files"], empty["files_read"] = 0, 0
+	full := gSearch([]map[string]any{gNode("main()", "main.go", 1)}, nil)
+	full["commit"] = graphHead
+	for name, run := range map[string]struct {
+		questions []string
+		want      string
+	}{
+		"code lands": {[]string{"empty", "full"}, graphTop + "\n## empty\n" + none + "\n\n" +
+			"## full\n(from the code graph at 283378e)\nmain()  main.go:1\n\n"},
+		"code goes": {[]string{"full", "empty"}, strings.Replace(graphTop, "34fe02e", "283378e", 1) + "\n## full\nmain()  main.go:1\n\n" +
+			"## empty\n(from the code graph at 34fe02e)\n" + none + "\n\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := newFakeAPI(t)
+			serveGraphRepos(api)
+			serveGraph(t, api, graphRoute(codeRepoWeaverID, "search"), "q", map[string]any{"empty": empty, "full": full})
+			text, isErr := runTool(t, handleSearchGraph, map[string]any{"repository": "shop", "questions": run.questions})
+			if isErr {
+				t.Errorf("error result: %s", text)
+			}
+			wantText(t, text, run.want)
+		})
+	}
+}
+
+func TestGraphTools_CutTheMirrorsSentinel(t *testing.T) {
+	api := newFakeAPI(t)
+	serveGraphRepos(api)
+	serveGraph(t, api, graphRoute(codeRepoWeaverID, "search"), "q", map[string]any{
+		"a": graphFails{http.StatusServiceUnavailable, "mirror_unavailable",
+			"The repository's code is not available yet.: dependency unavailable"},
+	})
+	text, _ := runTool(t, handleSearchGraph, map[string]any{"repository": "shop", "questions": []string{"a"}})
+	wantText(t, text, "acme/shop: The repository's code is not available yet.\nNot answered: a.\n\n")
+}
+
+// A pair is not printed only for want of room, so one with nothing to print
+// must still say something: otherwise it would be asked for again and again.
+func TestFindGraphPaths_ARouteOfNoNodesIsNoRoute(t *testing.T) {
+	api := newFakeAPI(t)
+	serveGraphRepos(api)
+	api.data(graphRoute(codeRepoWeaverID, "paths"),
+		gPaths([]map[string]any{gNode("a", "a.go", 1), gNode("b", "b.go", 1)}, []int{0}, []int{1}, gRoute([]int{})))
+	text, _ := runTool(t, handleFindGraphPaths, map[string]any{"repository": "shop", "paths": []any{
+		map[string]any{"from": "a", "to": "b"},
+	}})
+	wantContains(t, text, "## a to b\nNo route")
+	if strings.Contains(text, "Left out") {
+		t.Errorf("nothing was left out:\n%s", text)
+	}
 }

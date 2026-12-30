@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { test as base, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { createAssistantAdmin, resetDock, setAssistantEnabled, stubTurns, type StubTurn } from '../../lib/assistant';
+import { createAssistantAdmin, resetDock, setAssistantEnabled, stubTurns, untilIdle, type StubTurn } from '../../lib/assistant';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -88,11 +88,10 @@ function section(page: Page, label: string) {
   return page.getByRole('region', { name: label, exact: true });
 }
 
-/** Types `text` over the panel's input and sends it. */
+/** Types `text` over the panel's input and sends it, once the chat's last turn has ended. */
 async function send(panel: ReturnType<Page['getByTestId']>, text: string): Promise<void> {
-  const input = panel.getByTestId('assistant-input');
-  await expect(input).toBeEnabled({ timeout: 15000 });
-  await input.fill(text);
+  await untilIdle(panel);
+  await panel.getByTestId('assistant-input').fill(text);
   await panel.getByRole('button', { name: 'Send', exact: true }).click();
 }
 

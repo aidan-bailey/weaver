@@ -3,7 +3,7 @@ import type { APIRequestContext, Page } from '@playwright/test';
 import { test as base, expect, getAdminToken, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import {
-  ASSISTANT_STUB_URL, createAssistantAdmin, holdStubReply, releaseStubRuns, resetDock, resetStub, setAssistantEnabled, stubTurns,
+  ASSISTANT_STUB_URL, createAssistantAdmin, holdStubReply, releaseStubRuns, resetDock, resetStub, setAssistantEnabled, stubTurns, untilIdle,
 } from '../../lib/assistant';
 import { withCleanup } from '../../lib/cleanup';
 import { killStubSession, loomSessionId, setUpAgentItem, startAgentAndWait } from '../../lib/loom';
@@ -158,7 +158,7 @@ async function say(panel: Panel, text: string, nth = 1): Promise<void> {
   await input.fill(text);
   await panel.getByTestId('assistant-send').click();
   await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(nth, { timeout: 15000 });
-  await expect(input).toBeEnabled({ timeout: 15000 });
+  await untilIdle(panel);
 }
 
 /** The next read of the chat list (GET /assistant/conversations); arm it before what sends it. */

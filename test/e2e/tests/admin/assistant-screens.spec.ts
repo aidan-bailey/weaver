@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { test as base, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { createAssistantAdmin, resetDock, resetStub, setAssistantEnabled, setStubScreen, stubTurns } from '../../lib/assistant';
+import { createAssistantAdmin, resetDock, resetStub, setAssistantEnabled, setStubScreen, stubTurns, untilIdle } from '../../lib/assistant';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -108,7 +108,7 @@ async function send(dock: Locator, text: string): Promise<void> {
   await expect(input).toBeEnabled({ timeout: 15000 });
   if (text !== '') await input.fill(text);
   await dock.getByTestId('assistant-send').click();
-  await expect(input).toBeEnabled({ timeout: 20000 });
+  await untilIdle(dock, 20000);
 }
 
 const regionOf = (page: Page) => page.getByRole('complementary', { name: 'Screen', exact: true });
@@ -219,6 +219,7 @@ test.describe('AI assistant: screens an agent shows', () => {
     await expect(chips).toHaveText(['Screen 1: B · Over']);
     await page.unroute('**/api/v1/assistant/conversations/*/messages');
     expect((await stubTurns(request)).length).toBe(turnsBefore);
+    await untilIdle(dock);
 
     await send(dock, '');
     const turns = (await stubTurns(request)).filter((t) => t.key_email === specAdmin().email && t.toolset === 'author');
@@ -273,7 +274,7 @@ test.describe('AI assistant: screens an agent shows', () => {
     // The accepted send took its pick; the second click waits for the next message.
     await expect(dock.getByTestId('assistant-user-pick')).toHaveText(['Screen 1: B · Over']);
     await expect(chips).toHaveText(['Screen 1: B · Over']);
-    await expect(dock.getByTestId('assistant-input')).toBeEnabled({ timeout: 20000 });
+    await untilIdle(dock, 20000);
   });
 
   test('show page, the Screen button, a second screen and a link', async ({ page, request }) => {

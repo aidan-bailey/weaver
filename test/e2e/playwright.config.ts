@@ -34,7 +34,7 @@ export default defineConfig({
       // first so other tests that depend on that state don't race.
       name: 'admin',
       testMatch: /tests\/admin\//,
-      testIgnore: /tests\/admin\/(assistant-agentic-workflow|assistant-runs|assistant-waiting|item-checks|item-findings|assistant-agents|assistant-agents-dock|assistant-agent-runs|assistant-screens|session-agents|agent-users)\.spec\.ts$/,
+      testIgnore: /tests\/admin\/(assistant-agentic-workflow|assistant-runs|assistant-waiting|item-checks|item-findings|assistant-agents|assistant-agents-dock|assistant-agent-runs|assistant-screens|session-agents|agent-users|assistant-steer)\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'] },
       dependencies: ['setup'],
     },
@@ -142,6 +142,16 @@ export default defineConfig({
       dependencies: ['admin-session-agents'],
     },
     {
+      // Sending while the assistant replies, Stop and what it is doing (ADEVT-614): the spec switches the global
+      // assistant_enabled setting, holds the assistant stub's turns and makes the stub an older runner, which every
+      // chat of the instance would meet, so it runs alone, last of the chain, its tests one after another.
+      name: 'admin-assistant-steer',
+      testMatch: /tests\/admin\/assistant-steer\.spec\.ts$/,
+      fullyParallel: false,
+      use: { ...devices['Desktop Chrome'] },
+      dependencies: ['admin-agent-users'],
+    },
+    {
       // After admin tests: configure SMTP (Mailpit) and enable auth providers
       // so chromium tests can use email registration without touching settings.
       name: 'chromium-setup',
@@ -159,6 +169,7 @@ export default defineConfig({
         'admin-assistant-screens',
         'admin-session-agents',
         'admin-agent-users',
+        'admin-assistant-steer',
       ],
     },
     {

@@ -12,7 +12,7 @@ import {
   startAgentAndWait,
   stubSessions,
 } from '../../lib/loom';
-import { createAssistantAdmin, resetDock, setAssistantEnabled, stubLive, stubTurns, type StubTurn } from '../../lib/assistant';
+import { createAssistantAdmin, resetDock, setAssistantEnabled, stubLive, stubTurns, untilIdle, type StubTurn } from '../../lib/assistant';
 import { reloadReadingPreferences } from '../../lib/preferences';
 import { clickNode, selectNode, selectedNode, waitReady } from '../../lib/workItemGraph';
 
@@ -108,7 +108,7 @@ async function say(panel: Panel, text: string, nth: number): Promise<void> {
   await input.fill(text);
   await panel.getByTestId('assistant-send').click();
   await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(nth, { timeout: 15000 });
-  await expect(input).toBeEnabled({ timeout: 15000 });
+  await untilIdle(panel);
 }
 
 /** Opens the panel on the page the test is on. */
@@ -592,7 +592,7 @@ test.describe('AI assistant (admin)', () => {
     await approval.getByRole('button', { name: 'Approve', exact: true }).click();
     await expect(panel.getByText('Saved them.', { exact: true })).toBeVisible({ timeout: 15000 });
 
-    await expect(input).toBeEnabled({ timeout: 15000 });
+    await untilIdle(panel);
     await input.fill('drop label');
     await panel.getByTestId('assistant-send').click();
     await expect(approval).toContainText('delete label: label → size/XL', { timeout: 15000 });
@@ -1920,7 +1920,7 @@ test.describe('AI assistant (admin)', () => {
 
     // The tag came back as picked: sent again, its item reaches the assistant.
     await page.unroute(SENDS);
-    await expect(input).toBeEnabled({ timeout: 15000 });
+    await untilIdle(panel);
     await panel.getByTestId('assistant-send').click();
     await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(1, { timeout: 15000 });
     const turns = await adminTurns(request, seen);

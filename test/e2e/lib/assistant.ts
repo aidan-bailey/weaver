@@ -1,4 +1,4 @@
-import type { APIRequestContext } from '@playwright/test';
+import { expect, type APIRequestContext, type Locator } from '@playwright/test';
 import * as api from './api';
 
 // The assistant runner stub (test/e2e/stubs/assistant/server.mjs) and the API's
@@ -6,7 +6,10 @@ import * as api from './api';
 export const ASSISTANT_STUB_URL = process.env.ASSISTANT_STUB_URL || 'http://localhost:7431';
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
-/** One turn the stub received, with the email of the Weaver key it acted with. */
+/**
+ * One line the stub received (a message sent on its own, or one that waited), with the email of the Weaver key it
+ * acted with, which is set once a turn has taken the line in.
+ */
 export interface StubTurn {
   conversation_id: string;
   text: string;
@@ -26,11 +29,51 @@ export interface StubTurn {
   key_email: string;
 }
 
+/**
+ * A line as the stub's runner follows it: queued until a turn takes it in, and ended or cancelled when it is over. A
+ * process that ended before it read the line leaves it forgotten: the runner no longer knows it.
+ */
+export interface StubLine {
+  line_id: string;
+  text: string;
+  /** Written to the running process: a message that waited. */
+  steer: boolean;
+  state: 'queued' | 'started' | 'ended' | 'cancelled' | 'forgotten';
+}
+
 /** What Weaver sent the stub, turn by turn, since the last reset. */
 export async function stubTurns(request: APIRequestContext): Promise<StubTurn[]> {
   const res = await request.get(`${ASSISTANT_STUB_URL}/__stub/turns`);
   if (!res.ok()) throw new Error(`Assistant stub turns failed (${res.status()})`);
   return res.json();
+}
+
+/** The lines the stub was given for one chat since the last reset, in the order they came. */
+export async function stubLines(request: APIRequestContext, conversationId: string): Promise<StubLine[]> {
+  const res = await request.get(`${ASSISTANT_STUB_URL}/__stub/lines`, { params: { conversation: conversationId } });
+  if (!res.ok()) throw new Error(`Assistant stub lines failed (${res.status()})`);
+  return res.json();
+}
+
+/**
+ * Makes the stub an older runner, which takes no message while a turn runs and can't stop one, or a current one again.
+ * A page reads it when it loads a chat.
+ */
+export async function setStubSteer(request: APIRequestContext, on: boolean): Promise<void> {
+  const res = await request.post(`${ASSISTANT_STUB_URL}/__stub/steer`, { data: { on } });
+  if (!res.ok()) throw new Error(`Assistant stub steer failed (${res.status()})`);
+}
+
+/** Ends the process of a chat in the stub, as a crash of Claude Code does. */
+export async function crashStubProcess(request: APIRequestContext, conversationId: string): Promise<void> {
+  const res = await request.post(`${ASSISTANT_STUB_URL}/__stub/crash`, { params: { conversation: conversationId } });
+  if (!res.ok()) throw new Error(`Assistant stub crash failed (${res.status()})`);
+}
+
+/** Has the stub take the next message it is sent and cut the connection in place of an answer, once. */
+export async function loseStubAnswer(request: APIRequestContext): Promise<void> {
+  const res = await request.post(`${ASSISTANT_STUB_URL}/__stub/lose-answer`);
+  if (!res.ok()) throw new Error(`Assistant stub lose-answer failed (${res.status()})`);
 }
 
 /** The IDs of the conversations the stub has a running process for. */
@@ -40,7 +83,7 @@ export async function stubLive(request: APIRequestContext): Promise<string[]> {
   return res.json();
 }
 
-/** Forgets the stub's recorded turns (its conversations stay). */
+/** Forgets the stub's recorded turns, and makes it a current runner again (its conversations stay). */
 export async function resetStub(request: APIRequestContext): Promise<void> {
   const res = await request.post(`${ASSISTANT_STUB_URL}/__stub/reset`);
   if (!res.ok()) throw new Error(`Assistant stub reset failed (${res.status()})`);
@@ -55,7 +98,10 @@ export async function holdStubReply(request: APIRequestContext): Promise<void> {
   if (!res.ok()) throw new Error(`Assistant stub hold-reply failed (${res.status()})`);
 }
 
-/** Ends every held turn (a "stub-run-hold" run, a reply `holdStubReply` held), so it finishes; resolves to how many there were. */
+/**
+ * Lets every held turn go on (a "stub-run-hold" run, a "hold tool" message's tool call, a reply `holdStubReply` held);
+ * resolves to how many there were.
+ */
 export async function releaseStubRuns(request: APIRequestContext): Promise<number> {
   const res = await request.post(`${ASSISTANT_STUB_URL}/__stub/release`);
   if (!res.ok()) throw new Error(`Assistant stub release failed (${res.status()})`);
@@ -69,6 +115,14 @@ export async function releaseStubRuns(request: APIRequestContext): Promise<numbe
 export async function setStubScreen(request: APIRequestContext, screen: { title: string; html: string }): Promise<void> {
   const res = await request.post(`${ASSISTANT_STUB_URL}/__stub/next-screen`, { data: screen });
   if (!res.ok()) throw new Error(`Assistant stub next-screen failed (${res.status()})`);
+}
+
+/**
+ * Waits until no turn runs in the chat `panel` shows and none is about to (the dock, or the temp chat's dialog). The
+ * message box says nothing of it: it stays open while the assistant replies.
+ */
+export async function untilIdle(panel: Locator, timeout = 15000): Promise<void> {
+  await expect(panel.getByTestId('assistant-messages')).toHaveAttribute('aria-busy', 'false', { timeout });
 }
 
 /** Turns the assistant panel on or off for the instance. */

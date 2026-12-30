@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { test as base, expect, getAdminToken, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { createAssistantAdmin, resetDock, setAssistantEnabled } from '../../lib/assistant';
+import { createAssistantAdmin, resetDock, setAssistantEnabled, untilIdle } from '../../lib/assistant';
 import { addAgentBot, createLoggedInUser, createWorkspaceRepo, startAgentAndWait } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
@@ -163,7 +163,7 @@ async function designerAsks(page: Page, request: APIRequestContext, title: strin
   await startDesigner(page, panel);
   await send(panel, 'ask me');
   await expect(panel.getByText('Which do you want, A or B?', { exact: true })).toBeVisible({ timeout: 15000 });
-  await expect(panel.getByTestId('assistant-input')).toBeEnabled({ timeout: 15000 });
+  await untilIdle(panel);
   // The judge runs after the turn ends; its verdict is stored once the stub has answered.
   await expect.poll(async () => (await modelCalls(request)).length, { timeout: 30000 }).toBe(before + 1);
   return item;
@@ -219,7 +219,7 @@ test.describe('AI assistant: a chat waiting on you', () => {
     const panel = await openPanel(page);
     await send(panel, 'ask me');
     await expect(panel.getByText('Which do you want, A or B?', { exact: true })).toBeVisible({ timeout: 15000 });
-    await expect(panel.getByTestId('assistant-input')).toBeEnabled({ timeout: 15000 });
+    await untilIdle(panel);
     // The judge runs after the turn ends; its verdict is stored once the stub has answered.
     await expect.poll(async () => (await modelCalls(request)).length, { timeout: 30000 }).toBe(1);
 
@@ -252,7 +252,7 @@ test.describe('AI assistant: a chat waiting on you', () => {
     // Answering ends the wait: the next turn's reply is no question, so the judge says done.
     await send(opened, 'A');
     await expect(opened.getByText('Stub reply.', { exact: true })).toHaveCount(1, { timeout: 15000 });
-    await expect(opened.getByTestId('assistant-input')).toBeEnabled({ timeout: 15000 });
+    await untilIdle(opened);
     await expect.poll(async () => (await modelCalls(request)).length, { timeout: 30000 }).toBe(2);
     await reloadUntil(page, async () => {
       await expect(waitingCount(page)).toHaveCount(0, { timeout: 5000 });

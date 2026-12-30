@@ -1,5 +1,6 @@
 // The browser's record of the `next_step` messages it sent: one Claude reads mid-turn never becomes a turn, so
-// once loom stops listing it only this record can draw it. It is kept per agent session in the storage passed in.
+// once loom stops listing it only this record can draw it. A message of another mode joins it once `settle`
+// (`agentSends.ts`) finds that loom's cut may have taken it from its turn. It is kept per agent session in the storage passed in.
 // Spec: docs/superpowers/specs/2026-12-22-agent-chat-sends-stop-modes-design.md, "Where the browser's record lives".
 import type { Turn } from '@/api/loomTypes'
 import type { SendExtras } from './agentMessage'
@@ -19,7 +20,7 @@ export interface SteeredMessage extends Partial<SendExtras> {
   queued: string
   /** The conversation it was sent in, '' before the browser knows it. */
   conversation: string
-  /** Claude read it mid-turn: no turn will show it. */
+  /** Claude read it, mid-turn or in a turn loom cut: no turn will show it. */
   read: boolean
   /** When the browser first stored it, in ms. */
   savedAt: number

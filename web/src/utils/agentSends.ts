@@ -187,20 +187,25 @@ function sameFiles(a: MessageFile[], b: MessageFile[]): boolean {
   return a.length === b.length && a.every((file) => b.some((other) => other.id === file.id))
 }
 
-/** Whether a text from loom is this one message: the typed words, and behind them only its blocks, with its files. */
-function isMessage(text: string, send: Pick<LocalSend, 'text' | 'files'>): boolean {
+/**
+ * Whether a text from loom's list is this one message: the typed words, and behind them only its blocks, with its files.
+ * Of tags only whether there are any is compared: the API writes their labels anew. Loom never cuts a listed text.
+ */
+function isMessage(text: string, send: Pick<LocalSend, 'text' | 'tags' | 'files'>): boolean {
   const whole = text.trim()
   const words = send.text.trim()
   if (!whole.startsWith(words)) return false
   // Only what follows the words is read: they may hold a whole block themselves, pasted from another message.
   const rest = readAgentMessage(whole.slice(words.length))
-  return rest.length === 1 && rest[0].said === '' && sameFiles(rest[0].files, send.files)
+  if (rest.length !== 1 || rest[0].said !== '') return false
+  return (rest[0].tags.length > 0) === (send.tags.length > 0) && sameFiles(rest[0].files, send.files)
 }
 
 /**
  * Whether loom's entry may be the message of a send it has given no id for: not listed before it was sent, with
- * its words, files and mode. Loom lists a `now` message as `when_finished` (it is sent held and then the turn is cut),
- * and one sent without a mode as `when_finished` or ''. The caller leaves out the entries other sends have.
+ * its words, files and mode, and with tags or none as it has. Loom lists a `now` message as `when_finished` (it is sent
+ * held and then the turn is cut), and one sent without a mode as `when_finished` or ''. The caller leaves out the
+ * entries other sends have.
  */
 function mayBe(entry: Undelivered, send: LocalSend): boolean {
   const sameMode =
@@ -411,9 +416,18 @@ export function reachesBack(turns: Turn[], earlier: number | null, send: Matched
   return from === null ? first.id <= send.sinceTurn : Date.parse(first.at) <= from
 }
 
+/**
+ * Whether Claude may have read the message with no turn to show it: a `next_step` one mid-turn, and one of any mode
+ * where loom cut a turn begun after it. Claude may have merged it into that turn behind another message, whose tags'
+ * details can fill all that loom keeps.
+ */
+function mayGoUnshown(turns: Turn[], send: LocalSend): boolean {
+  return send.mode === 'next_step' || turns.some((turn) => turn.from === 'you' && turn.cut && begunAfter(turn, send))
+}
+
 export interface Settled {
   state: SendsState
-  /** The `next_step` messages Claude read mid-turn, which no turn will show. */
+  /** The messages Claude read, or may have read (`mayGoUnshown`), that no turn will show: drawn as read mid-turn. */
   steered: LocalSend[]
 }
 
@@ -421,8 +435,9 @@ export interface Settled {
  * Ends the sends whose POST failed unanswered that a loaded turn carries, and the accepted sends that left loom's
  * list: one a turn carries, or, on a loom with modes, one a turns read begun `HANDED_WAIT_MS` after it left (`readAt`) still
  * doesn't. A loom without modes has no list, and every message becomes a turn, so there a send waits for it.
- * A `next_step` message whose turn may be on a page not loaded (`earlier`) is not given up until the pages reach
- * back: marked read mid-turn, it would show beside its turn once that page was loaded.
+ * One that may have been read with no turn to show it (`mayGoUnshown`) is steered, never dropped without a word. But
+ * while its turn may be on a page not loaded (`earlier`) it is not given up until the pages reach back: marked read
+ * mid-turn, it would show beside its turn once that page was loaded.
  * A command that waits ends with the turn it ran as, and is never one read mid-turn.
  * A send still out is never ended: its POST may yet be refused, and its row is what shows that.
  */
@@ -443,7 +458,7 @@ export function settle(
     if (modes && send.leftAt === null) return true
     if (carried()) return false
     if (!modes || send.leftAt === null || readAt < send.leftAt + HANDED_WAIT_MS) return true
-    if (send.mode !== 'next_step') return false
+    if (!mayGoUnshown(turns, send)) return false
     if (!reachesBack(turns, earlier, send)) return true
     steered.push(send)
     return false
@@ -497,7 +512,7 @@ function claims(state: SendsState, listed: Undelivered[]): Map<string, LocalSend
 /**
  * The rows under the transcript: loom's entries first, then this browser's messages that loom doesn't list. A
  * message is never drawn both ways, and one loom doesn't list is never drawn beside the turn that carries it, nor
- * while that turn may be on a page not loaded (`earlier`), for a `next_step` message.
+ * while that turn may be on a page not loaded (`earlier`), for a message that `settle` then keeps.
  */
 export function rows(
   state: SendsState,
@@ -560,7 +575,7 @@ export function rows(
       case 'queued_command':
         return [{ ...row, kind: 'command' }]
       case 'accepted': {
-        const unloaded = send.mode === 'next_step' && !reachesBack(turns, earlier, send)
+        const unloaded = mayGoUnshown(turns, send) && !reachesBack(turns, earlier, send)
         return unloaded || listed.some((e) => e.id === send.id) ? [] : [{ ...row, kind: 'handed' }]
       }
     }

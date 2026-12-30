@@ -351,6 +351,22 @@ describe('settleSteered', () => {
     ])
   })
 
+  it('records a message of any mode that was read, with its tags and files, and draws it from then on', () => {
+    const tags = [{ kind: 'project' as const, label: '@WEB', ref: { kind: 'project' as const, project_key: 'WEB' } }]
+    const files = [{ id: '01a2b3c4-0000-7000-8000-000000000001', name: '1.png', contentType: 'image/png', size: 7 }]
+    const send = sent({ mode: 'when_finished', queued: '2026-12-22T10:05:00Z', tags, files })
+    const list = settleSteered([], [send], [], [send], 'c1', NOW)
+    expect(list).toEqual([
+      { id: 'a', text: 'hello', queued: '2026-12-22T10:05:00Z', conversation: 'c1', read: true, savedAt: NOW, tags, files },
+    ])
+    const storage = new FakeStorage()
+    saveSteered(storage, 's', list, NOW)
+    const loaded = loadSteered(storage, 's')
+    expect(steeredAfter(loaded, TURNS, 'c1', null).get(100)).toEqual(list)
+    // After a reload it is not followed again as a waiting one.
+    expect(restoreSends(NO_SENDS, loaded)).toBe(NO_SENDS)
+  })
+
   it('removes a message that ended any other way', () => {
     expect(settleSteered([unread, message('b')], [sent()], [], [], 'c1', NOW)).toEqual([message('b')])
   })

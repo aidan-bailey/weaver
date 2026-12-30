@@ -104,7 +104,7 @@ export interface MessageBoxProps {
   }
   /** Why the last send failed, shown under the box. */
   error?: string | null
-  /** What the host has to say under the box (a stop that failed). Typing that must wait for a send still out shows there first. */
+  /** What the host has to say under the box (a stop that failed). An upload, and typing that must wait for a send still out, show there first. */
   notice?: string | null
   /** The text changed (typed, picked or prefilled). */
   onEdit?: () => void
@@ -188,7 +188,7 @@ export function MessageBox({
   const initial = draft?.initial ?? EMPTY_DRAFT
   const [text, setText] = useState(initial.text)
   const [caret, setCaret] = useState(0)
-  // The row of the open picker an arrow key went to; null until one did, and after each change of the text.
+  // The row of the open picker an arrow key went to; null until one did, and after each change of the text or the caret.
   const [active, setActive] = useState<number | null>(null)
   // Escape closes the open picker (only one can be open) until the text changes again. A draft starts with it closed:
   // it may end in a tag, which is no search, and the first Enter would pick instead of send.
@@ -572,7 +572,8 @@ export function MessageBox({
     </div>
   )
 
-  const status = holdsBack(sending || uploading, text) ? t('chat.waiting.sending') : notice
+  // An upload is told of also where the box holds files alone.
+  const status = uploading || holdsBack(sending, text) ? t('chat.waiting.sending') : notice
 
   const sendButton =
     styles.send === 'icon' ? (
@@ -611,7 +612,11 @@ export function MessageBox({
               setDismissed(false)
               onEdit?.()
             }}
-            onCaret={setCaret}
+            onCaret={(at) => {
+              // The list may hold other rows for the new place: a row an arrow key went to is not chosen there.
+              if (at !== caret) setActive(null)
+              setCaret(at)
+            }}
             onKeyDown={onKeyDown}
             disabled={blocked}
             label={label}

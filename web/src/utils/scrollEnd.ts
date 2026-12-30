@@ -1,0 +1,30 @@
+// Where the reader is in a pane that follows its end, as rules over what the browser reports of the pane.
+
+/** A reader this close to the end (px) is at it. */
+const END_MARGIN = 48
+
+type Pane = Pick<HTMLElement, 'scrollTop' | 'clientHeight' | 'scrollHeight'>
+
+export interface Metrics {
+  atBottom: boolean
+  fromBottom: number
+  top: number
+  height: number
+}
+
+export function measure(el: Pane): Metrics {
+  return {
+    atBottom: el.scrollTop + el.clientHeight >= el.scrollHeight - END_MARGIN,
+    fromBottom: el.scrollHeight - el.scrollTop,
+    top: el.scrollTop,
+    height: el.clientHeight,
+  }
+}
+
+/**
+ * Whether the pane itself became lower, as when the box below it grows, since a reader was measured at its end: no
+ * scroll event comes of that, and they are to be put back there. A pane that is hidden has no height.
+ */
+export function shrankFromEnd(last: Metrics, el: Pane): boolean {
+  return last.atBottom && el.clientHeight > 0 && el.clientHeight < last.height
+}

@@ -804,6 +804,37 @@ describe('a listed entry with blocks', () => {
     ])
   })
 
+  it('goes to the send that has tags or none as it does, of two with the same words', () => {
+    const two = send({ key: 'tagged', tags: [tag] }, send({ key: 'plain' }))
+    const list = [entry('second', { text: composed('hello', { tags: [tag] }) }), entry('first')]
+    expect(rows(two, list, []).map((r) => [r.key, r.id])).toEqual([
+      ['tagged', 'second'],
+      ['plain', 'first'],
+    ])
+    const failed = fail(fail(two, 'plain', httpError(503)), 'tagged', httpError(503))
+    expect(look(failed, list, 1000).sends.map((s) => [s.key, s.id])).toEqual([
+      ['plain', 'first'],
+      ['tagged', 'second'],
+    ])
+  })
+
+  it('leaves the retry of a plain send where loom has only the tagged one of the same words', () => {
+    const two = send({ key: 'tagged', tags: [tag] }, send({ key: 'plain' }))
+    const failed = fail(fail(two, 'plain', httpError(503)), 'tagged', httpError(503))
+    const list = [entry('n', { text: composed('hello', { tags: [tag] }) })]
+    expect(rows(look(failed, list, 1000), list, []).map((r) => [r.key, r.kind, r.retry])).toEqual([
+      ['tagged', 'waiting', null],
+      ['plain', 'failed', 'same'],
+    ])
+  })
+
+  it('is its send\'s whatever the API made of the labels', () => {
+    const renamed = { ...tag, label: '@WEB (Website)' }
+    const state = send({ text: 'Look at @WEB', tags: [tag] })
+    const list = [entry('n', { text: composed('Look at @WEB', { tags: [renamed] }) })]
+    expect(rows(state, list, [])).toMatchObject([{ id: 'n', mine: true }])
+  })
+
   it('is found by its files alone when it has no words', () => {
     const list = [entry('n', { text: composed('', { files: [file(1)] }) })]
     expect(rows(send({ text: '', files: [file(1)] }), list, [])).toMatchObject([{ id: 'n', mine: true }])
@@ -1047,6 +1078,96 @@ describe('a turn loom cut', () => {
     const turns = [cutAt(upTo(composed('Look', { tags: [tag] }), 'Tags: [{'))]
     expect(rows(state, [], turns).map((r) => r.key)).toEqual(['two'])
     expect(settle(state, turns, 1000, true).state.sends.map((s) => s.key)).toEqual(['two'])
+  })
+})
+
+describe("a message that loom's cut may have taken", () => {
+  const A = { key: 'a', text: 'Look at @WEB', tags: [tag] }
+  const B = { key: 'b', text: 'And this too' }
+  const merged = `${composed(A.text, { tags: [tag] })}\n${B.text}`
+  /** The turn both were merged into, cut inside the details of the first. */
+  const cutTurn = turn(300, AFTER, upTo(merged, '### Project WEB\nSta'), 'you', true)
+  const running = turn(200, BEFORE, 'the running turn')
+  const late = 1000 + HANDED_WAIT_MS
+
+  /** A and B taken by loom and listed with `queued` AT, B in `mode`. */
+  function listed(mode: ChatSendMode): { state: SendsState; list: Undelivered[] } {
+    const sent = send({ ...B, mode, sinceTurn: 200 }, send({ ...A, sinceTurn: 200 }))
+    const state = ['a', 'b'].reduce((s, key) => accept(s, key, { id: key, command: false }, { follow: true, modes: true }, 500), sent)
+    const list = [entry('a', { text: composed(A.text, A) }), entry('b', { text: B.text, mode: mode === 'now' ? 'when_finished' : mode })]
+    return { state: look(state, list, 600), list }
+  }
+  const left = (mode: ChatSendMode) => look(listed(mode).state, [], 1000)
+  const ids = (sends: { id: string }[]) => sends.map((s) => s.id)
+
+  it.each(['when_finished', 'now', 'next_step'] as const)('is taken as read, sent as %s', (mode) => {
+    const early = settle(left(mode), [running, cutTurn], late - 1, true)
+    expect(ids(early.state.sends)).toEqual(['b'])
+    expect(early.steered).toEqual([])
+    const settled = settle(early.state, [running, cutTurn], late, true)
+    expect(settled.state.sends).toEqual([])
+    expect(settled.steered).toMatchObject([{ id: 'b', text: B.text, mode }])
+  })
+
+  it('ends with no mark where no cut turn began after it', () => {
+    const others = [
+      [running, turn(300, AFTER, composed(A.text, A))],
+      [{ ...running, cut: true }, turn(300, AFTER, composed(A.text, A))],
+      [running, { ...cutTurn, from: 'plugin' as const }],
+    ]
+    for (const turns of others) {
+      const settled = settle(left('when_finished'), turns, late, true)
+      expect(settled.state.sends.map((s) => s.id)).not.toContain('b')
+      expect(settled.steered.map((s) => s.id)).not.toContain('b')
+    }
+  })
+
+  it('ends with no mark once a turn shows it, also beside cut ones', () => {
+    const own = turn(400, AFTER, B.text)
+    for (const turns of [[running, cutTurn, own], [running, cutTurn, { ...cutTurn, id: 350 }, own]]) {
+      const settled = settle(left('when_finished'), turns, late, true)
+      expect(settled.state.sends).toEqual([])
+      expect(settled.steered).toEqual([])
+    }
+  })
+
+  it('goes on waiting while loom lists it', () => {
+    const { state, list } = listed('when_finished')
+    const settled = settle(look(state, [list[1]], 1000), [running, cutTurn], 1_000_000, true)
+    expect(ids(settled.state.sends)).toEqual(['b'])
+    expect(settled.steered).toEqual([])
+    expect(rows(settled.state, [list[1]], [running, cutTurn])).toMatchObject([{ kind: 'waiting', id: 'b' }])
+  })
+
+  it('goes on waiting on a loom that has no list', () => {
+    const state = accepted({ ...B, mode: null }, '', false)
+    expect(settle(state, [cutTurn], 1_000_000, false).state).toBe(state)
+  })
+
+  it('keeps the retry of one that got no answer', () => {
+    const state = fail(send({ ...B, sinceTurn: 200 }), 'b', httpError(503))
+    const settled = settle(state, [running, cutTurn], 1_000_000, true)
+    expect(settled).toEqual({ state, steered: [] })
+    expect(rows(state, [], [running, cutTurn])).toMatchObject([{ kind: 'failed', retry: 'same' }])
+  })
+
+  it('is no command', () => {
+    const sent = send({ key: 'c', text: '/compact', mode: null, sinceTurn: 200 })
+    const state = accept(sent, 'c', { id: 'c', command: true }, { follow: true, modes: true, waits: true }, 500)
+    expect(settle(state, [running, cutTurn], 1_000_000, true)).toEqual({ state, steered: [] })
+  })
+
+  it('waits for the page that may hold its own turn, and draws no row meanwhile', () => {
+    // The transcript was opened anew, on a page that begins after the message was sent.
+    const state = left('when_finished')
+    const newest = settle(state, [cutTurn], late, true, 5)
+    expect(ids(newest.state.sends)).toEqual(['b'])
+    expect(newest.steered).toEqual([])
+    expect(rows(newest.state, [], [cutTurn], 5)).toEqual([])
+    const own = settle(newest.state, [running, turn(250, AFTER, B.text), cutTurn], late, true, 5)
+    expect(own.state.sends).toEqual([])
+    expect(own.steered).toEqual([])
+    expect(ids(settle(newest.state, [running, cutTurn], late, true, 5).steered)).toEqual(['b'])
   })
 })
 

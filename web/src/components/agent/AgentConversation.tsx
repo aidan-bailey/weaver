@@ -10,27 +10,11 @@ import { useAgentTurns } from '@/hooks/useAgentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import type { MessageDraft } from '@/utils/boxDraft'
 import type { HeldTurns } from '@/utils/loomTurns'
+import { measure, shrankFromEnd, type Metrics } from '@/utils/scrollEnd'
 import { NeedsYou } from './NeedsYou'
 import { ReplyBox } from './ReplyBox'
 import { TurnList } from './TurnList'
 import { ERROR_TEXT, MUTED } from '@/components/ui/styles'
-
-// A reader this close to the bottom (px) follows a refreshed conversation down.
-const BOTTOM_MARGIN = 48
-
-interface Metrics {
-  atBottom: boolean
-  fromBottom: number
-  top: number
-}
-
-function measure(el: HTMLElement): Metrics {
-  return {
-    atBottom: el.scrollTop + el.clientHeight >= el.scrollHeight - BOTTOM_MARGIN,
-    fromBottom: el.scrollHeight - el.scrollTop,
-    top: el.scrollTop,
-  }
-}
 
 /**
  * The conversation of a live session: its turns, the needs-you box and the reply box. Key it by the
@@ -71,7 +55,7 @@ export function AgentConversation({ sessionKey, projectKey, itemNumber, namespac
   }, [signature, held, load])
 
   const pane = useRef<HTMLDivElement>(null)
-  const metrics = useRef<Metrics>({ atBottom: true, fromBottom: 0, top: 0 })
+  const metrics = useRef<Metrics>({ atBottom: true, fromBottom: 0, top: 0, height: 0 })
   const anchored = useRef<HeldTurns | undefined>(undefined)
   // While a cover hides the list it has no size: it is not measured, anchored or scrolled then, and the offset the
   // reader last left it at (`metrics.top`) is put back when the cover goes.
@@ -103,7 +87,7 @@ export function AgentConversation({ sessionKey, projectKey, itemNumber, namespac
     seenSent.current = sends.sent
     const el = pane.current
     if (el === null || covered) {
-      metrics.current = { atBottom: true, fromBottom: 0, top: Number.MAX_SAFE_INTEGER }
+      metrics.current = { atBottom: true, fromBottom: 0, top: Number.MAX_SAFE_INTEGER, height: 0 }
       return
     }
     el.scrollTop = el.scrollHeight
@@ -113,10 +97,29 @@ export function AgentConversation({ sessionKey, projectKey, itemNumber, namespac
   // at the next refresh, which scrolls past what they opened. Every fold opens by a click (a key press makes one too),
   // and has its height by the next frame. A fold's `toggle` event won't do: it also comes when a turn opens or closes
   // its own folds, and a reader at the end must go on following then.
+  // A click may also change the box below (Edit puts a message back in it), which this frame would take for a reader who
+  // left the end.
   const measureAfterClick = () =>
     requestAnimationFrame(() => {
-      if (pane.current !== null && !pane.current.hidden) metrics.current = measure(pane.current)
+      const el = pane.current
+      if (el === null || el.hidden) return
+      if (shrankFromEnd(metrics.current, el)) el.scrollTop = el.scrollHeight
+      metrics.current = measure(el)
     })
+  // The box grows by chips, a warning or an error, and the pane shrinks from below with no scroll event: a reader at the
+  // end is put back there, and one who scrolled up stays. Scrolling changes no size, so this can't call itself again.
+  useEffect(() => {
+    const el = pane.current
+    if (el === null) return
+    const observer = new ResizeObserver(() => {
+      // Hidden, by a cover or by the host, it has no height.
+      if (el.clientHeight === 0 || !metrics.current.atBottom) return
+      el.scrollTop = el.scrollHeight
+      metrics.current = measure(el)
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
   // A row grows when its send fails, by the reason and its buttons: a reader at the end stays there.
   // So does the transcript when a message or the stop line is added to it.
   const drawnRows = [
@@ -139,7 +142,9 @@ export function AgentConversation({ sessionKey, projectKey, itemNumber, namespac
         ref={pane}
         data-testid="agent-turns"
         onScroll={() => {
-          if (pane.current !== null) metrics.current = measure(pane.current)
+          const el = pane.current
+          // The event of a scroll made here comes a frame later, when the box may have grown: it is no move of the reader's.
+          if (el !== null && el.scrollTop !== metrics.current.top) metrics.current = measure(el)
         }}
         onClick={measureAfterClick}
         hidden={covered}

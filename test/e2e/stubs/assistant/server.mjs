@@ -2,8 +2,8 @@
 // api/internal/assistant/runner/server.go) in the E2E stack. Dependency-free on
 // purpose. It checks the bearer token and answers the runner API with a fixed
 // epoch, playing one scripted turn per message instead of running Claude Code:
-//   line started → session → text_delta "Looking" → tool_started/tool_finished
-//   get_items, and during that call it asks GET /api/v1/auth/me with the
+//   line started → session → tool_started/tool_finished get_items → text_delta "Looking" (the reply being
+//   written) → text_done with the whole reply. During get_items it asks GET /api/v1/auth/me with the
 //   conversation's Weaver key and records whose key it is. A message containing "close" asks for approval of
 //   update_items (status Done; with the page's work item as its input when the page
 //   context names one, else with no input, as for an input too large to send) and
@@ -61,7 +61,10 @@
 //   POST /__stub/next-screen {title, html} (no auth) set the next one: it is used once.
 //   After POST /__stub/hold-reply (no auth), the next turn that ends on a reply (the scripts above that reply with
 //   text_done, not a run) holds it, as a slow turn does, until POST /__stub/release; then it replies and ends.
-//   A message containing "hold tool" holds its get_items call open until POST /__stub/release.
+//   A message containing "hold tool" first says "Looking", a message of its own, then holds its get_items call open
+//   until POST /__stub/release. Text ahead of a tool always ends (text_done) before tool_started, as Claude Code writes
+//   it (api/internal/assistant/runner/testdata/turn_midturn_text_then_tool.jsonl), so a turn stopped in a tool has a
+//   stopped text_done with no text.
 //   A call that asks for approval is a tool like any other: tool_started, approval_requested, approval_resolved, what
 //   the call does if allowed, then tool_finished (is_error when it was refused).
 // Lines, as the runner follows them (api/internal/assistant/runner/lines.go). Each turn request is a line with an id;
@@ -190,7 +193,7 @@ function emit(c, ev) {
   for (const res of c.subs) res.write(frame(full))
 }
 
-// The start of every reply, as the text that streams.
+// The start of every reply, as the text that streams, and all that a "hold tool" turn says before its tool.
 const OPENING = 'Looking'
 
 const tick = () => new Promise((r) => setTimeout(r, 20))
@@ -256,9 +259,22 @@ function endTurn(t, stopped) {
   emit(t.c, { type: 'turn_done', ...(stopped && { stopped: true }), ...(steers && isBusy(t.proc) && { busy: true }) })
 }
 
+// writeText streams the start of a message.
+function writeText(t) {
+  t.writing = OPENING
+  emit(t.c, { type: 'text_delta', text: OPENING })
+}
+
+// endText ends the message being written with its whole text.
+function endText(t, text) {
+  t.writing = ''
+  emit(t.c, { type: 'text_done', text })
+}
+
 // reply gives the turn's last text and ends it.
 function reply(t, text) {
-  emit(t.c, { type: 'text_done', text })
+  if (!t.writing) writeText(t)
+  endText(t, text)
   endTurn(t)
 }
 
@@ -511,16 +527,20 @@ async function playTurn(c, proc, line) {
   const userText = afterBlock(afterTags, PICKS_START, PICKS_END)
   await tick()
   if (proc.gone) return
-  // tools are the calls that run now, by id. An await may outlive the turn: after each, alive() says whether it did.
-  const t = { c, proc, tools: new Map(), alive: () => proc.turn === t }
+  // tools are the calls that run now, by id, and writing is the text streamed of a message not ended yet. An await may outlive the turn: after each, alive() says whether it did.
+  const t = { c, proc, tools: new Map(), writing: '', alive: () => proc.turn === t }
   proc.turn = t
   startLine(t, line)
   emit(c, { type: 'session', session_id: SESSION_ID })
-  emit(c, { type: 'text_delta', text: OPENING })
+  const holdsTool = /hold tool/i.test(userText)
+  if (holdsTool) {
+    writeText(t)
+    endText(t, OPENING)
+  }
   const toolUse = startTool(t, 'get_items', 'get_items')
   if (!proc.email) proc.email = await keyEmail(proc.key)
   line.key_email = proc.email
-  if (t.alive() && /hold tool/i.test(userText)) await hold(t)
+  if (t.alive() && holdsTool) await hold(t)
   if (!t.alive()) return
   finishTool(t, toolUse)
   const skill = text.match(/^<skill name="([^"]*)"/)?.[1]
@@ -608,6 +628,7 @@ async function playTurn(c, proc, line) {
   if (!t.alive()) return
   if (holdNextReply) {
     holdNextReply = false
+    writeText(t)
     await hold(t)
     if (!t.alive()) return
   }
@@ -678,7 +699,8 @@ function turn(res, id, body) {
 }
 
 // interrupt stops the running turn as Claude Code does: the lines that wait are dropped when it asks, the running tool
-// ends, its approval is closed, the text so far is the turn's last. The answer comes once the turn has ended.
+// ends, its approval is closed, and a message still being written ends with the text so far; with none, the stopped
+// text_done has no text. The answer comes once the turn has ended.
 async function interrupt(res, id, body) {
   if (!body) return send(res, 400, { error: 'bad_body' })
   const c = convs.get(id)
@@ -696,11 +718,9 @@ async function interrupt(res, id, body) {
     cancelled.push(line.line_id)
     emit(c, { type: 'line', line_id: line.line_id, state: 'cancelled' })
   }
-  // With a tool running the reply's text is over: only a reply still being written is cut.
-  const text = t.tools.size === 0 && { text: OPENING }
   for (const tool of [...t.tools.keys()]) endTool(t, tool, true)
   cancelApprovals(c)
-  emit(c, { type: 'text_done', ...text, stopped: true })
+  emit(c, { type: 'text_done', ...(t.writing && { text: t.writing }), stopped: true })
   endTurn(t, true)
   letGo((h) => h.t === t)
   send(res, 200, { interrupted: true, ...(cancelled.length > 0 && { cancelled }) })

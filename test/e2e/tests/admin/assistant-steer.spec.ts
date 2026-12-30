@@ -22,11 +22,11 @@ import { reloadReadingPreferences } from '../../lib/preferences';
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
 // Sending while the assistant replies, stopping it, and what a chat shows of the turn that runs (ADEVT-614). The
-// assistant stub holds a turn where a test needs it: "hold tool" in a message holds its get_items call, and
-// holdStubReply the reply, both until releaseStubRuns. The spec turns the assistant on, holds turns and makes the stub
-// an older runner, which every chat of the instance would meet, so playwright.config.ts runs it in its own project, one
-// test after another. The assistant keeps its chats, the dock's state and the default send mode per user, so the spec
-// runs as an admin of its own.
+// assistant stub holds a turn where a test needs it, until releaseStubRuns: "hold tool" in a message has it say
+// "Looking" and then holds its get_items call, and holdStubReply holds the reply once "Looking" of it has streamed. The
+// spec turns the assistant on, holds turns and makes the stub an older runner, which every chat of the instance would
+// meet, so playwright.config.ts runs it in its own project, one test after another. The assistant keeps its chats, the
+// dock's state and the default send mode per user, so the spec runs as an admin of its own.
 let admin: { id: string; email: string; token: string } | undefined;
 
 const test = base.extend({
@@ -115,6 +115,10 @@ const sendMenu = (page: Page) => page.getByRole('menu', { name: 'Send options', 
 /** What the chat's transcript says, the person's messages and the assistant's replies in their order. */
 const transcript = (chat: Locator) => chat.locator('[data-testid="assistant-user-message"], [data-testid="assistant-reply"]');
 
+/** All the chat's transcript shows of its turns, in order: `transcript`, the finished tools and each "Stopped". */
+const wholeTranscript = (chat: Locator) =>
+  chat.locator('[data-testid="assistant-user-message"], [data-testid="assistant-reply"], [data-testid="assistant-tool"], [data-testid="assistant-stopped"]');
+
 /** The answer to the chat's next `POST` to a path that ends as `path` says; arm it before what sends it. */
 function posted(page: Page, path: RegExp) {
   return page.waitForResponse((r) => r.request().method() === 'POST' && path.test(new URL(r.url()).pathname));
@@ -193,8 +197,9 @@ test.describe('AI assistant: send while it replies, and stop it', () => {
   });
 
   test.beforeEach(async ({ request }) => {
-    await resetStub(request);
+    // The chats first: a message the API still had for the last test's chat must not count as this one's.
     await freshChats(request);
+    await resetStub(request);
   });
 
   test.afterEach(async ({ request }) => {
@@ -226,14 +231,14 @@ test.describe('AI assistant: send while it replies, and stop it', () => {
     await release(request);
     await expect(row).toHaveCount(0, { timeout: 15000 });
     // Read in the turn that ran, whose one reply answers both.
-    await expect(transcript(dock)).toHaveText(['hold tool one', 'also this', 'Stub reply.'], { timeout: 15000 });
+    await expect(transcript(dock)).toHaveText(['hold tool one', 'Looking', 'also this', 'Stub reply.'], { timeout: 15000 });
     await untilIdle(dock);
     await expect(runningTool(dock)).toHaveCount(0);
     await expect(stopOf(dock)).toHaveCount(0);
     expect(await given(request)).toEqual([['hold tool one', 'ended'], ['also this', 'ended']]);
 
     await reloadReadingPreferences(page);
-    await expect(transcript(dock)).toHaveText(['hold tool one', 'also this', 'Stub reply.'], { timeout: 15000 });
+    await expect(transcript(dock)).toHaveText(['hold tool one', 'Looking', 'also this', 'Stub reply.'], { timeout: 15000 });
     await expect(row).toHaveCount(0);
   });
 
@@ -309,7 +314,7 @@ test.describe('AI assistant: send while it replies, and stop it', () => {
 
     await release(request);
     // It gets a turn of its own, after the reply it waited for.
-    await expect(transcript(dock)).toHaveText(['hold tool one', 'Stub reply.', 'keep me', 'Stub reply.'], { timeout: 15000 });
+    await expect(transcript(dock)).toHaveText(['hold tool one', 'Looking', 'Stub reply.', 'keep me', 'Stub reply.'], { timeout: 15000 });
     await expect(row).toHaveCount(0);
     await untilIdle(dock);
     expect(await given(request)).toEqual([['hold tool one', 'ended'], ['keep me', 'ended']]);
@@ -343,8 +348,11 @@ test.describe('AI assistant: send while it replies, and stop it', () => {
     await startHeld(page, dock, 'hold tool one');
 
     expect(await send(page, dock, 'do this instead', () => inputOf(dock).press('Control+Enter'))).toBe(202);
-    await expect(transcript(dock)).toHaveText(['hold tool one', 'Looking', 'do this instead', 'Stub reply.'], { timeout: 15000 });
-    await expect(stoppedOf(dock)).toHaveText(['Stopped']);
+    // The text before the tool was over: the stop has none of its own, only its mark.
+    await expect(wholeTranscript(dock)).toHaveText(
+      ['hold tool one', 'Looking', /get_items/, 'Stopped', 'do this instead', /get_items/, 'Stub reply.'],
+      { timeout: 15000 },
+    );
     await expect(rowsOf(dock)).toHaveCount(0);
     await untilIdle(dock);
     expect(await given(request)).toEqual([['hold tool one', 'ended'], ['do this instead', 'ended']]);
@@ -357,16 +365,27 @@ test.describe('AI assistant: send while it replies, and stop it', () => {
     expect(await send(page, dock, 'sent second', () => pickMode(page, dock, 'When finished'))).toBe(202);
     const rows = rowsOf(dock);
     await expect(rows).toHaveCount(2);
+    // The runner has the first already, so it has to be taken back.
+    await expect.poll(() => given(request)).toEqual([['hold tool one', 'started'], ['sent first', 'queued']]);
 
     const hurried = posted(page, NOW);
     await rows.filter({ hasText: 'sent second' }).getByRole('button', { name: 'Send now', exact: true }).click();
     expect((await hurried).status()).toBe(200);
 
-    await expect(dock.getByTestId('assistant-user-message')).toHaveText(['hold tool one', 'sent second', 'sent first'], { timeout: 15000 });
+    // Only the turn that ran was cut, and each message is answered.
+    await expect(wholeTranscript(dock)).toHaveText(
+      ['hold tool one', 'Looking', /get_items/, 'Stopped', 'sent second', /get_items/, 'Stub reply.', 'sent first', /get_items/, 'Stub reply.'],
+      { timeout: 15000 },
+    );
     await expect(rows).toHaveCount(0);
     await untilIdle(dock);
-    // Only the turn that ran was cut: the message taken back for this one is read after it, once.
-    await expect(stoppedOf(dock)).toHaveText(['Stopped']);
+    // The first was dropped unread, and given again after the second.
+    expect(await given(request)).toEqual([
+      ['hold tool one', 'ended'],
+      ['sent first', 'cancelled'],
+      ['sent second', 'ended'],
+      ['sent first', 'ended'],
+    ]);
     await expect(dock.getByTestId('assistant-error')).toHaveCount(0);
   });
 
@@ -443,21 +462,23 @@ test.describe('AI assistant: send while it replies, and stop it', () => {
     expect((await stopped).status()).toBe(200);
     await expect(stoppedOf(dock)).toHaveText(['Stopped'], { timeout: 15000 });
     await untilIdle(dock);
-    await expect(transcript(dock)).toHaveText(['take your time', 'Looking']);
+    const cutInText = ['take your time', /get_items/, 'Looking', 'Stopped'];
+    await expect(wholeTranscript(dock)).toHaveText(cutInText);
     await expect(stopOf(dock)).toHaveCount(0);
     // The button that had the focus is gone: the field has it.
     await expect(inputOf(dock)).toBeFocused();
 
-    // Escape in the box, while a tool runs.
+    // Escape in the box, while a tool runs: the text before the tool was over, so "Stopped" stands alone, after the tool.
     await startHeld(page, dock, 'hold tool two');
     await inputOf(dock).press('Escape');
     await expect(stoppedOf(dock)).toHaveText(['Stopped', 'Stopped'], { timeout: 15000 });
     await untilIdle(dock);
     await expect(runningTool(dock)).toHaveCount(0);
+    const cutInTool = ['hold tool two', 'Looking', /get_items/, 'Stopped'];
+    await expect(wholeTranscript(dock)).toHaveText([...cutInText, ...cutInTool]);
 
     await reloadReadingPreferences(page);
-    await expect(transcript(dock)).toHaveText(['take your time', 'Looking', 'hold tool two', 'Looking'], { timeout: 15000 });
-    await expect(stoppedOf(dock)).toHaveText(['Stopped', 'Stopped']);
+    await expect(wholeTranscript(dock)).toHaveText([...cutInText, ...cutInTool], { timeout: 15000 });
 
     // The chat goes on.
     expect(await send(page, dock, 'and now')).toBe(201);
@@ -506,7 +527,7 @@ test.describe('AI assistant: send while it replies, and stop it', () => {
     await expect(stopOf(dock)).toBeEnabled();
     await release(request);
     await untilIdle(dock);
-    await expect(transcript(dock)).toHaveText(['hold tool one', 'Stub reply.', 'hold tool two', 'Stub reply.']);
+    await expect(transcript(dock)).toHaveText(['hold tool one', 'Looking', 'Stub reply.', 'hold tool two', 'Looking', 'Stub reply.']);
   });
 
   test('the default mode chosen in the Send menu is saved and is the one Enter uses', async ({ page, request }) => {
@@ -560,7 +581,7 @@ test.describe('AI assistant: send while it replies, and stop it', () => {
 
     await release(request);
     for (const chat of [dock, otherDock]) {
-      await expect(transcript(chat)).toHaveText(['hold tool one', 'from the other page', 'Stub reply.'], { timeout: 15000 });
+      await expect(transcript(chat)).toHaveText(['hold tool one', 'Looking', 'from the other page', 'Stub reply.'], { timeout: 15000 });
       await expect(rowsOf(chat)).toHaveCount(0);
       await untilIdle(chat);
       await expect(stopOf(chat)).toHaveCount(0);
@@ -575,7 +596,7 @@ test.describe('AI assistant: send while it replies, and stop it', () => {
     await expect(runningTool(dock)).toHaveText('get_items', { timeout: 15000 });
     await expect(stopOf(dock)).toBeEnabled();
     await release(request);
-    await expect(transcript(dock)).toHaveText(['hold tool one', 'Stub reply.'], { timeout: 15000 });
+    await expect(transcript(dock)).toHaveText(['hold tool one', 'Looking', 'Stub reply.'], { timeout: 15000 });
     await untilIdle(dock);
     await expect(runningTool(dock)).toHaveCount(0);
   });
@@ -592,9 +613,15 @@ test.describe('AI assistant: send while it replies, and stop it', () => {
 
     expect(await send(page, dock, 'and this')).toBe(202);
     const row = rowsOf(dock);
-    await expect(row.getByText('Waits for the approval', { exact: true })).toBeVisible();
-    await expect(row.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible();
-    expect(await given(request)).toEqual([['close this', 'started']]);
+    const held = async () => {
+      await expect(row.getByText('Waits for the approval', { exact: true })).toBeVisible();
+      await expect(row.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible();
+      expect(await given(request)).toEqual([['close this', 'started']]);
+    };
+    await held();
+    // The API hands messages over in the background: one that went early would have gone by now.
+    await page.waitForTimeout(NO_REQUEST_MS);
+    await held();
 
     await dock.getByTestId('assistant-approval').getByRole('button', { name: 'Approve', exact: true }).click();
     await expect(dock.getByTestId('assistant-user-message')).toHaveText(['close this', 'and this'], { timeout: 15000 });
@@ -636,7 +663,7 @@ test.describe('AI assistant: send while it replies, and stop it', () => {
     expect(await send(page, temp, 'also this')).toBe(202);
     await expect(rowsOf(temp).getByText('Next step', { exact: true })).toBeVisible();
     await release(request);
-    await expect(transcript(temp)).toHaveText(['hold tool one', 'also this', 'Stub reply.'], { timeout: 15000 });
+    await expect(transcript(temp)).toHaveText(['hold tool one', 'Looking', 'also this', 'Stub reply.'], { timeout: 15000 });
     await expect(rowsOf(temp)).toHaveCount(0);
     await untilIdle(temp);
 
@@ -717,10 +744,10 @@ test.describe('AI assistant: send while it replies, and stop it', () => {
     await locked();
 
     await release(request);
-    await expect(transcript(dock)).toHaveText(['hold tool one', 'Stub reply.'], { timeout: 15000 });
+    await expect(transcript(dock)).toHaveText(['hold tool one', 'Looking', 'Stub reply.'], { timeout: 15000 });
     await expect(inputOf(dock)).toBeEnabled();
     expect(await send(page, dock, 'another')).toBe(201);
-    await expect(transcript(dock)).toHaveText(['hold tool one', 'Stub reply.', 'another', 'Stub reply.'], { timeout: 15000 });
+    await expect(transcript(dock)).toHaveText(['hold tool one', 'Looking', 'Stub reply.', 'another', 'Stub reply.'], { timeout: 15000 });
     await untilIdle(dock);
   });
 

@@ -2106,6 +2106,7 @@ test.describe('AI assistant (admin)', () => {
       await input.pressSequentially('do X');
       await panel.getByTestId('assistant-send').click();
       await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(1, { timeout: 15000 });
+      await untilIdle(panel);
       await expect(panel.getByTestId('assistant-user-skill')).toBeVisible();
 
       let turns = await adminTurns(request, seen);

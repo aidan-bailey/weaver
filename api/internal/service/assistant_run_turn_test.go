@@ -396,6 +396,26 @@ func TestRunTurn_EndCallsHookOnSuccess(t *testing.T) {
 	}
 }
 
+// A run ends where the process becomes free, not at a turn_done that leaves it
+// busy.
+func TestRunTurn_BusyTurnDoneDoesNotEndTheRun(t *testing.T) {
+	e := newRunEnv(t)
+	if err := e.svc.StartRun(context.Background(), e.conv, e.turn); err != nil {
+		t.Fatal(err)
+	}
+	e.feed(assistant.Event{Seq: 1, Type: assistant.EventTurnDone, Busy: true})
+	e.handled(t, 2)
+	e.hooksDone()
+	if got := e.hooks.endedCopy(); len(got) != 0 {
+		t.Fatalf("the run ended while its process was busy: %+v", got)
+	}
+	e.feed(assistant.Event{Seq: 3, Type: assistant.EventIdle})
+	eventually(t, "hook", func() bool { return len(e.hooks.endedCopy()) == 1 })
+	if got := e.hooks.endedCopy()[0]; got != (runEnd{e.turn.RunID, e.conv, ""}) {
+		t.Fatalf("hook %+v", got)
+	}
+}
+
 func TestRunTurn_LaterTurnIsNotARun(t *testing.T) {
 	e := newRunEnv(t)
 	ctx := context.Background()

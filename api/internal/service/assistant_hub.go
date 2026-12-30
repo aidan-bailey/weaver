@@ -1,6 +1,7 @@
 package service
 
 import (
+	"slices"
 	"sync"
 
 	"github.com/google/uuid"
@@ -62,17 +63,20 @@ func (h *assistantHub) publish(c uuid.UUID, ev assistant.Event) {
 }
 
 // subscribe returns the recorded events after `after` and a channel of the
-// ones that follow. cancel is safe to call more than once.
+// ones that follow. An event without a sequence number (Seq 0, a snapshot the
+// API publishes) has only its place in the ring: it is returned unless an event
+// up to `after` follows it. cancel is safe to call more than once.
 func (h *assistantHub) subscribe(c uuid.UUID, after int64) ([]assistant.Event, <-chan assistant.Event, func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	hc := h.conv(c)
-	var backlog []assistant.Event
-	for _, ev := range hc.ring {
-		if ev.Seq > after {
-			backlog = append(backlog, ev)
+	from := 0
+	for i, ev := range hc.ring {
+		if ev.Seq > 0 && ev.Seq <= after {
+			from = i + 1
 		}
 	}
+	backlog := slices.Clone(hc.ring[from:])
 	h.nextID++
 	id := h.nextID
 	ch := make(chan assistant.Event, assistantSubBuffer)

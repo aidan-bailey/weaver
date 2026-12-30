@@ -88,6 +88,8 @@ type AssistantRepo interface {
 	ListWithKeys(ctx context.Context) ([]model.AssistantConversation, error)
 	ResetConversation(ctx context.Context, id uuid.UUID) error
 	AppendMessage(ctx context.Context, m *model.AssistantMessage) error
+	// DeleteMessage takes a user message out of the transcript.
+	DeleteMessage(ctx context.Context, conv, id uuid.UUID) error
 	SetApprovalOutcome(ctx context.Context, conversationID uuid.UUID, approvalID, outcome string) error
 	ListMessages(ctx context.Context, conversationID uuid.UUID, before *uuid.UUID, limit int) ([]model.AssistantMessage, error)
 	// ClearAttention drops the stored verdict and bumps the attention turn,
@@ -271,7 +273,10 @@ type assistantState struct {
 	turnGen      int // bumped by each Send, so cleanup can tell a newer turn apart
 	partial      strings.Builder
 	pending      []assistant.Event
-	toolSummary  map[string]string
+	tools        []AssistantRunningTool // the turn's running tools, in start order
+	opening      *openingLine           // a plain send's line until it has started
+	procFree     bool                   // the runner's process has nothing to do
+	lastStop     bool                   // the last turn of this busy stretch was stopped
 	lastSeq      int64
 	epoch        string
 	consumer     context.CancelFunc
@@ -283,16 +288,19 @@ type assistantState struct {
 	// request to the list emptying) has already buzzed the owner.
 	approvalNotified bool
 
-	// The turn's judgement. attnTurn is the conversation's attention turn the
-	// turn's send got from ClearAttention, 0 when the turn isn't judged;
-	// turnFrom and turnPrompt say who started the turn and with what (the
-	// text as typed, or a run's move); lastReply is its last text_done and
-	// turnErr says an error event came.
+	// The judgement of a busy stretch: the turns from a send until the process
+	// is free. attnTurn is the conversation's attention turn the send got from
+	// ClearAttention, 0 when the stretch isn't judged; turnFrom and turnPrompt
+	// say who started it and with what (the text as typed, or a run's move);
+	// lastReply is its last text_done that was no stop's; turnErr says an error
+	// event came in the turn under way, and lastErr that one came in the last
+	// turn that ended.
 	attnTurn   int64
 	turnFrom   string
 	turnPrompt string
 	lastReply  string
 	turnErr    bool
+	lastErr    bool
 }
 
 // NewAssistantService creates an AssistantService.
@@ -754,6 +762,7 @@ type AssistantConversationView struct {
 	TurnInFlight     bool                     `json:"turn_in_flight"`
 	PartialText      string                   `json:"partial_text"`
 	PendingApprovals []assistant.Event        `json:"pending_approvals"`
+	RunningTools     []AssistantRunningTool   `json:"running_tools"` // [] when none
 	LastSeq          int64                    `json:"last_seq"`
 }
 
@@ -777,7 +786,7 @@ func (s *AssistantService) Conversation(ctx context.Context, info *model.AuthInf
 	if err != nil {
 		return nil, fmt.Errorf("listing assistant messages: %w", err)
 	}
-	v := &AssistantConversationView{Messages: msgs, PendingApprovals: []assistant.Event{}}
+	v := &AssistantConversationView{Messages: msgs, PendingApprovals: []assistant.Event{}, RunningTools: []AssistantRunningTool{}}
 	if len(msgs) == limit {
 		id := msgs[0].ID
 		v.NextCursor = &id
@@ -788,6 +797,7 @@ func (s *AssistantService) Conversation(ctx context.Context, info *model.AuthInf
 		v.TurnInFlight = st.turnInFlight
 		v.PartialText = st.partial.String()
 		v.PendingApprovals = append(v.PendingApprovals, st.pending...)
+		v.RunningTools = append(v.RunningTools, st.tools...)
 		v.LastSeq = st.lastSeq
 	}
 	s.mu.Unlock()
@@ -842,7 +852,7 @@ func (s *AssistantService) viewLock(conv uuid.UUID) *sync.RWMutex {
 func (s *AssistantService) state(conv uuid.UUID) *assistantState {
 	st := s.states[conv]
 	if st == nil {
-		st = &assistantState{toolSummary: map[string]string{}}
+		st = &assistantState{procFree: true}
 		s.states[conv] = st
 	}
 	return st
@@ -914,7 +924,9 @@ func assistantTurnText(text string, hasPicks bool) (string, error) {
 // so no "approve for this chat" carries over), the conversation's state is
 // marked as the run's before SendTurn, and the stored message carries the
 // run. A mark a run left behind (its turn's end never read) is replaced, and
-// that stale run ends with chat_stopped.
+// that stale run ends with chat_stopped. The message is stored before
+// SendTurn, so a fast reply can't sort before it, and leaves the transcript
+// when the send fails.
 func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *assistantConv, text string, pc *model.AssistantPageContext, tags []model.AssistantTagRef, picks []model.AssistantStoredPick, run *assistantRunMark) (*model.AssistantMessage, error) {
 	id, user := c.id, c.user
 	request, skill := text, (*model.AssistantSkill)(nil)
@@ -938,7 +950,10 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 		s.mu.Unlock()
 		return nil, errAssistantTurnInFlight
 	}
-	st.turnInFlight = true // claimed before SendTurn, so a fast turn_done cannot be lost
+	// Claimed, and the last turn's state cleared, before SendTurn, so neither a
+	// fast turn_done nor the turn's first events are lost.
+	st.turnInFlight, st.procFree = true, false
+	st.clearTurn()
 	st.turnGen++
 	gen := st.turnGen
 	st.user = user
@@ -947,7 +962,7 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 	}
 	// What a judgement of this turn is told: the text as typed, never the
 	// expanded request, or for a run its move and skill.
-	st.attnTurn, st.lastReply, st.turnErr = 0, "", false
+	st.attnTurn, st.lastReply, st.turnErr, st.lastErr, st.lastStop = 0, "", false, false, false
 	st.turnFrom, st.turnPrompt = attention.FromPerson, personTurnPrompt(text, picks)
 	if run != nil {
 		var skillName string
@@ -961,17 +976,10 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 	s.mu.Unlock()
 	s.runChatStopped(id, stale)
 	sent := false
+	var opening *openingLine
 	defer func() {
 		if !sent {
-			s.mu.Lock()
-			st.turnInFlight = false
-			if st.turnGen == gen {
-				st.attnTurn = 0
-			}
-			if st.run == run {
-				st.run = nil
-			}
-			s.mu.Unlock()
+			s.unsend(ctx, id, st, gen, run, opening)
 		}
 	}()
 
@@ -1068,6 +1076,28 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 		return nil, err
 	}
 
+	stored := struct {
+		Text  string                      `json:"text"`
+		Skill *model.AssistantSkillRef    `json:"skill,omitempty"`
+		Run   *model.AssistantRunRef      `json:"run,omitempty"`
+		Tags  []model.AssistantStoredTag  `json:"tags,omitempty"`
+		Picks []model.AssistantStoredPick `json:"picks,omitempty"`
+	}{Text: text, Tags: storedTags, Picks: picks}
+	if skill != nil {
+		stored.Skill = &model.AssistantSkillRef{ID: skill.ID, Scope: skill.Scope, Name: skill.Name, Version: skill.Version}
+	}
+	if run != nil {
+		ref := run.ref
+		stored.Run = &ref
+	}
+	m := &model.AssistantMessage{ConversationID: id, UserID: user, Role: model.AssistantRoleUser,
+		Content: mustJSON(stored)}
+	if err := s.repo.AppendMessage(ctx, m); err != nil {
+		return nil, fmt.Errorf("storing assistant message: %w", err)
+	}
+	opening = &openingLine{line: m.ID, message: m}
+	req.LineID = m.ID.String()
+
 	var minted *uuid.UUID
 	mint := func() error {
 		key, secret, err := s.mintKey(ctx, user, id)
@@ -1083,6 +1113,9 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 		}
 	}
 	s.startJudgedTurn(ctx, row, st, gen)
+	s.mu.Lock()
+	st.opening = opening
+	s.mu.Unlock()
 	acc, err := s.runner.SendTurn(ctx, id, req)
 	if errors.Is(err, assistant.ErrKeyRequired) && minted == nil {
 		// The retry starts a process too.
@@ -1108,45 +1141,34 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 
 	// A new epoch (or a new chat, which clears the stored one) starts reading
 	// where this turn starts, so a runner's buffered events from before it
-	// never reach the transcript.
+	// never reach the transcript. The message is announced under the view lock,
+	// ahead of its turn's events; an announcement the reset drops is made again.
+	view := s.viewLock(id)
+	view.Lock()
 	s.mu.Lock()
-	st.partial.Reset()
-	st.pending = nil
-	st.pendingChanged()
 	newEpoch := row.RunnerEpoch == nil || *row.RunnerEpoch != acc.Epoch
 	if newEpoch || (st.consumer == nil && st.lastSeq < acc.After) {
 		st.lastSeq = acc.After
 	}
 	st.epoch = acc.Epoch
+	announce := newEpoch || !opening.announced
+	opening.announced = true
 	s.mu.Unlock()
 	if newEpoch {
 		s.hub.reset(id) // sequence numbers restart with the epoch
+	}
+	if announce {
+		s.publishUserMessage(id, opening.message)
+	}
+	view.Unlock()
+	if newEpoch {
 		if err := s.repo.SetProgress(ctx, id, acc.Epoch, acc.After); err != nil {
 			log.Ctx(ctx).Error().Err(err).Msg("recording assistant progress")
 		}
 	}
 	s.startConsumer(id, newEpoch, minted != nil)
 
-	stored := struct {
-		Text  string                      `json:"text"`
-		Skill *model.AssistantSkillRef    `json:"skill,omitempty"`
-		Run   *model.AssistantRunRef      `json:"run,omitempty"`
-		Tags  []model.AssistantStoredTag  `json:"tags,omitempty"`
-		Picks []model.AssistantStoredPick `json:"picks,omitempty"`
-	}{Text: text, Tags: storedTags, Picks: picks}
-	if skill != nil {
-		stored.Skill = &model.AssistantSkillRef{ID: skill.ID, Scope: skill.Scope, Name: skill.Name, Version: skill.Version}
-	}
-	if run != nil {
-		ref := run.ref
-		stored.Run = &ref
-	}
-	m := &model.AssistantMessage{ConversationID: id, UserID: user, Role: model.AssistantRoleUser,
-		Content: mustJSON(stored)}
-	if err := s.repo.AppendMessage(ctx, m); err != nil {
-		return nil, fmt.Errorf("storing assistant message: %w", err)
-	}
-	return m, nil
+	return opening.message, nil
 }
 
 // The error keys of an assistant.judge entry: a judgement that failed (it adds
@@ -1883,7 +1905,8 @@ func (s *AssistantService) ResumeConsumers(ctx context.Context) error {
 		resumed[c.ID] = true
 		s.mu.Lock()
 		st := s.state(c.ID)
-		st.user, st.turnInFlight, st.lastSeq, st.epoch = c.UserID, lc.TurnInFlight, c.LastSeq, live.Epoch
+		st.user, st.lastSeq, st.epoch = c.UserID, c.LastSeq, live.Epoch
+		st.turnInFlight, st.procFree = lc.TurnInFlight, !lc.TurnInFlight
 		// The turn in flight is judged against the row's attention turn, with
 		// its prompt and sender unknown: they were in the old process's memory.
 		if lc.TurnInFlight && s.judge != nil && c.WorkItemID != nil && !c.Temporary {
@@ -2128,7 +2151,7 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 	var answer func()
 	var refusedRun uuid.UUID
 	var refusal *model.AssistantRunRefusal
-	// judge is the finished turn to judge, if any; judging counts it already.
+	// judge is the finished stretch to judge, if any; judging counts it already.
 	var judge *attentionJob
 	// approval is the pending approval to start the push timer of, if any.
 	var approval string
@@ -2155,18 +2178,24 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 		return
 	}
 	user := st.user
+	opened := st.openedBy(ev)
 	var msg *model.AssistantMessage
 	persist := true
 	autoApproval := false // a run's approval, answered by the unattended rule
 	switch ev.Type {
 	case assistant.EventTextDone:
-		msg = &model.AssistantMessage{Role: model.AssistantRoleAssistant, Content: mustJSON(map[string]any{"text": ev.Text})}
+		content := map[string]any{"text": ev.Text}
+		if ev.Stopped {
+			// The reply so far, or no text: a stop leaves a trace either way.
+			ev.Text = cmp.Or(ev.Text, st.partial.String())
+			content = map[string]any{"text": ev.Text, "interrupted": true}
+		}
+		msg = &model.AssistantMessage{Role: model.AssistantRoleAssistant, Content: mustJSON(content)}
 	case assistant.EventToolStarted:
-		st.toolSummary[ev.ToolUseID] = ev.Summary
+		st.tools = append(st.tools, AssistantRunningTool{ToolUseID: ev.ToolUseID, Tool: ev.Tool, Summary: ev.Summary})
 		persist = false
 	case assistant.EventToolFinished:
-		summary := st.toolSummary[ev.ToolUseID]
-		delete(st.toolSummary, ev.ToolUseID)
+		summary := st.finishTool(ev.ToolUseID)
 		msg = &model.AssistantMessage{Role: model.AssistantRoleTool,
 			Content: mustJSON(map[string]any{"tool": ev.Tool, "summary": summary, "is_error": ev.IsError})}
 	case assistant.EventApprovalRequested:
@@ -2205,11 +2234,14 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 		msg = &model.AssistantMessage{Role: model.AssistantRoleApproval, Content: mustJSON(content)}
 	case assistant.EventError:
 		msg = &model.AssistantMessage{Role: model.AssistantRoleError, Content: mustJSON(map[string]any{"code": ev.Code})}
-	case assistant.EventSession, assistant.EventApprovalResolved, assistant.EventTurnDone, assistant.EventProcessExited:
+	case assistant.EventSession, assistant.EventApprovalResolved, assistant.EventTurnDone, assistant.EventIdle, assistant.EventProcessExited:
 	default:
 		persist = false
 	}
 	s.mu.Unlock()
+	if opened != nil {
+		s.publishUserMessage(conv, opened)
+	}
 
 	switch {
 	case msg != nil:
@@ -2227,6 +2259,7 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 		}
 	}
 
+	free := false // ev leaves the process with nothing to do
 	s.mu.Lock()
 	st.lastSeq = ev.Seq
 	switch ev.Type {
@@ -2234,7 +2267,9 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 		st.partial.WriteString(ev.Text)
 	case assistant.EventTextDone:
 		st.partial.Reset()
-		st.lastReply = ev.Text
+		if !ev.Stopped {
+			st.lastReply = ev.Text
+		}
 	case assistant.EventApprovalRequested:
 		if !autoApproval { // an auto approval is never pending
 			st.pending = append(st.pending, ev)
@@ -2251,21 +2286,17 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 			r.errCode = cmp.Or(ev.Code, assistant.ErrCodeTurnFailed)
 		}
 	case assistant.EventTurnDone:
-		st.turnInFlight = false
-		st.partial.Reset()
-		st.pending = nil
-		st.pendingChanged()
-		// A turn that ended cleanly with a reply is judged, once.
-		if st.attnTurn > 0 && !st.turnErr && st.lastReply != "" {
-			judge = &attentionJob{conv: conv, turn: st.attnTurn, from: st.turnFrom, prompt: st.turnPrompt,
-				reply: st.lastReply, at: s.now().UTC()}
+		st.endTurn(ev.Stopped)
+		free = !ev.Busy
+	case assistant.EventIdle:
+		st.clearTurn()
+		free = true
+	}
+	if free {
+		if ended, judge = st.freeProcess(); judge != nil {
+			judge.conv, judge.at = conv, s.now().UTC()
 			s.judging.Add(1)
 		}
-		st.attnTurn = 0
-		if r := st.run; r != nil && r.turnGen == st.turnGen {
-			ended = r
-		}
-		st.run = nil
 	}
 	s.mu.Unlock()
 	if approval != "" {
@@ -2306,16 +2337,13 @@ func (s *AssistantService) processGone(ctx context.Context, conv uuid.UUID, cras
 	crash := crashed && inFlight && st != nil && st.turnGen == turnGen && st.turnInFlight
 	var user uuid.UUID
 	var ended *assistantRunMark
+	if st != nil {
+		st.tools, st.opening, st.procFree = nil, nil, true
+	}
 	if crash {
-		st.turnInFlight = false
-		st.partial.Reset()
-		st.pending = nil
-		st.pendingChanged()
+		st.clearTurn()
 		user = st.user
-		if r := st.run; r != nil && r.turnGen == turnGen {
-			ended = r
-		}
-		st.run = nil
+		ended, _ = st.freeProcess()
 	}
 	s.mu.Unlock()
 	if crash {

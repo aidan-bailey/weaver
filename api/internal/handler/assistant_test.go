@@ -354,6 +354,15 @@ func (r *ahtRepo) AppendMessage(_ context.Context, m *model.AssistantMessage) er
 	return nil
 }
 
+func (r *ahtRepo) DeleteMessage(_ context.Context, conv, id uuid.UUID) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.msgs = slices.DeleteFunc(r.msgs, func(m model.AssistantMessage) bool {
+		return m.ID == id && m.ConversationID == conv && m.Role == model.AssistantRoleUser
+	})
+	return nil
+}
+
 func (r *ahtRepo) SetApprovalOutcome(context.Context, uuid.UUID, string, string) error { return nil }
 
 func (r *ahtRepo) ClearAttention(_ context.Context, id uuid.UUID) (int64, error) {
@@ -404,6 +413,8 @@ type ahtRunner struct {
 	answers   int              // Answer calls
 	status    assistant.Status // what Status answers
 	statuses  int              // Status calls
+	// onSend runs inside every SendTurn, outside mu, before it answers.
+	onSend func(assistant.TurnRequest)
 }
 
 func (r *ahtRunner) Status(context.Context) (assistant.Status, error) {
@@ -444,10 +455,14 @@ func (r *ahtRunner) Live(context.Context) (assistant.LiveList, error) {
 
 func (r *ahtRunner) SendTurn(_ context.Context, _ uuid.UUID, req assistant.TurnRequest) (assistant.TurnAccepted, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.turns = append(r.turns, req)
-	if r.sendErr != nil {
-		return assistant.TurnAccepted{}, r.sendErr
+	sendErr, onSend := r.sendErr, r.onSend
+	r.mu.Unlock()
+	if onSend != nil {
+		onSend(req)
+	}
+	if sendErr != nil {
+		return assistant.TurnAccepted{}, sendErr
 	}
 	return assistant.TurnAccepted{Epoch: "e1"}, nil
 }
@@ -2150,5 +2165,255 @@ func TestSendByID_EmptyTextNoPicks(t *testing.T) {
 		if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "assistant_text_empty" {
 			t.Errorf("%s: %d %s", body, w.Code, w.Body)
 		}
+	}
+}
+
+// --- a turn's state: announced messages, running tools, a stopped reply ---
+
+// view is General's conversation view.
+func (e *ahtEnv) view(t *testing.T) service.AssistantConversationView {
+	t.Helper()
+	w := e.serve("GET", ahtBase+"/conversation", "", e.admin)
+	if w.Code != http.StatusOK {
+		t.Fatalf("conversation %d %s", w.Code, w.Body)
+	}
+	var resp struct {
+		Data service.AssistantConversationView `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	return resp.Data
+}
+
+// feed has the runner report evs in General and waits until the last is handled.
+func (e *ahtEnv) feed(t *testing.T, evs ...assistant.Event) service.AssistantConversationView {
+	t.Helper()
+	for _, ev := range evs {
+		e.runner.stream <- ev
+	}
+	last := evs[len(evs)-1].Seq
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		v := e.view(t)
+		if v.LastSeq >= last {
+			return v
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("event %d was not handled; at %d", last, v.LastSeq)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// say sends text to General and returns the stored message.
+func (e *ahtEnv) say(t *testing.T, text string) model.AssistantMessage {
+	t.Helper()
+	w := e.serve("POST", ahtBase+"/conversation/messages", fmt.Sprintf(`{"text":%q}`, text), e.admin)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("send %d %s", w.Code, w.Body)
+	}
+	var resp struct {
+		Data model.AssistantMessage `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	return resp.Data
+}
+
+// secondTab plays General's first turn, which ends as event 1, and opens a
+// stream after it: another tab's, on a chat with a live process.
+func (e *ahtEnv) secondTab(t *testing.T) <-chan string {
+	t.Helper()
+	e.say(t, "first")
+	e.feed(t, assistant.Event{Seq: 1, Type: assistant.EventTurnDone})
+	lines, stop := startStream(t, e.router(e.admin), 0, "?after=1")
+	t.Cleanup(stop)
+	return lines
+}
+
+// eventsUntil reads a stream's events up to the one numbered seq.
+func eventsUntil(t *testing.T, lines <-chan string, seq int64) []assistant.Event {
+	t.Helper()
+	var out []assistant.Event
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case l, ok := <-lines:
+			if !ok {
+				t.Fatalf("the stream ended before event %d; got %+v", seq, out)
+			}
+			data, found := strings.CutPrefix(l, "data: ")
+			if !found {
+				continue
+			}
+			var ev assistant.Event
+			if err := json.Unmarshal([]byte(data), &ev); err != nil {
+				t.Fatal(err)
+			}
+			if out = append(out, ev); ev.Seq == seq {
+				return out
+			}
+		case <-deadline:
+			t.Fatalf("no event %d; got %+v", seq, out)
+		}
+	}
+}
+
+func eventNames(evs []assistant.Event) string {
+	var out []string
+	for _, ev := range evs {
+		out = append(out, string(ev.Type))
+	}
+	return strings.Join(out, " ")
+}
+
+func TestAssistantHandler_UserMessageAnnounced(t *testing.T) {
+	e := newAhtEnv(t, true, time.Hour)
+	tab := e.secondTab(t)
+	sent := e.say(t, "second")
+	turns := e.runner.turnsCopy()
+	if got := turns[len(turns)-1].LineID; got != sent.ID.String() {
+		t.Fatalf("the turn's line is %q, want the message's id %s", got, sent.ID)
+	}
+	e.feed(t, assistant.Event{Seq: 2, Type: assistant.EventLine, LineID: sent.ID.String(), State: assistant.LineStarted},
+		assistant.Event{Seq: 3, Type: assistant.EventTurnDone})
+	evs := eventsUntil(t, tab, 3)
+	if got := eventNames(evs); got != "user_message line turn_done" {
+		t.Fatalf("the second tab got %q", got)
+	}
+	// The message has the shape the view gives it.
+	var raw struct {
+		Data struct {
+			Messages []json.RawMessage `json:"messages"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(e.serve("GET", ahtBase+"/conversation", "", e.admin).Body.Bytes(), &raw)
+	if n := len(raw.Data.Messages); n != 2 || string(evs[0].Message) != string(raw.Data.Messages[n-1]) || evs[0].Seq != 0 {
+		t.Fatalf("announced %+v with %s, want %s", evs[0], evs[0].Message, raw.Data.Messages)
+	}
+}
+
+func TestAssistantHandler_SendFailureStoresNothing(t *testing.T) {
+	e := newAhtEnv(t, true, time.Hour)
+	setErr := func(err error) {
+		e.runner.mu.Lock()
+		defer e.runner.mu.Unlock()
+		e.runner.sendErr = err
+	}
+	tab := e.secondTab(t)
+	setErr(assistant.ErrRunnerUnreachable)
+	if w := e.serve("POST", ahtBase+"/conversation/messages", `{"text":"lost"}`, e.admin); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if v := e.view(t); len(v.Messages) != 1 || v.TurnInFlight {
+		t.Fatalf("after a failed send %+v", v)
+	}
+	// The other tab hears of the next message, and never of the lost one.
+	setErr(nil)
+	sent := e.say(t, "second")
+	e.feed(t, assistant.Event{Seq: 2, Type: assistant.EventTurnDone})
+	evs := eventsUntil(t, tab, 2)
+	if got := eventNames(evs); got != "user_message turn_done" || !strings.Contains(string(evs[0].Message), sent.ID.String()) {
+		t.Fatalf("the second tab got %q, %s", got, evs[0].Message)
+	}
+
+	// A chat's first send leaves an empty transcript.
+	e = newAhtEnv(t, true, time.Hour)
+	setErr(assistant.ErrRunnerUnreachable)
+	if w := e.serve("POST", ahtBase+"/conversation/messages", `{"text":"lost"}`, e.admin); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if v := e.view(t); len(v.Messages) != 0 || v.TurnInFlight {
+		t.Fatalf("after a failed first send %+v", v)
+	}
+}
+
+// The runner reports a whole turn before it answers the send that began it.
+func TestAssistantHandler_MessageStoredBeforeTheReply(t *testing.T) {
+	e := newAhtEnv(t, true, time.Hour)
+	tab := e.secondTab(t)
+	e.runner.onSend = func(req assistant.TurnRequest) {
+		e.feed(t, assistant.Event{Seq: 2, Type: assistant.EventLine, LineID: req.LineID, State: assistant.LineStarted},
+			assistant.Event{Seq: 3, Type: assistant.EventTextDone, Text: "the answer"},
+			assistant.Event{Seq: 4, Type: assistant.EventTurnDone})
+	}
+	e.say(t, "the question")
+	v := e.view(t)
+	if v.TurnInFlight || len(v.Messages) != 3 ||
+		!strings.Contains(string(v.Messages[1].Content), "the question") || !strings.Contains(string(v.Messages[2].Content), "the answer") {
+		t.Fatalf("view %+v", v)
+	}
+	e.runner.stream <- assistant.Event{Seq: 5, Type: assistant.EventTextDelta, Text: "x"}
+	if got := eventNames(eventsUntil(t, tab, 5)); got != "user_message line text_done turn_done text_delta" {
+		t.Fatalf("the second tab got %q", got)
+	}
+}
+
+func TestAssistantHandler_RunningTools(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	if w := e.serve("GET", ahtBase+"/conversation", "", e.admin); !strings.Contains(w.Body.String(), `"running_tools":[]`) {
+		t.Fatalf("a chat with no turn: %s", w.Body)
+	}
+	e.say(t, "hi")
+	one := service.AssistantRunningTool{ToolUseID: "z1", Tool: "get_item", Summary: "Reading ADEVT-12"}
+	two := service.AssistantRunningTool{ToolUseID: "a2", Tool: "search", Summary: "Searching for export"}
+	started := func(seq int64, r service.AssistantRunningTool) assistant.Event {
+		return assistant.Event{Seq: seq, Type: assistant.EventToolStarted, ToolUseID: r.ToolUseID, Tool: r.Tool, Summary: r.Summary}
+	}
+	if v := e.feed(t, started(1, one), started(2, two)); !slices.Equal(v.RunningTools, []service.AssistantRunningTool{one, two}) {
+		t.Fatalf("running %+v", v.RunningTools)
+	}
+	v := e.feed(t, assistant.Event{Seq: 3, Type: assistant.EventToolFinished, ToolUseID: one.ToolUseID, Tool: one.Tool})
+	if !slices.Equal(v.RunningTools, []service.AssistantRunningTool{two}) {
+		t.Fatalf("running after one finished %+v", v.RunningTools)
+	}
+	if last := string(v.Messages[len(v.Messages)-1].Content); !strings.Contains(last, one.Summary) {
+		t.Fatalf("the finished tool's card lost its summary: %s", last)
+	}
+	e.feed(t, assistant.Event{Seq: 4, Type: assistant.EventTurnDone})
+	if w := e.serve("GET", ahtBase+"/conversation", "", e.admin); !strings.Contains(w.Body.String(), `"running_tools":[]`) {
+		t.Fatalf("after the turn: %s", w.Body)
+	}
+}
+
+func TestAssistantHandler_StoppedReplyStored(t *testing.T) {
+	delta := func(seq int64, text string) assistant.Event {
+		return assistant.Event{Seq: seq, Type: assistant.EventTextDelta, Text: text}
+	}
+	for _, tc := range []struct {
+		name   string
+		before []assistant.Event
+		text   string // the event's own
+		want   string
+	}{
+		{"mid-reply", []assistant.Event{delta(2, "Look"), delta(3, "ing")}, "", "Looking"},
+		{"before the first word", nil, "", ""},
+		{"with the event's text", []assistant.Event{delta(2, "Look")}, "Looking at", "Looking at"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAhtEnv(t, true, time.Hour)
+			tab := e.secondTab(t)
+			e.say(t, "hi")
+			v := e.feed(t, append(tc.before, assistant.Event{Seq: 4, Type: assistant.EventTextDone, Text: tc.text, Stopped: true},
+				assistant.Event{Seq: 5, Type: assistant.EventTurnDone, Stopped: true})...)
+			last := v.Messages[len(v.Messages)-1]
+			var got map[string]any
+			if err := json.Unmarshal(last.Content, &got); err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]any{"text": tc.want, "interrupted": true}
+			if last.Role != model.AssistantRoleAssistant || !reflect.DeepEqual(got, want) {
+				t.Fatalf("last message %s %s, want %v", last.Role, last.Content, want)
+			}
+			if v.TurnInFlight || v.PartialText != "" {
+				t.Fatalf("view %+v", v)
+			}
+			evs := eventsUntil(t, tab, 5)
+			if done := evs[len(evs)-2]; done.Type != assistant.EventTextDone || !done.Stopped || done.Text != tc.want {
+				t.Fatalf("the other tab got %+v", done)
+			}
+		})
 	}
 }

@@ -320,6 +320,20 @@ func (r *asvRepo) AppendMessage(_ context.Context, m *model.AssistantMessage) er
 	return nil
 }
 
+// DeleteMessage deletes a user message, as the repository does; like a query it
+// fails on a cancelled ctx.
+func (r *asvRepo) DeleteMessage(ctx context.Context, conv, id uuid.UUID) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.msgs = slices.DeleteFunc(r.msgs, func(m model.AssistantMessage) bool {
+		return m.ID == id && m.ConversationID == conv && m.Role == model.AssistantRoleUser
+	})
+	return nil
+}
+
 func (r *asvRepo) SetApprovalOutcome(_ context.Context, id uuid.UUID, approvalID, outcome string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -436,6 +450,9 @@ type asvRunner struct {
 	apiKeySet bool     // what Status reports as APIKeySet
 	// context7KeySet is what Status reports as Context7KeySet.
 	context7KeySet bool
+	// onSend runs inside every SendTurn, outside mu, before it answers; an
+	// error is SendTurn's answer.
+	onSend func(assistant.TurnRequest) error
 }
 
 func newAsvRunner() *asvRunner {
@@ -470,9 +487,14 @@ func (r *asvRunner) Live(context.Context) (assistant.LiveList, error) {
 
 func (r *asvRunner) SendTurn(_ context.Context, id uuid.UUID, req assistant.TurnRequest) (assistant.TurnAccepted, error) {
 	r.mu.Lock()
-	delay := r.sendDelay
+	delay, onSend := r.sendDelay, r.onSend
 	r.mu.Unlock()
 	time.Sleep(delay) // widens the window between the cap check and the process going live
+	if onSend != nil {
+		if err := onSend(req); err != nil {
+			return assistant.TurnAccepted{}, err
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.turns = append(r.turns, req)
@@ -1609,6 +1631,45 @@ func TestAssistantHub(t *testing.T) {
 	} else {
 		c()
 	}
+}
+
+// An event with no sequence number keeps its place among the others, so one
+// published between a tab's view and its stream is replayed.
+func TestHub_ReplaysUnsequenced(t *testing.T) {
+	h := newAssistantHub()
+	u := uuid.New()
+	h.publish(u, assistant.Event{Seq: 1, Type: assistant.EventTextDelta})
+	h.publish(u, assistant.Event{Type: assistant.EventUserMessage})
+	h.publish(u, assistant.Event{Seq: 2, Type: assistant.EventTextDone})
+	for _, tc := range []struct {
+		after int64
+		want  []assistant.EventType
+	}{
+		{0, []assistant.EventType{assistant.EventTextDelta, assistant.EventUserMessage, assistant.EventTextDone}},
+		{1, []assistant.EventType{assistant.EventUserMessage, assistant.EventTextDone}},
+		{2, nil},
+	} {
+		backlog, _, cancel := h.subscribe(u, tc.after)
+		cancel()
+		if got := eventTypes(backlog); !slices.Equal(got, tc.want) {
+			t.Errorf("after %d: %v, want %v", tc.after, got, tc.want)
+		}
+	}
+	// A snapshot after everything the tab has seen is replayed too.
+	h.publish(u, assistant.Event{Type: assistant.EventWaiting})
+	backlog, _, cancel := h.subscribe(u, 2)
+	cancel()
+	if got := eventTypes(backlog); !slices.Equal(got, []assistant.EventType{assistant.EventWaiting}) {
+		t.Errorf("a trailing snapshot: %v", got)
+	}
+}
+
+func eventTypes(evs []assistant.Event) []assistant.EventType {
+	var out []assistant.EventType
+	for _, ev := range evs {
+		out = append(out, ev.Type)
+	}
+	return out
 }
 
 func TestAssistant_Answer(t *testing.T) {
@@ -3583,6 +3644,9 @@ func TestAssistantSend_KeyRequiredRetryChecksTheRunner(t *testing.T) {
 	if e.keys.wasRevoked(old) {
 		t.Fatal("the chat's key was revoked for a turn that was refused")
 	}
+	if msgs := e.messagesOf(conv); len(msgs) != 0 {
+		t.Fatalf("the refused turn left %+v", msgs)
+	}
 
 	e.runner.mu.Lock()
 	e.runner.toolSets = []string{assistant.ToolSetAssistant, assistant.ToolSetReader}
@@ -3593,6 +3657,10 @@ func TestAssistantSend_KeyRequiredRetryChecksTheRunner(t *testing.T) {
 	}
 	if turns := e.runner.turnsCopy(); len(turns) != 3 || turns[2].WeaverAPIKey == "" {
 		t.Fatalf("turns %+v, want the retry keyed", turns)
+	}
+	msgs, turns := e.messagesOf(conv), e.runner.turnsCopy()
+	if len(msgs) != 1 || turns[1].LineID != msgs[0].ID.String() || turns[2].LineID != turns[1].LineID {
+		t.Fatalf("messages %+v and turns %+v, want one message, its id both turns' line", msgs, turns)
 	}
 }
 
@@ -4338,4 +4406,359 @@ func TestAssistantService_ListConversations_AttentionFollowsTheSwitch(t *testing
 	check(true)
 	check(false)
 	check(true)
+}
+
+// --- a turn's state: announced messages, running tools, a stopped reply ---
+
+// published is everything the hub still holds of conv.
+func (e *asvEnv) published(conv uuid.UUID) []assistant.Event {
+	backlog, _, cancel := e.svc.hub.subscribe(conv, 0)
+	cancel()
+	return backlog
+}
+
+// waitPublished waits until the hub holds an event of conv numbered seq.
+func (e *asvEnv) waitPublished(t *testing.T, conv uuid.UUID, seq int64) {
+	t.Helper()
+	eventually(t, fmt.Sprintf("event %d published", seq), func() bool {
+		return slices.ContainsFunc(e.published(conv), func(ev assistant.Event) bool { return ev.Seq == seq })
+	})
+}
+
+// assistantTurnState is what a test reads of a conversation's state.
+type assistantTurnState struct {
+	inFlight, procFree, opening bool
+	tools                       int
+}
+
+func (e *asvEnv) turnState(t *testing.T, conv uuid.UUID) assistantTurnState {
+	t.Helper()
+	e.svc.mu.Lock()
+	defer e.svc.mu.Unlock()
+	st := e.svc.states[conv]
+	if st == nil {
+		t.Fatal("no state")
+	}
+	return assistantTurnState{st.turnInFlight, st.procFree, st.opening != nil, len(st.tools)}
+}
+
+func (e *asvEnv) send(t *testing.T, conv uuid.UUID, text string) *model.AssistantMessage {
+	t.Helper()
+	m, err := e.svc.Send(context.Background(), e.admin, conv, text, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestAssistant_BusyTurnDoneKeepsTheTurn(t *testing.T) {
+	e := newAsvEnv(t)
+	conv := e.admin.UserID
+	e.send(t, conv, "hi")
+	if got := e.turnState(t, conv); got != (assistantTurnState{inFlight: true, opening: true}) {
+		t.Fatalf("after the send %+v", got)
+	}
+	e.emit(assistant.Event{Seq: 1, Type: assistant.EventTextDelta, Text: "Look"},
+		assistant.Event{Seq: 2, Type: assistant.EventToolStarted, ToolUseID: "t1", Tool: "get_item", Summary: "Reading ADEVT-12"},
+		assistant.Event{Seq: 3, Type: assistant.EventApprovalRequested, ApprovalID: "a1", Tool: "update_items"},
+		assistant.Event{Seq: 4, Type: assistant.EventTurnDone, Busy: true})
+	e.waitPublished(t, conv, 4)
+	v, err := e.svc.Conversation(context.Background(), e.admin, conv, nil, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.TurnInFlight || v.PartialText != "" || len(v.RunningTools) != 0 || len(v.PendingApprovals) != 0 {
+		t.Fatalf("view %+v", v)
+	}
+	if got := e.turnState(t, conv); got != (assistantTurnState{inFlight: true}) {
+		t.Fatalf("after a busy turn_done %+v", got)
+	}
+	if _, err := e.svc.Send(context.Background(), e.admin, conv, "more", nil); errKey(err) != "assistant_turn_in_flight" {
+		t.Fatalf("a send while the process is busy: %v", err)
+	}
+	// The next turn's end frees it.
+	e.emit(assistant.Event{Seq: 5, Type: assistant.EventTurnDone})
+	e.waitPublished(t, conv, 5)
+	if got := e.turnState(t, conv); got != (assistantTurnState{procFree: true}) {
+		t.Fatalf("after the last turn_done %+v", got)
+	}
+}
+
+func TestAssistant_IdleFrees(t *testing.T) {
+	e := newAsvEnv(t)
+	conv := e.admin.UserID
+	e.send(t, conv, "hi")
+	e.emit(assistant.Event{Seq: 1, Type: assistant.EventTurnDone, Busy: true},
+		assistant.Event{Seq: 2, Type: assistant.EventLine, LineID: uuid.NewString(), State: assistant.LineCancelled},
+		assistant.Event{Seq: 3, Type: assistant.EventIdle})
+	e.waitPublished(t, conv, 3)
+	if got := e.turnState(t, conv); got != (assistantTurnState{procFree: true}) {
+		t.Fatalf("after idle %+v", got)
+	}
+	eventually(t, "the idle recorded as progress", func() bool { return e.repo.conv(conv).LastSeq == 3 })
+	e.send(t, conv, "again")
+}
+
+// A line that is dropped before any turn read it ends with idle alone: nothing
+// may go on waiting for it to start.
+func TestAssistant_IdleEndsAnOpeningLineNoTurnRead(t *testing.T) {
+	e := newAsvEnv(t)
+	conv := e.admin.UserID
+	e.send(t, conv, "hi")
+	e.emit(assistant.Event{Seq: 1, Type: assistant.EventLine, LineID: e.runner.turnsCopy()[0].LineID, State: assistant.LineCancelled},
+		assistant.Event{Seq: 2, Type: assistant.EventIdle})
+	e.waitPublished(t, conv, 2)
+	if got := e.turnState(t, conv); got != (assistantTurnState{procFree: true}) {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestAssistant_StoppedStretchNotJudged(t *testing.T) {
+	reply := assistant.Event{Seq: 1, Type: assistant.EventTextDone, Text: "Which one?"}
+	stopped := assistant.Event{Seq: 2, Type: assistant.EventTextDone, Text: "Look", Stopped: true}
+	for name, evs := range map[string][]assistant.Event{
+		"the stop frees the process": {reply, stopped, {Seq: 3, Type: assistant.EventTurnDone, Stopped: true}},
+		"idle after the stop": {reply, stopped, {Seq: 3, Type: assistant.EventTurnDone, Stopped: true, Busy: true},
+			{Seq: 4, Type: assistant.EventIdle}},
+		"a reply, then a stopped turn": {reply, {Seq: 2, Type: assistant.EventTurnDone, Busy: true},
+			{Seq: 3, Type: assistant.EventTextDone, Stopped: true}, {Seq: 4, Type: assistant.EventTurnDone, Stopped: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newAsvEnv(t)
+			j := e.withJudge()
+			conv := e.itemConv(t, e.admin.UserID, 1)
+			e.playTurn(t, conv, "hello", evs...)
+			e.svc.judging.Wait()
+			if turns := j.turnsCopy(); len(turns) != 0 {
+				t.Fatalf("judged %+v", turns)
+			}
+			if tab := e.itemTab(t, conv); tab.TurnInFlight || tab.Attention != nil {
+				t.Fatalf("tab %+v", tab)
+			}
+		})
+	}
+}
+
+func TestAssistant_StretchJudgedOnceOnItsLastReply(t *testing.T) {
+	last := []assistant.Event{{Seq: 3, Type: assistant.EventTextDone, Text: "Which one?"}, {Seq: 4, Type: assistant.EventTurnDone}}
+	for name, evs := range map[string][]assistant.Event{
+		"two replies": append([]assistant.Event{{Seq: 1, Type: assistant.EventTextDone, Text: "Done."},
+			{Seq: 2, Type: assistant.EventTurnDone, Busy: true}}, last...),
+		"a stopped turn first": append([]assistant.Event{{Seq: 1, Type: assistant.EventTextDone, Text: "Do", Stopped: true},
+			{Seq: 2, Type: assistant.EventTurnDone, Stopped: true, Busy: true}}, last...),
+		"a failed turn first": append([]assistant.Event{{Seq: 1, Type: assistant.EventError, Code: assistant.ErrCodeTurnFailed},
+			{Seq: 2, Type: assistant.EventTurnDone, Busy: true}}, last...),
+		"freed by idle": {{Seq: 1, Type: assistant.EventTextDone, Text: "Which one?"},
+			{Seq: 2, Type: assistant.EventTurnDone, Busy: true}, {Seq: 3, Type: assistant.EventIdle}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newAsvEnv(t)
+			j := e.withJudge()
+			conv := e.itemConv(t, e.admin.UserID, 1)
+			e.playTurn(t, conv, "hello", evs...)
+			e.svc.judging.Wait()
+			if turns := j.turnsCopy(); len(turns) != 1 || turns[0].Reply != "Which one?" || turns[0].Prompt != "hello" {
+				t.Fatalf("judged %+v", turns)
+			}
+		})
+	}
+}
+
+// A failed last turn leaves the stretch unjudged, also when idle frees it.
+func TestAssistant_FailedLastTurnNotJudged(t *testing.T) {
+	e := newAsvEnv(t)
+	j := e.withJudge()
+	conv := e.itemConv(t, e.admin.UserID, 1)
+	e.playTurn(t, conv, "hello",
+		assistant.Event{Seq: 1, Type: assistant.EventTextDone, Text: "Which one?"},
+		assistant.Event{Seq: 2, Type: assistant.EventError, Code: assistant.ErrCodeTurnFailed},
+		assistant.Event{Seq: 3, Type: assistant.EventTurnDone, Busy: true},
+		assistant.Event{Seq: 4, Type: assistant.EventIdle})
+	e.svc.judging.Wait()
+	if turns := j.turnsCopy(); len(turns) != 0 {
+		t.Fatalf("judged %+v", turns)
+	}
+}
+
+// The first send of a chat resets the hub: its message is announced after that.
+func TestAssistant_FirstMessageAnnouncedAfterTheReset(t *testing.T) {
+	e := newAsvEnv(t)
+	conv := e.admin.UserID
+	_, stream, cancel, err := e.svc.Subscribe(context.Background(), e.admin, conv, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	m := e.send(t, conv, "hi")
+	if ev, ok := <-stream; ok {
+		t.Fatalf("a stream from before the reset got %+v, want it closed", ev)
+	}
+	evs := e.published(conv)
+	if len(evs) != 1 || evs[0].Type != assistant.EventUserMessage || evs[0].Seq != 0 {
+		t.Fatalf("published %+v", evs)
+	}
+	want, _ := json.Marshal(m)
+	if string(evs[0].Message) != string(want) {
+		t.Fatalf("message %s, want %s", evs[0].Message, want)
+	}
+	if v, err := e.svc.Conversation(context.Background(), e.admin, conv, nil, 50); err != nil || v.LastSeq != 0 {
+		t.Fatalf("the announcement counted as an event: %+v %v", v, err)
+	}
+}
+
+// firstTurn plays conv's first turn, which ends as event 1, so the next send
+// meets a live process and a running consumer.
+func (e *asvEnv) firstTurn(t *testing.T, conv uuid.UUID) {
+	t.Helper()
+	e.playTurn(t, conv, "first", assistant.Event{Seq: 1, Type: assistant.EventTurnDone})
+	e.waitPublished(t, conv, 1)
+}
+
+// Whichever of the send and its turn's events comes first, each message is
+// published once and ahead of its turn.
+func TestAssistant_AnnouncedOnceAheadOfItsTurn(t *testing.T) {
+	e := newAsvEnv(t)
+	conv := e.admin.UserID
+	e.firstTurn(t, conv)
+	want := []assistant.EventType{assistant.EventUserMessage, assistant.EventTurnDone}
+	seq := int64(1)
+	e.runner.onSend = func(req assistant.TurnRequest) error {
+		e.emit(assistant.Event{Seq: seq + 1, Type: assistant.EventLine, LineID: req.LineID, State: assistant.LineStarted},
+			assistant.Event{Seq: seq + 2, Type: assistant.EventTurnDone})
+		if seq%4 == 1 { // every other turn is over before its send is
+			e.waitPublished(t, conv, seq+2)
+		}
+		return nil
+	}
+	for range 50 {
+		e.send(t, conv, "again")
+		seq += 2
+		e.waitPublished(t, conv, seq)
+		want = append(want, assistant.EventUserMessage, assistant.EventLine, assistant.EventTurnDone)
+	}
+	if got := eventTypes(e.published(conv)); !slices.Equal(got, want) {
+		t.Fatalf("published %v", got)
+	}
+}
+
+// A restarted API knows from the runner whether the process is free, and waits
+// for no opening line: it did not see the turn begin.
+func TestAssistant_ResumedTurnState(t *testing.T) {
+	for _, busy := range []bool{true, false} {
+		e := newAsvEnv(t)
+		conv := e.itemConv(t, e.admin.UserID, 1)
+		e.liveIdle(conv, e.now)
+		_ = e.repo.SetProgress(context.Background(), conv, "e1", 7)
+		e.runner.inFlight[conv] = busy
+		if err := e.svc.ResumeConsumers(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.turnState(t, conv); got != (assistantTurnState{inFlight: busy, procFree: !busy}) {
+			t.Fatalf("busy %v: %+v", busy, got)
+		}
+	}
+}
+
+// A process that ends while the send is out says nothing of the send's turn.
+func TestAssistant_ExitDuringASendDoesNotAnnounce(t *testing.T) {
+	e := newAsvEnv(t)
+	conv := e.admin.UserID
+	e.firstTurn(t, conv)
+	e.runner.onSend = func(assistant.TurnRequest) error {
+		e.emit(assistant.Event{Seq: 2, Type: assistant.EventApprovalResolved, ApprovalID: "old", Outcome: assistant.OutcomeCancelled},
+			assistant.Event{Seq: 3, Type: assistant.EventProcessExited})
+		e.waitPublished(t, conv, 3)
+		return assistant.ErrRunnerUnreachable
+	}
+	if _, err := e.svc.Send(context.Background(), e.admin, conv, "second", nil); errKey(err) != "assistant_runner_unreachable" {
+		t.Fatalf("got %v", err)
+	}
+	if got, want := eventTypes(e.published(conv)), []assistant.EventType{assistant.EventUserMessage, assistant.EventTurnDone,
+		assistant.EventApprovalResolved, assistant.EventProcessExited}; !slices.Equal(got, want) {
+		t.Fatalf("published %v, want %v", got, want)
+	}
+	if msgs := e.repo.messages(); len(msgs) != 1 {
+		t.Fatalf("%d messages stored, want the first alone", len(msgs))
+	}
+}
+
+// The send's own ctx may be why the runner call failed: the message still goes.
+func TestAssistant_CancelledSendStoresNothing(t *testing.T) {
+	e := newAsvEnv(t)
+	conv := e.admin.UserID
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.runner.onSend = func(assistant.TurnRequest) error {
+		cancel()
+		return context.Canceled
+	}
+	if _, err := e.svc.Send(ctx, e.admin, conv, "hi", nil); err == nil {
+		t.Fatal("the send succeeded")
+	}
+	if msgs := e.repo.messages(); len(msgs) != 0 {
+		t.Fatalf("stored %+v", msgs)
+	}
+	if got := e.turnState(t, conv); got != (assistantTurnState{procFree: true}) {
+		t.Fatalf("%+v", got)
+	}
+	if evs := e.published(conv); len(evs) != 0 {
+		t.Fatalf("published %+v", evs)
+	}
+}
+
+// deleteFailRepo fails every DeleteMessage.
+type deleteFailRepo struct{ *asvRepo }
+
+func (deleteFailRepo) DeleteMessage(context.Context, uuid.UUID, uuid.UUID) error {
+	return errors.New("database down")
+}
+
+func TestAssistant_FailedDeleteIsLoggedWithoutText(t *testing.T) {
+	var out logBuffer
+	e := newAsvEnvLogging(t, zerolog.New(&out))
+	e.svc.repo = deleteFailRepo{e.repo}
+	e.runner.sendErrs = []error{assistant.ErrRunnerUnreachable}
+	ctx := zerolog.New(&out).WithContext(context.Background())
+	if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "SECRET words", nil); errKey(err) != "assistant_runner_unreachable" {
+		t.Fatalf("got %v, want the send's own error", err)
+	}
+	if got := out.String(); !strings.Contains(got, "database down") || strings.Contains(got, "SECRET") {
+		t.Fatalf("log = %s", got)
+	}
+}
+
+// The runner's answer is lost after its turn began: every tab shows the
+// message by then, so it stays stored.
+func TestAssistant_AnnouncedMessageStaysWhenTheAnswerIsLost(t *testing.T) {
+	e := newAsvEnv(t)
+	conv := e.admin.UserID
+	e.firstTurn(t, conv)
+	e.runner.onSend = func(req assistant.TurnRequest) error {
+		e.emit(assistant.Event{Seq: 2, Type: assistant.EventLine, LineID: req.LineID, State: assistant.LineStarted})
+		e.waitPublished(t, conv, 2)
+		return assistant.ErrRunnerUnreachable
+	}
+	if _, err := e.svc.Send(context.Background(), e.admin, conv, "second", nil); err == nil {
+		t.Fatal("the send succeeded")
+	}
+	if msgs := e.repo.messages(); len(msgs) != 2 || content(t, msgs[1])["text"] != "second" {
+		t.Fatalf("stored %+v", msgs)
+	}
+}
+
+func TestAssistant_CrashClearsTheTurnsState(t *testing.T) {
+	e := newAsvEnv(t)
+	conv := e.admin.UserID
+	e.send(t, conv, "hi")
+	e.emit(assistant.Event{Seq: 1, Type: assistant.EventToolStarted, ToolUseID: "t1", Tool: "get_item", Summary: "s"})
+	eventually(t, "the tool", func() bool { return e.turnState(t, conv).tools == 1 })
+	e.runner.mu.Lock()
+	e.runner.live = map[uuid.UUID]bool{}
+	e.runner.streamErr = assistant.ErrRunnerUnreachable
+	close(e.runner.stream)
+	e.runner.mu.Unlock()
+	eventually(t, "the turn closed", func() bool { return !e.turnState(t, conv).inFlight })
+	if got := e.turnState(t, conv); got != (assistantTurnState{procFree: true}) {
+		t.Fatalf("%+v", got)
+	}
 }

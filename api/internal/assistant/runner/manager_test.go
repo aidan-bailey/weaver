@@ -1637,9 +1637,14 @@ func TestManager_SameLineTwice(t *testing.T) {
 	h.sendLine(t, lineTwo, "also", true) // waiting
 	h.sendLine(t, lineThree, "go", true)
 	r.waitFor(t, assistant.EventTurnDone, 1)
-	// Ended, on a free process whose settings the request no longer names.
-	if _, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{Text: "also", LineID: lineTwo, Context7: true}); err != nil {
+	// Ended, on a free process whose settings the request no longer names. The
+	// number is the current one, not the first send's.
+	after, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{Text: "also", LineID: lineTwo, Context7: true})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if last := h.m.Live().Conversations[0].LastSeq; after != last {
+		t.Fatalf("a repeated line's after = %d, want the current %d", after, last)
 	}
 	h.sendLine(t, "", "done", false)
 	evs := r.waitFor(t, assistant.EventTurnDone, 2)
@@ -1764,20 +1769,35 @@ func TestManager_CrashInASteeredTurn(t *testing.T) {
 	}
 }
 
-// A write that blocks on a full pipe holds up nothing but itself, and a stop
-// ends it.
+// A write that blocks on a full pipe holds up nothing but the lines after it,
+// and a stop ends it. The same line sent again waits to see its first write end:
+// here that fails, so neither is accepted.
 func TestManager_BlockedWrite(t *testing.T) {
 	h := newHarness(t, nil)
 	h.sendLine(t, lineOne, "deaf hold", false)
 	r := h.record(t, 0)
 	r.waitFor(t, assistant.EventToolStarted, 1)
-	sent := make(chan error, 1)
-	go func() {
-		_, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{Text: strings.Repeat("x", 1<<20), LineID: lineTwo, Steer: true})
-		sent <- err
-	}()
+	steer := func(id, text string) chan error {
+		sent := make(chan error, 1)
+		go func() {
+			_, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{Text: text, LineID: id, Steer: true})
+			sent <- err
+		}()
+		return sent
+	}
+	first := steer(lineTwo, strings.Repeat("x", 1<<20))
 	// The line is recorded before its write, which cannot end.
 	h.waitLines(t, assistant.LiveLine{ID: lineOne, State: assistant.LineStarted}, assistant.LiveLine{ID: lineTwo, State: assistant.LineQueued})
+	again, other := steer(lineTwo, "again"), steer(lineThree, "other")
+	// Neither may be answered while the write is out. The wait has a fixed end:
+	// a slow machine can only make it miss a fault.
+	select {
+	case err := <-again:
+		t.Fatalf("a repeated line was answered (%v) with its first write still out", err)
+	case err := <-other:
+		t.Fatalf("a second line was answered (%v) with another's write still out", err)
+	case <-time.After(100 * time.Millisecond):
+	}
 	if _, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{Text: "plain"}); !errors.Is(err, ErrTurnInFlight) {
 		t.Fatalf("a plain turn meanwhile: %v, want ErrTurnInFlight", err)
 	}
@@ -1786,11 +1806,92 @@ func TestManager_BlockedWrite(t *testing.T) {
 	if err := h.m.Stop(ctx, h.conv); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-sent; err == nil {
+	if err := <-first; err == nil {
 		t.Fatal("the cut write was reported as accepted")
+	}
+	if err := <-again; !errors.Is(err, ErrNoConversation) {
+		t.Fatalf("the repeated line: %v, want ErrNoConversation", err)
+	}
+	if err := <-other; !errors.Is(err, ErrNoConversation) {
+		t.Fatalf("the second line: %v, want ErrNoConversation", err)
 	}
 	if live := h.m.Live(); len(live.Conversations) != 0 {
 		t.Fatalf("live %+v", live)
+	}
+}
+
+// A steer that comes while a free process is being stopped is refused, or it is
+// accepted and runs: never accepted and then killed.
+func TestManager_SteerRacesAStop(t *testing.T) {
+	cases := map[string]func(h *harness, c *conversation){
+		"idle timer": func(h *harness, c *conversation) {
+			h.m.cfg.IdleTimeout = time.Nanosecond
+			h.m.armIdle(c, c.proc)
+		},
+		"turn on other settings": func(h *harness, _ *conversation) {
+			go func() {
+				_, _ = h.m.Send(context.Background(), h.conv, assistant.TurnRequest{Text: "stale", WeaverAPIKey: "wvk_2", Context7: true})
+			}()
+		},
+	}
+	for name, stop := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			h.sendLine(t, lineOne, "hello", false)
+			r := h.record(t, 0)
+			r.waitFor(t, assistant.EventTurnDone, 1)
+			// Queue the stop and then the steer for m.mu. A mutex that one has
+			// waited a millisecond for goes from waiter to waiter in their order,
+			// so the steer gets it as soon as the stop lets go of it once. The
+			// pauses only make a fault likely to show: with other timing the
+			// steer is still refused, or runs.
+			sent := make(chan error, 1)
+			h.m.mu.Lock()
+			stop(h, h.m.convs[h.conv])
+			time.Sleep(5 * time.Millisecond)
+			go func() {
+				_, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{Text: "two", LineID: lineTwo, Steer: true})
+				sent <- err
+			}()
+			time.Sleep(5 * time.Millisecond)
+			h.m.mu.Unlock()
+			h.m.mu.Lock()
+			time.Sleep(5 * time.Millisecond)
+			h.m.mu.Unlock()
+			err := <-sent
+			if err != nil && !errors.Is(err, ErrNoConversation) {
+				t.Fatalf("steer: %v, want nil or ErrNoConversation", err)
+			}
+			var evs []assistant.Event
+			if err == nil {
+				evs = r.waitFor(t, assistant.EventTurnDone, 2)
+				if !slices.Contains(steps(evs), "started "+lineTwo) {
+					t.Fatalf("the accepted steer never ran: %v", types(evs))
+				}
+			} else {
+				evs = r.waitFor(t, assistant.EventProcessExited, 1)
+			}
+			if n := count(evs, assistant.EventError); n != 0 {
+				t.Fatalf("a stop of a free process was reported as a lost turn: %v", types(evs))
+			}
+		})
+	}
+}
+
+// A plain turn sent while the process is ending waits for its exit and starts a
+// new one.
+func TestManager_TurnOnAnEndingProcess(t *testing.T) {
+	h := newHarness(t, nil)
+	h.sendLine(t, lineOne, "hello", false)
+	r := h.record(t, 0)
+	r.waitFor(t, assistant.EventTurnDone, 1)
+	h.m.mu.Lock()
+	h.m.halt(h.m.convs[h.conv], h.m.convs[h.conv].proc)
+	h.m.mu.Unlock()
+	h.sendLine(t, lineTwo, "two", false)
+	evs := r.waitFor(t, assistant.EventTurnDone, 2)
+	if n := count(evs, assistant.EventError); n != 0 || len(h.starts(t)) != 2 {
+		t.Fatalf("%d errors, %d process starts: %v", n, len(h.starts(t)), types(evs))
 	}
 }
 

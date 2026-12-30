@@ -79,11 +79,13 @@ type process struct {
 	// toolSet is the Weaver tool set the process started with (normToolSet of
 	// the turn's); its approvals follow it.
 	toolSet assistant.ToolSet
-	// lines, writing and wrote are guarded by Manager.mu. writing is set while a
+	// The fields below are guarded by Manager.mu. writing is set while a
 	// goroutine writes to stdin without it; wrote, on Manager.mu, says it is done.
 	lines   lineList
 	writing bool
 	wrote   *sync.Cond
+	// ending is set once the process is killed: it takes no more lines.
+	ending bool
 }
 
 // busy is whether a line the process was given has not ended. Caller holds
@@ -184,9 +186,12 @@ func (m *Manager) startTurn(c *conversation) {
 // after. A plain turn starts the conversation's process when none runs, or when
 // the running one is on the other credential, Context7 value or tool set, and
 // is ErrTurnInFlight while the process is busy. A steer goes to the running
-// process as it is, mid-turn too, and is ErrNoConversation with none. A line
-// the process was already given is accepted and not written again. A tool set
-// the runner does not know is assistant.ErrUnknownToolSet.
+// process as it is, mid-turn too, and is ErrNoConversation with none, or with
+// one that has been killed. A line the process was already given is accepted
+// and not written again, once its first write has ended well; the number is
+// then the current one, not the first send's, so the line's events may already
+// be behind it. A tool set the runner does not know is
+// assistant.ErrUnknownToolSet.
 func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRequest) (int64, error) {
 	set, ok := assistant.ToolSetByName(normToolSet(req.ToolSet))
 	if !ok {
@@ -203,19 +208,30 @@ func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRe
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c := m.conv(conv)
-	// Waiting for another write to end lets go of m.mu, so each round looks again.
+	// Waiting for a write or an exit lets go of m.mu, so each round looks again.
 	for c.proc != nil {
 		p := c.proc
-		if p.lines.known(req.LineID) {
+		known := p.lines.known(req.LineID)
+		switch {
+		case known && !p.writing:
 			return c.seq, nil
-		}
-		if p.busy() && !req.Steer {
+		case !known && p.busy() && !req.Steer:
 			return 0, ErrTurnInFlight
+		case !known && p.ending && req.Steer:
+			return 0, ErrNoConversation
+		case p.writing: // perhaps this line's own first write, which may fail
+			p.wrote.Wait()
+			continue
+		case p.ending:
+			m.mu.Unlock()
+			err := awaitExit(ctx, p)
+			m.mu.Lock()
+			if err != nil {
+				return 0, err
+			}
+			continue
 		}
-		if !p.writing {
-			break
-		}
-		p.wrote.Wait()
+		break
 	}
 	if c.proc == nil {
 		if req.Steer {
@@ -259,6 +275,7 @@ func (m *Manager) write(p *process, line []byte) error {
 	p.writing = false
 	p.wrote.Broadcast()
 	if err != nil {
+		p.ending = true
 		_ = p.cmd.Process.Kill()
 	}
 	return err
@@ -276,20 +293,23 @@ func (m *Manager) write(p *process, line []byte) error {
 func (m *Manager) retireStale(ctx context.Context, conv uuid.UUID, req assistant.TurnRequest, set assistant.ToolSet) error {
 	want := normAuth(req.Auth)
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	c := m.convs[conv]
 	if c == nil || c.proc == nil || c.proc.busy() || c.proc.lines.known(req.LineID) || (c.proc.auth == want && c.proc.context7 == req.Context7 && c.proc.toolSet.Name == set.Name) {
-		m.mu.Unlock()
 		return nil
 	}
-	authChanged := c.proc.auth != want
-	m.mu.Unlock()
-	if authChanged && want == assistant.AuthAPIKey && m.cfg.APIKey == "" {
+	if c.proc.auth != want && want == assistant.AuthAPIKey && m.cfg.APIKey == "" {
 		return ErrAPIKeyMissing
 	}
 	if req.WeaverAPIKey == "" {
 		return ErrKeyRequired
 	}
-	return m.Stop(ctx, conv)
+	// Killed before m.mu is let go of, so no steer is accepted in between.
+	p := c.proc
+	m.halt(c, p)
+	m.mu.Unlock()
+	defer m.mu.Lock()
+	return awaitExit(ctx, p)
 }
 
 // start launches claude for c. Caller holds m.mu.
@@ -434,10 +454,9 @@ func (m *Manager) armIdle(c *conversation, p *process) {
 	}
 	c.idle = time.AfterFunc(m.cfg.IdleTimeout, func() {
 		m.mu.Lock()
-		stillIdle := c.proc == p && !p.busy() && len(c.pending) == 0
-		m.mu.Unlock()
-		if stillIdle {
-			_ = m.Stop(context.Background(), c.conv)
+		defer m.mu.Unlock()
+		if c.proc == p && !p.busy() && len(c.pending) == 0 {
+			m.halt(c, p)
 		}
 	})
 }
@@ -598,10 +617,24 @@ func (m *Manager) Stop(ctx context.Context, conv uuid.UUID) error {
 		return nil
 	}
 	p := c.proc
+	m.halt(c, p)
+	m.mu.Unlock()
+	return awaitExit(ctx, p)
+}
+
+// halt closes c's waiting approvals and kills its process p, which takes no
+// more lines; read reports the exit. Caller holds m.mu, and has made on the same
+// hold any check that p may be killed.
+func (m *Manager) halt(c *conversation, p *process) {
+	p.ending = true
 	m.cancelPending(c, "the conversation was stopped")
 	_ = p.stdin.Close()
 	_ = p.cmd.Process.Kill()
-	m.mu.Unlock()
+}
+
+// awaitExit waits until read has reported p's exit. The caller must not hold
+// Manager.mu.
+func awaitExit(ctx context.Context, p *process) error {
 	select {
 	case <-p.done:
 		return nil

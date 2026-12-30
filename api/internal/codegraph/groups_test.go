@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"fmt"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 // listed writes each group as "name · place (size)", in the graph's order, and checks that each
@@ -50,6 +52,18 @@ func readGrouped(t *testing.T, nodes, links []map[string]any) *Graph {
 	if err != nil {
 		t.Fatalf("FromGraphify() error = %v", err)
 	}
+	return g
+}
+
+// readGroupedScanning is readGrouped where a part with more than maxScanned neighbours keeps a
+// heap of them.
+func readGroupedScanning(t *testing.T, nodes, links []map[string]any, maxScanned int) *Graph {
+	t.Helper()
+	g, community, err := read(bytes.NewReader(graphJSON(t, nodes, links)), fstest.MapFS{}, []string{"a.ts"})
+	if err != nil {
+		t.Fatalf("read() error = %v", err)
+	}
+	addGroupsScanning(g, community, maxScanned)
 	return g
 }
 
@@ -189,6 +203,29 @@ func TestGroups_SmallParts(t *testing.T) {
 			want:  []string{"a:3 main3_:12 t:1", "main0_:12", "main1_:12", "main2_:12"},
 		},
 		{
+			// Both are of one node. s goes first: its tie goes to main3, and t then to main2.
+			// Were t first, both would end in main2.
+			name:  "of two parts of one size, the lower number goes first",
+			parts: []part{large(0), large(1), large(2), large(3), {"s", 1, 0}, {"t", 1, 1}},
+			links: [][2]string{{"s00", "t00"}, {"s00", "main3_00"}, {"t00", "main2_00"}},
+			want:  []string{"main2_:12 t:1", "main3_:12 s:1", "main0_:12", "main1_:12"},
+		},
+		{
+			// s has more neighbours than a, which it joins. t then has one link with them
+			// and one with b, and the tie goes to a's number, which is lower than b's.
+			name:  "a part keeps its number when one with more neighbours joins it",
+			parts: []part{{"a_", 12, 2}, {"b_", 12, 3}, large(0), large(1), {"t", 1, 1}, {"s", 1, 0}},
+			links: [][2]string{{"s00", "a_00"}, {"s00", "a_01"}, {"s00", "main1_00"}, {"s00", "t00"}, {"t00", "b_00"}},
+			want:  []string{"a_:12 s:1 t:1", "b_:12", "main0_:12", "main1_:12"},
+		},
+		{
+			// s joins c. t then has two links with them, against one with b.
+			name:  "links with two parts count together once one joins the other",
+			parts: []part{{"b_", 12, 3}, {"c_", 12, 2}, large(0), large(1), {"s", 1, 0}, {"t", 1, 1}},
+			links: [][2]string{{"s00", "c_00"}, {"s00", "c_01"}, {"s00", "t00"}, {"t00", "c_02"}, {"t00", "b_00"}},
+			want:  []string{"c_:12 s:1 t:1", "b_:12", "main0_:12", "main1_:12"},
+		},
+		{
 			// s has ten once t and u have joined it, and still moves at its turn.
 			name:  "which parts are small is fixed at the split",
 			parts: []part{large(0), large(1), large(2), {"s", 8, 0}, {"t", 1, 1}, {"u", 1, 1}},
@@ -206,20 +243,27 @@ func TestGroups_SmallParts(t *testing.T) {
 				links = append(links, link(l[0], "calls", l[1]))
 			}
 
-			var got []string
-			for _, ids := range membersByGroup(readGrouped(t, nodes, links)) {
-				size := map[string]int{}
-				for _, id := range ids {
-					size[id[:len(id)-2]]++
+			// As FromGraphify groups them, and with a heap for every part.
+			for _, heaps := range []bool{false, true} {
+				g := readGrouped(t, nodes, links)
+				if heaps {
+					g = readGroupedScanning(t, nodes, links, 0)
 				}
-				var parts []string
-				for _, prefix := range slices.Sorted(maps.Keys(size)) {
-					parts = append(parts, fmt.Sprintf("%s:%d", prefix, size[prefix]))
+				var got []string
+				for _, ids := range membersByGroup(g) {
+					size := map[string]int{}
+					for _, id := range ids {
+						size[id[:len(id)-2]]++
+					}
+					var parts []string
+					for _, prefix := range slices.Sorted(maps.Keys(size)) {
+						parts = append(parts, fmt.Sprintf("%s:%d", prefix, size[prefix]))
+					}
+					got = append(got, strings.Join(parts, " "))
 				}
-				got = append(got, strings.Join(parts, " "))
-			}
-			if !slices.Equal(got, tt.want) {
-				t.Errorf("groups = %q, want %q", got, tt.want)
+				if !slices.Equal(got, tt.want) {
+					t.Errorf("heaps %v: groups = %q, want %q", heaps, got, tt.want)
+				}
 			}
 		})
 	}
@@ -317,6 +361,78 @@ func TestGroups_Place(t *testing.T) {
 			g := readGrouped(t, nodes, links)
 			if len(g.Groups) != 1 || g.Groups[0].Place != tt.want {
 				t.Errorf("groups = %+v, want one in %q", g.Groups, tt.want)
+			}
+		})
+	}
+}
+
+// chained is a chain of n parts of one node, of two communities by turns, beside a larger part of
+// each. With pendants each also has a neighbour of its own, alone in its community, which stays
+// where it is.
+func chained(n int, pendants bool) (*Graph, []int) {
+	g := &Graph{}
+	var community []int
+	add := func(id string, of int) int {
+		g.Nodes = append(g.Nodes, Node{ID: id, Name: id, Path: "a.ts", Kind: KindDefinition})
+		community = append(community, of)
+		return len(g.Nodes) - 1
+	}
+	join := func(from, to int) { g.Links = append(g.Links, Link{From: from, To: to, Relation: "calls"}) }
+	for i := range n {
+		if at := add(fmt.Sprintf("c%06d", i), i%2); i > 0 {
+			join(at-1, at)
+		}
+	}
+	for of := range 2 {
+		join(add(fmt.Sprintf("l%d_0", of), of), add(fmt.Sprintf("l%d_1", of), of))
+	}
+	for i := range n {
+		if pendants {
+			join(i, add(fmt.Sprintf("p%06d", i), 2+i))
+		}
+	}
+	return g, community
+}
+
+// Every part of the chain joins the next, so what has joined grows by one each time, with its
+// links. Going through it again at each turn takes the square of the chain's length.
+func TestGroups_JoiningALongChain(t *testing.T) {
+	const n = 40_000
+	for _, tt := range []struct {
+		name            string
+		pendants        bool
+		groups, largest int
+	}{
+		// The last has no link out and stays.
+		{"a chain", false, 3, n},
+		// What has joined has ever more neighbours. The last goes to the first pendant.
+		{"each with a neighbour of its own", true, n + 2, n + 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g, community := chained(n, tt.pendants)
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			start := time.Now()
+			addGroups(g, community)
+			took := time.Since(start)
+			runtime.ReadMemStats(&after)
+
+			largest := 0
+			for _, node := range g.Nodes {
+				if node.Group == 0 {
+					largest++
+				}
+			}
+			if len(g.Groups) != tt.groups || largest != tt.largest {
+				t.Errorf("%d groups, the largest of %d; want %d and %d", len(g.Groups), largest, tt.groups, tt.largest)
+			}
+			// Allocations do not depend on how busy the machine is. The time is far from both
+			// what this takes and what going through it all again takes.
+			if bytes := after.TotalAlloc - before.TotalAlloc; bytes > 256<<20 {
+				t.Errorf("allocated %d MB, want at most 256", bytes>>20)
+			}
+			if took > 10*time.Second {
+				t.Errorf("took %v, want at most 10s", took)
 			}
 		})
 	}

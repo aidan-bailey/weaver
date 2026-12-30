@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"unsafe"
@@ -62,9 +64,12 @@ func unpacked(t *testing.T, data []byte) []byte {
 func packed(t *testing.T, text string, size int) []byte {
 	t.Helper()
 	var out bytes.Buffer
-	zw := gzip.NewWriter(&out)
+	zw, err := gzip.NewWriterLevel(&out, gzip.BestSpeed)
+	if err != nil {
+		t.Fatal(err)
+	}
 	spaces := bytes.Repeat([]byte(" "), 1<<20)
-	_, err := io.WriteString(zw, text)
+	_, err = io.WriteString(zw, text)
 	for left := size - len(text); err == nil && left > 0; left -= len(spaces) {
 		_, err = zw.Write(spaces[:min(left, len(spaces))])
 	}
@@ -141,9 +146,30 @@ func TestDecode_Refuses(t *testing.T) {
 		"a text cut before its last brace": packed(t, strings.TrimSuffix(everythingStored, "}\n"), 0),
 		"another shape":                    packed(t, `[]`, 0),
 		"another member":                   packed(t, `{"surprise":[]}`, 0),
-		"nodes that are no list":           packed(t, `{"nodes":{}}`, 0),
-		"a node that is no list":           with(`["c","C",1,1,2,"",1]`, `7`),
-		"a line that is no number":         with(`0,3,1,"Does b."`, `0,"3",1,"Does b."`),
+		"nodes that are no list":           with(`"nodes":[`, `"nodes":{},"other":[`),
+
+		"no member at all":          packed(t, `{}`, 0),
+		"a member missing":          with(`,"links":[[0,1,0,false],[1,2,1,true]]`, ``),
+		"a member twice":            with(`"links":[`, `"links":[],"links":[`),
+		"members out of order":      with(`"paths":["x/a.ts","c.ts"],"relations":["contains","calls"]`, `"relations":["contains","calls"],"paths":["x/a.ts","c.ts"]`),
+		"a member after the last":   with("]}\n", `],"more":[]}`),
+		"text after the last brace": with("]}\n", "]} x"),
+		"a second graph":            packed(t, everythingStored+everythingStored, 0),
+
+		"a node of no fields":         with(`["c","C",1,1,2,"",1]`, `[]`),
+		"a node that is null":         with(`["c","C",1,1,2,"",1]`, `null`),
+		"a node of one field":         with(`["c","C",1,1,2,"",1]`, `["c"]`),
+		"a node of a field too few":   with(`["c","C",1,1,2,"",1]`, `["c","C",1,1,2,""]`),
+		"a node of a field too many":  with(`["c","C",1,1,2,"",1]`, `["c","C",1,1,2,"",1,0]`),
+		"a link of no fields":         with(`[1,2,1,true]`, `[]`),
+		"a link of one field":         with(`[1,2,1,true]`, `[1]`),
+		"a link of a field too many":  with(`[1,2,1,true]`, `[1,2,1,true,0]`),
+		"a group of a field too few":  with(`["b","b()","x/a.ts"]`, `["b","b()"]`),
+		"a group of a field too many": with(`["b","b()","x/a.ts"]`, `["b","b()","x/a.ts",""]`),
+		"the first kind there is not": with(`1,1,2,"",1]`, `1,1,3,"",1]`),
+		"a kind far from any":         with(`1,1,2,"",1]`, `1,1,200,"",1]`),
+		"a node that is no list":      with(`["c","C",1,1,2,"",1]`, `7`),
+		"a line that is no number":    with(`0,3,1,"Does b."`, `0,"3",1,"Does b."`),
 
 		"a path past the table":      with(`["c","C",1,`, `["c","C",2,`),
 		"a path below the table":     with(`["c","C",1,`, `["c","C",-1,`),
@@ -165,11 +191,71 @@ func TestDecode_Refuses(t *testing.T) {
 			t.Errorf("%s: Decode() = %+v, %v; want an error", name, g, err)
 		}
 	}
+}
 
-	t.Run("more than 256 MB unpacked", func(t *testing.T) {
-		g, err := Decode(packed(t, everythingStored, 256<<20+1))
-		if err == nil || g != nil || !strings.Contains(err.Error(), "256 MB") {
-			t.Errorf("Decode() = %v, %v; want an error that names the limit", g, err)
-		}
-	})
+func TestDecode_WhiteSpaceAfter(t *testing.T) {
+	got, err := Decode(packed(t, everythingStored+" \t\r\n", len(everythingStored)+10_000))
+	if err != nil || !reflect.DeepEqual(got, everything()) {
+		t.Errorf("Decode() = %+v, %v", got, err)
+	}
+}
+
+// refusedAsTooLarge checks that an error says so, and that nothing came with it.
+func refusedAsTooLarge(t *testing.T, got any, err error) {
+	t.Helper()
+	if !errors.Is(err, ErrTooLarge) || !reflect.ValueOf(got).IsNil() {
+		t.Errorf("something came with it: %v, error %v; want ErrTooLarge and nothing else", !reflect.ValueOf(got).IsNil(), err)
+	}
+}
+
+func TestEncode_Limit(t *testing.T) {
+	g := readSample(t, sampleJSON(t))
+	data := encoded(t, g)
+	size := len(unpacked(t, data))
+
+	at, err := g.encode(size)
+	if err != nil || !bytes.Equal(at, data) {
+		t.Errorf("at the limit: %d bytes, %v; want what Encode gives", len(at), err)
+	}
+	if got, err := decode(at, size); err != nil || !reflect.DeepEqual(got, g) {
+		t.Errorf("what is accepted at a limit is not read at it: %v", err)
+	}
+	for _, limit := range []int{size - 1, size / 2, 0} {
+		got, err := g.encode(limit)
+		refusedAsTooLarge(t, got, err)
+	}
+}
+
+// The text is written a record at a time, so that a graph far past the limit is given up at the
+// limit rather than held whole first.
+func TestEncode_StopsAtTheLimit(t *testing.T) {
+	g := &Graph{Nodes: make([]Node, 40_000), Groups: []Group{{}}}
+	comment := strings.Repeat("<", 400) // six bytes of text each
+	for i := range g.Nodes {
+		g.Nodes[i] = Node{ID: "n", Name: "n", Path: "a.ts", Comment: comment}
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got, err := g.encode(1 << 20)
+	runtime.ReadMemStats(&after)
+	refusedAsTooLarge(t, got, err)
+	if bytes := after.TotalAlloc - before.TotalAlloc; bytes > 16<<20 {
+		t.Errorf("allocated %d MB for a text given up at 1, want at most 16", bytes>>20)
+	}
+}
+
+func TestDecode_Limit(t *testing.T) {
+	size := len(everythingStored)
+	data := packed(t, everythingStored, 0)
+	if got, err := decode(data, size); err != nil || !reflect.DeepEqual(got, everything()) {
+		t.Errorf("at the limit: %+v, %v", got, err)
+	}
+	// A byte over is found after the last brace, half the text inside a list of records.
+	for _, limit := range []int{size - 1, size / 2, 0} {
+		got, err := decode(data, limit)
+		refusedAsTooLarge(t, got, err)
+	}
+	// Far over, in the white space after the graph.
+	got, err := decode(packed(t, everythingStored, size+100_000), size+10)
+	refusedAsTooLarge(t, got, err)
 }

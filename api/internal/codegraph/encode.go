@@ -9,20 +9,23 @@ import (
 	"io"
 )
 
-// What a stored graph may unpack to.
-const maxDecodedBytes = 256 << 20
+// ErrTooLarge says that a graph is too large to store: its text would be, or is, past the limit.
+var ErrTooLarge = errors.New("code graph too large")
 
-// stored is a graph as it is stored: gzip over this as JSON. A node is
-// [id, name, path, line, kind, comment, group], a link [from, to, relation, guess] and a group
-// [id, name, place], where path, relation, group, from and to are indexes. What an index points
-// into stands before it, so that Decode checks each as it reads it.
-type stored struct {
-	Paths     []string `json:"paths"`
-	Relations []string `json:"relations"`
-	Groups    [][]any  `json:"groups"`
-	Nodes     [][]any  `json:"nodes"`
-	Links     [][]any  `json:"links"`
-}
+// What a stored graph may unpack to. The API runs in 512 MB and keeps four graphs decoded.
+const maxStoredBytes = 64 << 20
+
+// A graph is stored as gzip over one JSON object with these members, in this order:
+//
+//	paths     [path, ...]
+//	relations [relation, ...]
+//	groups    [[id, name, place], ...]
+//	nodes     [[id, name, path, line, kind, comment, group], ...]
+//	links     [[from, to, relation, guess], ...]
+//
+// In a record path, relation, group, from and to are indexes. What an index points into stands
+// before it, so that Decode checks each as it reads it. Encode writes and Decode reads one record
+// at a time, so that neither holds the whole text.
 
 // The fields of a stored node, link and group, in their order. Encode writes what these point
 // at, and Decode reads into it.
@@ -52,51 +55,97 @@ func (t *table) index(word string) *int {
 	return &i
 }
 
-// Encode gives the form in which a graph is stored. The same graph gives the same bytes.
-func (g *Graph) Encode() ([]byte, error) {
+// textWriter writes the text of a stored graph, up to a limit. It keeps the first error, and
+// writes nothing after it.
+type textWriter struct {
+	w           io.Writer
+	limit, size int
+	err         error
+}
+
+func (t *textWriter) text(text []byte) {
+	if t.err == nil && len(text) > t.limit-t.size {
+		t.err = fmt.Errorf("%w: it would unpack to more than %d bytes", ErrTooLarge, t.limit)
+	}
+	if t.err != nil {
+		return
+	}
+	t.size += len(text)
+	_, t.err = t.w.Write(text)
+}
+
+// list writes the text before a list, and its n records.
+func (t *textWriter) list(before string, n int, record func(i int) any) {
+	t.text([]byte(before))
+	for i := 0; i < n && t.err == nil; i++ {
+		data, err := json.Marshal(record(i))
+		if err != nil {
+			t.err = err
+			return
+		}
+		if i > 0 {
+			t.text([]byte(","))
+		}
+		t.text(data)
+	}
+}
+
+// Encode gives the form in which a graph is stored. The same graph gives the same bytes. A graph
+// that would unpack to more than Decode reads gives ErrTooLarge.
+func (g *Graph) Encode() ([]byte, error) { return g.encode(maxStoredBytes) }
+
+// encode is Encode with the limit of the unpacked text.
+func (g *Graph) encode(limit int) ([]byte, error) {
+	// The tables are written first, so they are filled first.
 	paths, relations := newTable(), newTable()
-	form := stored{
-		Groups: make([][]any, len(g.Groups)),
-		Nodes:  make([][]any, len(g.Nodes)),
-		Links:  make([][]any, len(g.Links)),
-	}
-	for i := range g.Groups {
-		form.Groups[i] = groupFields(&g.Groups[i])
-	}
 	for i := range g.Nodes {
-		form.Nodes[i] = nodeFields(&g.Nodes[i], paths.index(g.Nodes[i].Path))
+		paths.index(g.Nodes[i].Path)
 	}
 	for i := range g.Links {
-		form.Links[i] = linkFields(&g.Links[i], relations.index(g.Links[i].Relation))
+		relations.index(g.Links[i].Relation)
 	}
-	form.Paths, form.Relations = paths.words, relations.words
 
 	var out bytes.Buffer
 	zw := gzip.NewWriter(&out) // its header holds no time and no name
-	if err := json.NewEncoder(zw).Encode(form); err != nil {
-		return nil, fmt.Errorf("encoding a graph: %w", err)
+	t := &textWriter{w: zw, limit: limit}
+	t.list(`{"paths":[`, len(paths.words), func(i int) any { return paths.words[i] })
+	t.list(`],"relations":[`, len(relations.words), func(i int) any { return relations.words[i] })
+	t.list(`],"groups":[`, len(g.Groups), func(i int) any { return groupFields(&g.Groups[i]) })
+	t.list(`],"nodes":[`, len(g.Nodes), func(i int) any {
+		return nodeFields(&g.Nodes[i], paths.index(g.Nodes[i].Path))
+	})
+	t.list(`],"links":[`, len(g.Links), func(i int) any {
+		return linkFields(&g.Links[i], relations.index(g.Links[i].Relation))
+	})
+	t.text([]byte("]}\n"))
+	if t.err == nil {
+		t.err = zw.Close()
 	}
-	if err := zw.Close(); err != nil {
-		return nil, fmt.Errorf("compressing a graph: %w", err)
+	if t.err != nil {
+		return nil, fmt.Errorf("encoding a graph: %w", t.err)
 	}
 	return out.Bytes(), nil
 }
 
-// Decode reads what Encode gave. Nodes of one file share the text of its path.
-func Decode(data []byte) (*Graph, error) {
+// Decode reads what Encode gave, and nothing else. Nodes of one file share the text of its path.
+func Decode(data []byte) (*Graph, error) { return decode(data, maxStoredBytes) }
+
+// decode is Decode with the limit of the unpacked text.
+func decode(data []byte, limit int) (*Graph, error) {
 	zr, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("decoding a graph: %w", err)
 	}
-	limited := &io.LimitedReader{R: zr, N: maxDecodedBytes + 1}
-	g, err := decodeStored(json.NewDecoder(limited))
+	limited := &io.LimitedReader{R: zr, N: int64(limit) + 1}
+	dec := json.NewDecoder(limited)
+	g, err := decodeStored(dec)
 	if err == nil {
 		// To the end, where gzip checks its sum.
-		_, err = io.Copy(io.Discard, limited)
+		err = onlySpace(io.MultiReader(dec.Buffered(), limited))
 	}
 	switch {
 	case limited.N == 0:
-		err = fmt.Errorf("it unpacks to more than %d MB", maxDecodedBytes>>20)
+		err = fmt.Errorf("%w: it unpacks to more than %d bytes", ErrTooLarge, limit)
 	case errors.Is(err, io.EOF):
 		err = io.ErrUnexpectedEOF // the text is cut
 	}
@@ -106,8 +155,24 @@ func Decode(data []byte) (*Graph, error) {
 	return g, nil
 }
 
-// decodeStored reads one node, link and group at a time, so that the unpacked text is never held
-// as a whole.
+// onlySpace reads to the end, and fails on anything but JSON's white space.
+func onlySpace(r io.Reader) error {
+	buf := make([]byte, 4096)
+	for {
+		n, err := r.Read(buf)
+		if len(bytes.TrimLeft(buf[:n], " \t\r\n")) > 0 {
+			return errors.New("there is more after the graph")
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+// decodeStored reads the object that Encode writes, up to its closing brace.
 func decodeStored(dec *json.Decoder) (*Graph, error) {
 	g := &Graph{Nodes: []Node{}} // as FromGraphify gives a graph without nodes
 	var paths, relations []string
@@ -120,19 +185,31 @@ func decodeStored(dec *json.Decoder) (*Graph, error) {
 			return err
 		}
 	}
+	// record reads one record into the fields, which it must have as many of.
+	record := func(fields []any) error {
+		want := len(fields)
+		if err := dec.Decode(&fields); err != nil {
+			return err
+		}
+		if len(fields) != want {
+			return fmt.Errorf("a record of %d fields, want %d", len(fields), want)
+		}
+		return nil
+	}
 	group := func() error {
 		var gr Group
-		fields := groupFields(&gr)
-		err := dec.Decode(&fields)
+		err := record(groupFields(&gr))
 		g.Groups = append(g.Groups, gr)
 		return err
 	}
 	node := func() error {
 		var n Node
 		var path int
-		fields := nodeFields(&n, &path)
-		if err := dec.Decode(&fields); err != nil {
+		if err := record(nodeFields(&n, &path)); err != nil {
 			return err
+		}
+		if n.Kind > KindDefinition {
+			return fmt.Errorf("node %d is of kind %d, which there is not", len(g.Nodes), n.Kind)
 		}
 		if !within(path, len(paths)) || !within(n.Group, len(g.Groups)) {
 			return fmt.Errorf("node %d has path %d of %d and group %d of %d",
@@ -145,8 +222,7 @@ func decodeStored(dec *json.Decoder) (*Graph, error) {
 	link := func() error {
 		var l Link
 		var relation int
-		fields := linkFields(&l, &relation)
-		if err := dec.Decode(&fields); err != nil {
+		if err := record(linkFields(&l, &relation)); err != nil {
 			return err
 		}
 		if !within(l.From, len(g.Nodes)) || !within(l.To, len(g.Nodes)) || !within(relation, len(relations)) {
@@ -158,29 +234,33 @@ func decodeStored(dec *json.Decoder) (*Graph, error) {
 		return nil
 	}
 
-	err := members(dec, '{', func() error {
-		key, err := dec.Token()
+	expect := func(want json.Token) error {
+		t, err := dec.Token()
 		if err != nil {
 			return err
 		}
-		var one func() error
-		switch key {
-		case "paths":
-			one = words(&paths)
-		case "relations":
-			one = words(&relations)
-		case "groups":
-			one = group
-		case "nodes":
-			one = node
-		case "links":
-			one = link
-		default:
-			return fmt.Errorf("unknown member %v", key)
+		if t != want {
+			return fmt.Errorf("got %v at byte %d, want %v", t, dec.InputOffset(), want)
 		}
-		return members(dec, '[', one)
-	})
-	if err != nil {
+		return nil
+	}
+	if err := expect(json.Delim('{')); err != nil {
+		return nil, err
+	}
+	for _, member := range []struct {
+		name string
+		one  func() error
+	}{
+		{"paths", words(&paths)}, {"relations", words(&relations)}, {"groups", group}, {"nodes", node}, {"links", link},
+	} {
+		if err := expect(member.name); err != nil {
+			return nil, err
+		}
+		if err := members(dec, '[', member.one); err != nil {
+			return nil, err
+		}
+	}
+	if err := expect(json.Delim('}')); err != nil {
 		return nil, err
 	}
 	return g, nil

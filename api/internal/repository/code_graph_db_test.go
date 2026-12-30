@@ -74,8 +74,9 @@ func cgGraph(t *testing.T, db *sql.DB, id uuid.UUID, commit, extractor string, f
 		id, commit, extractor, format, ago.Seconds())
 }
 
-// cgLeased stores a row that was claimed and never built, its lease ending
-// after in (negative: it has ended).
+// cgLeased stores a row with nothing but a lease, ending after in (negative: it
+// has ended). No claim leaves such a row, since a claim books a failure too: it
+// is for testing the lease's condition alone.
 func cgLeased(t *testing.T, db *sql.DB, id uuid.UUID, in time.Duration) {
 	t.Helper()
 	cgRun(t, db, `INSERT INTO repository_code_graphs (source_repository_id, lease_token, lease_until)
@@ -307,6 +308,175 @@ func TestDB_CodeGraph_TwoWorkersClaimOnce(t *testing.T) {
 	if won != 1 {
 		t.Errorf("%d workers claimed the one due repository, want 1", won)
 	}
+}
+
+// cgOverlap runs write in a transaction that stays open, starts a claim that
+// has to wait for the row write holds, and commits once it does wait. It
+// returns what that claim got.
+func cgOverlap(t *testing.T, db *sql.DB, repo *CodeGraphRepository, write func(tx *sql.Tx)) *model.CodeGraphClaim {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("beginning: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }() // lets the claim go if the test fails first
+	write(tx)
+
+	type result struct {
+		claim *model.CodeGraphClaim
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		c, err := repo.ClaimDue(ctx, cgExtractor, cgFormat, cgLease)
+		done <- result{c, err}
+	}()
+	for {
+		var waiting bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock')`).Scan(&waiting); err != nil {
+			t.Fatalf("waiting for the claim to block: %v", err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case r := <-done:
+			t.Fatalf("the claim ended without waiting: %+v, %v", r.claim, r.err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("committing: %v", err)
+	}
+	r := <-done
+	if r.err != nil {
+		t.Fatalf("ClaimDue: %v", r.err)
+	}
+	return r.claim
+}
+
+// Two claims that overlap for certain: the second starts while the first is not
+// yet committed. The mirror's head moves in between, so that the wait the first
+// booked is for another commit and only its lease holds the second back.
+func TestDB_CodeGraph_OverlappingClaims(t *testing.T) {
+	for name, setup := range map[string]func(*testing.T, *sql.DB, uuid.UUID){
+		"without a row": func(*testing.T, *sql.DB, uuid.UUID) {},
+		"over a lease that ended": func(t *testing.T, db *sql.DB, id uuid.UUID) {
+			cgLost(t, db, id, -time.Second, -time.Second)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, w, repo := cgSeed(t)
+			setup(t, db, w.Repo)
+			var first model.CodeGraphClaim
+			second := cgOverlap(t, db, repo, func(tx *sql.Tx) {
+				if err := tx.QueryRow(claimDueCodeGraphQuery, cgExtractor, cgFormat, uuid.New(), cgLease.Seconds(),
+					model.CodeGraphErrExtractFailed).Scan(&first.RepositoryID, &first.Commit, &first.Token); err != nil {
+					t.Fatalf("the first claim: %v", err)
+				}
+				cgHead(t, db, w.Repo, "newer")
+			})
+			if second != nil {
+				t.Errorf("the second claim = %+v, want nil while the first holds the lease", second)
+			}
+			var token uuid.UUID
+			if err := db.QueryRow(`SELECT lease_token FROM repository_code_graphs WHERE source_repository_id = $1`,
+				w.Repo).Scan(&token); err != nil {
+				t.Fatalf("reading the lease: %v", err)
+			}
+			if token != first.Token {
+				t.Errorf("the lease is held with %v, want the first claim's %v", token, first.Token)
+			}
+		})
+	}
+}
+
+// A claim that waited for a worker's late result asks again whether the
+// repository is still due, not only whether its lease is free.
+func TestDB_CodeGraph_ClaimAfterALateResult(t *testing.T) {
+	const lease = 8 * time.Minute
+	// lateWorker claims the repository and lets its lease end, which leaves the
+	// repository due while the result is still to come.
+	lateWorker := func(t *testing.T) (*sql.DB, ciWorld, *CodeGraphRepository, *model.CodeGraphClaim) {
+		t.Helper()
+		db, w, repo := cgSeed(t)
+		c, err := repo.ClaimDue(context.Background(), cgExtractor, cgFormat, lease)
+		if err != nil || c == nil {
+			t.Fatalf("the first claim = %+v, %v", c, err)
+		}
+		cgElapse(t, db, w.Repo, lease)
+		return db, w, repo, c
+	}
+	recordGraph := func(t *testing.T, id uuid.UUID, c *model.CodeGraphClaim) func(*sql.Tx) {
+		return func(tx *sql.Tx) {
+			b := cgBuild(c.Commit)
+			if _, err := tx.Exec(recordCodeGraphQuery, id, c.Token, b.Data, b.Commit, b.ExtractorVersion,
+				b.FormatVersion, b.Files, b.FilesRead); err != nil {
+				t.Fatalf("the late RecordGraph: %v", err)
+			}
+		}
+	}
+	graph := cgRow{Graph: "new graph", Commit: "head", Extractor: cgExtractor, Format: cgFormat,
+		Files: 7, FilesRead: 5, Built: true}
+
+	t.Run("a graph of the head commit", func(t *testing.T) {
+		db, w, repo, c := lateWorker(t)
+		if got := cgOverlap(t, db, repo, recordGraph(t, w.Repo, c)); got != nil {
+			t.Errorf("claim = %+v, want nil: that commit was just built", got)
+		}
+		if got := cgRead(t, db, w.Repo); got != graph {
+			t.Errorf("row = %+v, want %+v", got, graph)
+		}
+	})
+
+	t.Run("a failure of the head commit", func(t *testing.T) {
+		db, w, repo, c := lateWorker(t)
+		got := cgOverlap(t, db, repo, func(tx *sql.Tx) {
+			if _, err := tx.Exec(recordCodeGraphFailureQuery, w.Repo, c.Token, model.CodeGraphErrTimeout, c.Commit); err != nil {
+				t.Fatalf("the late RecordFailure: %v", err)
+			}
+		})
+		if got != nil {
+			t.Errorf("claim = %+v, want nil: that failure's wait just started", got)
+		}
+		want := cgRow{ErrorKey: model.CodeGraphErrTimeout, ErrorCommit: "head", Attempts: 1, Waiting: true}
+		if row := cgRead(t, db, w.Repo); row != want {
+			t.Errorf("row = %+v, want %+v", row, want)
+		}
+		if wait, _ := cgWait(t, db, w.Repo); wait != 5*time.Minute {
+			t.Errorf("wait = %v, want 5m0s", wait)
+		}
+	})
+
+	t.Run("a graph of an older commit", func(t *testing.T) {
+		db, w, repo, c := lateWorker(t)
+		cgHead(t, db, w.Repo, "newer")
+		got := cgOverlap(t, db, repo, recordGraph(t, w.Repo, c))
+		if got == nil || got.RepositoryID != w.Repo || got.Commit != "newer" {
+			t.Fatalf("claim = %+v, want the newer head", got)
+		}
+		want := graph
+		want.ErrorKey, want.ErrorCommit = model.CodeGraphErrExtractFailed, "newer"
+		want.Attempts, want.Leased, want.Waiting = 1, true, true
+		if row := cgRead(t, db, w.Repo); row != want {
+			t.Errorf("row = %+v, want %+v", row, want)
+		}
+	})
+}
+
+// A leased repository is passed over, not merely refused: its booked wait ends
+// before its lease, and in between it must not hide another that is due.
+func TestDB_CodeGraph_LeasedHidesNoOther(t *testing.T) {
+	db, w, repo := cgSeed(t)
+	cgClaimOf(t, repo, w.Repo)
+	cgEndWait(t, db, w.Repo)
+	other := w.newGraphRepo(t, db, "other")
+	cgGraph(t, db, other, "old", cgExtractor, cgFormat, time.Hour)
+
+	cgClaimOf(t, repo, other)
 }
 
 func TestDB_CodeGraph_RecordGraph(t *testing.T) {

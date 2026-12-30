@@ -22,13 +22,28 @@ const codeGraphWantedSQL = `sr.code_graph AND ` + mirrorWantedSQL
 // interval. attempts is the column of the row being written, or of candidate.
 const codeGraphWaitSQL = `now() + LEAST(interval '6 hours', interval '5 minutes' * power(2, LEAST(attempts - 1, 7)))`
 
+// codeGraphDueSQL is true when the repository whose row of
+// repository_code_graphs is g is due for a build of the commit head names: no
+// lease is running, the graph is missing or was built from something else, and
+// no wait for that commit is running. Every comparison is true or false without
+// a row and before the first graph, when the columns are NULL. It takes the
+// extractor version as $1 and the format version as $2.
+func codeGraphDueSQL(head string) string {
+	return `(g.lease_until IS NULL OR g.lease_until < now())
+	  AND (g.commit_sha IS DISTINCT FROM ` + head + ` OR g.extractor_version IS DISTINCT FROM $1
+	       OR g.format_version IS DISTINCT FROM $2::integer)
+	  AND (g.error_commit IS DISTINCT FROM ` + head + ` OR g.next_attempt_at IS NULL OR g.next_attempt_at <= now())`
+}
+
 // claimDueCodeGraphQuery leases one due repository, those without a graph
 // first and then the one with the oldest, in one statement as claimDueQuery
-// does: the ON CONFLICT ... WHERE re-checks the lease, so two workers can't both
-// win. Among those without a graph the least recently touched goes first, so a
+// does. It asks twice whether the repository is due: of the snapshot, to choose
+// it, and in ON CONFLICT ... WHERE of the row as it is once the statement holds
+// it, which may be after waiting for another claim or for a late result. So two
+// workers can't both win, and what was just built or just failed isn't claimed
+// again. Among those without a graph the least recently touched goes first, so a
 // build that never reports can't keep another from being tried once its wait is
-// over. Every comparison with repository_code_graphs is true or false without a
-// row and before the first graph, when its columns are NULL.
+// over.
 //
 // The claim books the build as failed before it runs, and whoever ends it
 // corrects the books: a build that ends the worker itself records nothing, and
@@ -38,7 +53,7 @@ const codeGraphWaitSQL = `now() + LEAST(interval '6 hours', interval '5 minutes'
 //
 // $1 = extractor version, $2 = format version, $3 = lease token,
 // $4 = lease length in seconds, $5 = the key of a build that never reports.
-const claimDueCodeGraphQuery = `WITH candidate AS (
+var claimDueCodeGraphQuery = `WITH candidate AS (
 	SELECT sr.id, m.head_sha,
 	  CASE WHEN g.error_commit = m.head_sha THEN g.attempts + 1 ELSE 1 END AS attempts
 	FROM source_repositories sr
@@ -46,14 +61,11 @@ const claimDueCodeGraphQuery = `WITH candidate AS (
 	LEFT JOIN repository_code_graphs g ON g.source_repository_id = sr.id
 	WHERE ` + codeGraphWantedSQL + `
 	  AND m.head_sha IS NOT NULL
-	  AND (g.lease_until IS NULL OR g.lease_until < now())
-	  AND (g.commit_sha IS DISTINCT FROM m.head_sha OR g.extractor_version IS DISTINCT FROM $1
-	       OR g.format_version IS DISTINCT FROM $2::integer)
-	  AND (g.error_commit IS DISTINCT FROM m.head_sha OR g.next_attempt_at IS NULL OR g.next_attempt_at <= now())
+	  AND ` + codeGraphDueSQL("m.head_sha") + `
 	ORDER BY g.built_at NULLS FIRST, g.updated_at NULLS FIRST
 	LIMIT 1
 ), claimed AS (
-	INSERT INTO repository_code_graphs
+	INSERT INTO repository_code_graphs AS g
 	  (source_repository_id, lease_token, lease_until, error_key, error_commit, attempts, next_attempt_at)
 	SELECT id, $3, now() + make_interval(secs => $4), $5, head_sha, attempts, ` + codeGraphWaitSQL + `
 	FROM candidate
@@ -61,7 +73,7 @@ const claimDueCodeGraphQuery = `WITH candidate AS (
 	SET lease_token = EXCLUDED.lease_token, lease_until = EXCLUDED.lease_until,
 	    error_key = EXCLUDED.error_key, error_commit = EXCLUDED.error_commit,
 	    attempts = EXCLUDED.attempts, next_attempt_at = EXCLUDED.next_attempt_at, updated_at = now()
-	WHERE repository_code_graphs.lease_until IS NULL OR repository_code_graphs.lease_until < now()
+	WHERE ` + codeGraphDueSQL("EXCLUDED.error_commit") + `
 	RETURNING source_repository_id, lease_token
 )
 SELECT claimed.source_repository_id, candidate.head_sha, claimed.lease_token

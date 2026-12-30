@@ -389,7 +389,7 @@ test.describe('AI assistant: send while it replies, and stop it', () => {
     await expect(dock.getByTestId('assistant-error')).toHaveCount(0);
   });
 
-  test('messages the assistant stopped before reading fail: Dismiss drops one, and Retry sends the other once', async ({ page, request }) => {
+  test('messages the assistant stopped before reading fail: Retry sends one once and leaves the other, which Dismiss drops', async ({ page, request }) => {
     const dock = await openGeneral(page);
     await startHeld(page, dock, 'hold tool one');
     // The first was handed to the process, the second still held.
@@ -407,23 +407,27 @@ test.describe('AI assistant: send while it replies, and stop it', () => {
     await expect(failed).toHaveCount(2, { timeout: 15000 });
     await expect(dock.getByTestId('assistant-user-message')).toHaveText(['hold tool one']);
 
-    const dismissed = posted(page, CANCEL);
-    await rows.filter({ hasText: 'and this' }).getByRole('button', { name: 'Dismiss', exact: true }).click();
-    expect((await dismissed).status()).toBe(204);
-    await expect(rows).toHaveCount(1);
-    await expect(rows).toContainText('also this');
-
     const retried = posted(page, RETRY);
-    await rows.getByRole('button', { name: 'Retry', exact: true }).click();
+    await rows.filter({ hasText: 'also this' }).getByRole('button', { name: 'Retry', exact: true }).click();
     expect((await retried).status()).toBe(201);
     await expect(dock.getByText('Stub reply.', { exact: true })).toHaveCount(1, { timeout: 15000 });
-    await expect(rows).toHaveCount(0);
     await untilIdle(dock);
+    // The Retry left the other as it was: failed, and given to nobody.
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toContainText('and this');
+    await expect(failed).toHaveCount(1);
+    // The process that ended had been given the first, and never read it.
+    const lines = [['hold tool one', 'ended'], ['also this', 'forgotten'], ['also this', 'ended']];
+    expect(await given(request)).toEqual(lines);
+
+    const dismissed = posted(page, CANCEL);
+    await rows.getByRole('button', { name: 'Dismiss', exact: true }).click();
+    expect((await dismissed).status()).toBe(204);
+    await expect(rows).toHaveCount(0);
     await reloadReadingPreferences(page);
     await expect(dock.getByTestId('assistant-user-message')).toHaveText(['hold tool one', 'also this'], { timeout: 15000 });
     await expect(rows).toHaveCount(0);
-    // The process that ended had been given the first, and never read it. Nothing was given the dismissed one.
-    expect(await given(request)).toEqual([['hold tool one', 'ended'], ['also this', 'forgotten'], ['also this', 'ended']]);
+    expect(await given(request)).toEqual(lines);
   });
 
   test('a Retry whose answer is lost still sends the message once, with no second click', async ({ page, request }) => {

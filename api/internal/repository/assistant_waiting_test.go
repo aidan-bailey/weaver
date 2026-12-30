@@ -62,11 +62,14 @@ func TestCancelWaitingQuery_Shape(t *testing.T) {
 	wantQuery(t, "cancelWaitingQuery", cancelWaitingQuery, "(state = 'failed' OR (state = 'held' AND line_id IS NULL))")
 }
 
-// TestFailWaitingQueries_Shape pins that a failed row loses its line id (it is
-// never "maybe written") and that only a held or handed row fails.
+// TestFailWaitingQueries_Shape pins that a failed row keeps its line id (only the
+// runner says that a line was not read) and that only a held or handed row fails.
 func TestFailWaitingQueries_Shape(t *testing.T) {
 	for name, q := range map[string]string{"failWaitingQuery": failWaitingQuery, "failWaitingElsewhereQuery": failWaitingElsewhereQuery} {
-		wantQuery(t, name, q, "state = 'failed'", "line_id = NULL", "state IN ('held', 'handed')")
+		wantQuery(t, name, q, "SET state = 'failed'\n", "state IN ('held', 'handed')")
+		if strings.Contains(q, "line_id") {
+			t.Errorf("%s changes the line id: %s", name, q)
+		}
 	}
 	wantQuery(t, "failWaitingQuery", failWaitingQuery, "conversation_id = $1", "id <> $2")
 	wantQuery(t, "failWaitingElsewhereQuery", failWaitingElsewhereQuery, "conversation_id <> ALL($1::uuid[])")

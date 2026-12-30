@@ -49,8 +49,10 @@ func cancelled(seq int64, line string) assistant.Event {
 // reports, in one step, evs and then the end, as the next three events.
 func (e *asvEnv) kill(conv uuid.UUID, seq int64, evs ...assistant.Event) assistant.InterruptResult {
 	e.runner.mu.Lock()
+	for _, ev := range evs {
+		followLines(e.runner.lines[conv], ev)
+	}
 	e.runner.live[conv] = false
-	delete(e.runner.lines, conv)
 	e.runner.mu.Unlock()
 	n := seq + int64(len(evs))
 	for _, ev := range append(evs, assistant.Event{Seq: n, Type: assistant.EventTextDone, Stopped: true},
@@ -409,6 +411,12 @@ func TestAssistant_SendNowKillsTheProcess(t *testing.T) {
 		{"the runner lost it, so nobody can tell", failed, func(e *asvEnv, _ *waitingFailRepo, conv uuid.UUID, _ string) {
 			e.lose(conv, true)
 		}},
+		{"the runner doesn't answer what became of the line", failed, func(e *asvEnv, _ *waitingFailRepo, conv uuid.UUID, _ string) {
+			e.runner.mu.Lock()
+			e.runner.lineErr = assistant.ErrRunnerUnreachable
+			e.runner.mu.Unlock()
+			e.kill(conv, 2)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, repo, _, conv := handedEnv(t)
@@ -427,11 +435,14 @@ func TestAssistant_SendNowKillsTheProcess(t *testing.T) {
 			switch tc.want {
 			case again:
 				sent = 2
-				if turn := e.waitTurns(t, 3)[2]; turn.LineID == line || turn.Steer {
+				if turn := e.waitTurns(t, 3)[2]; turn.LineID != line || turn.Steer {
 					t.Fatalf("turn %+v", turn)
 				}
 			case failed:
 				rows, texts = []string{"then this failed", "later failed"}, "first"
+				if got := e.lineOf(conv, 0); got != line {
+					t.Fatalf("line %q, want %q for a Retry to ask about", got, line)
+				}
 			}
 			if got := e.rows(conv); !slices.Equal(got, rows) || e.texts(t) != texts || e.sent("then this") != sent {
 				t.Fatalf("rows %q, transcript %q, written %d times", got, e.texts(t), e.sent("then this"))
@@ -505,7 +516,7 @@ func TestAssistant_ChatStoppedDuringAKill(t *testing.T) {
 	e.svc.exitWait = 20 * time.Millisecond
 	e.setOnInterrupt(func(bool) (assistant.InterruptResult, error) {
 		e.svc.mu.Lock()
-		e.svc.states[conv].exited <- true // the end is told, and then the chat is stopped
+		e.svc.states[conv].exited <- struct{}{} // the end is told, and then the chat is stopped
 		e.svc.mu.Unlock()
 		if err := e.svc.stopKeyed(context.Background(), model.AssistantConversation{ID: conv}); err != nil {
 			t.Error(err)

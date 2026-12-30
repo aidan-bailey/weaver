@@ -32,7 +32,11 @@ type openingLine struct {
 	line      uuid.UUID
 	message   *model.AssistantMessage
 	announced bool
+	started   bool      // the runner has reported it read; guarded like announced
 	waiting   uuid.UUID // the waiting message it was, else uuid.Nil
+	// dropped says the runner answered the send that the line, given to it before,
+	// was dropped unread.
+	dropped bool
 }
 
 // The assistantState methods below are called holding AssistantService.mu.
@@ -71,7 +75,7 @@ func (st *assistantState) freeProcess() (*assistantRunMark, *attentionJob) {
 	if st.attnTurn > 0 && !st.lastStop && !st.lastErr && !st.turnErr && st.lastReply != "" {
 		judge = &attentionJob{turn: st.attnTurn, from: st.turnFrom, prompt: st.turnPrompt, reply: st.lastReply}
 	}
-	st.turnInFlight, st.procFree, st.attnTurn = false, true, 0
+	st.turnInFlight, st.procFree, st.attnTurn, st.unreadTo = false, true, 0, 0
 	return st.endRun(), judge
 }
 
@@ -112,6 +116,7 @@ func (st *assistantState) openedBy(ev assistant.Event) *openingLine {
 			return nil
 		}
 		if ev.State == assistant.LineStarted || ev.State == assistant.LineCancelled {
+			o.started = ev.State == assistant.LineStarted
 			st.opening = nil
 		}
 	}
@@ -151,8 +156,9 @@ func (s *AssistantService) publishUserMessage(conv uuid.UUID, m *model.Assistant
 // may have begun all the same: it is announced, and err, the runner's, is no
 // answer. A refused one goes even when announced, since the runner never took its
 // line: the event that announced it was an earlier turn's, one still running after
-// its own send failed. A waiting message that was sent again is back on the list
-// when its message goes, and off it for good when that stays. o is nil when the
+// its own send failed. A waiting message that was sent again stays only when its
+// line was read, and is then off the list for good. Otherwise it is back on it, to
+// be asked about when err is no answer (followDoubt). o is nil when the
 // send failed before storing one, and err when the runner took nothing because it
 // was not asked. Call it holding the conv lock.
 func (s *AssistantService) unsend(ctx context.Context, conv uuid.UUID, st *assistantState, gen int, run *assistantRunMark, o *openingLine, err error) {
@@ -168,7 +174,8 @@ func (s *AssistantService) unsend(ctx context.Context, conv uuid.UUID, st *assis
 		st.run = nil
 	}
 	inDoubt := err != nil && !assistant.Answered(err)
-	remove := o != nil && !(inDoubt && o.announced)
+	begun := o != nil && (o.started || o.announced && o.waiting == uuid.Nil)
+	remove := o != nil && !(inDoubt && begun)
 	s.mu.Unlock()
 	if o == nil {
 		return
@@ -177,7 +184,7 @@ func (s *AssistantService) unsend(ctx context.Context, conv uuid.UUID, st *assis
 	defer cancel()
 	if o.waiting != uuid.Nil {
 		if remove {
-			s.relist(ctx, conv, o.waiting, o.line, inDoubt)
+			s.relist(ctx, conv, o, inDoubt)
 		} else {
 			s.dropWaiting(ctx, conv, o.waiting)
 		}

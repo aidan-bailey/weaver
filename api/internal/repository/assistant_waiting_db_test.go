@@ -292,13 +292,15 @@ func TestDB_AssistantWaiting(t *testing.T) {
 			t.Fatal(err)
 		}
 		convA, convB, convC := seedWaitingChat(t, db, w.User), seedWaitingChat(t, db, w.User), seedWaitingChat(t, db, w.User)
+		lines := map[uuid.UUID]uuid.UUID{}
 		states := func(conv uuid.UUID, want ...string) {
 			t.Helper()
 			var got []string
 			for _, m := range list(conv) {
 				got = append(got, m.State)
-				if m.State == model.AssistantWaitingFailed && m.LineID != nil {
-					t.Errorf("a failed row keeps line id %s", m.LineID)
+				// The runner, not a failure, says what became of a line.
+				if line, written := lines[m.ID]; written != (m.LineID != nil) || written && *m.LineID != line {
+					t.Errorf("a %s row has line id %v, want %v", m.State, m.LineID, line)
 				}
 			}
 			if !slices.Equal(got, want) {
@@ -310,6 +312,7 @@ func TestDB_AssistantWaiting(t *testing.T) {
 			m := add(conv, text, model.AssistantWaitingHeld, false)
 			line := uuid.New()
 			set(m.ID, model.AssistantWaitingHanded, &line)
+			lines[m.ID] = line
 			return m
 		}
 		const held, sent, failed = model.AssistantWaitingHeld, model.AssistantWaitingHanded, model.AssistantWaitingFailed

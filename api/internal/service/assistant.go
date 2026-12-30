@@ -51,6 +51,8 @@ type AssistantRunner interface {
 	Status(ctx context.Context) (assistant.Status, error)
 	Live(ctx context.Context) (assistant.LiveList, error)
 	SendTurn(ctx context.Context, conv uuid.UUID, req assistant.TurnRequest) (assistant.TurnAccepted, error)
+	// Line says what became of a line, whichever process of conv was given it.
+	Line(ctx context.Context, conv, line uuid.UUID) (assistant.LineAnswer, error)
 	Answer(ctx context.Context, conv uuid.UUID, approvalID string, a assistant.ApprovalAnswer) error
 	// Interrupt stops conv's running turn, dropping the lines still waiting for
 	// a turn with cancelQueued.
@@ -299,9 +301,9 @@ type AssistantService struct {
 	views map[uuid.UUID]*sync.RWMutex
 	// retrying and unlisted are keyed by a waiting message's ID and guarded by
 	// mu. retrying holds the messages a Retry is out for; unlisted the ones a send
-	// has stored as its own (storeTurn), true when only the row's delete is left.
+	// has stored as its own (storeTurn).
 	retrying map[uuid.UUID]bool
-	unlisted map[uuid.UUID]bool
+	unlisted map[uuid.UUID]unlistedMessage
 }
 
 // assistantState is the in-memory view of one live conversation.
@@ -321,7 +323,7 @@ type assistantState struct {
 	epoch      string
 	consumer   context.CancelFunc
 	gen        int               // the running consumer's generation
-	restart    bool              // a Send wants the ending consumer to keep reading
+	restart    bool              // a Send wants a consumer that finds its process gone to keep reading
 	run        *assistantRunMark // the run whose turn this is, if any
 	retryArmed bool              // a timer will run deliver again
 	recheck    bool              // the next delivery asks the runner what became of the waiting messages
@@ -329,12 +331,22 @@ type assistantState struct {
 	stopping   bool      // a Stop's interrupt is out
 	nowID      uuid.UUID // the waiting message a now's interrupt is out for (claimNow), else uuid.Nil
 	takingBack uuid.UUID // the line that the last now's interrupt may have dropped: its message is held again, not failed
-	// untaken is the last line that has started without its waiting message getting
-	// into the transcript, since the query failed: that message was read.
-	untaken uuid.UUID
-	// exited hears from processGone, for a now, that the process is gone, and
-	// whether every event of it was handled. Its buffer holds the one report.
-	exited chan<- bool
+	// exited hears from processGone, for a now, that the process is gone. Its
+	// buffer holds the one report.
+	exited chan<- struct{}
+
+	// doubt is the waiting message whose last send got no answer, else uuid.Nil:
+	// the runner is asked about its line (followDoubt). doubtAsked says the timer
+	// has asked and the runner didn't know the line.
+	doubt      uuid.UUID
+	doubtAsked bool
+	// olderExits says which process an exit ends: one up to this number is
+	// an earlier process's than the last line's, whose events come after it.
+	olderExits int64
+	// unreadTo, unless 0, keeps the turn in flight until this event is handled
+	// (awaitLine), and ends it there when unreadOver.
+	unreadTo   int64
+	unreadOver bool
 
 	// approvalNotified says this stretch of pending approvals (from the first
 	// request to the list emptying) has already buzzed the owner.
@@ -378,7 +390,7 @@ func NewAssistantService(d AssistantDeps) *AssistantService {
 		users: d.Users, skills: d.Skills, tags: d.Tags, agents: d.Agents, judge: d.Judge, screens: d.Screens, push: d.Push, afterFunc: afterFunc, log: d.Log, baseURL: strings.TrimRight(d.BaseURL, "/"), runDefault: runConcurrencyDefault(d.RunConcurrency), now: now, retryBase: time.Second, exitWait: assistantExitWait,
 		hub: newAssistantHub(), bg: bg, stopBg: stop, states: map[uuid.UUID]*assistantState{},
 		convLocks: map[uuid.UUID]*sync.Mutex{}, capLocks: map[uuid.UUID]*sync.Mutex{},
-		views: map[uuid.UUID]*sync.RWMutex{}, retrying: map[uuid.UUID]bool{}, unlisted: map[uuid.UUID]bool{},
+		views: map[uuid.UUID]*sync.RWMutex{}, retrying: map[uuid.UUID]bool{}, unlisted: map[uuid.UUID]unlistedMessage{},
 	}
 }
 
@@ -1089,11 +1101,16 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 // chat_stopped. The message is stored before SendTurn, so a fast reply can't
 // sort before it, and leaves the transcript when the send fails. A turn that is
 // a waiting message sent again takes that one off the list, or puts it back when
-// the send fails; a now's may take over the turn that is kept for it. Call it
-// holding the conv lock.
+// the send fails; a now's may take over the turn that is kept for it. A message
+// that an earlier send left in doubt is followed first, and with no answer about it
+// nothing is sent: it may have been read before this one. Call it holding the conv
+// lock.
 func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo, c *assistantConv, turn *renderedTurn, run *assistantRunMark) (*model.AssistantMessage, error) {
 	id, user := c.id, c.user
 	if err := s.settleGone(ctx, id); err != nil {
+		return nil, err
+	}
+	if err := s.followDoubt(ctx, id, false); err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
@@ -1222,11 +1239,10 @@ func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo,
 	}
 	m := &model.AssistantMessage{ConversationID: id, UserID: user, Role: model.AssistantRoleUser,
 		Content: mustJSON(stored)}
-	if err := s.storeTurn(ctx, m, turn.waiting); err != nil {
+	if opening, err = s.storeTurn(ctx, st, m, turn.waiting); err != nil {
 		return nil, err
 	}
-	opening = &openingLine{line: m.ID, message: m, waiting: turn.waiting}
-	req.LineID = m.ID.String()
+	req.LineID = opening.line.String()
 
 	var minted *uuid.UUID
 	mint := func() error {
@@ -1243,9 +1259,11 @@ func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo,
 		}
 	}
 	s.startJudgedTurn(ctx, row, st, gen)
-	s.mu.Lock()
-	st.opening = opening
-	s.mu.Unlock()
+	if opening.waiting == uuid.Nil { // else storeTurn has, and an event may have let go of it
+		s.mu.Lock()
+		st.opening = opening
+		s.mu.Unlock()
+	}
 	acc, err := s.runner.SendTurn(ctx, id, req)
 	if errors.Is(err, assistant.ErrKeyRequired) && minted == nil {
 		// The retry starts a process too.
@@ -1267,23 +1285,35 @@ func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo,
 		}
 		return nil, runnerError("sending assistant turn", err)
 	}
+	if acc.State == assistant.LineCancelled {
+		// Given to the runner before, late, and dropped unread: the next Retry
+		// writes a line of its own.
+		opening.dropped = true
+		if minted != nil {
+			s.revoke(ctx, id, minted)
+		}
+		return nil, errAssistantMessageNotWaiting
+	}
 	sent = true
 	if err := s.repo.Touch(ctx, id); err != nil {
 		log.Ctx(ctx).Error().Err(err).Msg("touching assistant conversation")
 	}
 
-	// A new epoch (or a new chat, which clears the stored one) starts reading
-	// where this turn starts, so a runner's buffered events from before it
-	// never reach the transcript. The message is announced under the view lock,
-	// ahead of its turn's events; an announcement the reset drops is made again.
+	// The message is announced under the view lock, ahead of its turn's events; an
+	// announcement the reset drops is made again. The runner may have had the line
+	// already, and its turn may be over.
+	line := assistant.LineAnswer(acc)
 	view := s.viewLock(id)
 	view.Lock()
 	s.mu.Lock()
-	newEpoch := row.RunnerEpoch == nil || *row.RunnerEpoch != acc.Epoch
-	if newEpoch || (st.consumer == nil && st.lastSeq < acc.After) {
-		st.lastSeq = acc.After
+	newEpoch := st.follow(row, line)
+	if minted != nil {
+		st.restart = true
 	}
-	st.epoch = acc.Epoch
+	done := st.awaitLine(line)
+	if done {
+		st.freeProcess()
+	}
 	announce := newEpoch || !opening.announced
 	opening.announced = true
 	s.mu.Unlock()
@@ -1299,11 +1329,11 @@ func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo,
 	}
 	view.Unlock()
 	if newEpoch {
-		if err := s.repo.SetProgress(ctx, id, acc.Epoch, acc.After); err != nil {
-			log.Ctx(ctx).Error().Err(err).Msg("recording assistant progress")
-		}
+		s.recordEpoch(ctx, id, line)
 	}
-	s.startConsumer(id, newEpoch, minted != nil)
+	if !done {
+		s.startConsumer(id, newEpoch)
+	}
 
 	return opening.message, nil
 }
@@ -2050,7 +2080,7 @@ func (s *AssistantService) ResumeConsumers(ctx context.Context) error {
 			st.attnTurn, st.turnFrom, st.turnPrompt = c.AttentionTurn, attention.FromUnknown, ""
 		}
 		s.mu.Unlock()
-		s.startConsumer(c.ID, false, false)
+		s.startConsumer(c.ID, false)
 	}
 	rows, err := s.repo.ListWithKeys(ctx)
 	if err != nil {
@@ -2183,18 +2213,14 @@ func (s *AssistantService) Sweep(ctx context.Context) error {
 func isLive(l assistant.LiveList, conv uuid.UUID) bool { return liveConversation(l, conv) != nil }
 
 // startConsumer starts the conversation's background consumer from the state's epoch
-// and lastSeq. With one running it keeps it, asking it to read past a
-// process exit when newProcess (this Send started a process whose events
-// follow the old one's), or, with replace (a new epoch, whose old stream is
-// dead), cancels it and starts afresh. A turn on the same live process sets
-// no restart, so that process's exit still revokes its key.
-func (s *AssistantService) startConsumer(conv uuid.UUID, replace, newProcess bool) {
+// and lastSeq. With one running it keeps it, or, with replace (a new epoch, whose
+// old stream is dead), cancels it and starts afresh. A Send that started a process
+// has set restart, for a consumer that is about to find the old one gone. An exit
+// that is read says itself whose it is (olderExits).
+func (s *AssistantService) startConsumer(conv uuid.UUID, replace bool) {
 	s.mu.Lock()
 	st := s.state(conv)
 	if st.consumer != nil && !replace {
-		if newProcess {
-			st.restart = true
-		}
 		s.mu.Unlock()
 		return
 	}
@@ -2216,7 +2242,8 @@ func (s *AssistantService) startConsumer(conv uuid.UUID, replace, newProcess boo
 var errProcessExited = errors.New("assistant process exited")
 
 // consume follows the conversation's runner events until the process exits,
-// the runner loses it, or ctx ends. A process that is gone when the stream
+// the runner loses it, or ctx ends. An exit up to olderExits is an earlier
+// process's, and is read past. A process that is gone when the stream
 // breaks has not crashed yet: its last events, the exit among them, are still
 // the runner's to give, unless it started over or knows no such conversation.
 // Reading them is not tried for ever: one of them may be an event this can't
@@ -2287,7 +2314,9 @@ func (s *AssistantService) consume(ctx context.Context, conv uuid.UUID, gen int,
 			s.mu.Unlock()
 			return // dropped by a new chat or replaced
 		}
-		if st.restart && sameEpoch { // a Send arrived as the process ended: its events follow
+		// The exit is an earlier process's, or a Send arrived as the process was
+		// found gone: the events of the one that runs follow.
+		if !crashed && last <= st.olderExits || crashed && sameEpoch && st.restart {
 			st.restart, rereads = false, 0
 			s.mu.Unlock()
 			continue
@@ -2342,6 +2371,10 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 	}
 	user := st.user
 	aboutOpening := st.opening != nil && ev.LineID == st.opening.line.String()
+	// awaited says ev is the last event the turn waits for (awaitLine), and ends
+	// that the turn is over with it, which the end of another turn doesn't say.
+	awaited := st.unreadTo != 0 && ev.Seq >= st.unreadTo
+	ends := awaited && st.unreadOver && ev.Type != assistant.EventTurnDone
 	opened := st.openedBy(ev)
 	var msg *model.AssistantMessage
 	persist := true
@@ -2422,15 +2455,12 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 			log.Ctx(ctx).Error().Err(err).Msg("storing approval outcome")
 		}
 	}
-	step = s.stepWaiting(ctx, conv, ev, aboutOpening)
+	step = s.stepWaiting(ctx, conv, ev, aboutOpening, ends)
 
 	free := false // ev leaves the process with nothing to do
 	s.mu.Lock()
 	st.lastSeq = ev.Seq
 	st.recheck = st.recheck || step.recheck
-	if step.untaken != uuid.Nil {
-		st.untaken = step.untaken
-	}
 	switch ev.Type {
 	case assistant.EventTextDelta:
 		st.partial.WriteString(ev.Text)
@@ -2468,6 +2498,12 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 	case assistant.EventIdle:
 		st.clearTurn()
 		free = true
+	}
+	switch {
+	case awaited:
+		st.unreadTo, free = 0, free || ends
+	case st.unreadTo != 0 && free: // more is to come
+		free, ev.Busy = false, true
 	}
 	switch {
 	case free && step.keeps:
@@ -2537,9 +2573,9 @@ func (s *AssistantService) processGone(ctx context.Context, conv uuid.UUID, cras
 	var user uuid.UUID
 	var ended *assistantRunMark
 	if st != nil {
-		st.tools, st.opening, st.procFree = nil, nil, true
+		st.tools, st.opening, st.procFree, st.unreadTo = nil, nil, true, 0
 		if st.exited != nil {
-			st.exited <- !crashed // heard once the conv lock is free
+			st.exited <- struct{}{} // heard once the conv lock is free
 			st.exited = nil
 		}
 	}

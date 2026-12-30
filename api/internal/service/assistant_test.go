@@ -529,7 +529,7 @@ func (r *asvRepo) FailWaiting(_ context.Context, conv, except uuid.UUID) (bool, 
 	any := false
 	for i := range r.waiting {
 		if m := &r.waiting[i]; m.ConversationID == conv && m.ID != except && m.State != model.AssistantWaitingFailed {
-			m.State, m.LineID, any = model.AssistantWaitingFailed, nil, true
+			m.State, any = model.AssistantWaitingFailed, true
 		}
 	}
 	return any, nil
@@ -584,11 +584,80 @@ type asvRunner struct {
 	// the events a consumer reads keep them; a test may set them.
 	lines   map[uuid.UUID][]assistant.LiveLine
 	lastSeq map[uuid.UUID]int64
+	// past is the lines of each conversation's ended processes, and given where
+	// and when each line was first written: what Line answers from.
+	past  map[uuid.UUID][]assistant.LiveLine
+	given map[string]asvGiven
+	// lineErr is Line's answer when set, and lineCalls counts its calls.
+	lineErr   error
+	lineCalls int
+}
+
+type asvGiven struct {
+	epoch string
+	after int64
+}
+
+// give is a line that reached conv's process as state, whether or not the API
+// heard so. With no process live it starts one. Call it holding r.mu.
+func (r *asvRunner) give(conv uuid.UUID, line, state string) {
+	if !r.live[conv] {
+		r.past[conv] = append(r.past[conv], endedLines(r.lines[conv])...)
+		r.lines[conv] = nil
+		r.live[conv] = true
+	}
+	r.lines[conv] = append(r.lines[conv], assistant.LiveLine{ID: line, State: state})
+	r.given[line] = asvGiven{r.epoch, r.after}
+}
+
+// endedLines is what a runner remembers of an ended process's lines.
+func endedLines(lines []assistant.LiveLine) []assistant.LiveLine {
+	var out []assistant.LiveLine
+	for _, l := range lines {
+		if l.State == assistant.LineStarted {
+			l.State = assistant.LineEnded
+		}
+		if l.State != assistant.LineQueued {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func (r *asvRunner) Line(_ context.Context, conv, line uuid.UUID) (assistant.LineAnswer, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lineCalls++
+	if r.lineErr != nil {
+		return assistant.LineAnswer{}, r.lineErr
+	}
+	return r.line(conv, line.String()), nil
+}
+
+// line is Line's answer. Call it holding r.mu.
+func (r *asvRunner) line(conv uuid.UUID, line string) assistant.LineAnswer {
+	a := assistant.LineAnswer{Epoch: r.epoch, LastSeq: r.lastSeq[conv]}
+	g, ok := r.given[line]
+	if !ok || g.epoch != r.epoch {
+		return a
+	}
+	a.After = g.after
+	lines := r.lines[conv]
+	if !r.live[conv] {
+		lines = endedLines(lines)
+	}
+	for _, l := range append(slices.Clone(r.past[conv]), lines...) {
+		if l.ID == line {
+			a.State = l.State
+		}
+	}
+	return a
 }
 
 func newAsvRunner() *asvRunner {
 	return &asvRunner{epoch: "e1", live: map[uuid.UUID]bool{}, inFlight: map[uuid.UUID]bool{},
 		lines: map[uuid.UUID][]assistant.LiveLine{}, lastSeq: map[uuid.UUID]int64{},
+		past: map[uuid.UUID][]assistant.LiveLine{}, given: map[string]asvGiven{},
 		stream: make(chan assistant.Event, 64), streams: map[uuid.UUID]chan assistant.Event{}}
 }
 
@@ -648,6 +717,10 @@ func (r *asvRunner) SendTurn(_ context.Context, id uuid.UUID, req assistant.Turn
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	known := r.line(id, req.LineID)
+	if known.State != "" && !req.Steer {
+		return assistant.TurnAccepted(known), nil // not written again
+	}
 	r.turns = append(r.turns, req)
 	r.turnConvs = append(r.turnConvs, id)
 	if len(r.sendErrs) > 0 {
@@ -657,10 +730,10 @@ func (r *asvRunner) SendTurn(_ context.Context, id uuid.UUID, req assistant.Turn
 			return assistant.TurnAccepted{}, err
 		}
 	}
-	r.live[id] = true
-	if !slices.ContainsFunc(r.lines[id], func(l assistant.LiveLine) bool { return l.ID == req.LineID }) {
-		r.lines[id] = append(r.lines[id], assistant.LiveLine{ID: req.LineID, State: assistant.LineQueued})
+	if known.State != "" { // nor here, but turns has it
+		return assistant.TurnAccepted(known), nil
 	}
+	r.give(id, req.LineID, assistant.LineQueued)
 	return assistant.TurnAccepted{Epoch: r.epoch, After: r.after}, nil
 }
 
@@ -822,6 +895,13 @@ func (r *asvRunner) Events(ctx context.Context, id uuid.UUID, after int64, fn fu
 			r.mu.Lock()
 			r.lastSeq[id] = max(r.lastSeq[id], ev.Seq)
 			followLines(r.lines[id], ev)
+			if ev.Type == assistant.EventLine && ev.State == assistant.LineStarted {
+				for i := range r.past[id] {
+					if r.past[id][i].ID == ev.LineID {
+						r.past[id][i].State = assistant.LineEnded
+					}
+				}
+			}
 			if (ev.Type == assistant.EventTurnDone || ev.Type == assistant.EventIdle) && !ev.Busy {
 				r.inFlight[id] = false
 			}

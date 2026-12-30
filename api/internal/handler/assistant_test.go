@@ -507,7 +507,7 @@ func (r *ahtRepo) FailWaiting(_ context.Context, conv, except uuid.UUID) (bool, 
 	any := false
 	for i := range r.waiting {
 		if m := &r.waiting[i]; m.ConversationID == conv && m.ID != except && m.State != model.AssistantWaitingFailed {
-			m.State, m.LineID, any = model.AssistantWaitingFailed, nil, true
+			m.State, any = model.AssistantWaitingFailed, true
 		}
 	}
 	return any, nil
@@ -621,6 +621,22 @@ func followLines(lines []assistant.LiveLine, ev assistant.Event) {
 // linesBusy is whether a line is not over.
 func linesBusy(lines []assistant.LiveLine) bool {
 	return slices.ContainsFunc(lines, func(l assistant.LiveLine) bool { return !lineOver(l) })
+}
+
+// Line answers from the processes SendTurn started, and "" for any other line.
+func (r *ahtRunner) Line(_ context.Context, conv, line uuid.UUID) (assistant.LineAnswer, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	a := assistant.LineAnswer{Epoch: "e1"}
+	if p := r.procs[conv]; p != nil {
+		a.LastSeq = p.LastSeq
+		for _, l := range p.Lines {
+			if l.ID == line.String() {
+				a.State = l.State
+			}
+		}
+	}
+	return a, nil
 }
 
 func (r *ahtRunner) SendTurn(_ context.Context, conv uuid.UUID, req assistant.TurnRequest) (assistant.TurnAccepted, error) {
@@ -3327,10 +3343,11 @@ func TestAssistantHandler_RetryWaiting(t *testing.T) {
 		if w.Code != http.StatusCreated || resp.Data.Role != model.AssistantRoleUser {
 			t.Fatalf("%d %s", w.Code, w.Body)
 		}
-		if got := e.waitTurns(t, 1)[0]; got.Text != "one" || got.Steer || got.WeaverAPIKey == "" || got.LineID != resp.Data.ID.String() {
+		got := e.waitTurns(t, 1)[0]
+		if got.Text != "one" || got.Steer || got.WeaverAPIKey == "" || got.LineID == "" {
 			t.Fatalf("turn %+v", got)
 		}
-		v := e.feed(t, lineStarted(6, resp.Data.ID.String()))
+		v := e.feed(t, lineStarted(6, got.LineID))
 		if waitingStates(v.Waiting) != "two failed" || v.Messages[len(v.Messages)-1].ID != resp.Data.ID {
 			t.Fatalf("view %+v", v)
 		}
@@ -3369,6 +3386,40 @@ func TestAssistantHandler_RetryWaiting(t *testing.T) {
 			t.Fatalf("view %+v", v)
 		}
 	})
+}
+
+// The answer to a Retry is lost on its way from the runner, which has the message
+// and whose turn on it is over. Pressing Retry again sends nothing, and the message
+// is in the transcript, once.
+func TestAssistantHandler_RetryAfterALostAnswer(t *testing.T) {
+	e := newAhtEnv(t, true, time.Hour)
+	failed := e.failedOnes(t, "one")[0]
+	conv := e.admin.UserID
+	e.runner.sendErr = assistant.ErrRunnerUnreachable
+	e.runner.onSend = func(req assistant.TurnRequest) {
+		e.runner.mu.Lock()
+		defer e.runner.mu.Unlock()
+		e.runner.procs = map[uuid.UUID]*assistant.LiveConversation{conv: {ConversationID: conv, LastSeq: 5,
+			Lines: []assistant.LiveLine{{ID: req.LineID, State: assistant.LineEnded}}}}
+	}
+	if w := e.act(waitingAction(failed, "retry")); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	e.waitStates(t, "one failed")
+	wantKey(t, e.act(waitingAction(failed, "retry")), "assistant_message_not_waiting")
+	v := e.waitStates(t, "")
+	if last := v.Messages[len(v.Messages)-1]; v.TurnInFlight || !strings.Contains(string(last.Content), `"one"`) {
+		t.Fatalf("view %+v", v)
+	}
+	written := 0
+	for _, turn := range e.runner.turnsCopy() {
+		if turn.Text == "one" {
+			written++
+		}
+	}
+	if written != 1 {
+		t.Fatalf("written %d times", written)
+	}
 }
 
 func TestAssistantHandler_RetryTwice(t *testing.T) {
@@ -3413,7 +3464,7 @@ func TestAssistantHandler_NowAfterAKill(t *testing.T) {
 			t.Fatalf("turn %+v", got)
 		}
 		v := e.waitStates(t, rest)
-		if last := v.Messages[len(v.Messages)-1]; !v.TurnInFlight || last.ID.String() != got.LineID || !strings.Contains(string(last.Content), text) {
+		if last := v.Messages[len(v.Messages)-1]; !v.TurnInFlight || !strings.Contains(string(last.Content), text) {
 			t.Fatalf("view %+v, the last message %s", v, last.Content)
 		}
 	}

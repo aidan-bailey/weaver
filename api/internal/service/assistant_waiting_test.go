@@ -286,6 +286,8 @@ func TestAssistant_ExitReleasesTheTurn(t *testing.T) {
 
 // --- the write ---
 
+// Whatever a write answers, the line may have been read by then or arrive yet: its
+// message is written again under the same id, or not at all.
 func TestAssistant_FailedWrite(t *testing.T) {
 	lost := assistant.ErrRunnerUnreachable
 	for _, tc := range []struct {
@@ -293,16 +295,15 @@ func TestAssistant_FailedWrite(t *testing.T) {
 		err   error
 		live  func(e *asvEnv, conv uuid.UUID, line string) // what the runner says of the line afterwards
 		state string
-		keeps bool // the row keeps its line id
 		again bool // a timer writes it again
 	}{
 		{"the runner has the line", lost, func(e *asvEnv, conv uuid.UUID, line string) {
 			e.runner.lines[conv] = []assistant.LiveLine{{ID: line, State: assistant.LineQueued}}
-		}, awtHanded, true, false},
-		{"the runner has not got it yet", lost, func(*asvEnv, uuid.UUID, string) {}, awtHeld, true, true},
-		{"the runner cannot say", lost, func(e *asvEnv, _ uuid.UUID, _ string) { e.runner.liveErr = lost }, awtHeld, true, true},
-		{"the runner answered that it is busy", assistant.ErrTurnInFlight, func(*asvEnv, uuid.UUID, string) {}, awtHeld, false, true},
-		{"the runner answered, then cannot say", assistant.ErrNoConversation, func(e *asvEnv, _ uuid.UUID, _ string) { e.runner.liveErr = lost }, awtHeld, true, true},
+		}, awtHanded, false},
+		{"the runner has not got it yet", lost, func(*asvEnv, uuid.UUID, string) {}, awtHeld, true},
+		{"the runner cannot say", lost, func(e *asvEnv, _ uuid.UUID, _ string) { e.runner.liveErr = lost }, awtHeld, true},
+		{"the runner answered that it is busy", assistant.ErrTurnInFlight, func(*asvEnv, uuid.UUID, string) {}, awtHeld, true},
+		{"the runner answered, then cannot say", assistant.ErrNoConversation, func(e *asvEnv, _ uuid.UUID, _ string) { e.runner.liveErr = lost }, awtHeld, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newAsvEnv(t)
@@ -325,11 +326,11 @@ func TestAssistant_FailedWrite(t *testing.T) {
 			lock.Unlock()
 			e.svc.delivering.Wait()
 			e.waitRows(t, conv, "then this "+tc.state, "later held")
-			if got := e.lineOf(conv, 0); (tc.keeps && got != written[len(written)-1]) || (!tc.keeps && got != "") {
+			if got := e.lineOf(conv, 0); got != written[len(written)-1] {
 				t.Fatalf("line %q after writes as %q", got, written)
 			}
-			if lines := len(slices.Compact(slices.Clone(written))); tc.keeps && lines != 1 {
-				t.Fatalf("a write in doubt was made under %d line ids", lines)
+			if lines := len(slices.Compact(slices.Clone(written))); lines != 1 {
+				t.Fatalf("written under %d line ids", lines)
 			}
 			if !tc.again {
 				if n := timers.count(); n != 0 {
@@ -346,7 +347,7 @@ func TestAssistant_FailedWrite(t *testing.T) {
 			e.runner.mu.Unlock()
 			timers.fire(t, 1)
 			turns := e.waitTurns(t, 2)
-			if turns[1].Text != "then this" || slices.Contains(written, turns[1].LineID) != tc.keeps {
+			if turns[1].Text != "then this" || !slices.Contains(written, turns[1].LineID) {
 				t.Fatalf("written again as %q, before as %q", turns[1].LineID, written)
 			}
 			e.waitRows(t, conv, "then this handed", "later held")
@@ -371,7 +372,7 @@ func TestAssistant_NoProcessToWriteTo(t *testing.T) {
 			if listed {
 				want, retries = "then this held", 1
 			}
-			if got := e.rows(conv); !slices.Equal(got, []string{want}) || timers.count() != retries || listed && e.lineOf(conv, 0) != "" {
+			if got := e.rows(conv); !slices.Equal(got, []string{want}) || timers.count() != retries || e.lineOf(conv, 0) == "" {
 				t.Fatalf("rows %q as line %q, %d timers", got, e.lineOf(conv, 0), timers.count())
 			}
 			e.crash(conv, 2)
@@ -443,7 +444,7 @@ func TestAssistant_FailedWriteAfterTheExit(t *testing.T) {
 				for n := range timers.count() {
 					timers.fire(t, n+1)
 				}
-				if got := e.rows(conv); !slices.Equal(got, []string{"then this failed"}) || e.lineOf(conv, 0) != "" {
+				if got := e.rows(conv); !slices.Equal(got, []string{"then this failed"}) || e.lineOf(conv, 0) == "" {
 					t.Fatalf("rows %q, line %q", got, e.lineOf(conv, 0))
 				}
 				if n := len(e.runner.turnsCopy()); n != 1 {
@@ -787,6 +788,13 @@ func (r *waitingFailRepo) SetWaitingState(ctx context.Context, id uuid.UUID, sta
 		return err
 	}
 	return r.asvRepo.SetWaitingState(ctx, id, state, line)
+}
+
+func (r *waitingFailRepo) AddWaiting(ctx context.Context, m *model.AssistantWaitingMessage, first bool) error {
+	if err := r.err("add"); err != nil {
+		return err
+	}
+	return r.asvRepo.AddWaiting(ctx, m, first)
 }
 
 func (r *waitingFailRepo) TakeWaiting(ctx context.Context, conv, line uuid.UUID) (*model.AssistantMessage, uuid.UUID, error) {
@@ -1247,7 +1255,7 @@ func TestAssistant_SettleWaiting(t *testing.T) {
 			if !slices.Equal(rows, []string{"then this " + tc.want}) || texts != "first" {
 				t.Fatalf("rows %q, transcript %q", rows, texts)
 			}
-			if got := e.lineOf(conv, 0); (got != "") != (tc.want != awtFailed) {
+			if got := e.lineOf(conv, 0); (got != "") != (tc.listed != assistant.LineCancelled) {
 				t.Fatalf("line %q", got)
 			}
 		})
@@ -1592,7 +1600,7 @@ func TestAssistant_WriteArrivesLate(t *testing.T) {
 					e.runner.mu.Lock()
 					defer e.runner.mu.Unlock()
 					if answers++; answers == arrives {
-						e.runner.lines[conv] = append(e.runner.lines[conv], assistant.LiveLine{ID: req.LineID, State: assistant.LineQueued})
+						e.runner.give(conv, req.LineID, assistant.LineQueued)
 					}
 				}
 				return assistant.ErrRunnerUnreachable

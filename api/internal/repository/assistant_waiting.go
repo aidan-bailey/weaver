@@ -50,15 +50,14 @@ const deleteWaitingQuery = `DELETE FROM assistant_waiting_messages WHERE convers
 const takeWaitingQuery = `DELETE FROM assistant_waiting_messages WHERE conversation_id = $1 AND line_id = $2
 	RETURNING id, user_id, content`
 
-// failWaitingQuery fails a chat's held and handed messages but one, and clears
-// their line ids. A failed row has one only after it was sent as a turn of its own
-// and got no answer, for the take if that line is reported started after all.
-const failWaitingQuery = `UPDATE assistant_waiting_messages SET state = 'failed', line_id = NULL
+// failWaitingQuery fails a chat's held and handed messages but one. Each keeps
+// its line id: only the runner knows whether that line was read, and a Retry asks.
+const failWaitingQuery = `UPDATE assistant_waiting_messages SET state = 'failed'
 	WHERE conversation_id = $1 AND state IN ('held', 'handed') AND id <> $2`
 
 // failWaitingElsewhereQuery is failWaitingQuery for every chat not in $1,
 // which must be an array, empty or not: against NULL it would match no row.
-const failWaitingElsewhereQuery = `UPDATE assistant_waiting_messages SET state = 'failed', line_id = NULL
+const failWaitingElsewhereQuery = `UPDATE assistant_waiting_messages SET state = 'failed'
 	WHERE state IN ('held', 'handed') AND conversation_id <> ALL($1::uuid[])`
 
 const clearWaitingQuery = `DELETE FROM assistant_waiting_messages WHERE conversation_id = $1`
@@ -113,7 +112,7 @@ func (r *AssistantRepository) AddWaiting(ctx context.Context, m *model.Assistant
 }
 
 // SetWaitingState sets a waiting message's state and the line it was last
-// written as (nil: not written, or taken back).
+// written as (nil: not written, or known to be unread).
 func (r *AssistantRepository) SetWaitingState(ctx context.Context, id uuid.UUID, state string, line *uuid.UUID) error {
 	return r.update(ctx, "setting waiting assistant message state", setWaitingStateQuery, id, state, line)
 }

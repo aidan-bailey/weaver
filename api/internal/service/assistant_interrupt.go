@@ -196,7 +196,9 @@ func (s *AssistantService) promote(ctx context.Context, conv, id uuid.UUID) (*as
 
 // RetryWaiting sends conv's failed message id again, as the caller and as a next
 // step: as a turn of its own when none runs. The failed row goes once the message
-// is on its way. One retry of a message runs at a time.
+// is on its way. One that was written before is asked about first: if the runner
+// has the line, nothing is sent and the message is no longer waiting, whatever the
+// list said. One retry of a message runs at a time.
 func (s *AssistantService) RetryWaiting(ctx context.Context, info *model.AuthInfo, conv, id uuid.UUID) (*AssistantSendResult, error) {
 	c, err := s.steerable(ctx, info, conv)
 	if err != nil {
@@ -225,12 +227,45 @@ func (s *AssistantService) RetryWaiting(ctx context.Context, info *model.AuthInf
 	if row == nil || row.State != model.AssistantWaitingFailed {
 		return nil, errAssistantMessageNotWaiting
 	}
+	if row.LineID != nil {
+		if err := s.checkUnwritten(ctx, c.id, id); err != nil {
+			return nil, err
+		}
+	}
 	turn, in, err := s.renderAgain(ctx, info, c, row)
 	if err != nil {
 		return nil, err
 	}
 	in.Mode = model.AssistantModeNextStep
 	return s.sendOrWait(ctx, info, c, turn, in)
+}
+
+// checkUnwritten follows the line of conv's failed message id, and answers
+// errAssistantMessageNotWaiting when the runner was given it, or the message has
+// changed meanwhile. The message keeps the line id if the runner doesn't know it,
+// for the line may yet arrive, or have been read before the runner restarted.
+func (s *AssistantService) checkUnwritten(ctx context.Context, conv, id uuid.UUID) error {
+	lock := s.convLock(conv)
+	lock.Lock()
+	defer lock.Unlock()
+	row, err := s.waitingRow(ctx, conv, id)
+	if err != nil {
+		return err
+	}
+	if row == nil || row.State != model.AssistantWaitingFailed {
+		return errAssistantMessageNotWaiting
+	}
+	if row.LineID == nil {
+		return nil
+	}
+	state, _, err := s.followLine(ctx, conv, row)
+	if err != nil {
+		return err
+	}
+	if state != "" && state != assistant.LineCancelled {
+		return errAssistantMessageNotWaiting
+	}
+	return nil
 }
 
 // renderAgain renders the waiting message row from what was sent, as the caller.
@@ -310,7 +345,7 @@ func (s *AssistantService) endNow(st *assistantState) {
 // runs or the message no longer waits: then what runs may be its own turn. With
 // the process killed it returns where processGone will report its end. Call it
 // holding the conv lock.
-func (s *AssistantService) interruptFor(ctx context.Context, conv uuid.UUID, st *assistantState, id uuid.UUID) <-chan bool {
+func (s *AssistantService) interruptFor(ctx context.Context, conv uuid.UUID, st *assistantState, id uuid.UUID) <-chan struct{} {
 	rows, err := s.repo.ListWaiting(ctx, conv)
 	if err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("conversation_id", conv.String()).Msg("listing waiting assistant messages")
@@ -327,7 +362,7 @@ func (s *AssistantService) interruptFor(ctx context.Context, conv uuid.UUID, st 
 			written = *m.LineID // the only one: none is written while another is unread
 		}
 	}
-	exit := make(chan bool, 1)
+	exit := make(chan struct{}, 1)
 	s.mu.Lock()
 	running := s.states[conv] == st && st.run == nil && st.turnInFlight && !st.procFree
 	if waits && running {
@@ -375,17 +410,17 @@ func (s *AssistantService) takeBack(ctx context.Context, conv uuid.UUID, lines [
 }
 
 // sendAfterKill sends the waiting message id as a turn of its own, once the
-// process that was killed for it is gone. exit reports that, and whether every
-// event of it was handled: if so, and none started the message's line, it was not
-// read. When that isn't sure, or the send fails, the message fails. It returns the stored message, nil
-// when there is none. Call it with id claimed on st and without the conv lock.
-func (s *AssistantService) sendAfterKill(ctx context.Context, info *model.AuthInfo, c *assistantConv, st *assistantState, id uuid.UUID, exit <-chan bool) *model.AssistantMessage {
+// process that was killed for it is gone, which exit reports. One whose line may
+// have been read fails (unread), as it does when the send fails. It returns the
+// stored message, nil when there is none. Call it with id claimed on st and
+// without the conv lock.
+func (s *AssistantService) sendAfterKill(ctx context.Context, info *model.AuthInfo, c *assistantConv, st *assistantState, id uuid.UUID, exit <-chan struct{}) *model.AssistantMessage {
 	defer s.startDeliver(c.id) // for a message that came meanwhile
-	over, allRead := false, false
+	over := false
 	late := time.NewTimer(s.exitWait)
 	defer late.Stop()
 	select {
-	case allRead = <-exit:
+	case <-exit:
 		over = true
 	case <-late.C:
 	case <-ctx.Done():
@@ -396,7 +431,7 @@ func (s *AssistantService) sendAfterKill(ctx context.Context, info *model.AuthIn
 	defer s.endNow(st)
 	if !over {
 		select {
-		case allRead = <-exit:
+		case <-exit:
 		default:
 			// The end is still to be told, and it fails the message, which is
 			// spared no more.
@@ -404,7 +439,7 @@ func (s *AssistantService) sendAfterKill(ctx context.Context, info *model.AuthIn
 		}
 	}
 	s.mu.Lock()
-	restarted, untaken := s.states[c.id] != st, st.untaken
+	restarted := s.states[c.id] != st
 	s.mu.Unlock()
 	if restarted {
 		return nil // New chat or a close: the message went with the chat
@@ -414,13 +449,8 @@ func (s *AssistantService) sendAfterKill(ctx context.Context, info *model.AuthIn
 		return nil // it was read before the kill, or cancelled
 	}
 	var m *model.AssistantMessage
-	if err == nil {
-		// A handed line was unread when the last event was handled, unless it is the
-		// one whose start could not be stored. One whose write got no answer may
-		// still arrive.
-		if row.LineID != nil && (!allRead || !isHanded(*row) || *row.LineID == untaken) {
-			err = errors.New("the message may have been read")
-		}
+	if err == nil && row.LineID != nil {
+		err = s.unread(ctx, st, row)
 	}
 	if err == nil {
 		var turn *renderedTurn
@@ -442,14 +472,38 @@ func (s *AssistantService) sendAfterKill(ctx context.Context, info *model.AuthIn
 	return m
 }
 
+// unread makes sure that row, a message with a line id, was not read, now that
+// st's process is gone, or answers an error. One whose line was dropped loses the
+// id. The runner forgets a line it accepted when the process ends with it unread,
+// so if it hasn't started over since, not knowing a handed one says as much, and
+// that one goes again under its id. A write that got no answer may still arrive,
+// and is left to a Retry. Call it holding the conv lock.
+func (s *AssistantService) unread(ctx context.Context, st *assistantState, row *model.AssistantWaitingMessage) error {
+	a, err := s.runner.Line(ctx, row.ConversationID, *row.LineID)
+	if err != nil {
+		return runnerError("asking about an assistant line", err)
+	}
+	s.mu.Lock()
+	current := st.epoch == a.Epoch
+	s.mu.Unlock()
+	switch {
+	case a.State == assistant.LineCancelled:
+		return s.dropUnread(ctx, row.ConversationID, *row.LineID)
+	case a.State == "" && current && isHanded(*row):
+		return nil
+	}
+	return errors.New("the message may have been read")
+}
+
 // failWaitingRow fails conv's message id if it still waits, and tells every tab.
+// It keeps its line id, by which a Retry asks whether it was read.
 func (s *AssistantService) failWaitingRow(ctx context.Context, conv, id uuid.UUID) {
 	view := s.viewLock(conv)
 	view.Lock()
 	defer view.Unlock()
 	row, err := s.waitingRow(ctx, conv, id)
 	if err == nil && row != nil && row.State != model.AssistantWaitingFailed {
-		err = s.repo.SetWaitingState(ctx, id, model.AssistantWaitingFailed, nil)
+		err = s.repo.SetWaitingState(ctx, id, model.AssistantWaitingFailed, row.LineID)
 	}
 	if err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("conversation_id", conv.String()).Msg("failing a waiting assistant message")
@@ -464,6 +518,27 @@ func (s *AssistantService) failWaitingRow(ctx context.Context, conv, id uuid.UUI
 // runner is asked, which can take seconds, and only then delete the waiting one.
 // Until then that row is failed, for a restart of the API to leave it so, and
 // unlisted: in no view and no list, so that a tab that loads sees the message once.
+// It has the line id the message is sent under, for a send that fails or gets no
+// answer. While it is unlisted, nothing that goes by line ids may touch it: its
+// message is in the transcript already.
+
+// unlistedMessage is a waiting message that a send has.
+type unlistedMessage struct {
+	line uuid.UUID // the line it is sent as
+	sent bool      // only the row's delete is left
+}
+
+// lineUnlisted is whether line is an unlisted message's.
+func (s *AssistantService) lineUnlisted(line uuid.UUID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, u := range s.unlisted {
+		if u.line == line {
+			return true
+		}
+	}
+	return false
+}
 
 // isUnlisted is whether a send has the waiting message id.
 func (s *AssistantService) isUnlisted(id uuid.UUID) bool {
@@ -491,36 +566,47 @@ func (s *AssistantService) withoutUnlisted(rows []model.AssistantWaitingMessage)
 	})
 }
 
-// storeTurn stores m, a turn's message. waiting is the message it was on conv's
-// list, uuid.Nil for none, and is unlisted from the same moment; one that left the
-// list meanwhile is errAssistantMessageNotWaiting. Call it holding the conv lock.
-func (s *AssistantService) storeTurn(ctx context.Context, m *model.AssistantMessage, waiting uuid.UUID) error {
-	if waiting != uuid.Nil {
-		view := s.viewLock(m.ConversationID)
-		view.Lock()
-		defer view.Unlock()
-		row, err := s.waitingRow(ctx, m.ConversationID, waiting)
-		if err != nil {
-			return err
+// storeTurn stores m, a turn's message, and returns the line to send it as.
+// waiting is the message it was on conv's list, uuid.Nil for none: that one is
+// unlisted, and the line is st's opening one, from the same moment, so that no event
+// of the line finds the row. It keeps the line id it has, and one that left the list
+// meanwhile is errAssistantMessageNotWaiting. Call it holding the conv lock.
+func (s *AssistantService) storeTurn(ctx context.Context, st *assistantState, m *model.AssistantMessage, waiting uuid.UUID) (*openingLine, error) {
+	if waiting == uuid.Nil {
+		if err := s.repo.AppendMessage(ctx, m); err != nil {
+			return nil, fmt.Errorf("storing assistant message: %w", err)
 		}
-		if row == nil {
-			return errAssistantMessageNotWaiting
-		}
-		if row.State != model.AssistantWaitingFailed {
-			if err := s.repo.SetWaitingState(ctx, waiting, model.AssistantWaitingFailed, nil); err != nil {
-				return fmt.Errorf("failing a waiting assistant message: %w", err)
-			}
+		return &openingLine{line: m.ID, message: m}, nil
+	}
+	view := s.viewLock(m.ConversationID)
+	view.Lock()
+	defer view.Unlock()
+	row, err := s.waitingRow(ctx, m.ConversationID, waiting)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		return nil, errAssistantMessageNotWaiting
+	}
+	line := row.LineID
+	if line == nil {
+		id := uuid.New()
+		line = &id
+	}
+	if row.State != model.AssistantWaitingFailed || row.LineID == nil {
+		if err := s.repo.SetWaitingState(ctx, waiting, model.AssistantWaitingFailed, line); err != nil {
+			return nil, fmt.Errorf("failing a waiting assistant message: %w", err)
 		}
 	}
 	if err := s.repo.AppendMessage(ctx, m); err != nil {
-		return fmt.Errorf("storing assistant message: %w", err)
+		return nil, fmt.Errorf("storing assistant message: %w", err)
 	}
-	if waiting != uuid.Nil {
-		s.mu.Lock()
-		s.unlisted[waiting] = false
-		s.mu.Unlock()
-	}
-	return nil
+	o := &openingLine{line: *line, message: m, waiting: waiting}
+	s.mu.Lock()
+	s.unlisted[waiting] = unlistedMessage{line: *line}
+	st.opening = o
+	s.mu.Unlock()
+	return o, nil
 }
 
 // dropWaiting deletes conv's message id, which is stored elsewhere now. When that
@@ -532,7 +618,7 @@ func (s *AssistantService) dropWaiting(ctx context.Context, conv, id uuid.UUID) 
 	if err == nil {
 		delete(s.unlisted, id)
 	} else {
-		s.unlisted[id] = true
+		s.unlisted[id] = unlistedMessage{line: s.unlisted[id].line, sent: true}
 	}
 	s.mu.Unlock()
 	if err != nil {
@@ -541,18 +627,26 @@ func (s *AssistantService) dropWaiting(ctx context.Context, conv, id uuid.UUID) 
 	}
 }
 
-// relist puts conv's message id back on the list after its send failed. With
-// inDoubt the runner did not answer, so line may have been written all the same:
-// the row keeps it, and if the line's start is reported after all the message
-// moves to the transcript. Nothing writes a failed message by itself. Call it
-// holding the view lock, and publish the list after it.
-func (s *AssistantService) relist(ctx context.Context, conv, id, line uuid.UUID, inDoubt bool) {
+// relist puts conv's message that was sent as o back on the list after that
+// failed. With inDoubt the runner did not answer, so the line may have been
+// written all the same: the message is followed after the retry pause. Nothing
+// writes a failed message by itself. Call it holding the view lock, and publish the
+// list after it.
+func (s *AssistantService) relist(ctx context.Context, conv uuid.UUID, o *openingLine, inDoubt bool) {
+	s.mu.Lock()
+	delete(s.unlisted, o.waiting)
 	if inDoubt {
-		if err := s.repo.SetWaitingState(ctx, id, model.AssistantWaitingFailed, &line); err != nil {
-			log.Ctx(ctx).Error().Err(err).Str("conversation_id", conv.String()).Msg("keeping the line of a waiting assistant message")
+		st := s.state(conv)
+		st.doubt, st.doubtAsked = o.waiting, false
+	}
+	s.mu.Unlock()
+	if inDoubt {
+		s.deliverLater(conv)
+	}
+	if o.dropped {
+		row := model.AssistantWaitingMessage{ID: o.waiting, ConversationID: conv, State: model.AssistantWaitingFailed, LineID: &o.line}
+		if err := s.settleDropped(ctx, row); err != nil {
+			log.Ctx(ctx).Error().Err(err).Str("conversation_id", conv.String()).Msg("taking the line from a waiting assistant message")
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.unlisted, id)
 }

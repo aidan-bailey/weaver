@@ -13,6 +13,7 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/assistant"
+	"github.com/aidan-bailey/weaver/internal/codegraph/graphbuild"
 	"github.com/aidan-bailey/weaver/internal/config"
 	"github.com/aidan-bailey/weaver/internal/crypto"
 	"github.com/aidan-bailey/weaver/internal/database"
@@ -439,6 +440,7 @@ func main() {
 	// Weaver's copies of repositories (optional): keep a bare git repository of
 	// every repository linked to a project, in MIRROR_DIR.
 	var mirrorTask *workers.MirrorTask
+	var codeGraphTask *workers.CodeGraphTask
 	var sendTask *workers.SendTask
 	var pullTask *workers.PullSyncTask
 	mirrorCfg := config.LoadMirror(os.Getenv)
@@ -456,6 +458,22 @@ func main() {
 			Name:     "repository.mirror",
 			Interval: mirrorCfg.PollInterval,
 			Fn:       mirrorTask.Run,
+		})
+		// Build the code graph of each switched-on repository from its copy, one at a time.
+		// One builder for the process: with a root of its own it empties the root's work
+		// directory, another builder's build with it.
+		codeGraphCfg := config.LoadCodeGraph(os.Getenv)
+		codeGraphTask = workers.NewCodeGraphTask(
+			repository.NewCodeGraphRepository(db),
+			// A reader of its own: listing a very large repository from a cold disk can take
+			// longer than the default, which is made for the API.
+			graphbuild.New(gitmirror.NewReader(gitmirror.ReaderOptions{Root: mirrorCfg.Dir, Timeout: time.Minute}),
+				graphbuild.Options{Bin: codeGraphCfg.Bin, Root: codeGraphCfg.Root}),
+			workers.CodeGraphConfig{Timeout: codeGraphCfg.Timeout}, log.Logger)
+		scheduler.Add(workers.PeriodicTask{
+			Name:     "repository.code_graph",
+			Interval: codeGraphCfg.PollInterval,
+			Fn:       codeGraphTask.Run,
 		})
 		// Push the sends that owners and admins requested (Send to GitHub), in a
 		// pool apart from the sync's.
@@ -894,6 +912,9 @@ func main() {
 	scheduler.Shutdown()
 	if mirrorTask != nil {
 		mirrorTask.Shutdown()
+	}
+	if codeGraphTask != nil {
+		codeGraphTask.Shutdown()
 	}
 	if sendTask != nil {
 		sendTask.Shutdown()

@@ -573,3 +573,36 @@ Weaver can be added to a phone's Home Screen, where it opens like an app, and it
 - **Clocks that agree.** The minute is counted from the time loom reports for the wait. If the loom host's clock runs ahead of the Weaver server's by some seconds, notifications arrive that much later; if it runs behind, two waits of one session that follow each other closely can count as one and the second never buzzes. Keep both hosts on network time.
 
 To install on an iPhone (iOS 16.4 or later): open Weaver in Safari, tap Share, then **Add to Home Screen**, open Weaver from its new icon (it starts signed out, with its own storage; sign in with your password), then go to **Preferences → Notifications → Turn on notifications** and allow them. **Send a test** checks the whole path. Other browsers with push support get the same section without installing anything. Notifications are limited to the Feed: nothing else Weaver emails about buzzes the phone.
+
+## 15. Code graphs (optional)
+
+The worker builds a code graph of each repository whose **Code graph** switch is on: the files, functions and types of its default branch and how they link, extracted with [graphify](https://github.com/Graphify-Labs/graphify) without a language model. It builds again after a sync moves the default branch, one repository at a time, and needs repository mirrors (`MIRROR_DIR`, section 5). A build of a repository of about 1,500 code files takes about 20 seconds and 270 MB of memory.
+
+**Turn the switch on only for repositories you trust.** graphify parses code that nobody has reviewed.
+
+**With Docker** there is nothing to install. The worker's image has graphify in a root directory of its own, where it runs as `nobody`, with no network, and sees no file of the worker's but the code it is given. For that the worker must be root and PID 1 in its container, as the release's `docker-compose.yml` runs it: no `init: true`, no `user:`, no shell around the binary, and Docker's default capabilities (no `cap_drop`). Otherwise every build fails with `code_graph_extractor_blocked`. Do not set `GRAPHIFY_ROOT` or `GRAPHIFY_BIN` there, not even to nothing: `.env` overrides the image, and an empty `GRAPHIFY_ROOT` takes the walls away and finds no graphify. An install that runs its own copy of the Compose file should raise the worker's memory limit to `1G`.
+
+**Without Docker**, install graphify with [uv](https://docs.astral.sh/uv/) as the worker's own user:
+
+```sh
+uv tool install 'graphifyy[sql]==0.9.138'
+```
+
+The worker looks for `graphify` on its `PATH`. A systemd service's `PATH` does not hold uv's directory for commands, so set `GRAPHIFY_BIN` to the full path (`uv tool dir --bin`, run as that user, prints the directory). It has to be exactly this version: another fails with `code_graph_extractor_version`, so look here again after upgrading Weaver. Without graphify only code graphs fail (`code_graph_extractor_missing`); the rest of the worker is not affected.
+
+With no `GRAPHIFY_ROOT`, graphify runs as the worker's user, with its rights to files: it can read what the worker can, the `.env` with its secrets among them. Give the worker a user of its own, and switch on only repositories you trust.
+
+**Switch a repository on** as a system administrator: open the repository (Namespace Settings → Repositories, or System Settings → Repositories for the default namespace), edit it and turn on **Code graph**. The repository must be linked to a project, as for a mirror.
+
+A build that fails keeps the graph that was there. The same commit is tried again after 5 minutes, then after twice as long each time, up to 6 hours; a new commit is tried at once. The worker's log says why (`code graph build failed`). After a fix, turn the switch off and on again to build at once: turning it off deletes the graph and the wait.
+
+Configuration, tests, vendored code, build output and files over 1 MB are left out of a graph. A repository with more than 20,000 files or 200 MB of code fails with `code_graph_too_large`, and a build that takes longer than `CODE_GRAPH_TIMEOUT` with `code_graph_timeout`.
+
+The worker alone reads these:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CODE_GRAPH_POLL_INTERVAL` | `1m` | how often the worker looks for a graph that is due |
+| `CODE_GRAPH_TIMEOUT` | `5m` | the limit on one build |
+| `GRAPHIFY_BIN` | `graphify` (the image sets `/usr/local/bin/graphify`) | the extractor: a name on `PATH` or a path; with `GRAPHIFY_ROOT`, inside that directory |
+| `GRAPHIFY_ROOT` | unset (the image sets `/opt/graphify`) | the root directory graphify is shut into; unset runs it in the worker's own file system |

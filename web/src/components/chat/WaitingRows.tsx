@@ -4,11 +4,10 @@ import { PickChips } from '@/components/assistant/PickChips'
 import { Button } from '@/components/ui/Button'
 import { BORDER, ERROR_TEXT, MUTED } from '@/components/ui/styles'
 import { getLocalizedError } from '@/utils/apiError'
+import { FOLD_LINES } from '@/utils/messageLines'
 import { CHAT_SEND_MODES } from '@/utils/sendMode'
 import type { WaitingRow } from '@/utils/waitingRow'
-
-// A message longer than this folds, as a turn's prompt does.
-const FOLD_LINES = 12
+import { SentMessage, type MessageHome } from './SentMessage'
 
 export interface WaitingRowActions {
   onRetry: (row: WaitingRow) => void
@@ -28,15 +27,17 @@ interface WaitingRowsProps {
   acting?: string | null
   /** The i18n key shown for a failed send whose error says nothing. */
   errorFallback: string
+  /** Where the files of the rows' messages live. */
+  home?: MessageHome
 }
 
-type RowProps = Pick<WaitingRowsProps, 'actions' | 'working' | 'disabled' | 'errorFallback'> & {
+type RowProps = Pick<WaitingRowsProps, 'actions' | 'working' | 'disabled' | 'errorFallback' | 'home'> & {
   row: WaitingRow
   /** An action is out. */
   busy: boolean
 }
 
-function Row({ row, actions, working, disabled, busy, errorFallback }: RowProps): ReactElement {
+function Row({ row, actions, working, disabled, busy, errorFallback, home }: RowProps): ReactElement {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const lines = row.text.split('\n')
@@ -62,15 +63,21 @@ function Row({ row, actions, working, disabled, busy, errorFallback }: RowProps)
   return (
     <div data-testid="waiting-row" className={`flex flex-wrap items-start gap-x-3 gap-y-1 rounded-lg border ${BORDER} px-3 py-2`}>
       <div className="min-w-48 flex-1">
-        {row.text !== '' && (
-          <div className="text-sm break-words whitespace-pre-wrap text-gray-900 dark:text-gray-100">
-            {folded ? lines.slice(0, FOLD_LINES).join('\n') : row.text}
-          </div>
-        )}
-        {folded && (
-          <button type="button" className={`text-xs ${MUTED} hover:underline`} onClick={() => setOpen(true)}>
-            {t('agent.turns.moreLines', { n: lines.length - FOLD_LINES })}
-          </button>
+        {row.parts ? (
+          <SentMessage parts={row.parts} home={home} />
+        ) : (
+          <>
+            {row.text !== '' && (
+              <div className="text-sm break-words whitespace-pre-wrap text-gray-900 dark:text-gray-100">
+                {folded ? lines.slice(0, FOLD_LINES).join('\n') : row.text}
+              </div>
+            )}
+            {folded && (
+              <button type="button" className={`text-xs ${MUTED} hover:underline`} onClick={() => setOpen(true)}>
+                {t('agent.turns.moreLines', { n: lines.length - FOLD_LINES })}
+              </button>
+            )}
+          </>
         )}
         {row.picks && (
           <div className={row.text === '' ? '' : 'mt-1'}>
@@ -117,7 +124,7 @@ function Row({ row, actions, working, disabled, busy, errorFallback }: RowProps)
 }
 
 /** The messages a chat has sent that its transcript does not show yet, oldest first. */
-export function WaitingRows({ rows, actions, working, disabled, acting = null, errorFallback }: WaitingRowsProps): ReactElement | null {
+export function WaitingRows({ rows, actions, working, disabled, acting = null, errorFallback, home }: WaitingRowsProps): ReactElement | null {
   if (rows.length === 0) return null
   return (
     <div data-testid="waiting-rows" className="space-y-2">
@@ -130,6 +137,7 @@ export function WaitingRows({ rows, actions, working, disabled, acting = null, e
           disabled={disabled}
           busy={acting !== null}
           errorFallback={errorFallback}
+          home={home}
         />
       ))}
     </div>

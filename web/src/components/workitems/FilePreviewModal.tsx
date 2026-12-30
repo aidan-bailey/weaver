@@ -13,13 +13,18 @@ import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { markdownComponents } from '@/components/ui/markdownComponents'
 
+/** What the preview reads of an attachment. */
+type PreviewAttachment = Pick<Attachment, 'id' | 'filename' | 'content_type'> & { comment?: string }
+
 export type PreviewTarget =
-  | { kind: 'attachment'; attachment: Attachment; projectKey: string; itemNumber: number; downloadUrl?: string }
+  | { kind: 'attachment'; attachment: PreviewAttachment; projectKey: string; itemNumber: number; downloadUrl?: string }
   | { kind: 'image'; src: string; label?: string; comment?: string }
 
 interface FilePreviewModalProps {
   target: PreviewTarget | null
   onClose: () => void
+  /** Called when the API no longer has the file. */
+  onMissing?: () => void
 }
 
 function getTargetInfo(target: PreviewTarget): { url: string; filename: string; comment?: string; previewType: PreviewType } {
@@ -33,7 +38,7 @@ function getTargetInfo(target: PreviewTarget): { url: string; filename: string; 
   return { url, filename: attachment.filename, comment: attachment.comment || undefined, previewType }
 }
 
-export function FilePreviewModal({ target, onClose }: FilePreviewModalProps) {
+export function FilePreviewModal({ target, onClose, onMissing }: FilePreviewModalProps) {
   const { t } = useTranslation()
   const containerRef = useRef<HTMLDivElement>(null)
   const [blobUrl, setBlobUrl] = useState<string | null>(null)
@@ -64,6 +69,7 @@ export function FilePreviewModal({ target, onClose }: FilePreviewModalProps) {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     })
       .then((res) => {
+        if (res.status === 404 && !revoked) onMissing?.()
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
         if (info.previewType === 'markdown' || info.previewType === 'text') {
           return res.text().then((text) => {

@@ -56,6 +56,7 @@ export function AgentConversation({ sessionKey, projectKey, itemNumber, namespac
   const { held, landed, readAt, error, load } = useAgentTurns(projectKey, itemNumber, working, namespace)
   const refresh = useCallback(() => load('refresh'), [load])
   const sends = useAgentSends({ sessionKey, projectKey, itemNumber, namespace, session, turns: { held, readAt, refresh } })
+  const home = { projectKey, itemNumber, namespace }
 
   // A change of status or last message reads the newest turn again (never on mount).
   const signature = `${session.status}\n${session.last_message}`
@@ -150,6 +151,7 @@ export function AgentConversation({ sessionKey, projectKey, itemNumber, namespac
           turns={held?.turns ?? []}
           live={working}
           remote={session.remote_url}
+          home={home}
           steered={sends.steered}
           stopAfter={sends.stopAfter}
         />
@@ -164,6 +166,7 @@ export function AgentConversation({ sessionKey, projectKey, itemNumber, namespac
           disabled={readOnly}
           acting={sends.acting}
           errorFallback="agent.reply.failed"
+          home={home}
         />
         {held !== undefined && error != null && (
           <p className={`text-xs ${MUTED}`}>

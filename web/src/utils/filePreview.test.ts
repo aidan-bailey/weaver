@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { Attachment } from '@/api/workitems'
-import { getPreviewType, isPreviewable } from './filePreview'
+import { getPreviewType, hasThumbnail, isPreviewable } from './filePreview'
 
 function attachment(filename: string, content_type: string): Attachment {
   return {
@@ -34,6 +34,18 @@ describe('getPreviewType', () => {
   it('returns null for an unknown type with no known extension', () => {
     expect(getPreviewType('application/zip', 'bundle.zip')).toBeNull()
     expect(getPreviewType('application/octet-stream', 'noext')).toBeNull()
+  })
+})
+
+describe('hasThumbnail', () => {
+  it('takes an image of at most 2 MiB', () => {
+    expect(hasThumbnail('image/png', 2_097_152)).toBe(true)
+    expect(hasThumbnail('image/png', 2_097_153)).toBe(false)
+  })
+
+  it('takes no SVG and nothing that is not an image', () => {
+    expect(hasThumbnail('image/svg+xml', 100)).toBe(false)
+    expect(hasThumbnail('application/pdf', 100)).toBe(false)
   })
 })
 

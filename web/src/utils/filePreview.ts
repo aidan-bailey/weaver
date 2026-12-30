@@ -19,6 +19,14 @@ export function getPreviewType(contentType: string, filename: string): PreviewTy
   return null
 }
 
+// There are no server thumbnails, so a thumbnail loads the whole file.
+const THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024
+
+/** Whether a file is drawn as a thumbnail: an image that is not an SVG, and not a large one. */
+export function hasThumbnail(contentType: string, size: number): boolean {
+  return contentType.startsWith('image/') && !contentType.startsWith('image/svg') && size <= THUMBNAIL_MAX_BYTES
+}
+
 export function isPreviewable(attachment: Attachment): boolean {
   return getPreviewType(attachment.content_type, attachment.filename) !== null
 }

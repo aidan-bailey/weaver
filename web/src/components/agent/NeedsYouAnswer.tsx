@@ -53,6 +53,7 @@ function ReplyWithRows({ sessionKey, projectKey, itemNumber, namespace, session,
         working={session.status === 'Running'}
         acting={sends.acting}
         errorFallback="agent.reply.failed"
+        home={{ projectKey, itemNumber, namespace }}
       />
       <ReplyBox sessionKey={sessionKey} session={session} sends={sends} draft={draft} />
     </>

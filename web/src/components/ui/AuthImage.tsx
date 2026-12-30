@@ -4,6 +4,11 @@ import { getToken } from '@/api/client'
 
 interface AuthImageProps extends React.ImgHTMLAttributes<HTMLImageElement> {
   src?: string
+  /**
+   * Called with the answer's status when the image can't be fetched, 0 for no answer. Pass a function that stays the
+   * same between renders (a state setter): a new one fetches the image again.
+   */
+  onFetchFailed?: (status: number) => void
 }
 
 /**
@@ -11,7 +16,7 @@ interface AuthImageProps extends React.ImgHTMLAttributes<HTMLImageElement> {
  * Used for attachment images rendered inside markdown, where browser <img> tags
  * cannot include auth headers on their own.
  */
-export function AuthImage({ src, alt, ...props }: AuthImageProps) {
+export function AuthImage({ src, alt, onFetchFailed, ...props }: AuthImageProps) {
   const { t } = useTranslation()
   const [blobUrl, setBlobUrl] = useState<string | null>(null)
   const [error, setError] = useState(false)
@@ -22,12 +27,14 @@ export function AuthImage({ src, alt, ...props }: AuthImageProps) {
     if (!src || !isAuthUrl) return
 
     let revoked = false
+    let status = 0
     const token = getToken()
 
     fetch(src, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     })
       .then((res) => {
+        status = res.status
         if (!res.ok) throw new Error(`HTTP ${res.status}`)
         return res.blob()
       })
@@ -36,7 +43,9 @@ export function AuthImage({ src, alt, ...props }: AuthImageProps) {
         setBlobUrl(URL.createObjectURL(blob))
       })
       .catch(() => {
-        if (!revoked) setError(true)
+        if (revoked) return
+        setError(true)
+        onFetchFailed?.(status)
       })
 
     return () => {
@@ -46,7 +55,7 @@ export function AuthImage({ src, alt, ...props }: AuthImageProps) {
         return null
       })
     }
-  }, [src, isAuthUrl])
+  }, [src, isAuthUrl, onFetchFailed])
 
   if (!isAuthUrl) {
     return <img src={src} alt={alt} {...props} />

@@ -133,7 +133,7 @@ export function AgentArchives({ projectKey, itemNumber, namespace, archives }: A
           {chat.data && (
             chat.data.turns.length === 0
               ? <p className={`text-sm ${MUTED}`}>{t('agent.turns.empty')}</p>
-              : <TurnList turns={chat.data.turns} live={false} remote={chat.data.remote_url ?? ''} />
+              : <TurnList turns={chat.data.turns} live={false} remote={chat.data.remote_url ?? ''} home={{ projectKey, itemNumber, namespace }} />
           )}
         </div>
       )}

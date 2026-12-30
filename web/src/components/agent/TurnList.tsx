@@ -1,50 +1,42 @@
 // Ported from loom internal/web/ui/src/conversation/TurnList.tsx @ e68262ec.
-import { useState, type ReactElement } from 'react'
+import { useMemo, useState, type ReactElement, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Item as ItemData, ItemKind, Step, Turn } from '@/api/loomTypes'
+import { SentMessage, type MessageHome } from '@/components/chat/SentMessage'
+import { readAgentMessage, type MessagePart, type SendExtras } from '@/utils/agentMessage'
 import type { SteeredMessage } from '@/utils/agentSteered'
 import { clock, turnLabel } from '@/utils/loomTurns'
 import { LoomMarkdown } from './LoomMarkdown'
 import { BORDER, ERROR_TEXT, MUTED } from '@/components/ui/styles'
 
-const FOLD_LINES = 12
-
-interface SaidProps {
-  legend: string
-  text: string
-  cut?: boolean
-  command?: boolean
-  testId?: string
-}
-
-/** What someone said to Claude, boxed under who and when; a long text folds. */
-function Said({ legend, text, cut = false, command = false, testId }: SaidProps): ReactElement {
-  const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
-  const lines = text.split('\n')
-  const folded = lines.length > FOLD_LINES && !open
-  const shown = folded ? lines.slice(0, FOLD_LINES).join('\n') : text
+/** What someone said to Claude, boxed under who and when. */
+function Said({ legend, testId, children }: { legend: string; testId?: string; children: ReactNode }): ReactElement {
   return (
     <fieldset className={`rounded-lg border ${BORDER} px-3 pb-2`} data-testid={testId}>
       <legend className={`px-1 text-[11px] uppercase ${MUTED}`}>{legend}</legend>
-      <div className={`text-sm break-words whitespace-pre-wrap text-gray-900 dark:text-gray-100 ${command ? 'font-mono' : ''}`}>
-        {cut && !folded ? shown + '…' : shown}
-      </div>
-      {folded && (
-        <button type="button" className={`text-xs ${MUTED} hover:underline`} onClick={() => setOpen(true)}>
-          {t('agent.turns.moreLines', { n: lines.length - FOLD_LINES })}
-        </button>
-      )}
+      {children}
     </fieldset>
   )
 }
 
-function Prompt({ turn }: { turn: Turn }): ReactElement {
+/** A message of one part. */
+function onePart(said: string, { tags = [], files = [] }: Partial<SendExtras> = {}): MessagePart[] {
+  return [{ said, tags, files, details: '', cut: false }]
+}
+
+function Prompt({ turn, home }: { turn: Turn; home?: MessageHome }): ReactElement {
   const { t } = useTranslation()
+  const { from, text, cut, command } = turn
+  // Only a message the person sent has blocks behind its words, and a command goes without them.
+  const parts = useMemo(() => (from === 'you' && !command ? readAgentMessage(text, cut) : onePart(text)), [from, text, cut, command])
   const at = clock(turn.at)
   const label = turnLabel(turn)
   const who = label.text ?? t(label.key ?? '', label.params)
-  return <Said legend={at === '' ? who : `${who} · ${at}`} text={turn.text} cut={turn.cut} command={turn.command} />
+  return (
+    <Said legend={at === '' ? who : `${who} · ${at}`}>
+      <SentMessage parts={parts} home={home} cut={cut} command={command} />
+    </Said>
+  )
 }
 
 /** useFold is a fold's open state: the reader's choice once made, else auto. */
@@ -183,6 +175,8 @@ interface TurnListProps {
   turns: Turn[]
   live: boolean
   remote: string
+  /** Where the messages' files live. */
+  home?: MessageHome
   /** The messages read mid-turn, which no turn holds, by the id of the turn each follows. */
   steered?: Map<number, SteeredMessage[]>
   /** The turn after which to say it was stopped. */
@@ -190,17 +184,19 @@ interface TurnListProps {
 }
 
 /** TurnList is a conversation's turns, oldest first: each prompt in a box, Claude's items below it. */
-export function TurnList({ turns, live, remote, steered, stopAfter = null }: TurnListProps): ReactElement {
+export function TurnList({ turns, live, remote, home, steered, stopAfter = null }: TurnListProps): ReactElement {
   const { t } = useTranslation()
   return (
     <div>
       {turns.map((turn, i) => (
         <article key={turn.id} className="mb-4">
-          {turn.partial ? <p className={`text-[11px] ${MUTED}`}>{t('agent.turns.startEarlier')}</p> : <Prompt turn={turn} />}
+          {turn.partial ? <p className={`text-[11px] ${MUTED}`}>{t('agent.turns.startEarlier')}</p> : <Prompt turn={turn} home={home} />}
           <ClaudeSide turn={turn} live={live && i === turns.length - 1} remote={remote} />
           {steered?.get(turn.id)?.map((message) => (
             <div key={message.id} className="mt-2">
-              <Said legend={t('agent.turns.readMidTurn')} text={message.text} testId="steered-message" />
+              <Said legend={t('agent.turns.readMidTurn')} testId="steered-message">
+                <SentMessage parts={onePart(message.text, message)} home={home} />
+              </Said>
             </div>
           ))}
           {turn.id === stopAfter && (

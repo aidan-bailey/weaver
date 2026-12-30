@@ -10,10 +10,8 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/aidan-bailey/weaver/internal/codegraph"
 )
@@ -28,7 +26,7 @@ func (b *Builder) extract(ctx context.Context, w *work) (*os.File, error) {
 	}
 	printed := &tail{}
 	cmd.Stdout, cmd.Stderr = printed, printed
-	if err := cmd.Start(); err != nil {
+	if err := startWalled(cmd); err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("starting graphify: %w", ctx.Err())
 		}
@@ -42,7 +40,7 @@ func (b *Builder) extract(ctx context.Context, w *work) (*os.File, error) {
 	// repository's would be in its reach.
 	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	if b.opts.Root != "" {
-		failed = errors.Join(failed, endStrays(extractorID))
+		failed = errors.Join(failed, endStrays())
 	}
 	switch {
 	case ctx.Err() != nil:
@@ -79,7 +77,7 @@ func (b *Builder) command(ctx context.Context, name string) (*exec.Cmd, error) {
 	cmd.Env = []string{"PATH=" + search, "HOME=" + path.Join(dir, homeDir), "LANG=C.UTF-8"}
 	cmd.SysProcAttr = attr
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) } // the whole group
-	cmd.WaitDelay = 3 * time.Second
+	cmd.WaitDelay = b.waitDelay
 	return cmd, nil
 }
 
@@ -87,56 +85,14 @@ func (b *Builder) command(ctx context.Context, name string) (*exec.Cmd, error) {
 func startError(err error, rooted bool) error {
 	kind := ErrExtract
 	switch {
+	case errors.Is(err, ErrExtractorBlocked):
+		return err
 	case errors.Is(err, syscall.ENOENT), errors.Is(err, syscall.EACCES):
 		kind = ErrExtractorMissing // the program, its loader or the root
 	case rooted && errors.Is(err, syscall.EPERM):
 		kind = ErrExtractorBlocked
 	}
 	return fmt.Errorf("%w: %v", kind, err)
-}
-
-// endStrays kills and reaps the children of this process that run as uid. What leaves the
-// extractor's group becomes a child of PID 1 when its parent ends, and that is the worker in its
-// container. So does what is under a stray, once the stray ends: hence the looks.
-func endStrays(uid uint32) error {
-	const looks, pause = 300, 10 * time.Millisecond
-	for range looks {
-		strays := childrenOf(os.Getpid(), uid)
-		if len(strays) == 0 {
-			return nil
-		}
-		for _, pid := range strays {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-			_, _ = syscall.Wait4(pid, nil, syscall.WNOHANG, nil)
-		}
-		time.Sleep(pause)
-	}
-	return errors.New("something it left running did not end")
-}
-
-// childrenOf lists the processes of a user whose parent is the one given, zombies included. It
-// finds none where there is no /proc.
-func childrenOf(parent int, uid uint32) []int {
-	entries, _ := os.ReadDir("/proc")
-	var children []int
-	for _, entry := range entries {
-		pid, err := strconv.Atoi(entry.Name())
-		if err != nil {
-			continue
-		}
-		dir := "/proc/" + entry.Name()
-		var owner syscall.Stat_t
-		if syscall.Stat(dir, &owner) != nil || owner.Uid != uid {
-			continue
-		}
-		data, _ := os.ReadFile(dir + "/stat")
-		stat := string(data) // "pid (name) state parent ...", and a name may hold ")"
-		fields := strings.Fields(stat[strings.LastIndexByte(stat, ')')+1:])
-		if len(fields) > 1 && fields[1] == strconv.Itoa(parent) {
-			children = append(children, pid)
-		}
-	}
-	return children
 }
 
 // openGraph opens graphify's answer. The extractor may have written anything to its output

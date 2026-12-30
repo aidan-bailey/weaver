@@ -35,6 +35,9 @@ jobs:
       - name: Run tests
         run: make test-api
 
+      - name: Check the walls around the code graph's extractor
+        run: make test-code-graph-walls
+
       - name: Run MCP server tests
         run: make test-mcp
 

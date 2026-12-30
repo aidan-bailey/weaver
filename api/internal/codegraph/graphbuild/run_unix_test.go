@@ -55,21 +55,62 @@ func startSleep(t *testing.T, redirect string) (lines string, stopped func()) {
 
 func TestBuild_StopsEverythingAtTheDeadline(t *testing.T) {
 	sleep, stopped := startSleep(t, "")
-	b := newBuilder(t, sample(t), script(t, "echo reading the code\n"+sleep+"wait\n"))
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	start := time.Now()
-	got, err := b.Build(ctx, uuid.New(), "commit")
-	if got != nil || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrExtract) {
-		t.Errorf("Build() = %v, %v; want context.DeadlineExceeded alone", got, err)
+	started := filepath.Join(t.TempDir(), "started")
+	b := newBuilder(t, sample(t), script(t, "echo reading the code\n"+sleep+"touch '"+started+"'\nwait\n"))
+	// The sleep holds the script's output open, so that only its own end lets Build return.
+	b.waitDelay = time.Hour
+	ctx := newEndable()
+	type answer struct {
+		result *Result
+		err    error
 	}
-	if err != nil && !strings.Contains(err.Error(), "reading the code") {
-		t.Errorf("the error does not say what the extractor printed: %v", err)
-	}
-	if took := time.Since(start); took > 5*time.Second {
-		t.Errorf("Build() took %v with a limit of 1 s", took)
+	done := make(chan answer, 1)
+	go func() {
+		got, err := b.Build(ctx, uuid.New(), "commit")
+		done <- answer{got, err}
+	}()
+	waitFor(t, "the extractor to start", func() bool { _, err := os.Stat(started); return err == nil })
+	ctx.end()
+	select {
+	case got := <-done:
+		if got.result != nil || !errors.Is(got.err, context.DeadlineExceeded) || errors.Is(got.err, ErrExtract) {
+			t.Errorf("Build() = %v, %v; want context.DeadlineExceeded alone", got.result, got.err)
+		}
+		if got.err != nil && !strings.Contains(got.err.Error(), "reading the code") {
+			t.Errorf("the error does not say what the extractor printed: %v", got.err)
+		}
+	case <-time.After(20 * time.Second):
+		stopped() // or it holds this test's own output too
+		t.Fatal("Build() waits for the extractor's child after the deadline")
 	}
 	stopped()
+}
+
+// Comments and groups are made after the last byte is read, and take a while in a large graph.
+func TestBuild_NoGraphAfterTheDeadline(t *testing.T) {
+	where := filepath.Join(t.TempDir(), "code")
+	const file = "internal/api/orders.go"
+	b := newBuilder(t, sample(t), script(t, writeSample(t)+`rm "$2/`+file+`" && mkfifo "$2/`+file+`" && echo "$2" >'`+where+"'\n"))
+	ctx, done := newEndable(), make(chan error, 1)
+	go func() {
+		_, err := b.Build(ctx, uuid.New(), "commit")
+		done <- err
+	}()
+	waitFor(t, "the pipe", func() bool { data, _ := os.ReadFile(where); return strings.HasSuffix(string(data), "\n") })
+	code, err := os.ReadFile(where)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// This opens when Build does, to look for comments.
+	pipe, err := os.OpenFile(filepath.Join(strings.TrimSpace(string(code)), file), os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx.end()
+	pipe.Close()
+	if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Build() error = %v, want context.DeadlineExceeded", err)
+	}
 }
 
 func TestBuild_StopsWhatIsLeftAfterANormalEnd(t *testing.T) {
@@ -142,6 +183,44 @@ exit 3
 	}
 }
 
+// A build that ended cleans up under a time of its own, and a cancelled one, which is the worker
+// shutting down, in very little.
+func TestCleanUpTime(t *testing.T) {
+	for name, tt := range map[string]struct {
+		ctx      func() context.Context
+		min, max time.Duration
+	}{
+		"after a normal end":   {func() context.Context { return context.Background() }, 50 * time.Second, time.Minute},
+		"after a deadline":     {func() context.Context { ctx := newEndable(); ctx.end(); return ctx }, 50 * time.Second, time.Minute},
+		"after a cancellation": {cancelled, 0, 5 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, stop := cleanUpTime(tt.ctx())
+			defer stop()
+			if ctx.Err() != nil {
+				t.Fatalf("it has no time at all: %v", ctx.Err())
+			}
+			if tt.max < time.Minute {
+				select {
+				case <-ctx.Done():
+				case <-time.After(tt.max):
+					t.Errorf("it goes on after %v", tt.max)
+				}
+				return
+			}
+			if end, ok := ctx.Deadline(); !ok || time.Until(end) < tt.min || time.Until(end) > tt.max {
+				t.Errorf("it ends in %v, want between %v and %v", time.Until(end), tt.min, tt.max)
+			}
+		})
+	}
+}
+
+func cancelled() context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return ctx
+}
+
 func TestCommand_RunsInItsOwnRoot(t *testing.T) {
 	t.Setenv("PATH", "/worker/bin")
 	for bin, want := range map[string]string{
@@ -210,12 +289,5 @@ func TestBuild_BlockedWithoutRights(t *testing.T) {
 			}
 			mustBeEmpty(t, work)
 		})
-	}
-}
-
-func TestBuild_NoRoot(t *testing.T) {
-	got, err := New(sample(t), Options{Root: filepath.Join(t.TempDir(), "gone")}).Build(context.Background(), uuid.New(), "commit")
-	if got != nil || !errors.Is(err, ErrExtractorMissing) {
-		t.Errorf("Build() = %v, %v; want ErrExtractorMissing", got, err)
 	}
 }

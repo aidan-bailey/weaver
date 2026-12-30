@@ -24,10 +24,11 @@
 
 ## Traps
 
-- **The container must run the test as PID 1**, as the script does. With `--init`, or a shell around it, what the extractor leaves behind is not the test's child and `TestInTheImage_NothingOutlivesTheBuild` can't end it.
+- **The container must run the test as PID 1**, as the script does. With `--init`, or a shell around it, what the extractor leaves behind is not the test's child and can't be reaped, so with a root `Build` refuses with `ErrExtractorBlocked`.
+- **graphify may open no socket and no System V or POSIX message object.** A release that needs one fails in the image with "Permission denied": see `refused` in `api/internal/codegraph/graphbuild/walls_linux.go`, and find out what it wants a network for before you allow it anything.
 - **`nix develop` sets a `TMPDIR` of its own.** A path under `$TMPDIR` written inside it is not the one outside.
 - **The directory given to graphify is always called `repo`.** Its name goes into IDs and through them into the groups, so graphs built by hand under another name have other counts.
 
 ## What the gates won't tell you
 
-`TestExtractorVersion_IsTheLockedOne` and `TestSample_WasRecordedByThatVersion` hold the three versions together and nothing more. The sample is nine small files: it shows a renamed relation, never a slower run, more memory or a worse group. CI runs neither the questions nor the `TestInTheImage_*` tests, so run the script by hand whenever the image's `graphify` stage, the way the extractor is started or a weight changes.
+`TestExtractorVersion_IsTheLockedOne` and `TestSample_WasRecordedByThatVersion` hold the three versions together and nothing more. The sample is nine small files: it shows a renamed relation, never a slower run, more memory or a worse group. CI checks the walls in the image (`make test-code-graph-walls`, on a few files that graphify reads there) and never the questions, so run the script by hand whenever the image's `graphify` stage, the way the extractor is started or a weight changes.

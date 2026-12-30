@@ -1,4 +1,4 @@
-.PHONY: build push help setup setup-shell dev dev-stop dev-db dev-api dev-web dev-worker dev-seed up down logs logs-api migrate migrate-new test test-api test-db test-mcp test-graphiti test-web test-e2e test-e2e-dev test-e2e-report test-storage-migration check-env check-tools check-tools-api check-tools-web check-toolchain check-gofmt check-air release build-mcp build-mcp-linux build-mcp-darwin build-mcp-windows build-mcpb build-worker lint-ci lint-docs
+.PHONY: build push help setup setup-shell dev dev-stop dev-db dev-api dev-web dev-worker dev-seed up down logs logs-api migrate migrate-new test test-api test-db test-code-graph-walls test-mcp test-graphiti test-web test-e2e test-e2e-dev test-e2e-report test-storage-migration check-env check-tools check-tools-api check-tools-web check-toolchain check-gofmt check-air release build-mcp build-mcp-linux build-mcp-darwin build-mcp-windows build-mcpb build-worker lint-ci lint-docs
 
 # Required environment variables (checked by sourcing .env)
 REQUIRED_VARS := POSTGRES_USER POSTGRES_PASSWORD MINIO_ROOT_USER MINIO_ROOT_PASSWORD JWT_SECRET DATABASE_URL STORAGE_ACCESS_KEY STORAGE_SECRET_KEY
@@ -404,6 +404,10 @@ test-api: check-tools-api check-gofmt ## Run Go API tests
 
 test-db: check-tools-api ## Run the DB-backed Go tests (TestDB_*) against a throwaway Postgres container (Docker)
 	bash scripts/db-test.sh
+
+test-code-graph-walls: check-tools-api ## Check the walls around graphify in the worker's image, built from the tree (Docker)
+	docker build -f docker/Dockerfile.worker --build-arg GOPROXY -t weaver-worker:code-graph-walls api
+	bash scripts/ask-code-graphs.sh --walls weaver-worker:code-graph-walls
 
 test-mcp: check-tools-api ## Run Go MCP server tests
 	@echo ""

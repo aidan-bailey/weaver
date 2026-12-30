@@ -3,11 +3,13 @@
 package graphbuild
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -69,7 +71,9 @@ type Result struct {
 type Builder struct {
 	mirror Exporter
 	opts   Options
-	turn   chan struct{} // held by the build that runs
+	turn   chan struct{} // held by the build that runs, and by a sweep
+
+	waitDelay time.Duration // how long an extractor's output may stay open after its end
 }
 
 // New returns a Builder over the repositories of mirror. A Root is one process's alone: a build
@@ -84,14 +88,15 @@ func New(mirror Exporter, opts Options) *Builder {
 	if abs, err := filepath.Abs(opts.TempDir); err == nil {
 		opts.TempDir = abs
 	}
-	return &Builder{mirror: mirror, opts: opts, turn: make(chan struct{}, 1)}
+	return &Builder{mirror: mirror, opts: opts, turn: make(chan struct{}, 1), waitDelay: 3 * time.Second}
 }
 
 // Build builds the graph of a commit. ctx carries the time limit. A commit without code gives a
 // graph without nodes.
 //
 // graphify parses code that nobody reviewed, so once it has started, it and what it wrote are
-// hostile: see command for its walls, endStrays for what is left of it and openGraph for its answer.
+// hostile. Its walls are in command and walls_linux.go, what it leaves is removed by remove.go,
+// and its answer is opened by openGraph.
 func (b *Builder) Build(ctx context.Context, repoID uuid.UUID, commit string) (result *Result, err error) {
 	if !canExtract {
 		return nil, ErrExtractorMissing
@@ -104,20 +109,22 @@ func (b *Builder) Build(ctx context.Context, repoID uuid.UUID, commit string) (r
 		return nil, fmt.Errorf("waiting for another build: %w", ctx.Err())
 	}
 
-	// What an earlier build could not end would read this one's code, so no code is written before
-	// it is gone.
+	// First of all, and before any code is written, which something of an earlier build could read.
 	if b.opts.Root != "" {
-		if err := endStrays(extractorID); err != nil {
-			return nil, fmt.Errorf("%w: in an earlier build: %v", ErrExtract, err)
+		if err := enterRoot(); err != nil {
+			return nil, err
 		}
 	}
-	w, err := b.newWork()
+	w, err := b.newWork(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
-		if left := w.remove(); left != nil {
-			result, err = nil, errors.Join(err, fmt.Errorf("removing a build's files: %w", left))
+		if left := w.remove(ctx); left != nil {
+			if err == nil {
+				err = ErrExtract
+			}
+			result, err = nil, fmt.Errorf("%w: removing the build's files: %v", err, left)
 		}
 	}()
 
@@ -145,11 +152,28 @@ func (b *Builder) Build(ctx context.Context, repoID uuid.UUID, commit string) (r
 		return nil, err
 	}
 	defer answer.Close()
-	result.Graph, err = codegraph.FromGraphify(io.LimitReader(answer, maxGraphJSON), w.code.FS(), files)
+	reader := &contextReader{ctx: ctx, r: io.LimitReader(answer, maxGraphJSON)}
+	result.Graph, err = codegraph.FromGraphify(reader, w.code.FS(), files)
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("reading graphify's answer: %w", err)
 	}
 	return result, nil
+}
+
+// contextReader ends the reading of r with a context.
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c *contextReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 func codeOf(files []string) []string {
@@ -163,8 +187,15 @@ func codeOf(files []string) []string {
 }
 
 // Sweep removes the directories that builds left behind in a crash, once they are olderThan old.
-func (b *Builder) Sweep(olderThan time.Duration) error {
-	if err := removeIn(b.workDir(), workPrefix, olderThan); err != nil {
+// While a build runs it does nothing: with a root, the build has done it.
+func (b *Builder) Sweep(ctx context.Context, olderThan time.Duration) error {
+	select {
+	case b.turn <- struct{}{}:
+		defer func() { <-b.turn }()
+	default:
+		return nil
+	}
+	if err := removeOld(ctx, b.workDir(), workPrefix, olderThan); err != nil {
 		return fmt.Errorf("sweeping code graph builds: %w", err)
 	}
 	return nil
@@ -179,38 +210,37 @@ func (b *Builder) workDir() string {
 }
 
 // emptyRoot removes what other builds may have left where the next extractor could read it: their
-// directories, and what is in /dev/shm, the one other place where an extractor can write.
-func (b *Builder) emptyRoot() error {
+// directories, and what is in /dev/shm, the one other place where an extractor can write files.
+// What would be neither a file nor a process, refuseCalls keeps it from making.
+func (b *Builder) emptyRoot(ctx context.Context) error {
 	if b.opts.Root == "" {
 		return nil
 	}
-	return errors.Join(
-		removeIn(b.workDir(), workPrefix, 0),
-		removeIn(filepath.Join(b.opts.Root, "dev", "shm"), "", 0),
+	return cmp.Or( // the first error, but both are emptied
+		removeOld(ctx, b.workDir(), workPrefix, math.MinInt64), // the extractor can set any time on its files
+		removeAllIn(ctx, filepath.Join(b.opts.Root, "dev", "shm")),
 	)
 }
 
-// removeIn removes what stands in dir under a name with the prefix, once it is olderThan old.
-func removeIn(dir, prefix string, olderThan time.Duration) error {
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	errs := []error{err}
-	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), prefix) {
-			continue
+// cleanUpTime is the time to remove a build's files in: a minute, since the build's own may be
+// over, or two seconds from when it is cancelled, which is the worker shutting down. With a root
+// the next build removes what is left.
+func cleanUpTime(build context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(build), time.Minute)
+	stop := context.AfterFunc(build, func() {
+		if !errors.Is(build.Err(), context.Canceled) {
+			return
 		}
-		// Without an age, all of it: the extractor can set any time on its files.
-		if olderThan > 0 {
-			info, err := entry.Info()
-			if err != nil || time.Since(info.ModTime()) < olderThan {
-				continue
-			}
+		select {
+		case <-ctx.Done():
+		case <-time.After(2 * time.Second):
+			cancel()
 		}
-		errs = append(errs, os.RemoveAll(filepath.Join(dir, entry.Name())))
+	})
+	return ctx, func() {
+		stop()
+		cancel()
 	}
-	return errors.Join(errs...)
 }
 
 // work is the directory of one build. It and the code's stay the worker's, so that an extractor
@@ -218,11 +248,11 @@ func removeIn(dir, prefix string, olderThan time.Duration) error {
 type work struct {
 	name      string // in the builder's workDir
 	code, out *os.Root
-	remove    func() error
+	remove    func(build context.Context) error
 }
 
 // newWork makes the directory of a build.
-func (b *Builder) newWork() (*work, error) {
+func (b *Builder) newWork(ctx context.Context) (*work, error) {
 	rooted := b.opts.Root != ""
 	failed := func(err error) error {
 		switch {
@@ -233,7 +263,7 @@ func (b *Builder) newWork() (*work, error) {
 		}
 		return fmt.Errorf("making a directory for the build: %w", err)
 	}
-	if err := b.emptyRoot(); err != nil {
+	if err := b.emptyRoot(ctx); err != nil {
 		return nil, failed(err)
 	}
 	dir, err := os.MkdirTemp(b.workDir(), workPrefix) // of mode 0700
@@ -241,16 +271,22 @@ func (b *Builder) newWork() (*work, error) {
 		return nil, failed(err)
 	}
 	w := &work{name: filepath.Base(dir)}
-	w.remove = func() error {
+	w.remove = func(build context.Context) error {
 		for _, root := range []*os.Root{w.code, w.out} {
 			if root != nil {
 				root.Close()
 			}
 		}
-		return errors.Join(os.RemoveAll(dir), b.emptyRoot())
+		ctx, stop := cleanUpTime(build)
+		defer stop()
+		if err := remove(ctx, b.workDir(), w.name); err != nil {
+			return err
+		}
+		return b.emptyRoot(ctx)
 	}
 	if err := w.fill(dir, rooted); err != nil {
-		return nil, errors.Join(failed(err), w.remove())
+		_ = w.remove(ctx) // no code is in it yet
+		return nil, failed(err)
 	}
 	return w, nil
 }

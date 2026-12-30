@@ -323,9 +323,90 @@ func TestBuild_OneAtATime(t *testing.T) {
 	if _, err := os.Stat(started); err == nil {
 		t.Error("the second build started its extractor beside the first")
 	}
+	// Nor does a sweep, whatever the age of what it finds, touch the work of a build that runs.
+	if err := b.Sweep(context.Background(), 0); err != nil {
+		t.Errorf("Sweep() error = %v", err)
+	}
+	if work, err := os.ReadDir(b.opts.TempDir); err != nil || len(work) != 1 {
+		t.Errorf("a sweep left %v, %v; want the running build's directory", work, err)
+	}
 	stop()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Errorf("the first Build() gave %v, want context.Canceled", err)
+	}
+}
+
+// Wherever in a build its context ends, the answer is the context's error alone.
+func TestBuild_ContextEndsAnywhere(t *testing.T) {
+	bin := script(t, writeSample(t))
+	for looks := range 1000 {
+		ctx := &countdown{Context: context.Background(), left: looks}
+		got, err := newBuilder(t, sample(t), bin).Build(ctx, uuid.New(), "commit")
+		if err == nil {
+			if looks < 10 || got.Graph == nil {
+				t.Errorf("Build() = %+v after %d looks at the context", got, looks)
+			}
+			return
+		}
+		if got != nil || !errors.Is(err, context.Canceled) || errors.Is(err, ErrExtract) {
+			t.Fatalf("ended after %d looks: Build() = %v, %v; want context.Canceled alone", looks, got, err)
+		}
+	}
+	t.Error("it never ended well")
+}
+
+func TestBuild_CleanUpFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes it")
+	}
+	b := New(sample(t), Options{Bin: script(t, writeSample(t)+`chmod 0555 "$2/../.."`+"\n"), TempDir: t.TempDir()})
+	t.Cleanup(func() { _ = os.Chmod(b.opts.TempDir, 0o755) })
+	got, err := b.Build(context.Background(), uuid.New(), "commit")
+	if got != nil || !errors.Is(err, ErrExtract) || strings.Contains(err.Error(), "\n") {
+		t.Errorf("Build() = %v, %q; want ErrExtract on one line", got, err)
+	}
+	if err := b.Sweep(context.Background(), 0); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("Sweep() error = %v, want os.ErrPermission", err)
+	}
+	if err := os.Chmod(b.opts.TempDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Sweep(context.Background(), 0); err != nil {
+		t.Errorf("Sweep() error = %v", err)
+	}
+	mustBeEmpty(t, b.opts.TempDir)
+}
+
+func TestContextReader_StopsWithItsContext(t *testing.T) {
+	ctx := newEndable()
+	reader := &contextReader{ctx: ctx, r: strings.NewReader("graph")}
+	if n, err := reader.Read(make([]byte, 2)); n != 2 || err != nil {
+		t.Errorf("Read() = %d, %v; want 2 bytes", n, err)
+	}
+	ctx.end()
+	if n, err := reader.Read(make([]byte, 2)); n != 0 || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Read() after the end = %d, %v; want context.DeadlineExceeded", n, err)
+	}
+}
+
+// endable is a context whose deadline passes when the test says so.
+type endable struct {
+	context.Context
+	done chan struct{}
+}
+
+func newEndable() *endable { return &endable{Context: context.Background(), done: make(chan struct{})} }
+
+func (e *endable) end() { close(e.done) }
+
+func (e *endable) Done() <-chan struct{} { return e.done }
+
+func (e *endable) Err() error {
+	select {
+	case <-e.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
 	}
 }
 
@@ -349,7 +430,7 @@ func TestSweep(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := New(nil, tt.opts)
-			if err := b.Sweep(time.Hour); err != nil {
+			if err := b.Sweep(context.Background(), time.Hour); err != nil {
 				t.Errorf("Sweep() without a directory: %v", err)
 			}
 			for _, made := range []string{workPrefix + "old/repo/a", workPrefix + "new/repo", "another-old"} {
@@ -363,7 +444,7 @@ func TestSweep(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := b.Sweep(time.Hour); err != nil {
+			if err := b.Sweep(context.Background(), time.Hour); err != nil {
 				t.Errorf("Sweep() error = %v", err)
 			}
 			var left []string

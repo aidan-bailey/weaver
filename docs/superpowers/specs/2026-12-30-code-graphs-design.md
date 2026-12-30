@@ -237,22 +237,39 @@ wanted.
    - Its environment is built from scratch: a path, a temporary home and a locale. No secret of the
      worker's is in it.
    - With `GRAPHIFY_ROOT` set, as in the worker's image, it runs as `nobody` inside that directory
-     (`SysProcAttr` with `Chroot`, `Credential` and `Setpgid`), and the export is written there. It
-     has the worker's network, but nothing to sign in anywhere with. Its work directory has mode 0755
-     there, since `nobody` has to enter it, and 0700 without a root, where other users share the
-     temporary directory.
-   - If that is refused, the build fails with `code_graph_extractor_blocked`. It never falls back to
+     (`SysProcAttr` with `Chroot`, `Credential` and `Setpgid`), and the export is written there. Its
+     work directory has mode 0755 there, since `nobody` has to enter it, and 0700 without a root, where
+     other users share the temporary directory.
+   - It has no network, with a root or without. The worker reaches NATS and FalkorDB, which take no
+     password in `docker-compose.yml`: code that broke into graphify could publish events there, read
+     the agents' memories and send a private repository out. A seccomp filter refuses it every socket. The
+     worker sets it on the thread that starts graphify, so it holds for graphify and all it starts, and
+     for no other thread of the worker. It needs no rights. graphify's graph is the same byte for byte.
+   - The same filter refuses it System V shared memory, semaphores and message queues, and POSIX message
+     queues. Those belong to no process and no directory, so the next extractor could read them after
+     everything else of this one is gone. It also refuses the calls of another architecture, which
+     have other numbers. When the filter can't be set, the build fails with
+     `code_graph_extractor_blocked`. It is for Linux on amd64 and arm64: on another Unix graphify runs
+     without it, and a root is refused.
+   - If the root is refused, the build fails with `code_graph_extractor_blocked`. It never falls back to
      running outside the directory. Docker's default rights allow it. A container that drops
-     `SYS_CHROOT`, `SETUID`, `SETGID` or `CHOWN`, or runs as another user, doesn't, and one that drops
-     `KILL` could not end a build that runs too long.
+     `SYS_CHROOT`, `SETUID`, `SETGID` or `CHOWN` doesn't, and one that drops `KILL` could not end a build
+     that runs too long. The worker must also be root and PID 1 in its container, which it looks at before
+     anything else: only then is every process of `nobody` it sees an extractor's.
    - Without `GRAPHIFY_ROOT` (an install without Docker) it runs as the worker's own user, with the
      clean environment.
    - It is the first process the kernel kills when memory runs out, as git is today. It has no
      `/proc`, so the worker writes its `oom_score_adj` from outside, right after the start.
    - It has `CODE_GRAPH_TIMEOUT` (5 minutes), after which the whole group is killed.
    - Nothing of it outlives the build, or it could read the next repository's code. The group is killed
-     after a normal end too, and with a root so is what left the group, which becomes a child of the
-     worker, PID 1 in its container. The root's `/dev/shm` is emptied with the work directory.
+     after a normal end too. With a root so is what left the group: a thread of the worker takes
+     `nobody`'s rights and sends one signal to all that `nobody` runs, which no fork escapes, and the
+     worker, PID 1, reaps them. `nobody` may have 2,048 processes, so that they can't fill the container
+     before that. The root's `/dev/shm` is emptied with the work directory. Before it writes any code,
+     each build with a root does all of this again, for what a crash left.
+   - What it leaves is removed a level at a time, with a few megabytes of memory: a deep enough tree
+     would end the worker if it were removed by recursion. That has a minute, or two seconds when the
+     worker shuts down.
    - The version in its output must be the pinned one, or the build fails with
      `code_graph_extractor_version`.
 3. **Trim.** Weaver reads `graph.json` as a stream and keeps what the tools and the page use, with
@@ -261,6 +278,14 @@ wanted.
    `rationale` node). With 200, one of the fifteen questions lost its answer; 400 adds 0.05 MB to
    weaver's graph. From the interface links it keeps, it adds one "implemented by" link between
    the interface and the type.
+   - Reading stops with `code_graph_too_large` past 400,000 nodes; 2,300,000 links, those it adds
+     included; 40 MB of IDs, paths, names and docstrings, the type's name in each method's included; or
+     8 MB for one value in the file. Each is at least 25 times what weaver needs. The worst file found
+     that keeps within them takes under 500 MB of the worker's 1 GB. A graph whose nodes, links and
+     comments already pass what may be stored (section 4) is refused before its groups are made.
+   - A node whose ID is over 500 bytes and a link whose relation is over 50 are left out, since every
+     answer repeats them. The longest in the three repositories have 120 and 14 bytes.
+   - Reading stops at the build's time limit too.
 4. **Mend and name the groups.** graphify groups the nodes before the trim, so a group that held
    together through `uuid.UUID` is left in pieces. The largest piece keeps the group, any other piece
    of ten or more nodes becomes a group, and a smaller one joins the group it has the most links with.

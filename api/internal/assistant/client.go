@@ -101,6 +101,21 @@ func (e *answerError) Error() string {
 	return fmt.Sprintf("the assistant runner answered %d %q", e.status, e.code)
 }
 
+// IsRefusal reports whether err is the runner's refusal of a request that the
+// same request would get again: a 4xx no sentinel stands for, unless it asks the
+// caller to try later.
+func IsRefusal(err error) bool {
+	var ae *answerError
+	if !errors.As(err, &ae) {
+		return false
+	}
+	switch ae.status {
+	case http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests:
+		return false
+	}
+	return ae.status >= 400
+}
+
 // statusError maps a non-2xx response to a sentinel, or an answerError.
 func statusError(resp *http.Response) error {
 	if resp.StatusCode == http.StatusUnauthorized {

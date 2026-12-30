@@ -36,6 +36,12 @@ const (
 	// assistantDeliverRetry is when a delivery that could not be made is tried
 	// again.
 	assistantDeliverRetry = 5 * time.Second
+	// assistantAcceptTimeout bounds storing a waiting message, which goes on when
+	// the send's own ctx has ended.
+	assistantAcceptTimeout = 5 * time.Second
+	// assistantLiveAsks is how often a delivery asks the runner what a process
+	// does while events keep overtaking the answer.
+	assistantLiveAsks = 3
 )
 
 var (
@@ -50,6 +56,8 @@ var (
 	// errAssistantChatRestarted says the turn a message was to wait for went
 	// with its chat's state (New chat, a close). It never leaves the service.
 	errAssistantChatRestarted = errors.New("the assistant chat started over")
+	// errAssistantAnswerOutdated never leaves the service either.
+	errAssistantAnswerOutdated = errors.New("the assistant runner's answers were older than its events")
 )
 
 // AssistantWaitingView is a waiting message as the panel shows it. State is
@@ -219,11 +227,21 @@ func (s *AssistantService) addWaiting(ctx context.Context, c *assistantConv, tur
 	m := model.AssistantWaitingMessage{ConversationID: c.id, UserID: c.user, Mode: in.Mode, State: model.AssistantWaitingHeld,
 		Content: mustJSON(turn.content), Line: turn.line, Request: mustJSON(in)}
 	first := in.Mode == model.AssistantModeNow
+	// From here on the browser going away changes nothing: a message that is
+	// stored is always announced and delivered.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), assistantAcceptTimeout)
+	defer cancel()
 	if err := s.repo.AddWaiting(ctx, &m, first); err != nil {
 		return nil, fmt.Errorf("adding a waiting assistant message: %w", err)
 	}
-	// Accepted: the browser going away changes nothing from here on.
-	s.publishWaiting(context.WithoutCancel(ctx), c.id)
+	s.mu.Lock()
+	if !st.turnInFlight {
+		// The turn ended meanwhile: keep it for m, as its end would have, so no
+		// tab reads the chat as idle before m goes.
+		st.turnInFlight, st.procFree = true, true
+	}
+	s.mu.Unlock()
+	s.publishWaiting(ctx, c.id)
 
 	at := len(rows)
 	if first {
@@ -242,12 +260,14 @@ func (s *AssistantService) addWaiting(ctx context.Context, c *assistantConv, tur
 
 // publishWaiting tells every tab of conv its whole list of waiting messages,
 // and whether the chat is busy. A turn that was kept in flight for a waiting
-// message ends here when none is left to go, whatever took it from the list.
+// message ends here when none is left to go, whatever took it from the list. A
+// failed read is tried again by a later delivery.
 // Call it holding conv's view lock, after the change.
 func (s *AssistantService) publishWaiting(ctx context.Context, conv uuid.UUID) {
 	rows, err := s.repo.ListWaiting(ctx, conv)
 	if err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("conversation_id", conv.String()).Msg("listing waiting assistant messages")
+		s.deliverLater(conv)
 		return
 	}
 	busy := false
@@ -279,10 +299,13 @@ type waitingStep struct {
 	taken *model.AssistantMessage
 	// changed says the list has changed, and is to be published.
 	changed bool
-	// keeps says a message goes to the process the event frees.
+	// keeps says a message goes to the process the event frees, or may.
 	keeps bool
-	// next says another message may go now.
+	// next says another message may go now, or that recheck is set.
 	next bool
+	// recheck says a query failed, so the next delivery must ask the runner what
+	// became of the messages: no later event may tell.
+	recheck bool
 }
 
 // stepWaiting applies ev to conv's waiting messages. opening says ev is about
@@ -314,8 +337,8 @@ func (s *AssistantService) stepWaiting(ctx context.Context, conv uuid.UUID, ev a
 		}
 		var rows []model.AssistantWaitingMessage
 		rows, err = s.repo.ListWaiting(ctx, conv)
-		step.keeps = keepsTurn(rows)
-		step.next = step.keeps || err != nil // deliver tries a failed read again
+		step.keeps = err != nil || keepsTurn(rows)
+		step.next = step.keeps
 	case assistant.EventProcessExited:
 		// A process ends its turn before it exits. One that exits while the
 		// state has a turn running is the process before this turn's, and what
@@ -325,6 +348,7 @@ func (s *AssistantService) stepWaiting(ctx context.Context, conv uuid.UUID, ev a
 		}
 	}
 	if err != nil {
+		step.next, step.recheck = true, true
 		log.Ctx(ctx).Error().Err(err).Str("conversation_id", conv.String()).Str("event", string(ev.Type)).
 			Msg("following the waiting assistant messages")
 	}
@@ -348,21 +372,91 @@ func (s *AssistantService) failLine(ctx context.Context, conv, line uuid.UUID) (
 	return true, nil
 }
 
-// failWaiting fails every message of conv that has not been read, for a process
-// that is gone. Call it holding the conv lock and not the view lock.
-func (s *AssistantService) failWaiting(ctx context.Context, conv uuid.UUID) {
+// settleWaiting decides what became of conv's written messages from lc, what the
+// runner says of the chat now, for when the events that tell it can have been
+// missed. lc is nil when the process is gone or is not followed: every message
+// that was not read fails. Otherwise a line the runner doesn't know never
+// arrived, and its message is held again; a cancelled one fails; one that was
+// read is taken into the transcript, as its event does, once the state has
+// handled every event the runner had at lc. Until then coming is true and the
+// message stays, as one still queued does, for the events to bring.
+//
+// Call it holding the conv lock, so no write is under way, and not the view
+// lock. An error is for the caller to try again (deliverLater).
+func (s *AssistantService) settleWaiting(ctx context.Context, conv uuid.UUID, lc *assistant.LiveConversation) (coming bool, err error) {
 	view := s.viewLock(conv)
 	view.Lock()
 	defer view.Unlock()
-	failed, err := s.repo.FailWaiting(ctx, conv, uuid.Nil)
+	changed := false
+	defer func() {
+		if changed {
+			s.publishWaiting(ctx, conv)
+		}
+	}()
+	if lc == nil {
+		if changed, err = s.repo.FailWaiting(ctx, conv, uuid.Nil); err != nil {
+			return false, fmt.Errorf("failing the waiting assistant messages: %w", err)
+		}
+		return false, nil
+	}
+	rows, err := s.repo.ListWaiting(ctx, conv)
 	if err != nil {
-		log.Ctx(ctx).Error().Err(err).Str("conversation_id", conv.String()).Msg("failing the waiting assistant messages")
-		s.deliverLater(conv)
-		return
+		return false, fmt.Errorf("listing waiting assistant messages: %w", err)
 	}
-	if failed {
-		s.publishWaiting(ctx, conv)
+	s.mu.Lock()
+	st := s.states[conv]
+	handled := st != nil && st.lastSeq >= lc.LastSeq
+	s.mu.Unlock()
+	for _, m := range rows {
+		if m.LineID == nil {
+			continue
+		}
+		switch lineState(lc, m.LineID.String()) {
+		case "":
+			if !isHanded(m) {
+				continue // held already; its line id does no harm
+			}
+			err = s.repo.SetWaitingState(ctx, m.ID, model.AssistantWaitingHeld, nil)
+			changed = changed || err == nil
+		case assistant.LineCancelled:
+			err = s.repo.SetWaitingState(ctx, m.ID, model.AssistantWaitingFailed, nil)
+			changed = changed || err == nil
+		case assistant.LineStarted, assistant.LineEnded:
+			if !handled {
+				coming = true
+				continue
+			}
+			var taken *model.AssistantMessage
+			if taken, err = s.repo.TakeWaiting(ctx, conv, *m.LineID); taken != nil {
+				s.mu.Lock()
+				st.readMessage(taken)
+				s.mu.Unlock()
+				s.publishUserMessage(conv, taken)
+				changed = true
+			}
+		}
+		if err != nil {
+			return coming, fmt.Errorf("settling a waiting assistant message: %w", err)
+		}
 	}
+	return coming, nil
+}
+
+// lineState is what lc says of a line, "" when it doesn't list it.
+func lineState(lc *assistant.LiveConversation, line string) string {
+	for _, l := range lc.Lines {
+		if l.ID == line {
+			return l.State
+		}
+	}
+	return ""
+}
+
+// readMessage makes m, a waiting message Claude Code has read, part of the busy
+// stretch, whose judgement is told the last one. Call it holding
+// AssistantService.mu.
+func (st *assistantState) readMessage(m *model.AssistantMessage) {
+	st.turnFrom, st.turnPrompt = attention.FromPerson, userContent(m.Content).prompt()
 }
 
 // startDeliver runs deliver in the background.
@@ -375,12 +469,13 @@ func (s *AssistantService) startDeliver(conv uuid.UUID) {
 }
 
 // deliverLater runs deliver again in assistantDeliverRetry, once however often
-// it is asked before then.
+// it is asked before then, and has the next delivery ask the runner. Call it
+// after any failure that can leave a message unmoved.
 func (s *AssistantService) deliverLater(conv uuid.UUID) {
 	s.mu.Lock()
 	st := s.state(conv)
 	armed := st.retryArmed
-	st.retryArmed = true
+	st.retryArmed, st.recheck = true, true
 	s.mu.Unlock()
 	if armed {
 		return
@@ -420,12 +515,22 @@ func (s *AssistantService) deliver(ctx context.Context, conv uuid.UUID) {
 }
 
 // knowsProcess makes sure of what conv's process does before a message is
-// handed to it, and reports whether one may be. With a turn in flight the
-// events tell. With none a send may just have failed, and the runner may be
-// busy all the same, so the runner is asked; a chat whose process is gone, or
-// is not followed, fails its messages. Call it holding the conv lock.
+// handed to it, and reports whether one may be. While a turn runs the events
+// tell. The runner is asked when none does (a send may just have failed, with
+// the runner busy all the same), when the turn is only kept for a waiting
+// message, and after a failure, which can have left a message nothing else
+// would move. A kept turn with no message left to go ends here. Call it holding
+// the conv lock.
 func (s *AssistantService) knowsProcess(ctx context.Context, conv uuid.UUID) bool {
-	if s.busyState(conv) != nil {
+	var running, kept, recheck bool
+	s.mu.Lock()
+	if st := s.states[conv]; st != nil {
+		running, kept = st.turnInFlight && !st.procFree, st.turnInFlight && st.procFree
+		// Cleared before the runner is asked: a failure from here on sets it again.
+		recheck, st.recheck = st.recheck, false
+	}
+	s.mu.Unlock()
+	if running && !recheck {
 		return true
 	}
 	rows, err := s.repo.ListWaiting(ctx, conv)
@@ -434,28 +539,67 @@ func (s *AssistantService) knowsProcess(ctx context.Context, conv uuid.UUID) boo
 		s.deliverLater(conv)
 		return false
 	}
-	if !slices.ContainsFunc(rows, func(m model.AssistantWaitingMessage) bool { return m.State != model.AssistantWaitingFailed }) {
+	if !keepsTurn(rows) {
+		if kept || recheck {
+			s.republishWaiting(ctx, conv)
+		}
 		return false
 	}
-	live, err := s.runner.Live(ctx)
+	lc, err := s.askProcess(ctx, conv, running)
 	if err != nil {
 		log.Ctx(ctx).Warn().Err(err).Str("conversation_id", conv.String()).Msg("asking the runner before a waiting message goes")
 		s.deliverLater(conv)
 		return false
 	}
-	lc := liveConversation(live, conv)
-	s.mu.Lock()
-	st := s.states[conv]
-	followed := lc != nil && st != nil && st.consumer != nil && st.epoch == live.Epoch
-	// Events handled since the runner answered know better than the answer.
-	if followed && st.lastSeq <= lc.LastSeq {
-		st.procFree = !lc.TurnInFlight
+	coming, err := s.settleWaiting(ctx, conv, lc)
+	if err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("conversation_id", conv.String()).Msg("settling the waiting assistant messages")
 	}
-	s.mu.Unlock()
-	if !followed {
-		s.failWaiting(ctx, conv)
+	if err != nil || coming && recheck { // the event may be one whose handling failed
+		s.deliverLater(conv)
+		return false
 	}
-	return followed
+	if recheck {
+		s.republishWaiting(ctx, conv) // the failure can have been the last publish
+	}
+	return lc != nil
+}
+
+// askProcess is conv's process as the runner tells it, nil when it is gone or is
+// not followed. Unless a turn is running, which the events follow, it notes
+// whether the process is free. Events handled since the runner answered make the
+// answer out of date, so it asks again, assistantLiveAsks times at most.
+func (s *AssistantService) askProcess(ctx context.Context, conv uuid.UUID, running bool) (*assistant.LiveConversation, error) {
+	for range assistantLiveAsks {
+		live, err := s.runner.Live(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("listing the runner's conversations: %w", err)
+		}
+		lc := liveConversation(live, conv)
+		s.mu.Lock()
+		st := s.states[conv]
+		if lc == nil || st == nil || st.consumer == nil || st.epoch != live.Epoch {
+			s.mu.Unlock()
+			return nil, nil
+		}
+		current := running || st.lastSeq <= lc.LastSeq
+		if current && !running {
+			st.procFree = !lc.TurnInFlight
+		}
+		s.mu.Unlock()
+		if current {
+			return lc, nil
+		}
+	}
+	return nil, errAssistantAnswerOutdated
+}
+
+// republishWaiting is publishWaiting for a caller without the view lock.
+func (s *AssistantService) republishWaiting(ctx context.Context, conv uuid.UUID) {
+	view := s.viewLock(conv)
+	view.Lock()
+	defer view.Unlock()
+	s.publishWaiting(ctx, conv)
 }
 
 // handNext marks conv's next waiting message as handed, under the line id it is
@@ -489,17 +633,13 @@ func (s *AssistantService) markHanded(ctx context.Context, conv uuid.UUID) (m *m
 		s.deliverLater(conv)
 		return nil, nil, 0
 	}
-	next, kept := -1, false
+	next := -1
 	s.mu.Lock()
 	if st = s.states[conv]; st != nil && st.run == nil {
 		next = nextWaiting(rows, st.procFree, len(st.pending) > 0, st.opening != nil)
-		kept = st.keptFor(rows)
 	}
 	s.mu.Unlock()
 	if next < 0 {
-		if kept {
-			s.publishWaiting(ctx, conv)
-		}
 		return nil, nil, 0
 	}
 	m = &rows[next]
@@ -523,7 +663,8 @@ func (s *AssistantService) markHanded(ctx context.Context, conv uuid.UUID) (m *m
 }
 
 // writeFailed decides what becomes of m, whose write answered err: on doubt it
-// is never written a second time under another line id. The process may have
+// is never written a second time under another line id, and one the runner would
+// refuse again fails, so the next can go. The process may have
 // read or lost m meanwhile, and then its row is left alone. Call it holding the
 // conv lock.
 func (s *AssistantService) writeFailed(ctx context.Context, conv uuid.UUID, m *model.AssistantWaitingMessage, err error) {
@@ -531,23 +672,29 @@ func (s *AssistantService) writeFailed(ctx context.Context, conv uuid.UUID, m *m
 		return // the API stops: the row stays handed for the next start to sort out
 	}
 	log.Ctx(ctx).Warn().Err(err).Str("conversation_id", conv.String()).Msg("handing a waiting message to the assistant runner")
-	if errors.Is(err, assistant.ErrNoConversation) {
-		s.failWaiting(ctx, conv)
-		return
-	}
+	state := model.AssistantWaitingHeld
 	var keep *uuid.UUID // the line id the row keeps
-	live, lerr := s.runner.Live(ctx)
-	if lerr != nil {
-		keep = m.LineID
-	} else {
+	gone := errors.Is(err, assistant.ErrNoConversation)
+	if !gone {
+		live, lerr := s.runner.Live(ctx)
 		lc := liveConversation(live, conv)
-		if lc == nil {
-			s.failWaiting(ctx, conv)
-			return
-		}
-		if slices.ContainsFunc(lc.Lines, func(l assistant.LiveLine) bool { return l.ID == m.LineID.String() }) {
+		switch {
+		case lerr != nil:
+			keep = m.LineID
+		case lc == nil:
+			gone = true
+		case lineState(lc, m.LineID.String()) != "":
 			return // it arrived: its events follow
+		case assistant.IsRefusal(err):
+			state = model.AssistantWaitingFailed
 		}
+	}
+	if gone {
+		if _, err := s.settleWaiting(ctx, conv, nil); err != nil {
+			log.Ctx(ctx).Error().Err(err).Str("conversation_id", conv.String()).Msg("settling the waiting assistant messages")
+			s.deliverLater(conv)
+		}
+		return
 	}
 	view := s.viewLock(conv)
 	view.Lock()
@@ -559,14 +706,19 @@ func (s *AssistantService) writeFailed(ctx context.Context, conv uuid.UUID, m *m
 		}) {
 			return
 		}
-		err = s.repo.SetWaitingState(ctx, m.ID, model.AssistantWaitingHeld, keep)
+		err = s.repo.SetWaitingState(ctx, m.ID, state, keep)
 	}
 	if err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("conversation_id", conv.String()).Msg("taking back a waiting assistant message")
+		s.deliverLater(conv)
 		return
 	}
 	s.publishWaiting(ctx, conv)
-	s.deliverLater(conv)
+	if state == model.AssistantWaitingFailed {
+		s.startDeliver(conv)
+	} else {
+		s.deliverLater(conv)
+	}
 }
 
 // liveConversation is conv's entry in l, nil when it has no process.

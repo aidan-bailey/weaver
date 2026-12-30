@@ -304,6 +304,7 @@ type assistantState struct {
 	restart    bool              // a Send wants the ending consumer to keep reading
 	run        *assistantRunMark // the run whose turn this is, if any
 	retryArmed bool              // a timer will run deliver again
+	recheck    bool              // the next delivery asks the runner what became of the waiting messages
 
 	// approvalNotified says this stretch of pending approvals (from the first
 	// request to the list emptying) has already buzzed the owner.
@@ -2347,6 +2348,7 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 	free := false // ev leaves the process with nothing to do
 	s.mu.Lock()
 	st.lastSeq = ev.Seq
+	st.recheck = st.recheck || step.recheck
 	switch ev.Type {
 	case assistant.EventTextDelta:
 		st.partial.WriteString(ev.Text)
@@ -2375,9 +2377,8 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 			st.procFree = false
 		}
 		if m := step.taken; m != nil {
-			// The message is part of the stretch, whose judgement is told the last.
 			st.turnInFlight = true
-			st.turnFrom, st.turnPrompt = attention.FromPerson, userContent(m.Content).prompt()
+			st.readMessage(m)
 		}
 	case assistant.EventTurnDone:
 		st.endTurn(ev.Stopped)

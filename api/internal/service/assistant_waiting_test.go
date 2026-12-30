@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -137,6 +139,16 @@ func (e *asvEnv) midTurn(t *testing.T, conv uuid.UUID) {
 	e.waitPublished(t, conv, 1)
 }
 
+// crash ends conv's process mid-turn: the runner lets go of it and reports, in
+// one step, the events seq to seq+2.
+func (e *asvEnv) crash(conv uuid.UUID, seq int64) {
+	e.runner.setLive(conv, false)
+	for _, ev := range []assistant.Event{{Seq: seq, Type: assistant.EventError, Code: assistant.ErrCodeClaudeCrashed},
+		{Seq: seq + 1, Type: assistant.EventTurnDone}, {Seq: seq + 2, Type: assistant.EventProcessExited}} {
+		e.streamOf(conv) <- ev
+	}
+}
+
 // lastWaiting is the last waiting event published for conv.
 func (e *asvEnv) lastWaiting(t *testing.T, conv uuid.UUID) assistant.Event {
 	t.Helper()
@@ -174,7 +186,11 @@ func TestAssistant_WaitingAcceptedAsTheTurnEnds(t *testing.T) {
 			if !turns[1].Steer || turns[1].LineID != e.lineOf(conv, 0) {
 				t.Fatalf("turn %+v", turns[1])
 			}
-			eventually(t, "the turn in flight", func() bool { return e.turnState(t, conv).inFlight })
+			for _, ev := range e.published(conv) {
+				if ev.Type == assistant.EventWaiting && !ev.Busy {
+					t.Fatalf("the list went out while the chat read idle: %s", ev.Waiting)
+				}
+			}
 		})
 	}
 }
@@ -254,8 +270,7 @@ func TestAssistant_ExitReleasesTheTurn(t *testing.T) {
 	e.wait(t, conv, awtStep, "one")
 	e.waitTurns(t, 2)
 	e.wait(t, conv, awtAfter, "two")
-	e.emit(assistant.Event{Seq: 2, Type: assistant.EventError, Code: assistant.ErrCodeClaudeCrashed},
-		assistant.Event{Seq: 3, Type: assistant.EventTurnDone}, assistant.Event{Seq: 4, Type: assistant.EventProcessExited})
+	e.crash(conv, 2)
 	e.waitRows(t, conv, "one failed", "two failed")
 	eventually(t, "the turn over", func() bool { return !e.turnState(t, conv).inFlight })
 	if ev := e.lastWaiting(t, conv); ev.Busy || strings.Count(string(ev.Waiting), awtFailed) != 2 {
@@ -651,25 +666,47 @@ func TestRunTurn_WaitingMessageGoesAfterTheRun(t *testing.T) {
 
 // --- a database that fails ---
 
-// waitingFailRepo fails the waiting methods whose name is in fail.
+// waitingFailRepo fails the next fail[method] calls of a waiting method, all of
+// them while it is negative.
 type waitingFailRepo struct {
 	*asvRepo
-	fail map[string]bool
+	fail map[string]int
+	// late makes a failing "set" store its change all the same: the answer is lost.
+	late bool
+}
+
+func (e *asvEnv) failingRepo() *waitingFailRepo {
+	r := &waitingFailRepo{asvRepo: e.repo, fail: map[string]int{}}
+	e.svc.repo = r
+	return r
 }
 
 func (r *waitingFailRepo) err(method string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.fail[method] {
-		return errors.New("database down")
+	if r.fail[method] == 0 {
+		return nil
 	}
-	return nil
+	r.fail[method]--
+	return errors.New("database down")
 }
 
-func (r *waitingFailRepo) set(method string, on bool) {
+func (r *waitingFailRepo) set(method string, times int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.fail[method] = on
+	r.fail[method] = times
+}
+
+// used checks that every failure asked for has happened.
+func (r *waitingFailRepo) used(t *testing.T) {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for method, n := range r.fail {
+		if n != 0 {
+			t.Fatalf("%q did not fail, so this tests nothing", method)
+		}
+	}
 }
 
 func (r *waitingFailRepo) ListWaiting(ctx context.Context, conv uuid.UUID) ([]model.AssistantWaitingMessage, error) {
@@ -681,9 +718,26 @@ func (r *waitingFailRepo) ListWaiting(ctx context.Context, conv uuid.UUID) ([]mo
 
 func (r *waitingFailRepo) SetWaitingState(ctx context.Context, id uuid.UUID, state string, line *uuid.UUID) error {
 	if err := r.err("set"); err != nil {
+		if r.late {
+			_ = r.asvRepo.SetWaitingState(ctx, id, state, line)
+		}
 		return err
 	}
 	return r.asvRepo.SetWaitingState(ctx, id, state, line)
+}
+
+func (r *waitingFailRepo) TakeWaiting(ctx context.Context, conv, line uuid.UUID) (*model.AssistantMessage, error) {
+	if err := r.err("take"); err != nil {
+		return nil, err
+	}
+	return r.asvRepo.TakeWaiting(ctx, conv, line)
+}
+
+func (r *waitingFailRepo) FailWaiting(ctx context.Context, conv, except uuid.UUID) (bool, error) {
+	if err := r.err("fail"); err != nil {
+		return false, err
+	}
+	return r.asvRepo.FailWaiting(ctx, conv, except)
 }
 
 // A read or write of the list that fails is tried again: the message still goes.
@@ -691,23 +745,528 @@ func TestAssistant_DatabaseDownIsTriedAgain(t *testing.T) {
 	for _, method := range []string{"list", "set"} {
 		t.Run(method, func(t *testing.T) {
 			e := newAsvEnv(t)
-			repo := &waitingFailRepo{asvRepo: e.repo, fail: map[string]bool{}}
-			e.svc.repo = repo
+			repo := e.failingRepo()
 			timers := &apTimers{}
 			e.svc.afterFunc = timers.after
 			conv := e.admin.UserID
 			e.midTurn(t, conv)
 			e.wait(t, conv, awtAfter, "then this")
-			repo.set(method, true)
+			repo.set(method, -1)
 			e.emit(assistant.Event{Seq: 2, Type: assistant.EventTurnDone})
 			eventually(t, "the timer", func() bool { return timers.count() == 1 })
 			if n := len(e.runner.turnsCopy()); n != 1 {
 				t.Fatalf("%d turns: a line was written that no row carries", n)
 			}
-			repo.set(method, false)
+			repo.set(method, 0)
 			timers.fire(t, 1)
 			e.waitTurns(t, 2)
 			e.waitRows(t, conv, "then this handed")
+		})
+	}
+}
+
+// texts are the user messages of the transcript.
+func (e *asvEnv) texts(t *testing.T) string {
+	t.Helper()
+	var out []string
+	for _, m := range e.repo.messages() {
+		if m.Role == model.AssistantRoleUser {
+			out = append(out, fmt.Sprint(content(t, m)["text"]))
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+// waitFree waits until conv reads idle, and checks that the last event that
+// tells the tabs whether it is busy says so too.
+func (e *asvEnv) waitFree(t *testing.T, conv uuid.UUID) {
+	t.Helper()
+	eventually(t, "the chat idle", func() bool { return !e.turnState(t, conv).inFlight })
+	e.svc.delivering.Wait()
+	evs := e.published(conv)
+	for i := len(evs) - 1; i >= 0; i-- {
+		switch ev := evs[i]; ev.Type {
+		case assistant.EventWaiting, assistant.EventTurnDone, assistant.EventIdle:
+			if ev.Busy {
+				t.Fatalf("the tabs were last told busy: %+v %s", ev, ev.Waiting)
+			}
+			return
+		}
+	}
+	t.Fatal("the tabs were told nothing")
+}
+
+// handedEnv is a chat mid-turn with "then this" handed over, on a repository
+// that can fail and timers a test fires.
+func handedEnv(t *testing.T) (e *asvEnv, repo *waitingFailRepo, timers *apTimers, conv uuid.UUID) {
+	t.Helper()
+	e, timers = newAsvEnv(t), &apTimers{}
+	repo = e.failingRepo()
+	e.svc.afterFunc = timers.after
+	conv = e.admin.UserID
+	e.midTurn(t, conv)
+	e.wait(t, conv, awtStep, "then this")
+	e.waitTurns(t, 2)
+	e.svc.delivering.Wait()
+	return e, repo, timers, conv
+}
+
+// The process exits, and failing its messages, or reading the list to publish
+// that, fails.
+func TestAssistant_FailWaitingFailsOnTheExit(t *testing.T) {
+	check := func(t *testing.T, e *asvEnv, repo *waitingFailRepo, conv uuid.UUID, turns int) {
+		t.Helper()
+		e.waitRows(t, conv, "then this failed")
+		e.waitFree(t, conv)
+		repo.used(t)
+		if ev := e.lastWaiting(t, conv); !strings.Contains(string(ev.Waiting), awtFailed) {
+			t.Fatalf("the tabs were last told %s", ev.Waiting)
+		}
+		if n := len(e.runner.turnsCopy()); n != turns {
+			t.Fatalf("%d turns, want %d", n, turns)
+		}
+	}
+	for _, method := range []string{"fail", "list"} {
+		// A crash with the message handed over, before the turn's end has begun
+		// its delivery.
+		t.Run(method+", crashed", func(t *testing.T) {
+			e, repo, _, conv := handedEnv(t)
+			lock := e.svc.convLock(conv)
+			lock.Lock()
+			e.runner.setLive(conv, false)
+			e.emit(assistant.Event{Seq: 2, Type: assistant.EventError, Code: assistant.ErrCodeClaudeCrashed},
+				assistant.Event{Seq: 3, Type: assistant.EventTurnDone})
+			e.waitPublished(t, conv, 3)
+			repo.set(method, 1)
+			e.emit(assistant.Event{Seq: 4, Type: assistant.EventProcessExited})
+			e.waitPublished(t, conv, 4)
+			lock.Unlock()
+			check(t, e, repo, conv, 2)
+		})
+		// An idle process ends while the message, which could not be written,
+		// waits for the next try.
+		t.Run(method+", idle", func(t *testing.T) {
+			e, timers := newAsvEnv(t), &apTimers{}
+			repo := e.failingRepo()
+			e.svc.afterFunc = timers.after
+			conv := e.admin.UserID
+			e.midTurn(t, conv)
+			e.wait(t, conv, awtAfter, "then this")
+			e.setOnSend(func(assistant.TurnRequest) error { return assistant.ErrRunnerUnreachable })
+			e.emit(assistant.Event{Seq: 2, Type: assistant.EventTurnDone})
+			eventually(t, "the timer", func() bool { return timers.count() == 1 })
+			e.svc.delivering.Wait()
+			repo.set(method, 1)
+			e.runner.setLive(conv, false)
+			e.emit(assistant.Event{Seq: 3, Type: assistant.EventProcessExited})
+			e.waitPublished(t, conv, 3)
+			if method == "list" {
+				timers.fire(t, 1)
+			}
+			check(t, e, repo, conv, 1)
+		})
+	}
+}
+
+// The list cannot be read to publish it once a message is taken: the tabs are
+// told a little later, whether or not another message waits.
+func TestAssistant_PublishingFailsMidTurn(t *testing.T) {
+	for _, more := range []bool{false, true} {
+		t.Run(fmt.Sprintf("another waits %v", more), func(t *testing.T) {
+			e, repo, timers, conv := handedEnv(t)
+			if more {
+				e.wait(t, conv, awtAfter, "later")
+			}
+			e.svc.delivering.Wait()
+			repo.set("list", 1)
+			e.emit(started(2, e.lineOf(conv, 0)))
+			eventually(t, "the timer", func() bool { return timers.count() == 1 })
+			timers.fire(t, 1)
+			repo.used(t)
+			ev := e.lastWaiting(t, conv)
+			if got := string(ev.Waiting); strings.Contains(got, "then this") || strings.Contains(got, "later") != more || !ev.Busy {
+				t.Fatalf("the tabs were last told %+v %s", ev, got)
+			}
+		})
+	}
+}
+
+// A message taken late is still what its stretch's judgement is told.
+func TestAssistant_TakenLateIsTheStretchsPrompt(t *testing.T) {
+	e := newAsvEnv(t)
+	repo, j := e.failingRepo(), e.withJudge()
+	conv := e.itemConv(t, e.admin.UserID, 1)
+	e.midTurn(t, conv)
+	e.wait(t, conv, awtStep, "and this")
+	line := e.waitTurns(t, 2)[1].LineID
+	repo.set("take", 1)
+	e.streamOf(conv) <- started(2, line)
+	e.waitRows(t, conv)
+	repo.used(t)
+	e.streamOf(conv) <- assistant.Event{Seq: 3, Type: assistant.EventTextDone, Text: "Which one?"}
+	e.streamOf(conv) <- assistant.Event{Seq: 4, Type: assistant.EventTurnDone}
+	e.waitPublished(t, conv, 4)
+	e.svc.judging.Wait()
+	if turns := j.turnsCopy(); len(turns) != 1 || turns[0].Prompt != "and this" {
+		t.Fatalf("judged %+v", turns)
+	}
+}
+
+// The runner says that it has no process, and failing the messages fails.
+func TestAssistant_FailWaitingFailsAfterTheWrite(t *testing.T) {
+	e := newAsvEnv(t)
+	repo, timers := e.failingRepo(), &apTimers{}
+	e.svc.afterFunc = timers.after
+	conv := e.admin.UserID
+	e.midTurn(t, conv)
+	e.setOnSend(func(assistant.TurnRequest) error {
+		repo.set("fail", 1)
+		e.runner.setLive(conv, false)
+		return assistant.ErrNoConversation
+	})
+	e.wait(t, conv, awtStep, "then this")
+	eventually(t, "the timer", func() bool { return timers.count() == 1 })
+	timers.fire(t, 1)
+	e.waitRows(t, conv, "then this failed")
+	repo.used(t)
+	e.emit(assistant.Event{Seq: 2, Type: assistant.EventTurnDone})
+	e.waitPublished(t, conv, 2)
+	e.waitFree(t, conv)
+}
+
+// A message that was read must not read as failed, or a Retry sends it twice.
+func TestAssistant_TakeWaitingFailsOnTheStart(t *testing.T) {
+	for _, ended := range []bool{false, true} { // whether the turn is over before the take is tried again
+		t.Run(fmt.Sprintf("ended %v", ended), func(t *testing.T) {
+			e, repo, timers, conv := handedEnv(t)
+			line := e.lineOf(conv, 0)
+			lock := e.svc.convLock(conv)
+			lock.Lock()
+			repo.set("take", 1)
+			e.emit(started(2, line))
+			e.waitPublished(t, conv, 2)
+			if ended {
+				e.emit(assistant.Event{Seq: 3, Type: assistant.EventTurnDone})
+				e.waitPublished(t, conv, 3)
+			}
+			lock.Unlock()
+			e.waitRows(t, conv)
+			repo.used(t)
+			if !ended {
+				if !e.turnState(t, conv).inFlight {
+					t.Fatal("the chat reads idle in the message's turn")
+				}
+				e.emit(assistant.Event{Seq: 3, Type: assistant.EventTurnDone})
+				e.waitPublished(t, conv, 3)
+			}
+			e.waitFree(t, conv)
+			if got := e.texts(t); got != "first, then this" {
+				t.Fatalf("transcript %q", got)
+			}
+			announced := 0
+			for _, ev := range e.published(conv) {
+				if ev.Type == assistant.EventUserMessage && strings.Contains(string(ev.Message), "then this") {
+					announced++
+				}
+			}
+			if announced != 1 || len(e.runner.turnsCopy()) != 2 || timers.count() != 0 {
+				t.Fatalf("announced %d times, %d turns, %d timers", announced, len(e.runner.turnsCopy()), timers.count())
+			}
+		})
+	}
+}
+
+// The runner's answer is behind the events when the take is tried again: later
+// events are no proof, so the next try takes the message.
+func TestAssistant_TakeWaitsForTheEventsTheRunnerTellsOf(t *testing.T) {
+	e, repo, timers, conv := handedEnv(t)
+	repo.set("take", 1)
+	e.runner.mu.Lock()
+	e.runner.lastSeq[conv] = 9 // events the consumer has not read yet
+	e.runner.mu.Unlock()
+	e.emit(started(2, e.lineOf(conv, 0)))
+	eventually(t, "the timer", func() bool { return timers.count() == 1 })
+	if got := e.rows(conv); !slices.Equal(got, []string{"then this handed"}) {
+		t.Fatalf("rows %q", got)
+	}
+	e.emit(assistant.Event{Seq: 9, Type: assistant.EventTextDelta, Text: "x"})
+	e.waitPublished(t, conv, 9)
+	timers.fire(t, 1)
+	if got := e.texts(t); got != "first, then this" || len(e.rows(conv)) != 0 {
+		t.Fatalf("transcript %q, rows %q", got, e.rows(conv))
+	}
+}
+
+// Taking a failed write back fails: the message is not stuck as handed.
+func TestAssistant_TakingBackFails(t *testing.T) {
+	for _, method := range []string{"list", "set"} {
+		t.Run(method, func(t *testing.T) {
+			e := newAsvEnv(t)
+			repo, timers := e.failingRepo(), &apTimers{}
+			e.svc.afterFunc = timers.after
+			conv := e.admin.UserID
+			e.midTurn(t, conv)
+			e.setOnSend(func(assistant.TurnRequest) error {
+				repo.set(method, 1)
+				return assistant.ErrRunnerUnreachable
+			})
+			e.wait(t, conv, awtStep, "then this")
+			eventually(t, "the timer", func() bool { return timers.count() == 1 })
+			e.setOnSend(nil)
+			repo.used(t)
+			timers.fire(t, 1)
+			line := e.waitTurns(t, 2)[1].LineID
+			e.waitRows(t, conv, "then this handed")
+			e.emit(started(2, line), assistant.Event{Seq: 3, Type: assistant.EventTurnDone})
+			e.waitPublished(t, conv, 3)
+			e.waitFree(t, conv)
+			if got := e.texts(t); got != "first, then this" {
+				t.Fatalf("transcript %q", got)
+			}
+		})
+	}
+}
+
+// Marking a message as handed answers an error; whether or not it was stored,
+// the message is written once.
+func TestAssistant_MarkingHandedFails(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stored %v", late), func(t *testing.T) {
+			e := newAsvEnv(t)
+			repo, timers := e.failingRepo(), &apTimers{}
+			repo.late = late
+			e.svc.afterFunc = timers.after
+			conv := e.admin.UserID
+			e.midTurn(t, conv)
+			repo.set("set", 1)
+			e.wait(t, conv, awtStep, "then this")
+			eventually(t, "the timer", func() bool { return timers.count() == 1 })
+			timers.fire(t, 1)
+			e.waitTurns(t, 2)
+			e.waitRows(t, conv, "then this handed")
+			repo.used(t)
+		})
+	}
+}
+
+// The list cannot be read as the turn ends: the chat stays busy until it can,
+// so no plain send slips in ahead of a message that may be on its way.
+func TestAssistant_ListFailsAsTheTurnEnds(t *testing.T) {
+	for _, waits := range []bool{true, false} {
+		t.Run(fmt.Sprintf("a message waits %v", waits), func(t *testing.T) {
+			e := newAsvEnv(t)
+			repo, j := e.failingRepo(), e.withJudge()
+			conv := e.itemConv(t, e.admin.UserID, 1)
+			e.midTurn(t, conv)
+			if waits {
+				e.wait(t, conv, awtAfter, "then this")
+			}
+			e.svc.delivering.Wait()
+			repo.set("list", 1)
+			e.streamOf(conv) <- assistant.Event{Seq: 2, Type: assistant.EventTextDone, Text: "Which one?"}
+			e.streamOf(conv) <- assistant.Event{Seq: 3, Type: assistant.EventTurnDone}
+			e.waitPublished(t, conv, 3)
+			repo.used(t)
+			for _, ev := range e.published(conv) {
+				if ev.Seq == 3 && !ev.Busy {
+					t.Fatal("the chat read idle before the list was known")
+				}
+			}
+			if waits {
+				line := e.waitTurns(t, 2)[1].LineID
+				e.streamOf(conv) <- started(4, line)
+				e.streamOf(conv) <- assistant.Event{Seq: 5, Type: assistant.EventTurnDone}
+				e.waitPublished(t, conv, 5)
+			}
+			e.waitFree(t, conv)
+			e.svc.judging.Wait()
+			if turns := j.turnsCopy(); !waits && len(turns) != 1 {
+				t.Fatalf("judged %+v", turns)
+			}
+		})
+	}
+}
+
+func TestAssistant_FailingACancelledLineFails(t *testing.T) {
+	e, repo, _, conv := handedEnv(t)
+	repo.set("set", 1)
+	e.emit(assistant.Event{Seq: 2, Type: assistant.EventLine, LineID: e.lineOf(conv, 0), State: assistant.LineCancelled})
+	e.waitRows(t, conv, "then this failed")
+	repo.used(t)
+	e.emit(assistant.Event{Seq: 3, Type: assistant.EventTurnDone})
+	e.waitPublished(t, conv, 3)
+	e.waitFree(t, conv)
+	if n := len(e.runner.turnsCopy()); n != 2 {
+		t.Fatalf("%d turns", n)
+	}
+}
+
+// What becomes of a handed message by what the runner's list says of its line.
+func TestAssistant_SettleWaiting(t *testing.T) {
+	const read = "read"
+	for _, tc := range []struct {
+		name   string
+		listed string // the line's state, "" when it isn't listed
+		gone   bool   // the chat isn't listed
+		behind bool   // the runner has events the state has not handled
+		want   string
+	}{
+		{name: "no process", gone: true, want: awtFailed},
+		{name: "not listed", want: awtHeld},
+		{name: "cancelled", listed: assistant.LineCancelled, want: awtFailed},
+		{name: "queued", listed: assistant.LineQueued, want: awtHanded},
+		{name: "started", listed: assistant.LineStarted, want: read},
+		{name: "ended", listed: assistant.LineEnded, want: read},
+		{name: "started, its event on the way", listed: assistant.LineStarted, behind: true, want: awtHanded},
+		{name: "ended, its event on the way", listed: assistant.LineEnded, behind: true, want: awtHanded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, _, _, conv := handedEnv(t)
+			lc := &assistant.LiveConversation{ConversationID: conv, LastSeq: 1}
+			if tc.behind {
+				lc.LastSeq = 2
+			}
+			if tc.listed != "" {
+				lc.Lines = []assistant.LiveLine{{ID: e.lineOf(conv, 0), State: tc.listed}}
+			}
+			if tc.gone {
+				lc = nil
+			}
+			if coming, err := e.svc.settleWaiting(context.Background(), conv, lc); err != nil || coming != tc.behind {
+				t.Fatalf("coming %v, %v", coming, err)
+			}
+			rows, texts := e.rows(conv), e.texts(t)
+			if tc.want == read {
+				if len(rows) != 0 || texts != "first, then this" {
+					t.Fatalf("rows %q, transcript %q", rows, texts)
+				}
+				return
+			}
+			if !slices.Equal(rows, []string{"then this " + tc.want}) || texts != "first" {
+				t.Fatalf("rows %q, transcript %q", rows, texts)
+			}
+			if got := e.lineOf(conv, 0); (got != "") != (tc.want == awtHanded) {
+				t.Fatalf("line %q", got)
+			}
+		})
+	}
+}
+
+// A line that waits at the runner in a normal turn is no reason to ask it.
+func TestAssistant_NormalTurnAsksNothing(t *testing.T) {
+	e, _, _, conv := handedEnv(t)
+	calls := func() int {
+		e.runner.mu.Lock()
+		defer e.runner.mu.Unlock()
+		return e.runner.liveCalls
+	}
+	before := calls()
+	e.svc.deliver(context.Background(), conv)
+	if n := calls() - before; n != 0 {
+		t.Fatalf("the runner was asked %d times", n)
+	}
+}
+
+// An event handled after the runner made its answer says nothing of whether the
+// process is free: the refused send's guess must not stand in for the answer.
+func TestAssistant_AnswerOlderThanTheEvents(t *testing.T) {
+	e := newAsvEnv(t)
+	conv := e.admin.UserID
+	e.firstTurn(t, conv)
+	late := false
+	e.setOnSend(func(req assistant.TurnRequest) error {
+		if req.Steer {
+			return nil // "then this" itself, which must not go yet
+		}
+		e.wait(t, conv, awtAfter, "then this")
+		e.runner.mu.Lock()
+		defer e.runner.mu.Unlock()
+		e.runner.inFlight[conv] = true
+		e.runner.afterLive = func() {
+			if !late {
+				late = true
+				e.emit(assistant.Event{Seq: 2, Type: assistant.EventTextDelta, Text: "the earlier turn's"})
+				e.waitPublished(t, conv, 2)
+			}
+		}
+		return assistant.ErrTurnInFlight
+	})
+	_, _ = e.svc.Send(context.Background(), e.admin, conv, "refused", nil)
+	e.svc.delivering.Wait()
+	if n := len(e.runner.turnsCopy()); n != 1 || !late {
+		t.Fatalf("%d turns: a when-finished message was written mid-turn", n)
+	}
+	e.setOnSend(nil)
+	e.emit(assistant.Event{Seq: 3, Type: assistant.EventTurnDone})
+	e.waitTurns(t, 2)
+}
+
+// leavingRepo has the browser go away while the message is stored.
+type leavingRepo struct {
+	*asvRepo
+	leave context.CancelFunc
+}
+
+func (r leavingRepo) AddWaiting(ctx context.Context, m *model.AssistantWaitingMessage, first bool) error {
+	r.leave()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, bounded := ctx.Deadline(); !bounded {
+		return errors.New("nothing bounds the insert")
+	}
+	return r.asvRepo.AddWaiting(ctx, m, first)
+}
+
+func TestAssistant_BrowserLeavesDuringTheAccept(t *testing.T) {
+	e := newAsvEnv(t)
+	conv := e.admin.UserID
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.svc.repo = leavingRepo{e.repo, cancel}
+	e.midTurn(t, conv)
+	if _, err := e.svc.SendMessage(ctx, e.admin, conv, AssistantSendInput{Text: "then this", Mode: awtStep}); err != nil {
+		t.Fatal(err)
+	}
+	e.waitTurns(t, 2)
+	e.waitRows(t, conv, "then this handed")
+}
+
+// The runner's refusal of a line would be the same for ever: the message fails
+// and the next one goes. What can pass is tried again.
+func TestAssistant_RefusedLineFails(t *testing.T) {
+	for status, want := range map[int][]string{
+		http.StatusBadRequest:         {"bad failed", "good handed"},
+		http.StatusServiceUnavailable: {"bad held", "good held"},
+	} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+			defer srv.Close()
+			_, answer := assistant.NewClient(srv.URL, "t").SendTurn(context.Background(), uuid.New(), assistant.TurnRequest{})
+			e := newAsvEnv(t)
+			timers := &apTimers{}
+			e.svc.afterFunc = timers.after
+			conv := e.admin.UserID
+			m := e.send(t, conv, "first")
+			e.setOnSend(func(req assistant.TurnRequest) error {
+				if req.Text == "bad" {
+					return answer
+				}
+				return nil
+			})
+			// Both wait for the first line, whose start begins one delivery.
+			e.wait(t, conv, awtStep, "bad")
+			e.wait(t, conv, awtStep, "good")
+			e.svc.delivering.Wait()
+			e.emit(started(1, m.ID.String()))
+			if status == http.StatusServiceUnavailable {
+				eventually(t, "the timer", func() bool { return timers.count() == 1 })
+			}
+			e.waitRows(t, conv, want...)
+			e.svc.delivering.Wait()
+			if n := timers.count(); (n == 0) != (status == http.StatusBadRequest) {
+				t.Fatalf("%d timers", n)
+			}
 		})
 	}
 }

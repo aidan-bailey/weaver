@@ -499,6 +499,9 @@ type ahtRunner struct {
 	// onSend runs inside every SendTurn, outside mu, before it answers.
 	onSend  func(assistant.TurnRequest)
 	noSteer bool // an older runner
+	// procs are the processes SendTurn started, as Live lists them after live;
+	// the events a consumer reads keep them.
+	procs map[uuid.UUID]*assistant.LiveConversation
 }
 
 func (r *ahtRunner) Status(context.Context) (assistant.Status, error) {
@@ -534,10 +537,55 @@ func (r *ahtRunner) streamFor(conv uuid.UUID) chan assistant.Event {
 func (r *ahtRunner) Live(context.Context) (assistant.LiveList, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return assistant.LiveList{Epoch: "e1", Conversations: r.live, Steer: !r.noSteer}, nil
+	l := assistant.LiveList{Epoch: "e1", Conversations: slices.Clone(r.live), Steer: !r.noSteer}
+	for _, p := range r.procs {
+		c := *p
+		c.Lines, c.TurnInFlight = slices.Clone(p.Lines), linesBusy(p.Lines)
+		l.Conversations = append(l.Conversations, c)
+	}
+	return l, nil
 }
 
-func (r *ahtRunner) SendTurn(_ context.Context, _ uuid.UUID, req assistant.TurnRequest) (assistant.TurnAccepted, error) {
+// lineOver is whether a line is past reading.
+func lineOver(l assistant.LiveLine) bool {
+	return l.State == assistant.LineEnded || l.State == assistant.LineCancelled
+}
+
+// followLines applies ev to a fake process's lines, as the runner does: a
+// turn's end ends the lines it read, or the oldest when none was reported read.
+func followLines(lines []assistant.LiveLine, ev assistant.Event) {
+	switch ev.Type {
+	case assistant.EventLine:
+		for i := range lines {
+			if lines[i].ID == ev.LineID {
+				lines[i].State = ev.State
+			}
+		}
+	case assistant.EventTurnDone:
+		read := false
+		for i := range lines {
+			if lines[i].State == assistant.LineStarted {
+				lines[i].State, read = assistant.LineEnded, true
+			}
+		}
+		if i := slices.IndexFunc(lines, func(l assistant.LiveLine) bool { return !lineOver(l) }); !read && i >= 0 {
+			lines[i].State = assistant.LineEnded
+		}
+	case assistant.EventIdle:
+		for i := range lines {
+			if !lineOver(lines[i]) {
+				lines[i].State = assistant.LineEnded
+			}
+		}
+	}
+}
+
+// linesBusy is whether a line is not over.
+func linesBusy(lines []assistant.LiveLine) bool {
+	return slices.ContainsFunc(lines, func(l assistant.LiveLine) bool { return !lineOver(l) })
+}
+
+func (r *ahtRunner) SendTurn(_ context.Context, conv uuid.UUID, req assistant.TurnRequest) (assistant.TurnAccepted, error) {
 	r.mu.Lock()
 	r.turns = append(r.turns, req)
 	sendErr, onSend := r.sendErr, r.onSend
@@ -548,6 +596,15 @@ func (r *ahtRunner) SendTurn(_ context.Context, _ uuid.UUID, req assistant.TurnR
 	if sendErr != nil {
 		return assistant.TurnAccepted{}, sendErr
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.procs == nil {
+		r.procs = map[uuid.UUID]*assistant.LiveConversation{}
+	}
+	if r.procs[conv] == nil {
+		r.procs[conv] = &assistant.LiveConversation{ConversationID: conv}
+	}
+	r.procs[conv].Lines = append(r.procs[conv].Lines, assistant.LiveLine{ID: req.LineID, State: assistant.LineQueued})
 	return assistant.TurnAccepted{Epoch: "e1"}, nil
 }
 
@@ -572,6 +629,12 @@ func (r *ahtRunner) Events(ctx context.Context, conv uuid.UUID, _ int64, fn func
 		case <-ctx.Done():
 			return ctx.Err()
 		case ev := <-stream:
+			r.mu.Lock()
+			if p := r.procs[conv]; p != nil {
+				p.LastSeq = max(p.LastSeq, ev.Seq)
+				followLines(p.Lines, ev)
+			}
+			r.mu.Unlock()
 			if err := fn(ev); err != nil {
 				return err
 			}
@@ -2844,6 +2907,10 @@ func TestAssistantHandler_ProcessExitFailsWaiting(t *testing.T) {
 	e.wait(t, "one", "next_step")
 	e.waitTurns(t, 1)
 	e.wait(t, "two", "when_finished")
+	// The runner lets go of the process and tells of its end in one step.
+	e.runner.mu.Lock()
+	delete(e.runner.procs, e.admin.UserID)
+	e.runner.mu.Unlock()
 	e.runner.stream <- assistant.Event{Seq: 3, Type: assistant.EventError, Code: assistant.ErrCodeClaudeCrashed}
 	v := e.feed(t, assistant.Event{Seq: 4, Type: assistant.EventTurnDone}, assistant.Event{Seq: 5, Type: assistant.EventProcessExited})
 	if got := waitingStates(v.Waiting); got != "one failed, two failed" || v.TurnInFlight {

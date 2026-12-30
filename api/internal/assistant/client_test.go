@@ -277,3 +277,23 @@ func TestClient_SendTurnNoConversation(t *testing.T) {
 		t.Fatalf("err %v, want ErrNoConversation", err)
 	}
 }
+
+func TestIsRefusal(t *testing.T) {
+	for status, want := range map[int]bool{
+		http.StatusBadRequest: true, http.StatusRequestEntityTooLarge: true,
+		http.StatusRequestTimeout: false, http.StatusTooManyRequests: false, http.StatusUnauthorized: false,
+		http.StatusServiceUnavailable: false,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+		_, err := NewClient(srv.URL, "t").SendTurn(context.Background(), uuid.New(), TurnRequest{})
+		srv.Close()
+		if err == nil || IsRefusal(fmt.Errorf("sending: %w", err)) != want {
+			t.Errorf("%d: %v, want refusal %v", status, err, want)
+		}
+	}
+	for _, err := range []error{nil, ErrRunnerUnreachable, ErrTurnInFlight, ErrNoConversation, context.DeadlineExceeded} {
+		if IsRefusal(err) {
+			t.Errorf("%v is no refusal", err)
+		}
+	}
+}

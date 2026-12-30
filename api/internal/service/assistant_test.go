@@ -537,9 +537,13 @@ type asvRunner struct {
 	// error is SendTurn's answer.
 	onSend func(assistant.TurnRequest) error
 	// onLive runs at the start of every Live, outside mu.
-	onLive  func()
-	noSteer bool // an older runner
-	// lines and lastSeq are what Live reports of each conversation.
+	onLive func()
+	// afterLive runs in every Live once its answer is made, outside mu.
+	afterLive func()
+	liveCalls int
+	noSteer   bool // an older runner
+	// lines and lastSeq are what Live reports of each conversation. SendTurn and
+	// the events a consumer reads keep them; a test may set them.
 	lines   map[uuid.UUID][]assistant.LiveLine
 	lastSeq map[uuid.UUID]int64
 }
@@ -562,11 +566,23 @@ func (r *asvRunner) Status(context.Context) (assistant.Status, error) {
 
 func (r *asvRunner) Live(context.Context) (assistant.LiveList, error) {
 	r.mu.Lock()
+	r.liveCalls++
 	onLive := r.onLive
 	r.mu.Unlock()
 	if onLive != nil {
 		onLive()
 	}
+	l, err := r.liveList()
+	r.mu.Lock()
+	afterLive := r.afterLive
+	r.mu.Unlock()
+	if afterLive != nil {
+		afterLive()
+	}
+	return l, err
+}
+
+func (r *asvRunner) liveList() (assistant.LiveList, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.liveErr != nil {
@@ -575,7 +591,7 @@ func (r *asvRunner) Live(context.Context) (assistant.LiveList, error) {
 	l := assistant.LiveList{Epoch: r.epoch, Steer: !r.noSteer}
 	for id, ok := range r.live {
 		if ok {
-			l.Conversations = append(l.Conversations, assistant.LiveConversation{ConversationID: id, TurnInFlight: r.inFlight[id],
+			l.Conversations = append(l.Conversations, assistant.LiveConversation{ConversationID: id, TurnInFlight: r.inFlight[id] || linesBusy(r.lines[id]),
 				LastSeq: r.lastSeq[id], Lines: slices.Clone(r.lines[id])})
 		}
 	}
@@ -604,7 +620,49 @@ func (r *asvRunner) SendTurn(_ context.Context, id uuid.UUID, req assistant.Turn
 		}
 	}
 	r.live[id] = true
+	if !slices.ContainsFunc(r.lines[id], func(l assistant.LiveLine) bool { return l.ID == req.LineID }) {
+		r.lines[id] = append(r.lines[id], assistant.LiveLine{ID: req.LineID, State: assistant.LineQueued})
+	}
 	return assistant.TurnAccepted{Epoch: r.epoch, After: r.after}, nil
+}
+
+// lineOver is whether a line is past reading.
+func lineOver(l assistant.LiveLine) bool {
+	return l.State == assistant.LineEnded || l.State == assistant.LineCancelled
+}
+
+// followLines applies ev to a fake process's lines, as the runner does: a
+// turn's end ends the lines it read, or the oldest when none was reported read.
+func followLines(lines []assistant.LiveLine, ev assistant.Event) {
+	switch ev.Type {
+	case assistant.EventLine:
+		for i := range lines {
+			if lines[i].ID == ev.LineID {
+				lines[i].State = ev.State
+			}
+		}
+	case assistant.EventTurnDone:
+		read := false
+		for i := range lines {
+			if lines[i].State == assistant.LineStarted {
+				lines[i].State, read = assistant.LineEnded, true
+			}
+		}
+		if i := slices.IndexFunc(lines, func(l assistant.LiveLine) bool { return !lineOver(l) }); !read && i >= 0 {
+			lines[i].State = assistant.LineEnded
+		}
+	case assistant.EventIdle:
+		for i := range lines {
+			if !lineOver(lines[i]) {
+				lines[i].State = assistant.LineEnded
+			}
+		}
+	}
+}
+
+// linesBusy is whether a line is not over.
+func linesBusy(lines []assistant.LiveLine) bool {
+	return slices.ContainsFunc(lines, func(l assistant.LiveLine) bool { return !lineOver(l) })
 }
 
 func (r *asvRunner) setLive(id uuid.UUID, on bool) {
@@ -692,6 +750,13 @@ func (r *asvRunner) Events(ctx context.Context, id uuid.UUID, after int64, fn fu
 				defer r.mu.Unlock()
 				return r.streamErr
 			}
+			r.mu.Lock()
+			r.lastSeq[id] = max(r.lastSeq[id], ev.Seq)
+			followLines(r.lines[id], ev)
+			if (ev.Type == assistant.EventTurnDone || ev.Type == assistant.EventIdle) && !ev.Busy {
+				r.inFlight[id] = false
+			}
+			r.mu.Unlock()
 			if err := fn(ev); err != nil {
 				return err
 			}

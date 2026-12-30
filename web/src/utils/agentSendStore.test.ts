@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
+import { NO_EXTRAS } from './agentMessage'
 import { begin, NO_SENDS, type SendsState } from './agentSends'
 import { clearSends, getSends, subscribeSends, updateSends } from './agentSendStore'
 
 const add = (state: SendsState) =>
-  begin(state, { key: 'k', text: 'hello', mode: 'when_finished', knownIds: [], sinceTurn: -1 })
+  begin(state, { ...NO_EXTRAS, key: 'k', text: 'hello', mode: 'when_finished', knownIds: [], sinceTurn: -1 })
 
 // The store is one per module, so each test takes its own session keys.
 describe('agentSendStore', () => {

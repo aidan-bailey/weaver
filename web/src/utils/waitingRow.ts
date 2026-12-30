@@ -1,4 +1,5 @@
 import type { AssistantStoredPick } from '@/api/assistantTypes'
+import type { MessagePart } from './agentMessage'
 import type { ChatSendMode } from './sendMode'
 
 /** One row under a chat's transcript: a message it was sent that the transcript does not show yet. */
@@ -6,6 +7,8 @@ export interface WaitingRow {
   key: string
   kind: 'sending' | 'failed' | 'waiting' | 'handed'
   text: string
+  /** What to draw, for a chat whose texts carry blocks; absent, `text` is drawn as it is. */
+  parts?: MessagePart[]
   /** The screen picks it carries, which may be all it holds; the assistant's rows only. */
   picks?: AssistantStoredPick[]
   /** For 'waiting': the mode the server lists, or 'now' when this browser sent it as now. */
@@ -19,6 +22,8 @@ export interface WaitingRow {
   /** Why a waiting message failed, '' when it did not. */
   why: string
   retry: 'same' | 'when_finished' | null
+  /** The person must change the message before it can go again: Edit stands in for Retry. */
+  edit?: boolean
   /** This browser sent it. */
   mine: boolean
   /** Its POST is unanswered, so nothing may act on the message yet, though the server may already list it. */

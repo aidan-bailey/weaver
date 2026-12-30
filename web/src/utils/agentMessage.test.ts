@@ -103,6 +103,13 @@ describe('readAgentMessage', () => {
     }
   })
 
+  it('keeps as words a tag list with a kind Weaver does not have', () => {
+    for (const kind of ['sprint', 'toString', '']) {
+      const text = `${TAGS_OPENING}\nTags: ${JSON.stringify([project, { ...project, kind }])}\n[End tagged context]`
+      expect(readAgentMessage(text)).toEqual([words(text)])
+    }
+  })
+
   it('gives a typed tag without a ref one of its kind', () => {
     const [part] = readAgentMessage(`${TAGS_OPENING}\nTags: [{"kind":"project","label":"WEB"}]\n[End tagged context]`)
     expect(part.tags).toEqual([{ kind: 'project', label: 'WEB', ref: { kind: 'project' } }])

@@ -5,7 +5,7 @@ import { createSSEParser, type SSEFrame } from '@/utils/sseParser'
 import type { AnswerBody, JobLog, Landed, MdNode, Patch, Pushed, Session, Turn, Turns, TurnsParams } from './loomTypes'
 import type { DocumentKind } from '@/utils/agentDocuments'
 import type { AgentEnvOption } from './agentEnvTypes'
-import type { AssistantAgentRef } from './assistantTypes'
+import type { AssistantAgentRef, AssistantTagRef } from './assistantTypes'
 import type { PullRequestState } from './pullRequests'
 import type { ChatSendMode } from '@/utils/sendMode'
 
@@ -599,17 +599,27 @@ export interface AgentSendAnswer {
   refused?: { key: string; message: string }
 }
 
-/** Sends a message to the agent; a `mode` of null sends none, as a loom without send modes needs. */
+/**
+ * Sends a message to the agent; a `mode` of null sends none, as a loom without send modes needs. `extras` are what it
+ * tags and the ids of the item's attachments that go with it.
+ */
 export async function sendAgentReply(
   projectKey: string,
   itemNumber: number,
   text: string,
   mode: ChatSendMode | null,
   namespace?: string,
+  extras: { tags: AssistantTagRef[]; attachments: string[] } = { tags: [], attachments: [] },
 ): Promise<AgentSendAnswer> {
+  const { tags, attachments } = extras
   const res = await api.post<DataResponse<AgentSendAnswer>>(
     `${sessionPath(projectKey, itemNumber, namespace)}/send`,
-    mode === null ? { text } : { text, mode },
+    {
+      text,
+      ...(mode !== null && { mode }),
+      ...(tags.length > 0 && { tags }),
+      ...(attachments.length > 0 && { attachments }),
+    },
   )
   return res.data.data
 }

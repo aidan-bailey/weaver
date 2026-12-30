@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Item, Turn } from '@/api/loomTypes'
+import { NO_EXTRAS } from './agentMessage'
 import { accept, begin, HANDED_WAIT_MS, NO_SENDS, observe, settle, type LocalSend, type SendsState } from './agentSends'
 import {
   clearSteered,
@@ -55,6 +56,8 @@ function sent(extra: Partial<LocalSend> = {}): LocalSend {
   return {
     key: 'k',
     text: 'hello',
+    tags: [],
+    files: [],
     mode: 'next_step',
     state: 'accepted',
     id: 'a',
@@ -197,6 +200,8 @@ describe('pendingSends', () => {
         key: 'a',
         id: 'a',
         text: 'text a',
+        tags: [],
+        files: [],
         mode: 'next_step',
         state: 'accepted',
         error: null,
@@ -283,7 +288,7 @@ describe('followSteered', () => {
 
   it('records a message the POST has just answered', () => {
     const state = accept(
-      begin(NO_SENDS, { key: 'k', text: 'hello', mode: 'next_step', knownIds: [], sinceTurn: -1 }),
+      begin(NO_SENDS, { ...NO_EXTRAS, key: 'k', text: 'hello', mode: 'next_step', knownIds: [], sinceTurn: -1 }),
       'k',
       { id: 'a', command: false },
       { follow: true, modes: true },
@@ -388,5 +393,39 @@ describe('forgetSteered', () => {
   it('is the list itself with nothing to remove', () => {
     expect(forgetSteered(list, [])).toBe(list)
     expect(forgetSteered(list, ['x'])).toBe(list)
+  })
+})
+
+describe('a message with tags and files', () => {
+  const tags = [{ kind: 'project' as const, label: '@WEB', ref: { kind: 'project' as const, project_key: 'WEB' } }]
+  const files = [{ id: '01a2b3c4-0000-7000-8000-000000000001', name: 'shot.png', contentType: 'image/png', size: 7 }]
+
+  it('is recorded, stored and restored with them', () => {
+    const storage = new FakeStorage()
+    saveSteered(storage, 's', followSteered([], [sent({ tags, files })], 'c1', NOW), NOW)
+    const list = loadSteered(storage, 's')
+    expect(list).toMatchObject([{ id: 'a', tags, files }])
+    expect(restoreSends(NO_SENDS, list).sends).toMatchObject([{ id: 'a', text: 'hello', tags, files }])
+  })
+
+  it('keeps them once it is read mid-turn', () => {
+    const send = sent({ tags, files })
+    for (const list of [[], followSteered([], [send], 'c1', NOW)]) {
+      expect(settleSteered(list, [send], [], [send], 'c1', NOW)).toMatchObject([{ read: true, tags, files }])
+    }
+  })
+
+  it('loads a record made before messages had them', () => {
+    const storage = new FakeStorage()
+    storage.setItem(STEERED_PREFIX + 's', JSON.stringify([message('a', { read: false })]))
+    const list = loadSteered(storage, 's')
+    expect(list).toEqual([message('a', { read: false })])
+    expect(restoreSends(NO_SENDS, list).sends).toMatchObject([{ id: 'a', tags: [], files: [] }])
+  })
+
+  it('is not loaded where they are no lists', () => {
+    const storage = new FakeStorage()
+    storage.setItem(STEERED_PREFIX + 's', JSON.stringify([{ ...message('a'), tags: 'x' }, { ...message('b'), files: {} }]))
+    expect(loadSteered(storage, 's')).toEqual([])
   })
 })

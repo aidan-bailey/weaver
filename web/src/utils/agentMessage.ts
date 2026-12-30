@@ -2,7 +2,7 @@
 // writer is api/internal/service/agent_message.go; the fixtures in its testdata/agent_message, which both test, keep
 // the two in step. Spec: docs/superpowers/specs/2026-12-23-agent-chat-tags-commands-attachments-design.md, "The text
 // Weaver sends".
-import type { AssistantStoredTag } from '@/api/assistantTypes'
+import type { AssistantStoredTag, AssistantTagKind } from '@/api/assistantTypes'
 import { isSafeRedirectPath } from './safeRedirect'
 
 /** A file the message names, as its line in the text has it. */
@@ -24,6 +24,14 @@ export interface MessagePart {
   cut: boolean
 }
 
+/** What a message carries besides its words. */
+export interface SendExtras {
+  tags: AssistantStoredTag[]
+  files: MessageFile[]
+}
+
+export const NO_EXTRAS: SendExtras = { tags: [], files: [] }
+
 const FILES_HEAD = '[Weaver attachments: files on '
 const FILES_TAIL =
   ' sent with this message. Fetch one with the weaver MCP tool download_attachment (item, attachment_id, file_path).]'
@@ -34,6 +42,15 @@ const FILE_LINE = /^- (.+) \(([^()]*), (\d+) bytes\) attachment_id ([0-9a-f]{8}-
 const TAGS_OPENING = '[Weaver tagged context: entities the user tagged in this message]'
 const TAGS_END = '[End tagged context]'
 const TAGS_PREFIX = 'Tags: '
+// A record, so that the compiler asks for a new kind here: a tag list with a kind that is missing is read as words.
+const TAG_KINDS: Record<AssistantTagKind, true> = {
+  work_item: true,
+  project: true,
+  namespace: true,
+  milestone: true,
+  repository: true,
+  memories: true,
+}
 
 /** A block found in the lines; `next` is the index of the line after it. */
 interface FileBlock {
@@ -114,11 +131,14 @@ function readTags(line: string): AssistantStoredTag[] | null {
   return tags.every((tag) => tag !== null) ? tags : null
 }
 
-/** One tag. A person can type the line, so only an in-app path is kept, and `ref` is always an object. */
+/**
+ * One tag. A person can type the line, so a kind Weaver doesn't have is no tag, only an in-app path is kept, and `ref`
+ * is always an object.
+ */
 function readTag(value: unknown): AssistantStoredTag | null {
   if (typeof value !== 'object' || value === null) return null
   const { kind, label, path, ref } = value as Partial<Record<keyof AssistantStoredTag, unknown>>
-  if (typeof kind !== 'string' || typeof label !== 'string') return null
+  if (typeof kind !== 'string' || !Object.hasOwn(TAG_KINDS, kind) || typeof label !== 'string') return null
   const tag = {
     kind,
     label,

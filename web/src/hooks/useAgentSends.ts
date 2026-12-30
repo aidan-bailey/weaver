@@ -15,6 +15,7 @@ import {
 } from '@/api/agentSessions'
 import { getNamespaceSlug } from '@/api/client'
 import type { Session } from '@/api/loomTypes'
+import { NO_EXTRAS, type SendExtras } from '@/utils/agentMessage'
 import { agentSessionQueryKey } from '@/utils/agentSession'
 import { getSends, subscribeSends, updateSends } from '@/utils/agentSendStore'
 import {
@@ -109,8 +110,8 @@ export interface AgentSends {
   modes: boolean
   /** Bumps on each send, so the pane scrolls to the end. */
   sent: number
-  send: (text: string, mode: ChatSendMode | null) => void
-  /** Sends the row's text again; `row.retry` says in which mode. */
+  send: (text: string, mode: ChatSendMode | null, extras?: SendExtras) => void
+  /** Sends the row's message again, its tags and files with it; `row.retry` says in which mode. */
   retry: (row: WaitingRow) => void
   dismiss: (row: WaitingRow) => void
   /** The messages read mid-turn, by the id of the turn each is drawn after. */
@@ -254,10 +255,13 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
   }, [due, readAt])
 
   // The POST is not tied to this component: what it does after works on the store and the query client.
-  async function post(key: string, text: string, mode: ChatSendMode | null, slug: string): Promise<void> {
+  async function post(key: string, text: string, mode: ChatSendMode | null, slug: string, extras: SendExtras): Promise<void> {
     if (turns !== undefined && turns.held === undefined) await firstPage(sessionKey, key)
     try {
-      const answer = await sendAgentReply(projectKey, itemNumber, text, mode, slug)
+      const answer = await sendAgentReply(projectKey, itemNumber, text, mode, slug, {
+        tags: extras.tags.map((tag) => tag.ref),
+        attachments: extras.files.map((file) => file.id),
+      })
       const out = getSends(sessionKey).sends.find((s) => s.key === key)
       apply(sessionKey, (s) => accept(s, key, answer, { follow, modes }, Date.now()))
       if (!follow) record(sessionKey, (list) => recordAfterAnswer(list, out, answer, session.status, Date.now()))
@@ -272,17 +276,20 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
     void readSession()
   }
 
-  function send(text: string, mode: ChatSendMode | null): void {
+  function send(text: string, mode: ChatSendMode | null, extras: SendExtras = NO_EXTRAS): void {
     const asked = modes ? mode : null
     const key = `local-${Date.now()}-${++made}`
     const knownIds = (undelivered ?? []).map((entry) => entry.id)
     setNotice(null)
     // Before the first page no turn is known to be newest: should that page not say in time, the send has a time.
     const sentAt = held === undefined ? Date.now() : undefined
-    updateSends(sessionKey, (s) => begin(s, { key, text, mode: asked, knownIds, sinceTurn: newestTurn(held), sentAt }))
+    const { tags, files } = extras
+    updateSends(sessionKey, (s) =>
+      begin(s, { key, text, tags, files, mode: asked, knownIds, sinceTurn: newestTurn(held), sentAt }),
+    )
     setSent((n) => n + 1)
     // Resolved now: without one the request takes the namespace that is active when it goes out, which may be later.
-    void post(key, text, asked, namespace ?? getNamespaceSlug() ?? 'default')
+    void post(key, text, asked, namespace ?? getNamespaceSlug() ?? 'default', extras)
   }
 
   /** Forgets the row's message, and stops drawing loom's entry of it, which loom drops by itself. */
@@ -295,7 +302,8 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
     const last = getSends(sessionKey).sends.find((s) => s.key === row.key)
     const mode = row.retry === 'when_finished' ? 'when_finished' : last ? last.mode : row.mode
     dismiss(row)
-    send(row.text, mode)
+    // The record's own: a listed row's text is what the reader made of loom's.
+    send(last?.text ?? row.text, mode, last)
   }
 
   /** A notice about no particular message. */

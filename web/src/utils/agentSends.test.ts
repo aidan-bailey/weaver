@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { LoomSendMode, Turn, TurnFrom, Undelivered } from '@/api/loomTypes'
+import { NO_EXTRAS, type MessageFile, type SendExtras } from './agentMessage'
 import type { ChatSendMode } from './sendMode'
 import {
   accept,
@@ -29,7 +30,7 @@ const AT = '2026-12-22T10:00:00Z'
 const BEFORE = '2026-12-22T09:59:59Z'
 const AFTER = '2026-12-22T10:00:01Z'
 
-interface SendOpts {
+interface SendOpts extends Partial<SendExtras> {
   key?: string
   text?: string
   mode?: ChatSendMode | null
@@ -38,8 +39,8 @@ interface SendOpts {
 }
 
 function send(opts: SendOpts = {}, state: SendsState = NO_SENDS): SendsState {
-  const { key = 'k', text = 'hello', mode = 'when_finished', knownIds = [], sinceTurn = -1 } = opts
-  return begin(state, { key, text, mode, knownIds, sinceTurn })
+  const { key = 'k', text = 'hello', mode = 'when_finished', knownIds = [], sinceTurn = -1, tags = [], files = [] } = opts
+  return begin(state, { key, text, tags, files, mode, knownIds, sinceTurn })
 }
 
 /** A send loom took under `id`. */
@@ -89,6 +90,7 @@ describe('a send before loom answers', () => {
         key: 'k',
         kind: 'sending',
         text: 'hello',
+        parts: [{ said: 'hello', files: [], tags: [], details: '', cut: false }],
         mode: 'next_step',
         id: '',
         held: false,
@@ -402,7 +404,7 @@ describe('adoption of a send that got no answer', () => {
 })
 
 describe('carries', () => {
-  const queued = { text: ' hello \n', sinceTurn: -1, queued: AT }
+  const queued = { ...NO_EXTRAS, text: ' hello \n', sinceTurn: -1, queued: AT }
 
   it("is a turn of the person's after the message that holds its text", () => {
     expect(carries(turn(1, AFTER, 'hello'), queued)).toBe(true)
@@ -422,21 +424,21 @@ describe('carries', () => {
   })
 
   it('goes by the newest turn held at the send until loom says when it queued', () => {
-    const unqueued = { text: 'hello', sinceTurn: 300, queued: '' }
+    const unqueued = { ...NO_EXTRAS, text: 'hello', sinceTurn: 300, queued: '' }
     expect(carries(turn(300, AFTER, 'hello'), unqueued)).toBe(false)
     expect(carries(turn(400, AFTER, 'hello'), unqueued)).toBe(true)
   })
 
   it('matches the start of a turn loom cut', () => {
-    const long = { text: 'a long message', sinceTurn: -1, queued: AT }
+    const long = { ...NO_EXTRAS, text: 'a long message', sinceTurn: -1, queued: AT }
     expect(carries(turn(1, AFTER, 'a long', 'you', true), long)).toBe(true)
     expect(carries(turn(1, AFTER, 'a long'), long)).toBe(false)
   })
 
   it('carries each of several messages in one turn', () => {
     const both = turn(1, AFTER, 'first\n\nsecond')
-    expect(carries(both, { text: 'first', sinceTurn: -1, queued: AT })).toBe(true)
-    expect(carries(both, { text: 'second', sinceTurn: -1, queued: AT })).toBe(true)
+    expect(carries(both, { ...NO_EXTRAS, text: 'first', sinceTurn: -1, queued: AT })).toBe(true)
+    expect(carries(both, { ...NO_EXTRAS, text: 'second', sinceTurn: -1, queued: AT })).toBe(true)
   })
 })
 
@@ -722,7 +724,7 @@ describe('an accepted message loom lists as failed', () => {
 
 describe('a message sent before the first page landed, which loom never lists', () => {
   const sentAt = Date.parse(AT)
-  const unanchored = { text: 'hello', sinceTurn: -1, queued: '', sentAt }
+  const unanchored = { ...NO_EXTRAS, text: 'hello', sinceTurn: -1, queued: '', sentAt }
 
   it("is matched by the browser's time for it, less a minute for its clock", () => {
     const old = turn(100, '2026-12-22T09:00:00Z', 'hello')
@@ -734,5 +736,236 @@ describe('a message sent before the first page landed, which loom never lists', 
 
   it('is matched by the turn that was newest when it was sent, once that is known', () => {
     expect(carries(turn(100, '2026-12-22T09:00:00Z', 'hello'), { ...unanchored, sinceTurn: 50 })).toBe(true)
+  })
+})
+
+const file = (n: number): MessageFile => ({ id: `01a2b3c4-0000-7000-8000-00000000000${n}`, name: `${n}.png`, contentType: 'image/png', size: 7 })
+const tag = { kind: 'project' as const, label: '@WEB', path: '/d/projects/WEB', ref: { kind: 'project' as const, project_key: 'WEB' } }
+
+/** A message as the API composes it. */
+function composed(text: string, { files = [], tags = [] }: Partial<SendExtras>): string {
+  const blocks = [text]
+  if (files.length > 0) {
+    const lines = files.map((f) => `- ${f.name} (${f.contentType}, ${f.size} bytes) attachment_id ${f.id}`)
+    const opening =
+      '[Weaver attachments: files on WEB-1 sent with this message. Fetch one with the weaver MCP tool download_attachment (item, attachment_id, file_path).]'
+    blocks.push([opening, ...lines, '[End attachments]'].join('\n'))
+  }
+  if (tags.length > 0) {
+    const opening = '[Weaver tagged context: entities the user tagged in this message]'
+    blocks.push([opening, `Tags: ${JSON.stringify(tags)}`, '### Project WEB', 'Status: open', '[End tagged context]'].join('\n'))
+  }
+  return blocks.filter((block) => block !== '').join('\n\n')
+}
+
+/** `text` up to and with the first `end` in it. */
+const upTo = (text: string, end: string) => text.slice(0, text.indexOf(end) + end.length)
+
+describe('a listed entry with blocks', () => {
+  const extras = { files: [file(1), file(2)], tags: [tag] }
+  const text = composed('Look at @WEB', extras)
+
+  it('is adopted by its unanswered send, and drawn once', () => {
+    const state = fail(send({ text: 'Look at @WEB\n', ...extras }), 'k', httpError(503))
+    const list = [entry('n', { text })]
+    const adopted = look(state, list, 1000)
+    expect(adopted.sends[0]).toMatchObject({ state: 'accepted', id: 'n', ...extras })
+    expect(rows(adopted, list, [])).toMatchObject([{ kind: 'waiting', id: 'n', mine: true, retry: null }])
+  })
+
+  it("is claimed by a send still out, with the files' ids in any order", () => {
+    const state = send({ text: 'Look at @WEB', files: [file(2), file(1)], tags: [tag] })
+    expect(rows(state, [entry('n', { text })], [])).toMatchObject([{ kind: 'waiting', id: 'n', mine: true }])
+  })
+
+  it('is no entry of a send with other files, fewer or none', () => {
+    for (const files of [[file(1), file(3)], [file(1)], []]) {
+      const state = send({ text: 'Look at @WEB', files, tags: [tag] })
+      expect(rows(state, [entry('n', { text })], []).map((r) => r.kind)).toEqual(['waiting', 'sending'])
+    }
+  })
+
+  it('goes to the send with its files, of two with the same words', () => {
+    const two = send({ key: 'two', files: [file(2)] }, send({ key: 'one', files: [file(1)] }))
+    const list = [
+      entry('second', { text: composed('hello', { files: [file(2)] }) }),
+      entry('first', { text: composed('hello', { files: [file(1)] }) }),
+    ]
+    expect(rows(two, list, []).map((r) => [r.key, r.id])).toEqual([
+      ['two', 'second'],
+      ['one', 'first'],
+    ])
+    const failed = fail(fail(two, 'one', httpError(503)), 'two', httpError(503))
+    expect(look(failed, list, 1000).sends.map((s) => [s.key, s.id])).toEqual([
+      ['one', 'first'],
+      ['two', 'second'],
+    ])
+  })
+
+  it('is found by its files alone when it has no words', () => {
+    const list = [entry('n', { text: composed('', { files: [file(1)] }) })]
+    expect(rows(send({ text: '', files: [file(1)] }), list, [])).toMatchObject([{ id: 'n', mine: true }])
+    expect(rows(send({ text: '', files: [file(2)] }), list, []).map((r) => r.mine)).toEqual([false, true])
+    expect(rows(send({ text: '', files: [file(1)] }), [entry('m')], []).map((r) => r.mine)).toEqual([false, true])
+  })
+
+  it('is found though the words hold a whole block themselves', () => {
+    const pasted = `Why did this say\n\n${text}`
+    for (const own of [{}, { files: [file(3)] }, { files: [file(3)], tags: [tag] }]) {
+      const list = [entry('n', { text: composed(pasted, own) })]
+      expect(rows(send({ text: pasted, ...own }), list, [])).toMatchObject([{ id: 'n', mine: true }])
+    }
+  })
+})
+
+describe('what a row draws', () => {
+  const extras = { files: [file(1)], tags: [tag] }
+
+  it("is a listed entry's words, with its blocks apart", () => {
+    const [row] = rows(NO_SENDS, [entry('n', { text: composed('Look at @WEB', extras) })], [])
+    expect(row.text).toBe('Look at @WEB')
+    expect(row.parts).toEqual([{ said: 'Look at @WEB', ...extras, details: '### Project WEB\nStatus: open', cut: false }])
+  })
+
+  it('is no words for an entry of files alone, and the words of each part of one with several', () => {
+    const only = composed('', { files: [file(1)] })
+    expect(rows(NO_SENDS, [entry('n', { text: only })], [])[0].text).toBe('')
+    const several = `${composed('One', extras)}\n${only}\nTwo`
+    expect(rows(NO_SENDS, [entry('n', { text: several })], [])[0].text).toBe('One\n\nTwo')
+  })
+
+  it("is the typed words, the tags and the files of this browser's own", () => {
+    const [row] = rows(send({ text: 'Look at @WEB', ...extras }), [], [])
+    expect(row.text).toBe('Look at @WEB')
+    expect(row.parts).toEqual([{ said: 'Look at @WEB', ...extras, details: '', cut: false }])
+  })
+})
+
+describe('a turn with blocks', () => {
+  const message = (text: string, extras: Partial<SendExtras> = {}) => ({ ...NO_EXTRAS, ...extras, text, sinceTurn: -1, queued: AT })
+  const yours = (text: string, cut = false) => turn(1, AFTER, text, 'you', cut)
+
+  it('carries each of the messages Claude merged into it', () => {
+    const sends = [
+      message('First.'),
+      message('Look at @WEB', { files: [file(1)], tags: [tag] }),
+      message('', { files: [file(2)] }),
+      message('Third.'),
+    ]
+    const merged = yours(sends.map((s) => composed(s.text, s)).join('\n'))
+    for (const s of sends) expect(carries(merged, s), s.text).toBe(true)
+    expect(carries(merged, message('', { files: [file(3)] }))).toBe(false)
+  })
+
+  it('carries a message of files alone by their ids and by nothing else', () => {
+    const only = message('', { files: [file(1), file(2)] })
+    expect(carries(yours(composed('', { files: [file(2), file(1)] })), only)).toBe(true)
+    expect(carries(yours(composed('', { files: [file(1)] })), only)).toBe(false)
+    for (const cut of [true, false]) expect(carries(yours('hello', cut), only)).toBe(false)
+  })
+
+  it('carries no message by an empty text', () => {
+    for (const cut of [true, false]) expect(carries(yours('hello', cut), message(' '))).toBe(false)
+  })
+
+  it('carries, of two messages with the same words, the one with its files', () => {
+    const first = yours(composed('Look', { files: [file(1)] }))
+    expect(carries(first, message('Look', { files: [file(1)] }))).toBe(true)
+    expect(carries(first, message('Look', { files: [file(2)] }))).toBe(false)
+    expect(carries(yours('Look'), message('Look', { files: [file(2)] }))).toBe(false)
+  })
+
+  it('carries no message by the details of a tag', () => {
+    expect(carries(yours(composed('Look at @WEB', { tags: [tag] })), message('open'))).toBe(false)
+  })
+
+  it('carries a message whose words hold a whole block themselves', () => {
+    const pasted = composed('Why did this say', { files: [file(1)], tags: [tag] })
+    expect(carries(yours(`First.\n${pasted}\nThird.`), message(pasted))).toBe(true)
+    expect(carries(yours('Why did this say'), message(pasted))).toBe(false)
+  })
+})
+
+describe('a turn loom cut', () => {
+  const extras = { files: [file(1), file(2)], tags: [tag] }
+  const text = composed('Look at @WEB', extras)
+  const message = (words: string, own: Partial<SendExtras> = {}) => ({ ...NO_EXTRAS, ...own, text: words, sinceTurn: -1, queued: AT })
+  const cutAt = (whole: string) => turn(1, AFTER, whole, 'you', true)
+
+  it('carries its message wherever it was cut', () => {
+    for (let n = 1; n <= text.length; n++) {
+      expect(carries(cutAt(text.slice(0, n)), message('Look at @WEB', extras)), `cut at ${n}`).toBe(true)
+    }
+    const tagged = composed('Look at @WEB', { tags: [tag] })
+    for (let n = 1; n <= tagged.length; n++) {
+      expect(carries(cutAt(tagged.slice(0, n)), message('Look at @WEB', { tags: [tag] })), `cut at ${n}`).toBe(true)
+    }
+  })
+
+  it('carries a message of files alone by the ids that are left', () => {
+    const only = composed('', { files: extras.files })
+    expect(carries(cutAt(upTo(only, file(1).id)), message('', { files: extras.files }))).toBe(true)
+    expect(carries(cutAt(upTo(only, '- 1.png')), message('', { files: extras.files }))).toBe(false)
+  })
+
+  it('carries no longer message that its words start, once it was cut behind them', () => {
+    const whole = composed('Look', { tags: [tag] })
+    const longer = [message('Look at this too'), message('Look at this too', { files: [file(3)] })]
+    for (let n = 'Look\n'.length; n <= whole.length; n++) {
+      expect(carries(cutAt(whole.slice(0, n)), message('Look')), `cut at ${n}`).toBe(true)
+      for (const other of longer) expect(carries(cutAt(whole.slice(0, n)), other), `cut at ${n}`).toBe(false)
+    }
+    for (const other of longer) expect(carries(cutAt('Look at '), other)).toBe(true)
+  })
+
+  it('takes no start of a block for the end of the words', () => {
+    // Both the words and what is left of the opening line end in "W".
+    expect(carries(cutAt('W\n\n[W'), message('What now'))).toBe(false)
+  })
+
+  it('carries no other message when its last part is files alone', () => {
+    const only = composed('', { files: [file(1)] })
+    for (const cut of [only.slice(0, 40), upTo(only, file(1).id), only]) {
+      expect(carries(cutAt(cut), message('Look at this too')), cut).toBe(false)
+      expect(carries(cutAt(cut), message('Look', { files: [file(2)] })), cut).toBe(false)
+    }
+  })
+
+  it('carries no message by its words when what is left shows the files of another', () => {
+    const left = upTo(composed('Look', { files: [file(1)] }), file(1).id)
+    expect(carries(cutAt(left), message('Look', { files: [file(1), file(2)] }))).toBe(true)
+    expect(carries(cutAt(left), message('Look', { files: [file(2)] }))).toBe(false)
+  })
+
+  it('leaves the row of the send whose words its own start', () => {
+    const two = send({ key: 'two', text: 'Look at this too' }, send({ key: 'one', text: 'Look', tags: [tag] }))
+    const state = fail(fail(two, 'one', httpError(503)), 'two', httpError(503))
+    const turns = [cutAt(upTo(composed('Look', { tags: [tag] }), 'Tags: [{'))]
+    expect(rows(state, [], turns).map((r) => r.key)).toEqual(['two'])
+    expect(settle(state, turns, 1000, true).state.sends.map((s) => s.key)).toEqual(['two'])
+  })
+})
+
+describe('a refusal the person must fix', () => {
+  const refusal = (status: number, key: string) => ({ isAxiosError: true, response: { status, data: { error: { error_key: key } } } })
+
+  it.each([
+    'agent_message_too_long',
+    'assistant_tag_unavailable',
+    'assistant_tag_invalid',
+    'assistant_tags_too_many',
+    'agent_attachment_unavailable',
+    'agent_command_takes_no_extras',
+  ])('offers an edit and no retry for %s', (key) => {
+    const error = refusal(400, key)
+    expect(rows(fail(send(), 'k', error), [], [])).toMatchObject([{ kind: 'failed', edit: true, retry: null, error }])
+  })
+
+  it('is no other failure', () => {
+    const drawn = (error: unknown) => rows(fail(send({ mode: 'next_step' }), 'k', error), [], [])[0]
+    expect(drawn(refusal(400, 'agent_send_mode_invalid'))).toMatchObject({ retry: 'same' })
+    expect(drawn(refusal(409, 'agent_session_starting'))).toMatchObject({ retry: 'when_finished' })
+    expect(drawn(httpError(503))).toMatchObject({ retry: 'same' })
+    for (const error of [refusal(400, 'agent_send_mode_invalid'), httpError(503)]) expect(drawn(error).edit).toBeUndefined()
   })
 })

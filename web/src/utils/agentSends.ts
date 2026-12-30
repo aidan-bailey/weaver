@@ -1,7 +1,10 @@
 // What the agent chat draws for a sent message until its turn takes its place, as pure rules over the browser's
 // record, loom's `undelivered` list and the loaded turns. Spec:
-// docs/superpowers/specs/2026-12-22-agent-chat-sends-stop-modes-design.md, "The message's life".
+// docs/superpowers/specs/2026-12-22-agent-chat-sends-stop-modes-design.md, "The message's life". A text from loom
+// also holds the message's files and tags, so it is only read through `readAgentMessage`.
 import type { Turn, Undelivered } from '@/api/loomTypes'
+import { readAgentMessage, type MessageFile, type MessagePart, type SendExtras } from './agentMessage'
+import { getErrorKey } from './apiError'
 import type { ChatSendMode } from './sendMode'
 import type { WaitingRow } from './waitingRow'
 
@@ -14,12 +17,23 @@ export const HANDED_WAIT_MS = 5000
  */
 const CLOCK_MARGIN_MS = 60_000
 
+/** The refusals the same message meets each time it is sent. */
+const NEEDS_EDIT = new Set([
+  'agent_message_too_long',
+  'assistant_tag_unavailable',
+  'assistant_tag_invalid',
+  'assistant_tags_too_many',
+  'agent_attachment_unavailable',
+  'agent_command_takes_no_extras',
+])
+
 export type SendFailure = 'refused' | 'unanswered' | 'other'
 
 /** A message this browser sent. */
-export interface LocalSend {
+export interface LocalSend extends SendExtras {
   /** Made by the browser; a rehydrated send uses loom's id. */
   key: string
+  /** As typed, without the blocks the API puts behind it. */
   text: string
   /** null: sent without a mode. */
   mode: ChatSendMode | null
@@ -72,7 +86,7 @@ export function sendFailure(err: unknown): SendFailure {
 /** A new message, its POST about to go out. */
 export function begin(
   state: SendsState,
-  send: Pick<LocalSend, 'key' | 'text' | 'mode' | 'knownIds' | 'sinceTurn' | 'sentAt'>,
+  send: Pick<LocalSend, 'key' | 'text' | 'tags' | 'files' | 'mode' | 'knownIds' | 'sinceTurn' | 'sentAt'>,
 ): SendsState {
   const added: LocalSend = {
     ...send,
@@ -150,9 +164,23 @@ export function cancelled(state: SendsState, id: string, key: string): SendsStat
   return hide(kept.length === state.sends.length ? state : { ...state, sends: kept }, id)
 }
 
+function sameFiles(a: MessageFile[], b: MessageFile[]): boolean {
+  return a.length === b.length && a.every((file) => b.some((other) => other.id === file.id))
+}
+
+/** Whether a text from loom is this one message: the typed words, and behind them only its blocks, with its files. */
+function isMessage(text: string, send: Pick<LocalSend, 'text' | 'files'>): boolean {
+  const whole = text.trim()
+  const words = send.text.trim()
+  if (!whole.startsWith(words)) return false
+  // Only what follows the words is read: they may hold a whole block themselves, pasted from another message.
+  const rest = readAgentMessage(whole.slice(words.length))
+  return rest.length === 1 && rest[0].said === '' && sameFiles(rest[0].files, send.files)
+}
+
 /**
  * Whether loom's entry may be the message of a send it has given no id for: not listed before it was sent, with
- * its text and mode. Loom lists a `now` message as `when_finished` (it is sent held and then the turn is cut),
+ * its words, files and mode. Loom lists a `now` message as `when_finished` (it is sent held and then the turn is cut),
  * and one sent without a mode as `when_finished` or ''. The caller leaves out the entries other sends have.
  */
 function mayBe(entry: Undelivered, send: LocalSend): boolean {
@@ -160,7 +188,7 @@ function mayBe(entry: Undelivered, send: LocalSend): boolean {
     send.mode === null
       ? entry.mode === 'when_finished' || entry.mode === ''
       : entry.mode === (send.mode === 'now' ? 'when_finished' : send.mode)
-  return sameMode && !send.knownIds.includes(entry.id) && entry.text.trim() === send.text.trim()
+  return sameMode && !send.knownIds.includes(entry.id) && isMessage(entry.text, send)
 }
 
 /**
@@ -239,16 +267,53 @@ function notBefore(send: Matched): number | null {
 }
 
 /**
- * Whether `turn` is the message's: the person's, begun after it was sent, holding its text. Loom's turns carry no
- * message id, and several messages may land in one turn.
+ * The end of a turn's words where loom cut the words themselves, null where it cut behind them: words that are whole
+ * are not the start of a longer message.
  */
-export function carries(turn: Turn, send: Pick<LocalSend, 'text'> & Matched): boolean {
+function cutWords(turn: Turn, last: MessagePart): string | null {
+  if (!last.cut || last.said === '' || last.files.length > 0 || last.tags.length > 0) return null
+  // Read as a text that is not cut, what is left of a block's start counts as words.
+  if (readAgentMessage(turn.text).at(-1)?.said !== last.said) return null
+  return last.said + turn.text.slice(turn.text.trimEnd().length)
+}
+
+function holdsBlock(words: string): boolean {
+  return readAgentMessage(words).some((part) => part.files.length > 0 || part.tags.length > 0)
+}
+
+/** Whether a part holds the message's file block, or what loom's cut left of it. */
+function holdsFiles(part: MessagePart, files: MessageFile[]): boolean {
+  if (files.every((file) => part.files.some((held) => held.id === file.id))) return true
+  const cutThere = part.cut && part.tags.length === 0 && part.files.length > 0
+  return cutThere && part.files.every((held) => files.some((file) => file.id === held.id))
+}
+
+/**
+ * Whether `turn` is the message's: the person's, begun after it was sent, holding its files, or its words for one
+ * without files. Loom's turns carry no message id, and several messages may land in one turn. A message wrongly taken
+ * as carried is lost without a word, so one with files goes by its words only where its file block may have been cut
+ * away.
+ */
+export function carries(turn: Turn, send: Pick<LocalSend, 'text' | 'files'> & Matched): boolean {
   if (turn.from !== 'you') return false
   const from = notBefore(send)
   const after = from === null ? turn.id > send.sinceTurn : Date.parse(turn.at) >= from
   if (!after) return false
-  const text = send.text.trim()
-  return turn.text.includes(text) || (turn.cut && text.startsWith(turn.text))
+  const words = send.text.trim()
+  const parts = readAgentMessage(turn.text, turn.cut)
+  const last = parts[parts.length - 1]
+  if (send.files.length > 0) {
+    if (parts.some((part) => holdsFiles(part, send.files))) return true
+    if (!last.cut || last.files.length > 0 || last.tags.length > 0) return false
+    // Its block would come right behind its words.
+    if (words !== '' && last.said.endsWith(words)) return true
+  } else if (words !== '') {
+    if (parts.some((part) => part.said.includes(words))) return true
+    // Words that hold a pasted block are taken apart by the reader.
+    if (holdsBlock(words) && turn.text.includes(words)) return true
+  }
+  const cut = cutWords(turn, last)
+  return cut !== null && words.startsWith(cut)
 }
 
 /** Whether loom may have the message though the POST has given no answer: a turn that carries it shows it did. */
@@ -363,10 +428,12 @@ export function rows(
     .map((entry): WaitingRow => {
       const send = state.sends.find((s) => s.id === entry.id) ?? claimed.get(entry.id)
       const why = entry.failed ?? ''
+      const parts = readAgentMessage(entry.text)
       return {
         key: send?.key ?? entry.id,
         kind: 'waiting',
-        text: entry.text,
+        text: parts.flatMap((part) => part.said || []).join('\n\n'),
+        parts,
         mode: send?.mode === 'now' ? 'now' : entry.mode || null,
         id: entry.id,
         held: entry.held,
@@ -382,6 +449,7 @@ export function rows(
     const row = {
       key: send.key,
       text: send.text,
+      parts: [{ said: send.text.trim(), files: send.files, tags: send.tags, details: '', cut: false }],
       mode: send.mode,
       id: send.id,
       held: false,
@@ -395,6 +463,7 @@ export function rows(
       case 'sending':
         return drawnAsWaiting.has(send.key) ? [] : [{ ...row, kind: 'sending' }]
       case 'failed': {
+        if (NEEDS_EDIT.has(getErrorKey(send.error) ?? '')) return [{ ...row, kind: 'failed', error: send.error, edit: true }]
         // Every session takes when_finished, so that is what a refusal of another mode offers.
         const other = send.failure === 'refused' && send.mode !== null && send.mode !== 'when_finished'
         return [{ ...row, kind: 'failed', error: send.error, retry: other ? 'when_finished' : 'same' }]

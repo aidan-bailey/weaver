@@ -2,6 +2,7 @@
 // once loom stops listing it only this record can draw it. It is kept per agent session in the storage passed in.
 // Spec: docs/superpowers/specs/2026-12-22-agent-chat-sends-stop-modes-design.md, "Where the browser's record lives".
 import type { Turn } from '@/api/loomTypes'
+import type { SendExtras } from './agentMessage'
 import type { LocalSend, SendsState } from './agentSends'
 
 export const STEERED_PREFIX = 'weaver_agent_steered:'
@@ -10,7 +11,8 @@ export const STEERED_MAX = 100
 /** A session's record is dropped once its newest message is this old. */
 export const STEERED_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 
-export interface SteeredMessage {
+/** Its `tags` and `files` are left out when it has none, as in a record made before messages had them. */
+export interface SteeredMessage extends Partial<SendExtras> {
   id: string
   text: string
   /** Loom's `queued`, '' while the list has not shown the message. */
@@ -31,7 +33,9 @@ function isMessage(value: unknown): value is SteeredMessage {
     typeof m.queued === 'string' &&
     typeof m.conversation === 'string' &&
     typeof m.read === 'boolean' &&
-    typeof m.savedAt === 'number'
+    typeof m.savedAt === 'number' &&
+    (m.tags === undefined || Array.isArray(m.tags)) &&
+    (m.files === undefined || Array.isArray(m.files))
   )
 }
 
@@ -139,6 +143,8 @@ export function pendingSends(list: SteeredMessage[]): LocalSend[] {
       key: m.id,
       id: m.id,
       text: m.text,
+      tags: m.tags ?? [],
+      files: m.files ?? [],
       mode: 'next_step',
       state: 'accepted',
       error: null,
@@ -168,7 +174,10 @@ export function forgetSteered(list: SteeredMessage[], ids: string[]): SteeredMes
 }
 
 function recordOf(send: LocalSend, conversation: string, now: number): SteeredMessage {
-  return { id: send.id, text: send.text, queued: send.queued, conversation, read: false, savedAt: now }
+  const message: SteeredMessage = { id: send.id, text: send.text, queued: send.queued, conversation, read: false, savedAt: now }
+  if (send.tags.length > 0) message.tags = send.tags
+  if (send.files.length > 0) message.files = send.files
+  return message
 }
 
 /**

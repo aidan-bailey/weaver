@@ -567,9 +567,10 @@ func (r *AssistantRepository) DeleteStaleTemp(ctx context.Context, idleBefore ti
 }
 
 // ResetConversation clears the session and progress and deletes the
-// transcript and the chat's screens, in one transaction (New chat). It locks
-// the chat's row first, as CreateScreen does, so a screen being created waits
-// for the reset or is deleted by it, never left behind.
+// transcript, the chat's screens and its waiting messages, in one transaction
+// (New chat). It locks the chat's row first, as CreateScreen and TakeWaiting
+// do, so a screen being created or a message being taken waits for the reset
+// or is deleted by it, never left behind.
 func (r *AssistantRepository) ResetConversation(ctx context.Context, id uuid.UUID) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -585,6 +586,9 @@ func (r *AssistantRepository) ResetConversation(ctx context.Context, id uuid.UUI
 	if _, err := tx.ExecContext(ctx, deleteScreensQuery, id); err != nil {
 		return fmt.Errorf("deleting assistant screens: %w", err)
 	}
+	if _, err := tx.ExecContext(ctx, clearWaitingQuery, id); err != nil {
+		return fmt.Errorf("deleting waiting assistant messages: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE assistant_conversations SET claude_session_id = NULL, runner_epoch = NULL, last_seq = 0, updated_at = now()
 		 WHERE id = $1`, id); err != nil {
@@ -598,6 +602,16 @@ func (r *AssistantRepository) ResetConversation(ctx context.Context, id uuid.UUI
 
 // AppendMessage inserts m, giving it a UUIDv7 ID when it has none.
 func (r *AssistantRepository) AppendMessage(ctx context.Context, m *model.AssistantMessage) error {
+	return insertAssistantMessage(ctx, r.db, m)
+}
+
+// assistantMessageQueryer is the database or a transaction on it.
+type assistantMessageQueryer interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// insertAssistantMessage is AppendMessage on the database or a transaction.
+func insertAssistantMessage(ctx context.Context, q assistantMessageQueryer, m *model.AssistantMessage) error {
 	if m.ID == uuid.Nil {
 		id, err := uuid.NewV7()
 		if err != nil {
@@ -605,7 +619,7 @@ func (r *AssistantRepository) AppendMessage(ctx context.Context, m *model.Assist
 		}
 		m.ID = id
 	}
-	if err := r.db.QueryRowContext(ctx,
+	if err := q.QueryRowContext(ctx,
 		`INSERT INTO assistant_messages (id, conversation_id, user_id, role, content) VALUES ($1, $2, $3, $4, $5) RETURNING created_at`,
 		m.ID, m.ConversationID, m.UserID, m.Role, []byte(m.Content)).Scan(&m.CreatedAt); err != nil {
 		return fmt.Errorf("inserting assistant message: %w", err)

@@ -17,6 +17,20 @@ const (
 	AssistantRoleError     = "error"
 )
 
+// When a message sent while the assistant replies is read.
+const (
+	AssistantModeNextStep     = "next_step"
+	AssistantModeNow          = "now"
+	AssistantModeWhenFinished = "when_finished"
+)
+
+// States of a waiting message.
+const (
+	AssistantWaitingHeld   = "held"
+	AssistantWaitingHanded = "handed"
+	AssistantWaitingFailed = "failed"
+)
+
 // AssistantConversation is one assistant conversation: a user's General one
 // (WorkItemID nil), one bound to a work item for each agent, or a temp chat
 // (Temporary, WorkItemID nil), which is never listed and is deleted when
@@ -102,6 +116,22 @@ type AssistantMessage struct {
 	Role           string          `json:"role"`
 	Content        json.RawMessage `json:"content"`
 	CreatedAt      time.Time       `json:"created_at"`
+}
+
+// AssistantWaitingMessage is a message sent while the assistant replies, kept
+// until Claude Code has read it, when it becomes a user AssistantMessage.
+type AssistantWaitingMessage struct {
+	ID             uuid.UUID // UUIDv7
+	ConversationID uuid.UUID
+	UserID         uuid.UUID
+	Position       int64
+	Mode           string          // next_step, now, when_finished
+	State          string          // held, handed, failed
+	LineID         *uuid.UUID      // the line it was last written as; nil: not written, or taken back
+	Content        json.RawMessage // as its transcript row's: text, skill?, tags?, picks?
+	Line           string          // the text for Claude Code, rendered when accepted
+	Request        json.RawMessage // text, context, tags and picks as sent, for Retry
+	CreatedAt      time.Time
 }
 
 // AssistantPageContext is what the panel says the user is looking at.

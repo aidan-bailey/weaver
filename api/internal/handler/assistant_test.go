@@ -333,8 +333,8 @@ func (r *ahtRepo) ListWithKeys(context.Context) ([]model.AssistantConversation, 
 	return nil, nil
 }
 
-func (r *ahtRepo) ResetConversation(_ context.Context, u uuid.UUID) error {
-	r.dropWaiting(u)
+func (r *ahtRepo) ResetConversation(ctx context.Context, u uuid.UUID) error {
+	_ = r.ClearWaiting(ctx, u)
 	r.mu.Lock()
 	kept := r.msgs[:0]
 	for _, m := range r.msgs {
@@ -532,11 +532,52 @@ func (r *ahtRepo) FailWaiting(_ context.Context, conv, except uuid.UUID) (bool, 
 	return any, nil
 }
 
-// dropWaiting deletes conv's waiting messages.
-func (r *ahtRepo) dropWaiting(conv uuid.UUID) {
+func (r *ahtRepo) FailWaitingElsewhere(_ context.Context, keep []uuid.UUID) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.waiting {
+		if !slices.Contains(keep, r.waiting[i].ConversationID) {
+			r.waiting[i].State = model.AssistantWaitingFailed
+		}
+	}
+	return nil
+}
+
+func (r *ahtRepo) ClearWaiting(_ context.Context, conv uuid.UUID) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.waiting = slices.DeleteFunc(r.waiting, func(m model.AssistantWaitingMessage) bool { return m.ConversationID == conv })
+	return nil
+}
+
+// isSent is whether a user message of m's chat names it. Call it holding r.mu.
+func (r *ahtRepo) isSent(m model.AssistantWaitingMessage) bool {
+	return slices.ContainsFunc(r.msgs, func(x model.AssistantMessage) bool {
+		var c struct {
+			WaitingID string `json:"waiting_id"`
+		}
+		_ = json.Unmarshal(x.Content, &c)
+		return x.ConversationID == m.ConversationID && x.Role == model.AssistantRoleUser && c.WaitingID == m.ID.String()
+	})
+}
+
+func (r *ahtRepo) ListSentWaiting(context.Context) ([]uuid.UUID, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []uuid.UUID
+	for _, m := range r.waiting {
+		if r.isSent(m) && !slices.Contains(out, m.ConversationID) {
+			out = append(out, m.ConversationID)
+		}
+	}
+	return out, nil
+}
+
+func (r *ahtRepo) DeleteSentWaiting(_ context.Context, conv uuid.UUID) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.waiting = slices.DeleteFunc(r.waiting, func(m model.AssistantWaitingMessage) bool { return m.ConversationID == conv && r.isSent(m) })
+	return nil
 }
 
 type ahtRunner struct {
@@ -3038,6 +3079,83 @@ func TestAssistantHandler_ProcessExitFailsWaiting(t *testing.T) {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 	e.waitStates(t, "one failed, two failed")
+}
+
+// New chat takes the waiting messages with it, and nothing of them reaches the
+// runner afterwards.
+func TestAssistantHandler_NewChatDropsWaiting(t *testing.T) {
+	e := newAhtEnv(t, true, time.Hour)
+	tab := e.midTurn(t)
+	e.wait(t, "one", "next_step")
+	e.waitTurns(t, 1)
+	two := e.wait(t, "two", "when_finished")
+	e.waitStates(t, "one handed, two held")
+	if w := e.serve("DELETE", ahtBase+"/conversation", "", e.admin); w.Code != http.StatusNoContent {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if v := e.view(t); len(v.Waiting) != 0 || len(v.Messages) != 0 || v.TurnInFlight {
+		t.Fatalf("after New chat %+v", v)
+	}
+	var all []string
+	for deadline := time.After(3 * time.Second); len(all) == 0 || all[len(all)-1] != ""; {
+		select {
+		case l, ok := <-tab:
+			if !ok {
+				t.Fatalf("the stream ended after the lists %q", all)
+			}
+			var ev assistant.Event
+			if data, found := strings.CutPrefix(l, "data: "); found && json.Unmarshal([]byte(data), &ev) == nil {
+				all = append(all, waitingEvents(t, []assistant.Event{ev})...)
+			}
+		case <-deadline:
+			t.Fatalf("the open tab got the lists %q", all)
+		}
+	}
+	if w := e.act(waitingAction(two, "now")); w.Code != http.StatusConflict || errorKeyOf(t, w) != "assistant_message_not_waiting" {
+		t.Fatalf("Send now of a dropped message: %d %s", w.Code, w.Body)
+	}
+	e.waitTurns(t, 1)
+}
+
+// Close takes them too, and the chat opened again has none.
+func TestAssistantHandler_CloseDropsWaiting(t *testing.T) {
+	e := newAhtEnv(t, true, time.Hour)
+	id := e.openItem(t, e.admin, 8).ID.String()
+	base := ahtBase + "/conversations/" + id
+	view := func() service.AssistantConversationView {
+		var resp struct {
+			Data service.AssistantConversationView `json:"data"`
+		}
+		if w := e.serve("GET", base, "", e.admin); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		return resp.Data
+	}
+	post := func(body string, want int) {
+		t.Helper()
+		if w := e.serve("POST", base+"/messages", body, e.admin); w.Code != want {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+	}
+	post(`{"text":"opening"}`, http.StatusCreated)
+	e.runner.stream <- lineStarted(1, e.runner.turnsCopy()[0].LineID)
+	post(`{"text":"one","mode":"next_step"}`, http.StatusAccepted)
+	post(`{"text":"two","mode":"when_finished"}`, http.StatusAccepted)
+	for deadline := time.Now().Add(3 * time.Second); waitingStates(view().Waiting) != "one handed, two held"; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("waiting %q", waitingStates(view().Waiting))
+		}
+	}
+	if w := e.serve("POST", base+"/close", "", e.admin); w.Code != http.StatusNoContent {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	e.openItem(t, e.admin, 8)
+	if v := view(); len(v.Waiting) != 0 || len(v.Messages) != 1 || v.TurnInFlight {
+		t.Fatalf("after the close %+v", v)
+	}
+	if turns := e.runner.turnsCopy(); len(turns) != 2 {
+		t.Fatalf("turns %+v", turns)
+	}
 }
 
 // --- Stop, now, cancel, retry ---

@@ -298,9 +298,11 @@ func (r *asvRepo) ListWithKeys(_ context.Context) ([]model.AssistantConversation
 	return out, nil
 }
 
+// ResetConversation is one step, as the repository's transaction is.
 func (r *asvRepo) ResetConversation(_ context.Context, id uuid.UUID) error {
-	r.dropWaiting(id)
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.waiting = slices.DeleteFunc(r.waiting, func(m model.AssistantWaitingMessage) bool { return m.ConversationID == id })
 	r.resets = append(r.resets, id)
 	var keep []model.AssistantMessage
 	for _, m := range r.msgs {
@@ -309,17 +311,26 @@ func (r *asvRepo) ResetConversation(_ context.Context, id uuid.UUID) error {
 		}
 	}
 	r.msgs = keep
-	r.mu.Unlock()
-	return r.with(id, func(c *model.AssistantConversation) { c.ClaudeSessionID = nil; c.RunnerEpoch = nil; c.LastSeq = 0 })
+	c := r.convs[id]
+	if c == nil {
+		return model.ErrNotFound
+	}
+	c.ClaudeSessionID, c.RunnerEpoch, c.LastSeq = nil, nil, 0
+	return nil
 }
 
 func (r *asvRepo) AppendMessage(_ context.Context, m *model.AssistantMessage) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.appendMessage(m)
+	return nil
+}
+
+// appendMessage is AppendMessage for a caller that holds r.mu.
+func (r *asvRepo) appendMessage(m *model.AssistantMessage) {
 	m.ID = uuid.Must(uuid.NewV7())
 	m.CreatedAt = time.Now().UTC()
 	r.msgs = append(r.msgs, *m)
-	return nil
 }
 
 // DeleteMessage deletes a user message, as the repository does; like a query it
@@ -526,20 +537,20 @@ func (r *asvRepo) DeleteWaiting(_ context.Context, conv, id uuid.UUID) error {
 	return nil
 }
 
-func (r *asvRepo) TakeWaiting(ctx context.Context, conv, line uuid.UUID) (*model.AssistantMessage, uuid.UUID, error) {
+func (r *asvRepo) TakeWaiting(_ context.Context, conv, line uuid.UUID) (*model.AssistantMessage, uuid.UUID, error) {
 	r.mu.Lock()
+	defer r.mu.Unlock() // one step, as the repository's transaction is
 	i := slices.IndexFunc(r.waiting, func(m model.AssistantWaitingMessage) bool {
 		return m.ConversationID == conv && m.LineID != nil && *m.LineID == line
 	})
 	if i < 0 {
-		r.mu.Unlock()
 		return nil, uuid.Nil, nil
 	}
 	w := r.waiting[i]
 	r.waiting = slices.Delete(r.waiting, i, i+1)
-	r.mu.Unlock()
 	m := &model.AssistantMessage{ConversationID: conv, UserID: w.UserID, Role: model.AssistantRoleUser, Content: w.Content}
-	return m, w.ID, r.AppendMessage(ctx, m)
+	r.appendMessage(m)
+	return m, w.ID, nil
 }
 
 func (r *asvRepo) FailWaiting(_ context.Context, conv, except uuid.UUID) (bool, error) {
@@ -554,11 +565,52 @@ func (r *asvRepo) FailWaiting(_ context.Context, conv, except uuid.UUID) (bool, 
 	return any, nil
 }
 
-// dropWaiting deletes conv's waiting messages.
-func (r *asvRepo) dropWaiting(conv uuid.UUID) {
+func (r *asvRepo) FailWaitingElsewhere(_ context.Context, keep []uuid.UUID) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.waiting {
+		if !slices.Contains(keep, r.waiting[i].ConversationID) {
+			r.waiting[i].State = model.AssistantWaitingFailed
+		}
+	}
+	return nil
+}
+
+func (r *asvRepo) ClearWaiting(_ context.Context, conv uuid.UUID) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.waiting = slices.DeleteFunc(r.waiting, func(m model.AssistantWaitingMessage) bool { return m.ConversationID == conv })
+	return nil
+}
+
+// isSent is whether a user message of m's chat names it. Call it holding r.mu.
+func (r *asvRepo) isSent(m model.AssistantWaitingMessage) bool {
+	return slices.ContainsFunc(r.msgs, func(x model.AssistantMessage) bool {
+		var c struct {
+			WaitingID string `json:"waiting_id"`
+		}
+		_ = json.Unmarshal(x.Content, &c)
+		return x.ConversationID == m.ConversationID && x.Role == model.AssistantRoleUser && c.WaitingID == m.ID.String()
+	})
+}
+
+func (r *asvRepo) ListSentWaiting(context.Context) ([]uuid.UUID, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []uuid.UUID
+	for _, m := range r.waiting {
+		if r.isSent(m) && !slices.Contains(out, m.ConversationID) {
+			out = append(out, m.ConversationID)
+		}
+	}
+	return out, nil
+}
+
+func (r *asvRepo) DeleteSentWaiting(_ context.Context, conv uuid.UUID) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.waiting = slices.DeleteFunc(r.waiting, func(m model.AssistantWaitingMessage) bool { return m.ConversationID == conv && r.isSent(m) })
+	return nil
 }
 
 type asvRunner struct {
@@ -895,6 +947,10 @@ func (r *asvRunner) Stop(_ context.Context, id uuid.UUID) error {
 
 func (r *asvRunner) Events(ctx context.Context, id uuid.UUID, after int64, fn func(assistant.Event) error) error {
 	r.mu.Lock()
+	if ctx.Err() != nil { // else a closed service's late consumer takes an event of the next one
+		r.mu.Unlock()
+		return ctx.Err()
+	}
 	r.afters = append(r.afters, after)
 	ch := r.streams[id]
 	if ch == nil {
@@ -1159,17 +1215,24 @@ func newAsvEnvLogging(t *testing.T, logger zerolog.Logger) *asvEnv {
 		settings: asvSettings{enabled: &on, values: map[string]json.RawMessage{}, errs: map[string]error{}},
 	}
 	e.repo.agents = e.agents
-	e.svc = NewAssistantService(AssistantDeps{
-		Repo: e.repo, Runner: e.runner, Settings: e.settings,
+	e.svc = e.newService(t, e.repo, e.runner, logger)
+	return e
+}
+
+// newService is an API process on repo and runner.
+func (e *asvEnv) newService(t *testing.T, repo AssistantRepo, runner AssistantRunner, logger zerolog.Logger) *AssistantService {
+	t.Helper()
+	svc := NewAssistantService(AssistantDeps{
+		Repo: repo, Runner: runner, Settings: e.settings,
 		KeyMinter: e.keys, KeyRevoker: e.keys, SavedSearches: e.saved, Projects: e.projects, Workflows: e.workflows,
 		Namespaces: asvNamespaces{"acme": {ID: asvAcmeID, Slug: "acme"}}, WorkItems: e.items, Users: asvUsers{},
 		Skills:  e.skills,
 		Agents:  NewAssistantAgentService(AssistantAgentDeps{Repo: e.agents}).In(assistant.PlaceChat),
 		BaseURL: "https://weaver.example", Now: func() time.Time { return e.now }, Logger: &logger,
 	})
-	e.svc.retryBase = time.Millisecond
-	t.Cleanup(e.svc.close)
-	return e
+	svc.retryBase = time.Millisecond
+	t.Cleanup(svc.close)
+	return svc
 }
 
 // logBuffer is a log sink the service's goroutines write while a test reads it.
@@ -2646,6 +2709,9 @@ func TestAssistantClose_StopsAndRevokes(t *testing.T) {
 	}
 	if approval == nil || content(t, *approval)["outcome"] != "cancelled" {
 		t.Fatalf("approval %+v", approval)
+	}
+	if ev, ok := <-sub; !ok || ev.Type != assistant.EventWaiting || string(ev.Waiting) != "[]" || ev.Busy {
+		t.Fatalf("the open tab was told %+v, not that nothing waits", ev)
 	}
 	if _, ok := <-sub; ok {
 		t.Fatal("close left the stream open")

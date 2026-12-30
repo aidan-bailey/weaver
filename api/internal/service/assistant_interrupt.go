@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -248,6 +249,9 @@ func (s *AssistantService) checkUnwritten(ctx context.Context, conv, id uuid.UUI
 	lock := s.convLock(conv)
 	lock.Lock()
 	defer lock.Unlock()
+	if err := s.catchUp(ctx, conv); err != nil {
+		return err
+	}
 	row, err := s.waitingRow(ctx, conv, id)
 	if err != nil {
 		return err
@@ -527,8 +531,15 @@ func (s *AssistantService) failWaitingRow(ctx context.Context, conv, id uuid.UUI
 
 // unlistedMessage is a waiting message that a send has.
 type unlistedMessage struct {
+	conv uuid.UUID
 	line uuid.UUID // the line it is sent as
 	sent bool      // only the row's delete is left
+}
+
+// forgetUnlisted lets go of conv's unlisted messages, whose rows went with the chat.
+// Call it holding AssistantService.mu.
+func (s *AssistantService) forgetUnlisted(conv uuid.UUID) {
+	maps.DeleteFunc(s.unlisted, func(_ uuid.UUID, u unlistedMessage) bool { return u.conv == conv })
 }
 
 // lineUnlisted is whether line is an unlisted message's.
@@ -606,7 +617,7 @@ func (s *AssistantService) storeTurn(ctx context.Context, st *assistantState, m 
 	}
 	o := &openingLine{line: *line, message: m, waiting: waiting}
 	s.mu.Lock()
-	s.unlisted[waiting] = unlistedMessage{line: *line}
+	s.unlisted[waiting] = unlistedMessage{conv: m.ConversationID, line: *line}
 	st.opening = o
 	s.mu.Unlock()
 	return o, nil
@@ -621,7 +632,7 @@ func (s *AssistantService) dropWaiting(ctx context.Context, conv, id uuid.UUID) 
 	if err == nil {
 		delete(s.unlisted, id)
 	} else {
-		s.unlisted[id] = unlistedMessage{line: s.unlisted[id].line, sent: true}
+		s.unlisted[id] = unlistedMessage{conv: conv, line: s.unlisted[id].line, sent: true}
 	}
 	s.mu.Unlock()
 	if err != nil {

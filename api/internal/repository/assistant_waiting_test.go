@@ -85,6 +85,15 @@ func TestFailWaitingQueries_Shape(t *testing.T) {
 	wantQuery(t, "failWaitingElsewhereQuery", failWaitingElsewhereQuery, "conversation_id <> ALL($1::uuid[])")
 }
 
+// TestSentWaitingQueries_Shape pins that a waiting message counts as sent only by a
+// user message of its own chat that names it.
+func TestSentWaitingQueries_Shape(t *testing.T) {
+	for name, q := range map[string]string{"listSentWaitingQuery": listSentWaitingQuery, "deleteSentWaitingQuery": deleteSentWaitingQuery} {
+		wantQuery(t, name, q, "m.conversation_id = w.conversation_id", "m.role = 'user'", "m.content->>'waiting_id' = w.id::text")
+	}
+	wantQuery(t, "deleteSentWaitingQuery", deleteSentWaitingQuery, "DELETE FROM assistant_waiting_messages w", "w.conversation_id = $1")
+}
+
 // TestDeleteMessageQuery_UserMessagesOnly pins that only a user's message can
 // be taken out of a transcript.
 func TestDeleteMessageQuery_UserMessagesOnly(t *testing.T) {

@@ -468,7 +468,7 @@ func TestAssistant_OlderExitEndsNoConsumer(t *testing.T) {
 			e, _, timers, conv, failed := failedEnv(t)
 			e.runner.setLive(conv, false)
 			if !attached {
-				if err := e.svc.stopKeyed(context.Background(), model.AssistantConversation{ID: conv}); err != nil {
+				if err := e.svc.stopKeyed(context.Background(), conv); err != nil {
 					t.Fatal(err)
 				}
 				e.newStream()

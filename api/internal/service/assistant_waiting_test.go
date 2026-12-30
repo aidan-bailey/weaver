@@ -683,7 +683,7 @@ func TestAssistant_TurnKeptForNothing(t *testing.T) {
 	if evs := e.published(conv); !evs[len(evs)-1].Busy {
 		t.Fatalf("turn_done %+v is not busy", evs[len(evs)-1])
 	}
-	e.repo.dropWaiting(conv)
+	_ = e.repo.ClearWaiting(context.Background(), conv)
 	lock.Unlock()
 	eventually(t, "the turn over", func() bool { return !e.turnState(t, conv).inFlight })
 	e.svc.delivering.Wait()
@@ -744,6 +744,14 @@ type waitingFailRepo struct {
 	// onSession, when set, runs inside every SetSession, which the consumer calls
 	// while it handles a session event.
 	onSession func()
+	// onCall, when set, runs before every query that these methods make, outside mu.
+	onCall func()
+}
+
+func (r *waitingFailRepo) called() {
+	if r.onCall != nil {
+		r.onCall()
+	}
 }
 
 func (e *asvEnv) failingRepo() *waitingFailRepo {
@@ -755,6 +763,7 @@ func (e *asvEnv) failingRepo() *waitingFailRepo {
 // err is the error method fails with, if it does, and whether it makes its change
 // first.
 func (r *waitingFailRepo) err(ctx context.Context, method string) (late bool, err error) {
+	r.called()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	deadline, _ := ctx.Deadline()
@@ -844,6 +853,56 @@ func (r *waitingFailRepo) FailWaiting(ctx context.Context, conv, except uuid.UUI
 		return false, err
 	}
 	return r.asvRepo.FailWaiting(ctx, conv, except)
+}
+
+func (r *waitingFailRepo) FailWaitingElsewhere(ctx context.Context, keep []uuid.UUID) error {
+	if _, err := r.err(ctx, "elsewhere"); err != nil {
+		return err
+	}
+	return r.asvRepo.FailWaitingElsewhere(ctx, keep)
+}
+
+func (r *waitingFailRepo) ClearWaiting(ctx context.Context, conv uuid.UUID) error {
+	if _, err := r.err(ctx, "clear"); err != nil {
+		return err
+	}
+	return r.asvRepo.ClearWaiting(ctx, conv)
+}
+
+func (r *waitingFailRepo) ListSentWaiting(ctx context.Context) ([]uuid.UUID, error) {
+	if _, err := r.err(ctx, "sent"); err != nil {
+		return nil, err
+	}
+	return r.asvRepo.ListSentWaiting(ctx)
+}
+
+func (r *waitingFailRepo) DeleteSentWaiting(ctx context.Context, conv uuid.UUID) error {
+	if _, err := r.err(ctx, "unsent"); err != nil {
+		return err
+	}
+	return r.asvRepo.DeleteSentWaiting(ctx, conv)
+}
+
+func (r *waitingFailRepo) ResetConversation(ctx context.Context, conv uuid.UUID) error {
+	if _, err := r.err(ctx, "reset"); err != nil {
+		return err
+	}
+	return r.asvRepo.ResetConversation(ctx, conv)
+}
+
+func (r *waitingFailRepo) AppendMessage(ctx context.Context, m *model.AssistantMessage) error {
+	r.called()
+	return r.asvRepo.AppendMessage(ctx, m)
+}
+
+func (r *waitingFailRepo) DeleteMessage(ctx context.Context, conv, id uuid.UUID) error {
+	r.called()
+	return r.asvRepo.DeleteMessage(ctx, conv, id)
+}
+
+func (r *waitingFailRepo) SetProgress(ctx context.Context, conv uuid.UUID, epoch string, seq int64) error {
+	r.called()
+	return r.asvRepo.SetProgress(ctx, conv, epoch, seq)
 }
 
 func (r *waitingFailRepo) SetSession(ctx context.Context, conv uuid.UUID, session string) error {

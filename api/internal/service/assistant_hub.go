@@ -94,6 +94,19 @@ func (h *assistantHub) subscribe(c uuid.UUID, after int64) ([]assistant.Event, <
 	return backlog, ch, cancel
 }
 
+// subscribed returns the conversations that a browser stream is open for.
+func (h *assistantHub) subscribed() []uuid.UUID {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []uuid.UUID
+	for id, hc := range h.convs {
+		if len(hc.subs) > 0 {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // reset closes the conversation's subscribers and forgets its events, for a new
 // chat or a new runner epoch (whose sequence numbers start again).
 func (h *assistantHub) reset(c uuid.UUID) {

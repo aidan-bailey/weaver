@@ -69,6 +69,18 @@ const failWaitingQuery = `UPDATE assistant_waiting_messages SET state = 'failed'
 const failWaitingElsewhereQuery = `UPDATE assistant_waiting_messages SET state = 'failed'
 	WHERE state IN ('held', 'handed') AND conversation_id <> ALL($1::uuid[])`
 
+// A message that is sent as a turn of its own is stored in the transcript, with the
+// id it waits under as its waiting_id, before its waiting row is deleted. What an
+// API that stopped in between left behind is found by that id.
+
+// listSentWaitingQuery lists the chats with such a row.
+const listSentWaitingQuery = `SELECT DISTINCT w.conversation_id FROM assistant_waiting_messages w
+	JOIN assistant_messages m ON m.conversation_id = w.conversation_id AND m.role = 'user' AND m.content->>'waiting_id' = w.id::text`
+
+// deleteSentWaitingQuery deletes a chat's such rows.
+const deleteSentWaitingQuery = `DELETE FROM assistant_waiting_messages w USING assistant_messages m
+	WHERE w.conversation_id = $1 AND m.conversation_id = w.conversation_id AND m.role = 'user' AND m.content->>'waiting_id' = w.id::text`
+
 const clearWaitingQuery = `DELETE FROM assistant_waiting_messages WHERE conversation_id = $1`
 
 const deleteMessageQuery = `DELETE FROM assistant_messages WHERE conversation_id = $1 AND id = $2 AND role = 'user'`
@@ -217,6 +229,34 @@ func (r *AssistantRepository) FailWaitingElsewhere(ctx context.Context, keep []u
 		ids = append(ids, id.String())
 	}
 	return r.update(ctx, "failing waiting assistant messages elsewhere", failWaitingElsewhereQuery, pq.Array(ids))
+}
+
+// ListSentWaiting returns the chats that have a waiting message which is in their
+// transcript already.
+func (r *AssistantRepository) ListSentWaiting(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := r.db.QueryContext(ctx, listSentWaitingQuery)
+	if err != nil {
+		return nil, fmt.Errorf("listing chats with sent waiting assistant messages: %w", err)
+	}
+	defer rows.Close()
+	var out []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scanning a chat with sent waiting assistant messages: %w", err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing chats with sent waiting assistant messages: %w", err)
+	}
+	return out, nil
+}
+
+// DeleteSentWaiting deletes the chat's waiting messages that are in its transcript
+// already. A send under way has such a row too: the caller must keep the two apart.
+func (r *AssistantRepository) DeleteSentWaiting(ctx context.Context, conv uuid.UUID) error {
+	return r.update(ctx, "deleting sent waiting assistant messages", deleteSentWaitingQuery, conv)
 }
 
 // ClearWaiting deletes all of the chat's waiting messages.

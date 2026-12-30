@@ -205,6 +205,9 @@ func (s *AssistantService) sendIfIdle(ctx context.Context, info *model.AuthInfo,
 	lock := s.convLock(c.id)
 	lock.Lock()
 	defer lock.Unlock()
+	if err := s.catchUp(ctx, c.id); err != nil {
+		return nil, nil, err
+	}
 	if err := s.followDoubt(ctx, c.id, false); err != nil {
 		return nil, nil, err
 	}
@@ -615,7 +618,15 @@ func (s *AssistantService) deliver(ctx context.Context, conv uuid.UUID) {
 
 // deliverLocked is deliver for a caller that holds the conv lock.
 func (s *AssistantService) deliverLocked(ctx context.Context, conv uuid.UUID) {
-	if ctx.Err() != nil || !s.knowsProcess(ctx, conv) {
+	if ctx.Err() != nil {
+		return
+	}
+	if err := s.catchUp(ctx, conv); err != nil {
+		log.Ctx(ctx).Warn().Err(err).Str("conversation_id", conv.String()).Msg("taking up an assistant conversation before a waiting message goes")
+		s.deliverLater(conv)
+		return
+	}
+	if !s.knowsProcess(ctx, conv) {
 		return
 	}
 	m := s.handNext(ctx, conv)

@@ -32,6 +32,8 @@ const (
 	// minted, before the runner lists its process.
 	assistantSweepGrace = 2 * time.Minute
 	assistantMaxRetry   = 30 * time.Second
+	// assistantStopTimeout bounds stopping one chat for a changed setting.
+	assistantStopTimeout = 30 * time.Second
 	// assistantMaxRereads is how many reads in a row for a gone process's last
 	// events may bring none before it counts as crashed.
 	assistantMaxRereads = 5
@@ -124,6 +126,15 @@ type AssistantRepo interface {
 	// FailWaiting fails every held or handed message of the chat but except
 	// (uuid.Nil: all of them), and reports whether any did.
 	FailWaiting(ctx context.Context, conv, except uuid.UUID) (bool, error)
+	// FailWaitingElsewhere fails every held or handed message of the chats not in
+	// keep.
+	FailWaitingElsewhere(ctx context.Context, keep []uuid.UUID) error
+	// ClearWaiting deletes all of the chat's waiting messages.
+	ClearWaiting(ctx context.Context, conv uuid.UUID) error
+	// ListSentWaiting returns the chats with a waiting message that a user message
+	// of theirs names as its waiting_id, and DeleteSentWaiting deletes the chat's.
+	ListSentWaiting(ctx context.Context) ([]uuid.UUID, error)
+	DeleteSentWaiting(ctx context.Context, conv uuid.UUID) error
 	SetApprovalOutcome(ctx context.Context, conversationID uuid.UUID, approvalID, outcome string) error
 	ListMessages(ctx context.Context, conversationID uuid.UUID, before *uuid.UUID, limit int) ([]model.AssistantMessage, error)
 	// ClearAttention drops the stored verdict and bumps the attention turn,
@@ -267,6 +278,7 @@ type AssistantService struct {
 	now           func() time.Time
 	retryBase     time.Duration
 	exitWait      time.Duration // assistantExitWait
+	resumeWait    time.Duration // assistantResumeWait
 
 	// judging counts the turn judgements dispatched and not yet finished;
 	// tests wait on it. freeProcess Adds under mu, before its caller starts
@@ -308,6 +320,11 @@ type AssistantService struct {
 	// has stored as its own (storeTurn).
 	retrying map[uuid.UUID]bool
 	unlisted map[uuid.UUID]unlistedMessage
+	// consumers counts the consumers started, whose number tells one from another, a
+	// chat's from the one before New chat too; guarded by mu.
+	consumers int
+	// sentCleared says clearSent is done; guarded by mu.
+	sentCleared bool
 }
 
 // assistantState is the in-memory view of one live conversation.
@@ -321,10 +338,13 @@ type assistantState struct {
 	opening      *openingLine           // a plain send's line until it has started
 	// procFree says the runner's process has nothing to do. A waiting message
 	// handed to a free process leaves it set until its line has started.
-	procFree   bool
-	lastStop   bool // the last turn of this busy stretch was stopped
-	lastSeq    int64
-	epoch      string
+	procFree bool
+	lastStop bool // the last turn of this busy stretch was stopped
+	lastSeq  int64
+	// toldSeq numbers the last of the events that processGone made up for a crash,
+	// 0 for none. The runner may give the same numbers to the next turn's events.
+	toldSeq    int64
+	epoch      string // "" until the chat is taken up (catchUp) or sent to
 	consumer   context.CancelFunc
 	gen        int               // the running consumer's generation
 	restart    bool              // a Send wants a consumer that finds its process gone to keep reading
@@ -391,7 +411,7 @@ func NewAssistantService(d AssistantDeps) *AssistantService {
 	return &AssistantService{
 		repo: d.Repo, runner: d.Runner, settings: d.Settings, keys: d.KeyMinter, revoker: d.KeyRevoker,
 		savedSearches: d.SavedSearches, projects: d.Projects, workflows: d.Workflows, namespaces: d.Namespaces, workItems: d.WorkItems,
-		users: d.Users, skills: d.Skills, tags: d.Tags, agents: d.Agents, judge: d.Judge, screens: d.Screens, push: d.Push, afterFunc: afterFunc, log: d.Log, baseURL: strings.TrimRight(d.BaseURL, "/"), runDefault: runConcurrencyDefault(d.RunConcurrency), now: now, retryBase: time.Second, exitWait: assistantExitWait,
+		users: d.Users, skills: d.Skills, tags: d.Tags, agents: d.Agents, judge: d.Judge, screens: d.Screens, push: d.Push, afterFunc: afterFunc, log: d.Log, baseURL: strings.TrimRight(d.BaseURL, "/"), runDefault: runConcurrencyDefault(d.RunConcurrency), now: now, retryBase: time.Second, exitWait: assistantExitWait, resumeWait: assistantResumeWait,
 		hub: newAssistantHub(), bg: bg, stopBg: stop, states: map[uuid.UUID]*assistantState{},
 		convLocks: map[uuid.UUID]*sync.Mutex{}, capLocks: map[uuid.UUID]*sync.Mutex{},
 		views: map[uuid.UUID]*sync.RWMutex{}, retrying: map[uuid.UUID]bool{}, unlisted: map[uuid.UUID]unlistedMessage{},
@@ -877,7 +897,7 @@ func (s *AssistantService) Conversation(ctx context.Context, info *model.AuthInf
 		v.PartialText = st.partial.String()
 		v.PendingApprovals = append(v.PendingApprovals, st.pending...)
 		v.RunningTools = append(v.RunningTools, st.tools...)
-		v.LastSeq = st.lastSeq
+		v.LastSeq = max(st.lastSeq, st.toldSeq) // a crash is in the transcript already
 	}
 	s.mu.Unlock()
 	if st == nil {
@@ -1043,6 +1063,9 @@ type assistantUserContent struct {
 	Run   *model.AssistantRunRef      `json:"run,omitempty"`
 	Tags  []model.AssistantStoredTag  `json:"tags,omitempty"`
 	Picks []model.AssistantStoredPick `json:"picks,omitempty"`
+	// WaitingID is the waiting message this was sent from as a turn of its own. An
+	// API that starts takes that one off the list if it is still there (clearSent).
+	WaitingID *uuid.UUID `json:"waiting_id,omitempty"`
 }
 
 // prompt is what a judgement is told a person's message was: the text as typed,
@@ -1094,6 +1117,9 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 	lock := s.convLock(c.id)
 	lock.Lock()
 	defer lock.Unlock()
+	if err := s.catchUp(ctx, c.id); err != nil {
+		return nil, err
+	}
 	return s.sendLocked(ctx, info, c, turn, run)
 }
 
@@ -1109,7 +1135,7 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 // runner has its line already, unread, it waits on the list and the answer is
 // errAssistantMessageNotWaiting. A message that an earlier send left in doubt is
 // followed first, and with no answer about it nothing is sent: it may have been
-// read before this one. Call it holding the conv lock.
+// read before this one. Call it holding the conv lock, after catchUp.
 func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo, c *assistantConv, turn *renderedTurn, run *assistantRunMark) (*model.AssistantMessage, error) {
 	id, user := c.id, c.user
 	if err := s.settleGone(ctx, id); err != nil {
@@ -1117,6 +1143,16 @@ func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo,
 	}
 	if err := s.followDoubt(ctx, id, false); err != nil {
 		return nil, err
+	}
+	if turn.waiting != uuid.Nil {
+		// It may have gone with its chat, which is not reopened for it then.
+		row, err := s.waitingRow(ctx, id, turn.waiting)
+		if err != nil {
+			return nil, err
+		}
+		if row == nil {
+			return nil, errAssistantMessageNotWaiting
+		}
 	}
 	s.mu.Lock()
 	st := s.state(id)
@@ -1242,6 +1278,9 @@ func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo,
 		ref := run.ref
 		stored.Run = &ref
 	}
+	if turn.waiting != uuid.Nil {
+		stored.WaitingID = &turn.waiting
+	}
 	m := &model.AssistantMessage{ConversationID: id, UserID: user, Role: model.AssistantRoleUser,
 		Content: mustJSON(stored)}
 	if opening, err = s.storeTurn(ctx, st, m, turn.waiting); err != nil {
@@ -1317,7 +1356,7 @@ func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo,
 	if queued {
 		st.opening, st.procFree = nil, true
 	}
-	newEpoch := st.follow(row, line)
+	newEpoch, renumbered := st.follow(row, line)
 	if minted != nil {
 		st.restart = true
 	}
@@ -1325,11 +1364,11 @@ func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo,
 	if done {
 		st.freeProcess()
 	}
-	announce := !queued && (newEpoch || !opening.announced)
+	announce := !queued && (renumbered || !opening.announced)
 	opening.announced = true
 	s.mu.Unlock()
-	if newEpoch {
-		s.hub.reset(id) // sequence numbers restart with the epoch
+	if renumbered {
+		s.hub.reset(id)
 	}
 	if announce {
 		s.publishUserMessage(id, opening.message, opening.waiting)
@@ -1640,8 +1679,9 @@ func (s *AssistantService) Answer(ctx context.Context, info *model.AuthInfo, con
 	return nil
 }
 
-// NewChat stops conv's process, revokes its key and clears its transcript.
-// An item conversation's row (its tab) stays.
+// NewChat stops conv's process, revokes its key and clears its transcript and its
+// waiting messages. An item conversation's row (its tab) stays. When the process
+// can't be stopped the chat stays as it was, and is taken up again.
 func (s *AssistantService) NewChat(ctx context.Context, info *model.AuthInfo, conv uuid.UUID) error {
 	if err := s.gate(ctx, info); err != nil {
 		return err
@@ -1653,18 +1693,40 @@ func (s *AssistantService) NewChat(ctx context.Context, info *model.AuthInfo, co
 	lock := s.convLock(c.id)
 	lock.Lock()
 	defer lock.Unlock()
+	view := s.viewLock(c.id)
+	view.Lock()
 	s.dropState(c.id)
+	view.Unlock()
 	if err := s.runner.Stop(ctx, c.id); err != nil && !errors.Is(err, assistant.ErrNoConversation) {
+		s.deliverLater(c.id)
 		return runnerError("stopping assistant", err)
 	}
 	s.revokeStored(ctx, c.id)
-	if err := s.repo.ResetConversation(ctx, c.id); err != nil {
+	if err := s.endWaiting(ctx, c.id, s.repo.ResetConversation); err != nil {
 		return fmt.Errorf("resetting assistant conversation: %w", err)
 	}
 	if c.item != nil {
 		s.clearAttention(ctx, c.id)
 	}
 	s.hub.reset(c.id)
+	return nil
+}
+
+// endWaiting runs clear, which deletes conv's waiting messages, and tells every
+// tab. If that fails they are taken up again. Call it holding the conv lock, with
+// the state dropped.
+func (s *AssistantService) endWaiting(ctx context.Context, conv uuid.UUID, clear func(context.Context, uuid.UUID) error) error {
+	view := s.viewLock(conv)
+	view.Lock()
+	defer view.Unlock()
+	if err := clear(ctx, conv); err != nil {
+		s.deliverLater(conv)
+		return err
+	}
+	s.mu.Lock()
+	s.forgetUnlisted(conv)
+	s.mu.Unlock()
+	s.publishWaiting(ctx, conv)
 	return nil
 }
 
@@ -1692,6 +1754,7 @@ func (s *AssistantService) forget(conv uuid.UUID) {
 	s.mu.Lock()
 	run := takeRun(s.states[conv])
 	delete(s.states, conv)
+	s.forgetUnlisted(conv)
 	delete(s.convLocks, conv)
 	delete(s.views, conv)
 	s.mu.Unlock()
@@ -1994,8 +2057,9 @@ func (s *AssistantService) lookupItem(ctx context.Context, ref model.AssistantIt
 
 // CloseConversation closes an item conversation's tab: it stops the process
 // (cancelling any pending approval), revokes the key and sets closed_at. The
-// transcript stays. A temp chat is stopped and revoked the same way, then
-// deleted with its transcript and forgotten. General cannot be closed.
+// transcript stays, the waiting messages go. A temp chat is stopped and revoked
+// the same way, then deleted with its transcript and forgotten. General cannot be
+// closed.
 func (s *AssistantService) CloseConversation(ctx context.Context, info *model.AuthInfo, conv uuid.UUID) error {
 	if err := s.gate(ctx, info); err != nil {
 		return err
@@ -2042,6 +2106,7 @@ func (s *AssistantService) closeConv(ctx context.Context, c *assistantConv, tole
 			log.Ctx(ctx).Warn().Err(err).Str("conversation_id", c.id.String()).
 				Msg("assistant runner unreachable; closing the conversation anyway")
 		default:
+			s.deliverLater(c.id)
 			return runnerError("stopping assistant", err)
 		}
 	}
@@ -2062,56 +2127,13 @@ func (s *AssistantService) closeConv(ctx context.Context, c *assistantConv, tole
 	}
 	s.revokeStored(ctx, c.id)
 	s.clearAttention(ctx, c.id)
+	if err := s.endWaiting(ctx, c.id, s.repo.ClearWaiting); err != nil {
+		return fmt.Errorf("clearing the waiting assistant messages: %w", err)
+	}
 	if err := s.repo.SetClosed(ctx, c.id, true); err != nil {
 		return fmt.Errorf("closing assistant conversation: %w", err)
 	}
 	s.hub.reset(c.id)
-	return nil
-}
-
-// ResumeConsumers restarts a consumer for each process the runner still has
-// from this conversation's epoch, and revokes every other stored key. Call it
-// at API startup.
-func (s *AssistantService) ResumeConsumers(ctx context.Context) error {
-	if !s.Configured() {
-		return nil
-	}
-	live, err := s.runner.Live(ctx)
-	if err != nil {
-		return fmt.Errorf("listing live assistant conversations: %w", err)
-	}
-	resumed := map[uuid.UUID]bool{}
-	for _, lc := range live.Conversations {
-		c, err := s.repo.GetConversation(ctx, lc.ConversationID)
-		if err != nil || c.RunnerEpoch == nil || *c.RunnerEpoch != live.Epoch {
-			continue
-		}
-		resumed[c.ID] = true
-		s.mu.Lock()
-		st := s.state(c.ID)
-		st.user, st.lastSeq, st.epoch = c.UserID, c.LastSeq, live.Epoch
-		st.turnInFlight, st.procFree = lc.TurnInFlight, !lc.TurnInFlight
-		// The turn in flight is judged against the row's attention turn, with
-		// its prompt and sender unknown: they were in the old process's memory.
-		if lc.TurnInFlight && s.judge != nil && c.WorkItemID != nil && !c.Temporary {
-			st.attnTurn, st.turnFrom, st.turnPrompt = c.AttentionTurn, attention.FromUnknown, ""
-		}
-		s.mu.Unlock()
-		s.startConsumer(c.ID, false)
-	}
-	rows, err := s.repo.ListWithKeys(ctx)
-	if err != nil {
-		return fmt.Errorf("listing assistant keys: %w", err)
-	}
-	for _, c := range rows {
-		if resumed[c.ID] {
-			continue
-		}
-		if isLive(live, c.ID) {
-			_ = s.runner.Stop(ctx, c.ID) // a process this API cannot follow
-		}
-		s.revoke(ctx, c.ID, c.APIKeyID)
-	}
 	return nil
 }
 
@@ -2122,29 +2144,66 @@ func (s *AssistantService) StopAll(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("listing assistant keys: %w", err)
 	}
-	var errs []error
-	for _, c := range rows {
-		if err := s.stopKeyed(ctx, c); err != nil {
-			errs = append(errs, err)
-		}
+	return s.stopEach(ctx, rows)
+}
+
+// stopEach runs stopKeyed for each of rows at once: a chat whose send is under way
+// is stopped after it, and keeps no other waiting.
+func (s *AssistantService) stopEach(ctx context.Context, rows []model.AssistantConversation) error {
+	errs := make([]error, len(rows))
+	var wg sync.WaitGroup
+	for i, c := range rows {
+		wg.Go(func() { errs[i] = s.stopKeyed(ctx, c.ID) })
 	}
+	wg.Wait()
 	return errors.Join(errs...)
 }
 
-// stopKeyed stops the conversation's process, forgets its live state and
-// revokes the key the row holds. The chat stays open. An unreachable runner
-// or a process already gone is no error.
-func (s *AssistantService) stopKeyed(ctx context.Context, c model.AssistantConversation) error {
+// stopKeyed stops the conversation's process, forgets its live state, fails the
+// messages that waited for it and revokes the stored key. The chat stays open. An
+// unreachable runner or a process already gone is no error. It takes the conv
+// lock, so a send under way ends first and leaves no process behind.
+func (s *AssistantService) stopKeyed(ctx context.Context, conv uuid.UUID) error {
+	lock := s.convLock(conv)
+	lock.Lock()
+	defer lock.Unlock()
+	// The wait for the lock may have used up the caller's time.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), assistantStopTimeout)
+	defer cancel()
 	var err error
 	if s.runner != nil {
-		if e := s.runner.Stop(ctx, c.ID); e != nil &&
+		if e := s.runner.Stop(ctx, conv); e != nil &&
 			!errors.Is(e, assistant.ErrRunnerUnreachable) && !errors.Is(e, assistant.ErrNoConversation) {
-			err = fmt.Errorf("stopping assistant conversation %s: %w", c.ID, e)
+			err = fmt.Errorf("stopping assistant conversation %s: %w", conv, e)
 		}
 	}
-	s.dropState(c.ID)
-	s.revoke(ctx, c.ID, c.APIKeyID)
+	err = errors.Join(err, s.dropFailing(ctx, conv))
+	s.revokeStored(ctx, conv)
 	return err
+}
+
+// dropFailing is dropState, with the waiting messages failed in the same step for
+// every reader. The worker stops chats too: it follows none, so it tells nobody and
+// leaves a query that failed to the API. Call it holding the conv lock.
+func (s *AssistantService) dropFailing(ctx context.Context, conv uuid.UUID) error {
+	view := s.viewLock(conv)
+	view.Lock()
+	defer view.Unlock()
+	s.mu.Lock()
+	followed := s.states[conv] != nil
+	s.mu.Unlock()
+	s.dropState(conv)
+	_, err := s.repo.FailWaiting(ctx, conv, uuid.Nil)
+	if followed || slices.Contains(s.hub.subscribed(), conv) {
+		s.publishWaiting(ctx, conv)
+	}
+	if err == nil {
+		return nil
+	}
+	if followed {
+		s.deliverLater(conv)
+	}
+	return fmt.Errorf("failing the waiting assistant messages: %w", err)
 }
 
 // StopAgentChats stops the process of each open chat of the agent that holds
@@ -2155,16 +2214,7 @@ func (s *AssistantService) StopAgentChats(ctx context.Context, agentID uuid.UUID
 	if err != nil {
 		return fmt.Errorf("listing the assistant agent's chats: %w", err)
 	}
-	var errs []error
-	for _, c := range rows {
-		if c.APIKeyID == nil {
-			continue
-		}
-		if err := s.stopKeyed(ctx, c); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
+	return s.stopEach(ctx, slices.DeleteFunc(rows, func(c model.AssistantConversation) bool { return c.APIKeyID == nil }))
 }
 
 // CloseAgentChats closes each open chat of the agent as CloseConversation
@@ -2245,9 +2295,9 @@ func (s *AssistantService) startConsumer(conv uuid.UUID, replace bool) {
 		st.consumer()
 	}
 	ctx, cancel := context.WithCancel(s.bg)
-	st.gen++
-	gen := st.gen
-	st.consumer, st.restart = cancel, false
+	s.consumers++
+	gen := s.consumers
+	st.gen, st.consumer, st.restart = gen, cancel, false
 	epoch, from := st.epoch, st.lastSeq
 	s.mu.Unlock()
 	go func() {
@@ -2597,6 +2647,7 @@ func (s *AssistantService) processGone(ctx context.Context, conv uuid.UUID, cras
 		}
 	}
 	if crash {
+		st.toldSeq = last + 2 // the two events below
 		st.clearTurn()
 		user = st.user
 		ended, _ = st.freeProcess()

@@ -399,6 +399,42 @@ func TestDB_AssistantWaiting(t *testing.T) {
 		states(convB, failed, failed)
 	})
 
+	t.Run("sent, its row not deleted yet", func(t *testing.T) {
+		convA, convB, convC := seedWaitingChat(t, db, w.User), seedWaitingChat(t, db, w.User), seedWaitingChat(t, db, w.User)
+		names := func(conv, id uuid.UUID, role string) {
+			t.Helper()
+			if err := r.AppendMessage(ctx, &model.AssistantMessage{ConversationID: conv, UserID: w.User, Role: role,
+				Content: json.RawMessage(`{"text": "a", "waiting_id": "` + id.String() + `"}`)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sent := add(convA, "sent", model.AssistantWaitingFailed, false)
+		twice := add(convA, "twice", model.AssistantWaitingHanded, false)
+		waits := add(convA, "waits", model.AssistantWaitingHeld, false)
+		names(convA, sent.ID, model.AssistantRoleUser)
+		names(convA, twice.ID, model.AssistantRoleUser)
+		names(convA, twice.ID, model.AssistantRoleUser)
+		names(convA, waits.ID, model.AssistantRoleAssistant) // no message of a person
+		elsewhere := add(convB, "elsewhere", model.AssistantWaitingFailed, false)
+		names(convA, elsewhere.ID, model.AssistantRoleUser) // another chat's
+		other := add(convC, "other", model.AssistantWaitingFailed, false)
+		names(convC, other.ID, model.AssistantRoleUser)
+
+		chats, err := r.ListSentWaiting(ctx)
+		if err != nil || len(chats) != 2 || !slices.Contains(chats, convA) || !slices.Contains(chats, convC) {
+			t.Fatalf("ListSentWaiting = %v, %v, want %s and %s", chats, err, convA, convC)
+		}
+		if err := r.DeleteSentWaiting(ctx, convA); err != nil {
+			t.Fatal(err)
+		}
+		order(convA, waits)
+		order(convB, elsewhere)
+		order(convC, other)
+		if chats, err := r.ListSentWaiting(ctx); err != nil || !slices.Equal(chats, []uuid.UUID{convC}) {
+			t.Errorf("ListSentWaiting = %v, %v, want only %s", chats, err, convC)
+		}
+	})
+
 	t.Run("clear, reset and delete the chat", func(t *testing.T) {
 		convA, convB := seedWaitingChat(t, db, w.User), seedWaitingChat(t, db, w.User)
 		add(convA, "a", model.AssistantWaitingHeld, false)

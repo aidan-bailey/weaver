@@ -28,11 +28,13 @@ func lineIsOver(state string) bool {
 
 // follow points st at the runner's events after a, its answer about a line that
 // it has: the events of that line, or, when st has read further already, the ones
-// after those. row is the conversation. It reports whether the chat is new to
-// the runner's epoch: then nothing from before the line counts, so a runner's
-// buffered events of a chat that started over never reach the transcript. Call it
-// holding AssistantService.mu and the view lock.
-func (st *assistantState) follow(row *model.AssistantConversation, a assistant.LineAnswer) (newEpoch bool) {
+// after those. row is the conversation. newEpoch says the chat is new to the
+// runner's epoch: then nothing from before the line counts, so a runner's
+// buffered events of a chat that started over never reach the transcript.
+// renumbered says events to come have numbers that the tabs have seen, in another
+// epoch or on a crash's events: the caller must reset the hub, so they load again.
+// Call it holding AssistantService.mu and the view lock.
+func (st *assistantState) follow(row *model.AssistantConversation, a assistant.LineAnswer) (newEpoch, renumbered bool) {
 	recorded := row.RunnerEpoch != nil && *row.RunnerEpoch == a.Epoch
 	current := st.epoch == a.Epoch
 	newEpoch = !recorded && !current
@@ -52,7 +54,9 @@ func (st *assistantState) follow(row *model.AssistantConversation, a assistant.L
 		st.olderExits, st.unreadTo = a.After, 0
 	}
 	st.epoch = a.Epoch
-	return newEpoch
+	renumbered = newEpoch || st.toldSeq > st.lastSeq
+	st.toldSeq = 0
+	return newEpoch, renumbered
 }
 
 // awaitLine has the turn in flight last until the events the runner had at a have
@@ -156,7 +160,8 @@ func (s *AssistantService) adoptLine(ctx context.Context, c *model.AssistantConv
 	f := followed{st: st, reads: true, coming: coming}
 	s.mu.Lock()
 	st.user = c.UserID
-	f.newEpoch = st.follow(c, a)
+	var renumbered bool
+	f.newEpoch, renumbered = st.follow(c, a)
 	if !st.turnInFlight {
 		if f.newEpoch {
 			st.clearTurn()
@@ -169,7 +174,7 @@ func (s *AssistantService) adoptLine(ctx context.Context, c *model.AssistantConv
 		}
 	}
 	s.mu.Unlock()
-	if f.newEpoch {
+	if renumbered {
 		s.hub.reset(c.ID)
 	}
 	if taken != nil {

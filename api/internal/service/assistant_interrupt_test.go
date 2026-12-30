@@ -513,17 +513,16 @@ func TestAssistant_ChatStoppedDuringAKill(t *testing.T) {
 	e := newAsvEnv(t)
 	conv := e.admin.UserID
 	e.midTurn(t, conv)
-	e.svc.exitWait = 20 * time.Millisecond
+	e.svc.exitWait = time.Second // the end is not told, so the stop comes first
+	stopped := make(chan error, 1)
 	e.setOnInterrupt(func(bool) (assistant.InterruptResult, error) {
-		e.svc.mu.Lock()
-		e.svc.states[conv].exited <- struct{}{} // the end is told, and then the chat is stopped
-		e.svc.mu.Unlock()
-		if err := e.svc.stopKeyed(context.Background(), model.AssistantConversation{ID: conv}); err != nil {
-			t.Error(err)
-		}
+		go func() { stopped <- e.svc.stopKeyed(context.Background(), conv) }() // it waits for the conv lock
 		return assistant.InterruptResult{Interrupted: true, Killed: true}, nil
 	})
 	e.wait(t, conv, awtNow, "at once")
+	if err := <-stopped; err != nil {
+		t.Fatal(err)
+	}
 	e.waitRows(t, conv, "at once failed")
 	if e.sent("at once") != 0 {
 		t.Fatalf("turns %+v", e.runner.turnsCopy())

@@ -1033,6 +1033,8 @@ func main() {
 	// Follow the conversations the runner kept alive across an API restart,
 	// then start the run dispatcher. Recover goes first: it ends the runs a
 	// restart orphaned before ResumeConsumers re-adopts what is still running.
+	// A runner that can't be reached yet is asked until it can, and the
+	// dispatcher doesn't wait for that.
 	go func() {
 		if assistantRuns != nil {
 			if err := assistantRuns.Recover(ctx); err != nil {
@@ -1041,6 +1043,7 @@ func main() {
 		}
 		if err := assistantService.ResumeConsumers(ctx); err != nil {
 			log.Error().Err(err).Msg("resuming AI assistant conversations")
+			go assistantService.ResumeUntilReachable(ctx)
 		}
 		if assistantRuns != nil {
 			go assistantRuns.Run(ctx)

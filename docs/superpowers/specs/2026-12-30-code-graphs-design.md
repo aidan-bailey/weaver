@@ -75,7 +75,10 @@ Checked by reading the wheel and by running it without network access over the t
 - A node has `id`, `label`, `source_file`, `source_location` (`L166`), `community` (its group) and
   `file_type`. A link has `source`, `target`, `relation`, `confidence` (`EXTRACTED` or `INFERRED`)
   and `source_location`.
-- Two runs over the same files gave byte-identical output for all three repositories.
+- Two runs over the same files gave byte-identical output for all three repositories, as long as the
+  directory holding them had the same name. That name goes into the IDs of definitions in files at
+  the repository's root, and through them it shifted loom's groups (419 with one name, 415 with
+  another). The parent's name, the disk and the order the files were written in changed nothing.
 - It sends nothing anywhere. It skips directories it takes for build output (`dist`, `build`,
   `target`) without saying so.
 - Its wheels install on Debian for x86-64 and ARM. On Alpine they install for x86-64 only.
@@ -100,12 +103,12 @@ development machine:
 | Time | 24 s | 15 s | 4.5 s |
 | Peak memory | 238 MB | 220 MB | 135 MB |
 | Nodes kept | 15,363 | 12,190 | 1,259 |
-| Links kept | 29,046 | 27,712 | 4,180 |
+| Links kept | 29,289 | 27,747 | 4,180 |
 | Groups | 814 | 419 | 63 |
 | Groups of ten or more, and the nodes in them | 402 (13,972) | 309 (11,718) | 48 (1,175) |
-| Links between those groups | 1,344 | 1,013 | 284 |
+| Pairs of those groups that link | 1,373 | 1,011 | 284 |
 | Largest group | 409 | 280 | 66 |
-| Stored size, compressed | 0.83 MB | 0.84 MB | 0.07 MB |
+| Stored size, compressed | 0.89 MB | 0.96 MB | 0.07 MB |
 
 The memory graph's layout took 2.6 s in a browser for 1,321 entities and 3.4 s for 3,303
 (`web/src/utils/memoryGraphLayout.ts`), so both the groups and any one group draw comfortably, and
@@ -127,6 +130,9 @@ all nodes at once would not.
   repository's code.
 - The worker runs as root in its image and gets every secret in its environment. Its image is
   Alpine, about 120 MB, with a memory limit of 512 MB.
+- Every user in a container that mounts the mirrors can read them (`mirrorDirMode` in
+  `api/internal/vcs/gitmirror/gitmirror.go`), because Serena reads them as another user. So running
+  the extractor as `nobody` is not enough on its own: it could read every other repository.
 - The code viewer opens a branch or a tag, not a commit.
 - `api/CLAUDE.md` and `web/CLAUDE.md` are within 260 bytes of their size limits.
 - The full MCP tool set takes 29,140 of the 29,200 bytes `maxDefinitionBytes` allows.
@@ -162,6 +168,15 @@ listed at the end)
 | **Picked** (my call) | Write the wanted files of one commit to an empty directory, with `ls-tree` and `cat-file` | Exact bytes of one commit, only the files wanted, and no new git subcommand. |
 | Rejected | `git archive` | One command, but a repository's `export-ignore` attributes would drop code without a word. |
 | Rejected | A checkout beside the mirror | A second copy of each repository to keep, clean and protect. |
+
+**How the extractor is kept apart** (the picked way was tried from Go, in an Alpine container with
+Docker's default rights)
+
+| | Approach | Trade-off |
+|---|---|---|
+| **Picked** (my call) | A root directory of its own inside the worker's image, entered with `chroot` as `nobody` | It sees Python, graphify and the exported files, and nothing else: no mirror, key file, `/proc` or shell. The rest of the image, git included, stays as it is. All three graphs came out as before, byte for byte. It adds 299 MB on disk. |
+| Rejected | `nobody` in the worker's own file system | Simpler, but every mirror is readable from there. |
+| Rejected | The worker's image moves from Alpine to Debian | One directory fewer, but the worker's git goes from 2.45 back to 2.39, and the mirrors stay readable. |
 
 ## Design
 
@@ -199,28 +214,34 @@ wanted.
 
 ### 3. How a graph is built
 
-1. **Export.** `gitmirror` writes the wanted files of `head_sha` into a new empty temporary
-   directory. It takes regular files only: no symbolic links and no submodules.
+1. **Export.** `gitmirror` writes the wanted files of `head_sha` into a new empty directory. It takes
+   regular files only: no symbolic links and no submodules. The directory is always called `repo`,
+   and the random part of its path is in its parent, so that the same commit gives the same graph.
    - **Kept:** source files by extension, in the languages graphify reads.
-   - **Left out:** configuration and data formats (JSON, YAML, TOML), tests (`_test.go`,
-     `.test.` and `.spec.` files, `test_*.py`, `*_test.py`, `conftest.py`, and directories named
-     `test`, `tests`, `__tests__`, `testdata`, `e2e` or `fixtures`), vendored code (`vendor`,
-     `node_modules`, `third_party`), build output (`dist`, `build`, `target`, `*.min.js`), and any
-     file over 1 MB.
+   - **Left out:** configuration and data formats (JSON, YAML, TOML), tests, vendored code, build
+     output, and any file over 1 MB. The lists at the end say what counts as each.
    - More than 20,000 files or 200 MB of them fails the build with `code_graph_too_large`.
 2. **Extract.** The worker runs `graphify` on that directory, in its own process group.
    - Its environment is built from scratch: a path, a temporary home and a locale. No secret of the
      worker's is in it.
-   - When the worker runs as root, the extractor runs as `nobody`, so it can't read the worker's
-     environment through `/proc` either.
-   - It is the first process the kernel kills when memory runs out, as git is today (`oomWrapper`).
+   - With `GRAPHIFY_ROOT` set, as in the worker's image, it runs as `nobody` inside that directory
+     (`SysProcAttr` with `Chroot`, `Credential` and `Setpgid`), and the export is written there. It
+     has the worker's network, but nothing to sign in anywhere with.
+   - If that is refused, the build fails with `code_graph_extractor_blocked`. It never falls back to
+     running outside the directory. Docker's default rights allow it; a container that drops
+     `SYS_CHROOT`, `SETUID` or `SETGID`, or runs as another user, doesn't.
+   - Without `GRAPHIFY_ROOT` (an install without Docker) it runs as the worker's own user, with the
+     clean environment.
+   - It is the first process the kernel kills when memory runs out, as git is today. It has no
+     `/proc`, so the worker writes its `oom_score_adj` from outside, right after the start.
    - It has `CODE_GRAPH_TIMEOUT` (5 minutes), after which the whole group is killed.
    - The version in its output must be the pinned one, or the build fails with
      `code_graph_extractor_version`.
 3. **Trim.** Weaver reads `graph.json` as a stream and keeps what the tools and the page use, with
-   the corrections in the table above. For each node it also keeps the first 200 characters of the
+   the corrections in the table above. For each node it also keeps the first 400 characters of the
    comment directly above the definition (for Python, the docstring, which graphify gives as a
-   `rationale` node). From the interface links it keeps, it adds one "implemented by" link between
+   `rationale` node). With 200, one of the fifteen questions lost its answer; 400 adds 0.06 MB to
+   weaver's graph. From the interface links it keeps, it adds one "implemented by" link between
    the interface and the type.
 4. **Name the groups.** A group is named after its member with the most links inside the group,
    preferring functions and definitions to files, and shown with the folder most of its members are
@@ -245,7 +266,8 @@ request reads the row's commit first, so a new graph is used at once.
 ### 5. How questions, routes and outlines are answered
 
 This is one Go package with no database and no HTTP, `api/internal/codegraph`. The numbers below are
-the ones tried on the real graphs. The builder may tune them against the questions at the end.
+the ones tried on the real graphs, and the word lists tried are at the end. The builder may tune both
+as long as the pass mark for the fifteen questions holds.
 
 **A question.** Names, comments, paths and the question are split into words the same way: at case
 changes, digits and punctuation, in lower case, without common words, with common English endings
@@ -271,10 +293,22 @@ longer ones, when tried, connected things only by accident. With this,
 `RepoCodeHandler → RepoCodeServicer → RepoCodeService → RepoCodeReader → Reader` is what Weaver's
 layers really are.
 
-A name can fit several nodes. Up to ten are all tried and the answer says which it used. Above ten,
-the call fails and lists some, with their files.
+**A name.** Every node is printed as its name and `path:line`, and either can be given back. A name is
+any of these:
 
-**An outline.** Counts by kind of node and of link, the groups by size, and the most linked nodes.
+- a name as printed, with or without `()`: `PushService.Notify`, `resolveRepoAccess()`;
+- a method's name without its type: `ClaimDue`;
+- a file's path;
+- `path:line` or `path:name`: `api/internal/service/push.go:275`;
+- a node's ID, which the page uses.
+
+Matches in the same case win over the others. A name can still fit several nodes: `path:line` fits
+two or more in 7 places in loom and 3 in weaver, and the bare method name `Create` fits 107 in weaver.
+Up to ten are all tried, and the answer says which it used. Above ten, the call fails and lists ten of
+them, as name and `path:line`.
+
+**An outline.** Counts by kind of node and of link, the groups by size, the most linked nodes, and how
+many links each pair of groups has, in one total whichever way they point.
 
 ### 6. API
 
@@ -283,7 +317,7 @@ Read-only routes under `/api/v1/repositories/{repoId}`, with the access rule of 
 
 | Route | Answers | Agent keys |
 |---|---|---|
-| `GET /graph` | the outline: counts, all groups with their three most linked members, the links between groups with their counts, the 20 most linked nodes | open |
+| `GET /graph` | the outline: counts, all groups with their three most linked members, the number of links between each pair of groups, the 20 most linked nodes | open |
 | `GET /graph/group?name=` | one group, by its ID or name: members, the links among them, the groups it links to | open |
 | `GET /graph/search?q=&limit=&expand=` | a question's nodes and links; `limit` is 30 by default and at most 100; `expand=false` gives matches only | open |
 | `GET /graph/paths?from=&to=` | up to three routes | open |
@@ -300,9 +334,9 @@ mirrored (the existing keys), then:
 |---|---|
 | 409 `code_graph_off` | the switch is off |
 | 409 `code_graph_not_ready`, with `state` `waiting` or `building` | on, and no graph yet |
-| 409 with the failure's own key | on, no graph, and the last build failed: `code_graph_extractor_missing`, `code_graph_extractor_version`, `code_graph_timeout`, `code_graph_too_large` or `code_graph_extract_failed` |
+| 409 with the failure's own key | on, no graph, and the last build failed: `code_graph_extractor_missing`, `code_graph_extractor_blocked`, `code_graph_extractor_version`, `code_graph_timeout`, `code_graph_too_large` or `code_graph_extract_failed` |
 | 404 `code_graph_name_not_found`, with `name` | no node or group fits a name |
-| 409 `code_graph_name_ambiguous`, with `candidates` | more than ten nodes, or more than one group, fit a name |
+| 409 `code_graph_name_ambiguous`, with ten `candidates` | more than ten nodes, or more than one group, fit a name |
 | 400 `code_graph_query_invalid` | an empty question or name, or one over 500 characters |
 
 Every key gets its text in all nine locale files.
@@ -316,7 +350,12 @@ All three are `read` tools, in every set. They take lists, resolve repositories 
 |---|---|---|
 | `search_graph` | `questions`, `repository`, `max_nodes` (30, at most 100) | each question's nodes with file, line, group and comment, then the links among them |
 | `find_graph_paths` | `paths` (pairs of `from` and `to`), `repository` | up to three routes per pair, one step per line |
-| `get_graph` | `repositories`, `groups` | per repository the counts, the largest groups and the most linked nodes; with `groups`, those groups in full |
+| `get_graph` | `repositories`, `groups`, `offset` | per repository the counts, the largest groups and the most linked nodes; with `groups`, the members of those groups |
+
+`get_graph` lists a group's members, most linked first, one per line, without their comments or the
+links among them. The largest group takes 27,138 characters that way, of the 40,000 a result may have.
+`offset` skips members when one group is named, and groups when none is and there is one repository;
+with anything else it is refused. A list that was cut ends with the exact call for the rest.
 
 `search_graph` sends its reader to `find_symbols` for an exact definition and to `find_references`
 for every caller. `find_graph_paths` says that no route does not prove two things unrelated, since
@@ -340,8 +379,8 @@ PushService -method-> PushService.Notify()
 FeedPusher.Notify() ~dispatches to~> PushService.Notify()
 ```
 
-The three definitions take about 2,080 bytes as drafted, so `maxDefinitionBytes` rises from 29,200 to
-31,300, with the reason beside it.
+The three definitions take about 2,190 bytes as drafted, so `maxDefinitionBytes` rises from 29,200 to
+31,400, with the reason beside it.
 
 ### 8. The page
 
@@ -372,8 +411,10 @@ configuration files are left out.
 ```
 
 - **All groups.** A dot is a group, sized by its members and named; colour marks groups that link
-  closely. A line is the links between two groups, labelled with their number. When there are more
-  than 150 groups, those with fewer than ten members are counted in the summary but not drawn.
+  closely. A line, without an arrowhead, is all the links between two groups. Their number shows when
+  either group is pointed at or selected, or when zoomed in, as relation names do in the memory graph,
+  and in the side panel. When there are more than 150 groups, those with fewer than ten members are
+  counted in the summary but not drawn.
 - **A click on a group** shows it in the side panel: its functions and types, most linked first, and
   the groups it links to. **Show as graph** draws its members as dots, with "All groups" to go back.
 - **A click on a function or type**, in the list or the drawing, shows its comment, its file and
@@ -395,7 +436,8 @@ configuration files are left out.
 
 **Reuse.** The page draws with `MemoryGraphCanvas` and its layout worker. The canvas reads only an
 ID and a name per entity, and an ID, two ends, a relation and a status per fact, so its input types
-are widened to exactly that, with an optional weight for a dot's size. Memory graphs draw as before.
+are widened to exactly that, with an optional weight for a dot's size and an optional setting that
+draws lines without arrowheads. Memory graphs draw as before.
 The view around it is new, because its filters, panel and states differ. It is loaded lazily inside
 `ChunkErrorBoundary`.
 
@@ -408,16 +450,21 @@ anything your branch changed. The assistant needs no new text: its tools describ
 
 ### 10. Image and settings
 
-- `docker/Dockerfile.worker` moves from Alpine to `python:3.12.16-slim-bookworm`, the base
-  `docker/Dockerfile.graphiti` uses, so that ARM installs can still build it. graphify is installed
-  with `uv` from a lock file under `api/`, which is the image's build context. The image grows from
-  about 120 MB to roughly 500 MB.
+- `docker/Dockerfile.worker` keeps its Alpine base. A new build stage on
+  `python:3.12.16-slim-bookworm`, the base `docker/Dockerfile.graphiti` uses, installs graphify with
+  `uv` from a lock file under `api/`, which is the image's build context. On that base ARM installs
+  can build it too.
+- From that stage only Python with graphify (`/usr/local`), the C libraries (`/usr/lib*`, `/lib*`) and
+  `/etc/ld.so.cache` go into the image, as `/opt/graphify`, with a writable `/dev/shm` and `/work` and
+  no set-uid bits. So the extractor's root has no shell and no `su`. It takes 299 MB on disk; the
+  image goes from 120 MB to roughly 500 MB as `docker images` counts it.
 - The pinned version is also a constant in `api/internal/codegraph`, and a test holds it to the lock
   file.
 - The worker's memory limit in `docker-compose.yml` rises from 512 MB to 1 GB. The extractor needs
   about 240 MB for weaver, so an install that keeps 512 MB still works for these three repositories.
-- New settings: `CODE_GRAPH_POLL_INTERVAL` (1m), `CODE_GRAPH_TIMEOUT` (5m) and `GRAPHIFY_BIN`
-  (`graphify`). An install without Docker installs graphify itself. Without it, builds fail with
+- New settings: `CODE_GRAPH_POLL_INTERVAL` (1m), `CODE_GRAPH_TIMEOUT` (5m), `GRAPHIFY_BIN`
+  (`graphify`) and `GRAPHIFY_ROOT` (empty). The image sets the last two itself, so no compose file
+  has to. An install without Docker installs graphify itself. Without it, builds fail with
   `code_graph_extractor_missing` and everything else works.
 
 ### 11. Tests
@@ -426,7 +473,9 @@ anything your branch changed. The assistant needs no new text: its tools describ
   group names, questions, routes and outlines, over a small source tree with graphify's recorded
   output beside it.
 - **The build:** with a stand-in extractor that hangs, crashes, floods its output, reports another
-  version, or prints its environment (which must hold no secret).
+  version, or prints its environment (which must hold no secret). A test process can't enter a root
+  directory without root rights, so one test pins the settings the extractor is started with, and E2E
+  runs it for real.
 - **Export:** a mirror with a symbolic link, a submodule, an oversized file and a path that tries to
   leave the directory.
 - **The queries:** against a real Postgres (`make test-db`), including two workers claiming at once
@@ -437,8 +486,9 @@ anything your branch changed. The assistant needs no new text: its tools describ
 - **E2E, with the real extractor** in the worker image and a new git fixture with linked Go and
   TypeScript files: switch it on, wait for the graph, open a group, draw it, find a function, follow
   its link to the code, and see the off state.
-- **By hand before the pull request:** build all three real graphs, ask the fifteen questions, and
-  look at the drawn page in both themes, since no test sees what Sigma paints.
+- **By hand before the pull request:** build all three real graphs in the worker's image, ask the
+  fifteen questions against the pass mark, and look at the drawn page in both themes, since no test
+  sees what Sigma paints.
 
 ### 12. Docs
 
@@ -469,9 +519,10 @@ the fixture again, and ask the questions again.
    otherwise have a tab that leads to "off".
 4. **Only a system administrator can switch it**, as with code intelligence, because it runs a
    parser over the repository's code on the server.
-5. **The worker's image moves to Debian and grows to roughly 500 MB**, so that ARM installs keep
-   working.
-6. **The extractor runs as `nobody` with a clean environment.**
+5. **The extractor runs in a root directory of its own, as `nobody`, with a clean environment.** As
+   `nobody` alone it could read the copies of every other repository.
+6. **The worker's image grows to roughly 500 MB**: 299 MB more on disk, most of it Python and the
+   parsers for some thirty languages.
 7. **Small groups are not drawn in a big graph**, only counted and still found by search.
 8. **Guesses are shown as guesses**, and the least reliable kind is dropped.
 9. **Turning the switch off deletes the graph.** Turning it on again builds a new one within about
@@ -481,23 +532,27 @@ the fixture again, and ask the questions again.
 
 ## Left to the builder
 
-- Names inside the packages, the compact form's layout, and the exact lists of extensions and common
-  words.
-- Tuning the numbers in section 5 against the fifteen questions.
+- Names inside the packages, the compact form's layout, and how many groups `get_graph` prints.
+- Tuning the numbers in section 5 and the lists at the end, as long as the pass mark holds. If it
+  can't be reached, stop and say so.
 - How the fixture for E2E is laid out, and the wording of the texts beyond those given here.
 - Whether a build is recorded on the Logs page: do what mirror syncs do.
 
 ## After the merge, for the owner
 
 - Turn the switch on for weaver, loom and warper.
-- Raise the worker's memory limit in fresco's `modules/weaver.nix`, and check that file for anything
-  else the new worker image needs.
+- Raise the worker's memory limit in fresco's `modules/weaver.nix`, and check that the file neither
+  drops capabilities from the worker nor runs it as another user. Either would end every build with
+  `code_graph_extractor_blocked`.
 - Replace the `weaver-mcp` binary on the loom host, or agent sessions won't have the new tools.
 
 ## The fifteen questions
 
-What each found with the rule in section 5, over the three real graphs. The builder asks them again
-after tuning, and after every graphify upgrade.
+What each found with the rule in section 5, over the three real graphs at the commits of 2026-12-30.
+The builder asks them again after tuning, and after every graphify upgrade.
+
+**Pass mark:** at least nine wanted answers in the first two, and thirteen in the first six. A single
+question may move.
 
 | Repository | Question | Wanted | Found |
 |---|---|---|---|
@@ -506,9 +561,9 @@ after tuning, and after every graphify upgrade.
 | weaver | where are phone push notifications sent? | `PushService.Notify()` | first |
 | weaver | how is the memory graph laid out and drawn? | `MemoryGraphCanvas()` | first |
 | weaver | how are API keys hashed and checked? | `HashAPIKey()` | first |
-| weaver | which code sends email? | `Sender.Send()` in `api/internal/email` | fifth |
+| weaver | which code sends email? | `Sender.Send()` in `api/internal/email` | sixth, after two interfaces for it and its own type |
 | weaver | how does the assistant ask for approval before a tool runs? | `Manager.RequestApproval()` | fifth |
-| weaver | what checks that a user may read a source repository? | `resolveRepoAccess()` | missed; `UserHasProjectAccess()`, one part of the check, came first |
+| weaver | what checks that a user may read a source repository? | `resolveRepoAccess()` | missed; `RepoWriteProjectAccess`, in the same file, came first |
 | loom | how is a git worktree created for a new session? | `NewGitWorktree()` | first |
 | loom | what kills a session and keeps its uncommitted work? | `GitWorktree.KeepWork()` | second |
 | loom | how does the web page get live updates? | `connectStream()` | fifth |
@@ -516,3 +571,32 @@ after tuning, and after every graphify upgrade.
 | warper | how is a markdown document rendered to HTML? | `render.py` | second |
 | warper | how does the store open and upgrade its database? | `open_store()` | second |
 | warper | how is the cost of a project worked out? | the plan's estimates | missed; no name or comment has "cost" |
+
+## The lists tried
+
+What gave the results above. They are a start, not a contract.
+
+- **Extensions kept:** `.go .ts .tsx .mts .cts .js .jsx .mjs .cjs .py .sql .sh .bash .rs .java .kt .kts
+  .c .h .cc .cpp .hpp .cs .rb .php .swift .scala .lua .vue .svelte .ex .exs .zig .dart .r .jl .m .mm
+  .ps1 .groovy .hs .ml .f90 .pas`
+- **Directories left out, at any depth and in any case:** `vendor node_modules third_party
+  bower_components test tests __tests__ testdata __mocks__ e2e fixtures dist build target`
+- **Files left out:** `*_test.go`, `*_test.py`, `test_*.py`, `conftest.py`, `*.min.js`, `*.d.ts`, and
+  `.test.`, `.spec.` or `.stories.` before a JavaScript or TypeScript extension.
+- **Splitting into words:** `[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+`, then lower case.
+- **Common words dropped from a question:** `a an the is are was be been do does did how what where
+  which who when why that this these those of to in on at for from by with and or not it its as if then
+  than can may must into over under out about there here use uses used using make makes made get gets
+  happen happens i we you code function functions one all any each s`
+- **Endings:** the first of these that leaves at least three letters is cut: `ifications ification
+  ifying ifies ified ify` (leaving `if`), `ications ication ations ation ings ing`, `ies ied` (leaving
+  `y`), `ers er ed es s`. Then a doubled last letter, except `l` and `s`, is halved, and a final `e` is
+  dropped from words of more than four letters.
+- **Irregular verbs:** `sent` send, `built` build, `drawn` and `drew` draw, `ran` run, `kept` keep,
+  `held` hold, `wrote` and `written` write, `found` find, `chose` and `chosen` choose, `laid` lay.
+- **The comment above a definition:** up to 14 lines directly above it that start with `//`, `#`, `*`,
+  `/*` or `--`, or end with `*/`. Decorators and an `export default` line between them are skipped.
+- **Growth from the first six:** a node's priority is `1.5 ×` its own score `+ 0.5 × p × w / (1 +
+  log2(1 + links) / 4)`. `p` is the score of the node it was reached from, or 0.6 times that node's
+  priority if it was itself reached. `w` is 0.35 for containment, 0.4 for an import of a file, 0.3 for
+  an import of a name and 1 for the rest, times 0.7 for a guess.

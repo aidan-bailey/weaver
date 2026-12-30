@@ -164,7 +164,7 @@ func (l *lineList) endTurn(listed []string) []string
 - A steer skips `retireStale`, writes to a busy or a free process, and starts none. Without `Steer`, a busy process answers `ErrTurnInFlight`, as today.
 - `startTurn` (the buffer's boundary) runs only when the process was free.
 - On a `TurnEnd`: for each line `endTurn` returns, emit `line{started}`; if stopped, `cancelPending` (the cards close here, after the stopped `result`, never earlier); then the parser's events, the `turn_done` with `Busy` = still busy. If free, arm the idle timer.
-- A `result` that lists nothing while no line has started releases the oldest line, so a Claude Code without lifecycle lines never leaves the process busy.
+- A `result` that lists nothing while no line has started releases the oldest line, and `endTurn` returns it as taken in, so a Claude Code without lifecycle lines never leaves the process busy.
 - When a lifecycle line frees the process outside a `result`, emit `idle` and arm the idle timer. The idle stop checks `!busy()`.
 - `approveAll` is not touched by a stopped turn.
 
@@ -355,6 +355,7 @@ Split `send` into `send` (takes the conv lock) and `sendLocked`, and the renderi
 - **`deliver` is started** after an accept, a line `started`, an approval resolved, a `turn_done` or `idle` that frees the process, and by the retry timer.
 - **A failed `SendTurn`:** `ErrNoConversation` fails every held and handed row. Anything else asks `Live`: the process is gone → fail them; the line is listed → it stays `handed`; not listed → `held`, no line id; `Live` fails too → `held`, line id kept, and `deliver` runs again after 5 s (`s.afterFunc`).
 - **`line{started}`:** the opening line → clear `opening`; else `TakeWaiting`, publish `user_message` and `waiting`, and note the message as the turn's prompt for the judge. **`line{cancelled}`** of a row: `failed` (Task 8 adds the case of our own `cancel_queued`). An id no row has is ignored.
+- **`process_exited`:** `FailWaiting`, then publish the list.
 - **`turn_done`/`idle` that frees the process:** if a row is `handed` or `nextWaiting` finds one, the turn stays in flight and the event is published with `Busy`, so the panel and the tab list never flash idle.
 
 - [ ] **Step 1: Failing tests.** `TestNextWaiting` as a table: a next step overtakes an earlier when-finished; two when-finished go only when free, in order; `now` first; none while one is handed, an approval waits (next step and now) or the opening line has not started; `failed` rows are skipped. Handler tests, each checking what the runner got (`ahtRunner` records `TurnRequest`s), the answer, the view and the events:
@@ -363,6 +364,7 @@ Split `send` into `send` (takes the conv lock) and `sendLocked`, and the renderi
   - `TestAssistantHandler_TwoHeldGoInOrder`, `TestAssistantHandler_NextStepWaitsForTheApproval`, `TestAssistantHandler_ModeWithNoTurn` (201), `TestAssistantHandler_NoModeMidTurn` (409, unchanged), `TestAssistantHandler_ModeInvalid`, `TestAssistantHandler_OldRunner` (`Live` without `steer`: 409 `assistant_steer_unavailable`, `can_steer` false), `TestAssistantHandler_ModeDuringARun` (the same key), `TestAssistantHandler_WaitingFull` (the 21st).
   - `TestAssistant_WaitingAcceptedAsTheTurnEnds`: `turn_done` is handled between the mode check and the insert → the row is handed.
   - `TestAssistant_FailedWrite` as a table over the four cases above; the unknown one is written again with the same line id.
+  - `TestAssistantHandler_ProcessExitFailsWaiting`: one held and one handed row → both `failed` in the view and in the `waiting` event.
   - `TestAssistant_CancelledLineOfAnother`: `line{cancelled}` with no interrupt of ours → `failed`.
 - [ ] **Step 2: See them fail**, **Step 3: implement**, **Step 4:** both packages with `-race -count=2`; `loom job run … webcheck.sh` for the locale keys. Expected: PASS.
 - [ ] **Step 5: Commit** `[ADEVT-613] Assistant: a message mid-turn in three modes, held in a waiting list`.
@@ -420,7 +422,7 @@ Split `send` into `send` (takes the conv lock) and `sendLocked`, and the renderi
 **Interfaces (Produces):** `func (s *AssistantService) ResumeUntilReachable(ctx context.Context)`: calls `ResumeConsumers`, and on an error waits 2 s, doubling to 30 s, and tries again until it works or `ctx` ends.
 
 **Rules:**
-- **`process_exited`, and a crash in `processGone`:** `FailWaiting` (sparing `nowID`), then `publishWaiting`. `stopKeyed` does the same, since its chat stays open and its consumer is gone.
+- **A crash in `processGone`** (the runner lost the process, so no `process_exited` comes) does what Task 7 does on that event: `FailWaiting` (sparing `nowID`), then `publishWaiting`. `stopKeyed` does the same, since its chat stays open and its consumer is gone.
 - **New chat and close** delete the rows (`ResetConversation`, `ClearWaiting`) under the view lock, after the state is dropped, so a `deliver` that was waiting finds nothing.
 - **`ResumeConsumers`:** a conversation that already has a consumer counts as resumed and is not touched. For each resumed one, before its consumer starts: a `handed` row whose line id the runner lists stays; one it does not list is `failed`; a listed `queued` line no row has becomes `opening`. Then the consumer replays what was missed, and `deliver` runs. `FailWaitingElsewhere` covers every other conversation.
 - **Startup order** stays: `Recover` once, then `ResumeUntilReachable` in place of `ResumeConsumers`, but the run dispatcher must not wait for an unreachable runner: start it after the first try, as today.
@@ -459,7 +461,7 @@ export function waitsForApproval(s: TranscriptState): boolean
 
 **Rules:**
 - `user_message` and `waiting` have `seq` 0: `applyAssistantEvent` handles them before its `seq <= lastSeq` check and leaves `lastSeq` alone. `waiting` replaces the list and sets `turnInFlight` to `busy`. `user_message` marks the turn running and goes through `adoptUserMessage` in the hook (the sends live there): a message already shown changes nothing; else the chat's first send with that id, or with no id and the same trimmed text, is replaced in place by the stored message and leaves the list; else it is appended.
-- `turn_done` with `busy` keeps `turnInFlight`; `idle` clears it. Both a `turn_done` and an `idle` empty `tools`.
+- A `turn_done` or an `idle` ends `turnInFlight` unless it has `busy`. Both a `turn_done` and an `idle` empty `tools`.
 - `text_done` with `stopped`, and a stored message with `interrupted`, give an item with `stopped`.
 - A `turn_done` without `busy` while `canSteer` is false reloads the view once: a chat opened during a run learns it can steer again.
 - **Drawing:** the list's root has `aria-busy={turnInFlight}` (E2E's signal that the assistant is idle). `WorkingLines` replaces the "Thinking" block: an approval that waits gives only `assistant.waitsApproval` (`data-testid="assistant-waits-approval"`); else one line per running tool, `summary || tool`, with a spinner (`assistant-running-tool`); else, with no partial text, today's line (`assistant-working`). A stopped item draws `assistant.stopped` under its text, or alone when the text is empty (`assistant-stopped`).
@@ -475,7 +477,7 @@ export function waitsForApproval(s: TranscriptState): boolean
 
 **Files:**
 - Create: `web/src/utils/waitingRow.ts` (the `WaitingRow` type, moved from `agentSends.ts`), `web/src/utils/assistantWaiting.ts` (+ test), `web/src/hooks/useAssistantWaiting.ts`
-- Modify: `web/src/utils/agentSends.ts` and every importer of `WaitingRow`, `web/src/components/chat/WaitingRows.tsx`, `web/src/api/assistant.ts`, `web/src/hooks/useAssistant.ts`, the nine locale files
+- Modify: `web/src/utils/agentSends.ts` and every importer of `WaitingRow`, `web/src/components/chat/WaitingRows.tsx`, `web/src/api/assistant.ts`, `web/src/hooks/useAssistant.ts`, `AssistantChatPane.tsx` and `TempChatModal.tsx` (their `confirmSend` calls become `acceptSend`, nothing else yet), the nine locale files
 
 **Interfaces (Produces):**
 

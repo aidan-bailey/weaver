@@ -1,5 +1,6 @@
 import { test, expect } from '../../lib/fixtures';
 import * as api from '../../lib/api';
+import { expectMirroredArrows } from '../../lib/board';
 
 test.describe('Board View Scroll Chevrons', () => {
   test('shows chevrons when columns overflow and scrolls on click', async ({
@@ -68,5 +69,14 @@ test.describe('Board View Scroll Chevrons', () => {
       body: await page.screenshot(),
       contentType: 'image/png',
     });
+  });
+
+  test('in Arabic the next column, and the arrow that shows it, are on the left', async ({ request, testUser, testProject, page }) => {
+    await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Arabic board item', type: 'task' });
+    await page.setViewportSize({ width: 800, height: 600 });
+    await page.addInitScript(() => localStorage.setItem('weaver_language', 'ar'));
+    await page.goto(`/d/projects/${testProject.key}/items?view=board`);
+    await expect(page.locator('html')).toHaveAttribute('dir', 'rtl', { timeout: 15000 });
+    await expectMirroredArrows(page);
   });
 });

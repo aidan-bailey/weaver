@@ -1,5 +1,6 @@
 import { useRef, useState, useEffect, useCallback } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { hiddenSides } from '@/utils/sidewaysScroll'
 
 interface ScrollableDateProps {
   date: string
@@ -14,8 +15,9 @@ export function ScrollableDate({ date, className = '' }: ScrollableDateProps) {
   const checkScroll = useCallback(() => {
     const el = ref.current
     if (!el) return
-    setCanScrollLeft(el.scrollLeft > 0)
-    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 1)
+    const { left, right } = hiddenSides(el)
+    setCanScrollLeft(left)
+    setCanScrollRight(right)
   }, [])
 
   useEffect(() => {

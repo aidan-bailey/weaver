@@ -24,8 +24,8 @@ import (
 // over (assistantState.interrupting): whoever asked starts one afterwards.
 
 const (
-	// assistantActionTimeout bounds an interrupt, a now or a retry with all that
-	// follows from it, which go on when the browser has gone.
+	// assistantActionTimeout bounds a send, an interrupt, a now or a retry with all
+	// that follows from it, which go on when the browser has gone.
 	assistantActionTimeout = 100 * time.Second
 	// assistantExitWait is how long a now waits for the events of a process that
 	// was killed for it.
@@ -39,11 +39,23 @@ var (
 		"that message is no longer waiting", nil)
 )
 
+// detachAction is ctx without its cancellation, for at most assistantActionTimeout
+// and never past ctx's own deadline: a send inside a Retry or a now gets the time
+// that is left of it, so the answer still beats the server's write timeout.
+func detachAction(ctx context.Context) (context.Context, context.CancelFunc) {
+	end := time.Now().Add(assistantActionTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(end) {
+		end = d
+	}
+	return context.WithDeadline(context.WithoutCancel(ctx), end)
+}
+
 // interrupting is whether an interrupt is out or about to be: a Stop's, or a
 // now's until its message can go. Call it holding AssistantService.mu.
 func (st *assistantState) interrupting() bool { return st.stopping || st.nowID != uuid.Nil }
 
-// steerable is the caller's conversation conv, if a turn of it may be steered.
+// steerable is the caller's conversation conv, if a turn of it may be steered
+// (checkSteer).
 func (s *AssistantService) steerable(ctx context.Context, info *model.AuthInfo, conv uuid.UUID) (*assistantConv, error) {
 	if err := s.gate(ctx, info); err != nil {
 		return nil, err
@@ -52,8 +64,8 @@ func (s *AssistantService) steerable(ctx context.Context, info *model.AuthInfo, 
 	if err != nil {
 		return nil, err
 	}
-	if !s.canSteer(ctx, c.id) {
-		return nil, errAssistantSteerUnavailable
+	if err := s.checkSteer(ctx, c.id); err != nil {
+		return nil, err
 	}
 	return c, nil
 }
@@ -86,7 +98,7 @@ func (s *AssistantService) Interrupt(ctx context.Context, info *model.AuthInfo, 
 	gen := st.turnGen
 	s.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), assistantActionTimeout)
+	ctx, cancel := detachAction(ctx)
 	defer cancel()
 	defer s.startDeliver(c.id)
 	lock := s.convLock(c.id)
@@ -219,7 +231,7 @@ func (s *AssistantService) RetryWaiting(ctx context.Context, info *model.AuthInf
 		delete(s.retrying, id)
 		s.mu.Unlock()
 	}()
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), assistantActionTimeout)
+	ctx, cancel := detachAction(ctx)
 	defer cancel()
 	row, err := s.waitingRow(ctx, c.id, id)
 	if err != nil {
@@ -238,7 +250,13 @@ func (s *AssistantService) RetryWaiting(ctx context.Context, info *model.AuthInf
 		return nil, err
 	}
 	in.Mode = model.AssistantModeNextStep
-	return s.sendOrWait(ctx, info, c, turn, in)
+	res, err := s.sendOrWait(ctx, info, c, turn, in)
+	if err != nil {
+		// Dismissed meanwhile, the list told then said that the chat is busy.
+		s.republishWaiting(ctx, c.id)
+		return nil, err
+	}
+	return res, nil
 }
 
 // checkUnwritten follows the line of conv's failed message id, and answers
@@ -324,7 +342,7 @@ func (st *assistantState) claimNow(id uuid.UUID) bool {
 // credentials are at hand, and is returned as stored; otherwise goNow returns nil.
 // A failure is logged, and the message waits as a next step does.
 func (s *AssistantService) goNow(ctx context.Context, info *model.AuthInfo, c *assistantConv, st *assistantState, id uuid.UUID) *model.AssistantMessage {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), assistantActionTimeout)
+	ctx, cancel := detachAction(ctx)
 	defer cancel()
 	lock := s.convLock(c.id)
 	lock.Lock()
@@ -463,7 +481,10 @@ func (s *AssistantService) sendAfterKill(ctx context.Context, info *model.AuthIn
 		}
 	}
 	if errors.Is(err, errAssistantMessageNotWaiting) {
-		return nil // the runner had it already, and the list says what became of it
+		// The runner had it already, and the list says what became of it. Or it was
+		// cancelled meanwhile, and the list told then said that the chat is busy.
+		s.republishWaiting(ctx, c.id)
+		return nil
 	}
 	if err != nil {
 		l := log.Ctx(ctx).Warn().Str("conversation_id", c.id.String())

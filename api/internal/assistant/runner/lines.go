@@ -15,10 +15,10 @@ type givenLine struct {
 	after int64
 }
 
-// lineList is the lines one process, or a chat's ended ones, was given, oldest first, and where each
-// stands: queued, started, ended (its turn is over) or cancelled (over, and
-// never read). It keeps every line that is not over and the last keptLines
-// that are.
+// lineList is the lines one process, or a chat's ended ones, was given, oldest
+// first, and where each stands: queued, started, ended (its turn is over) or
+// cancelled (over, and never read). It keeps every line that is not over and the
+// last keptLines that are.
 type lineList struct{ lines []givenLine }
 
 func isOver(l givenLine) bool {

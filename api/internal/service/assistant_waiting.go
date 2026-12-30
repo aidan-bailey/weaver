@@ -138,20 +138,23 @@ func keepsTurn(rows []model.AssistantWaitingMessage) bool {
 	return slices.ContainsFunc(rows, isHanded) || nextWaiting(rows, true, false, false) >= 0
 }
 
-// canSteer is whether conv takes a message while a turn runs: the runner knows
-// how, and the turn is no run's. It asks the runner, so call it holding no view
-// lock; a runner that doesn't answer in assistantSteerTimeout cannot.
-func (s *AssistantService) canSteer(ctx context.Context, conv uuid.UUID) bool {
+// checkSteer is nil when conv takes a message while a turn runs. It answers
+// errAssistantSteerUnavailable when the runner is too old to know how or the turn
+// is a run's, and the runner's error when that doesn't answer in
+// assistantSteerTimeout. It asks the runner, so call it holding no view lock.
+func (s *AssistantService) checkSteer(ctx context.Context, conv uuid.UUID) error {
 	ctx, cancel := context.WithTimeout(ctx, assistantSteerTimeout)
 	defer cancel()
 	live, err := s.runner.Live(ctx)
-	if err != nil || !live.Steer {
-		return false
+	if err != nil {
+		return runnerError("asking whether the assistant runner takes a message mid-turn", err)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := s.states[conv]
-	return st == nil || st.run == nil
+	if st := s.states[conv]; !live.Steer || st != nil && st.run != nil {
+		return errAssistantSteerUnavailable
+	}
+	return nil
 }
 
 // busyState is conv's state while a turn is in flight, else nil.
@@ -243,8 +246,8 @@ func (s *AssistantService) waitingAnswer(ctx context.Context, conv uuid.UUID, w 
 // sees. The view it returns says handed for a message that goes at once, though
 // the delivery may not have written it yet.
 func (s *AssistantService) addWaiting(ctx context.Context, c *assistantConv, turn *renderedTurn, in AssistantSendInput, st *assistantState) (v *AssistantWaitingView, claimed bool, err error) {
-	if !s.canSteer(ctx, c.id) {
-		return nil, false, errAssistantSteerUnavailable
+	if err := s.checkSteer(ctx, c.id); err != nil {
+		return nil, false, err
 	}
 	view := s.viewLock(c.id)
 	view.Lock()

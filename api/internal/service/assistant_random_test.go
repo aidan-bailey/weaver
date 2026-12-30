@@ -972,8 +972,11 @@ func (x *simRun) wrong(besides func(reads map[string][]simRead, transcript []str
 //     answer;
 //   - one read by a process that ended before a restarted API took the chat up, or
 //     whose epoch the API that died had not recorded, which the next can't follow;
-//   - one read by a process that a changed setting or the cap stopped, or found just
-//     ended.
+//   - one read by any process there had been when a changed setting or the cap
+//     stopped the chat (simRunner.Stop marks them all): by the stopped one or one that
+//     had just ended, whose last events nobody reads, but also by one that ended long
+//     before and was followed to its end, where a failed row would be a fault that
+//     this test does not see.
 func (x *simRun) readAndFailed(reads map[string][]simRead, _ []string) string {
 	x.repo.mu.Lock()
 	failures := x.repo.failed

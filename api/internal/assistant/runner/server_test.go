@@ -400,16 +400,14 @@ func TestServer_SteerNoConversation(t *testing.T) {
 	}
 }
 
-func TestServer_StatusSteer(t *testing.T) {
+func TestServer_LiveSteer(t *testing.T) {
 	_, srv := newServerHarness(t, time.Second, 0)
-	for _, path := range []string{"/v1/status", "/v1/conversations"} {
-		b, err := io.ReadAll(do(t, srv, "GET", path, testToken, "").Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(b), `"steer":true`) {
-			t.Fatalf("%s does not say steer: %s", path, b)
-		}
+	b, err := io.ReadAll(do(t, srv, "GET", "/v1/conversations", testToken, "").Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"steer":true`) {
+		t.Fatalf("the live list does not say steer: %s", b)
 	}
 }
 

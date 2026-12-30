@@ -404,6 +404,41 @@ func TestAssistant_LostNowAfterAKillIsFollowed(t *testing.T) {
 	}
 }
 
+// Following a queued line hands its message over, but the answer to that query is
+// lost. Nothing is in doubt any more, so only the delivery that is tried again
+// follows the line.
+func TestAssistant_FollowingAQueuedLineLosesItsQuery(t *testing.T) {
+	e, repo, timers, conv, failed := failedEnv(t)
+	var line string
+	e.setOnSend(func(req assistant.TurnRequest) error { line = req.LineID; return assistant.ErrRunnerUnreachable })
+	e.retry(conv, failed)
+	timers.fireLast(t)
+	timers.fireLast(t) // asked about twice: the doubt is let go of
+	e.runner.mu.Lock()
+	e.runner.give(conv, line, assistant.LineQueued)
+	e.runner.mu.Unlock()
+	repo.mu.Lock()
+	repo.late, repo.fail["set"] = true, 1
+	repo.mu.Unlock()
+	n := timers.count()
+	if _, err := e.svc.RetryWaiting(context.Background(), e.admin, conv, failed); err == nil || errKey(err) != "" {
+		t.Fatalf("got %v, want the query's error", err)
+	}
+	repo.used(t)
+	if got := e.rows(conv); !slices.Equal(got, []string{"then this handed"}) {
+		t.Fatalf("rows %q", got)
+	}
+	if timers.count() != n+1 {
+		t.Fatal("no delivery is to come, and nothing else follows the message")
+	}
+	timers.fireLast(t)
+	e.svc.delivering.Wait()
+	e.emit(turnOf(7, line, "done")...)
+	e.waitLog(t, "> first\n> meanwhile\n> then this\n< done\n")
+	e.waitRows(t, conv)
+	e.waitFree(t, conv)
+}
+
 // --- the orders O1 to O9 of the plan's review ---
 
 // O1. The process reads the line and ends before anyone asks: the chat remembers

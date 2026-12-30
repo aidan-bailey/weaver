@@ -154,6 +154,7 @@ func (s *AssistantService) adoptLine(ctx context.Context, c *model.AssistantConv
 		taken, _, err = s.repo.TakeWaiting(ctx, c.ID, line)
 	}
 	if err != nil {
+		s.deliverLater(c.ID) // the change may have been made, with only its answer lost
 		return followed{}, fmt.Errorf("following a waiting assistant message: %w", err)
 	}
 

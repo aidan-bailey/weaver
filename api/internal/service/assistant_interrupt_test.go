@@ -457,6 +457,43 @@ func TestAssistant_SendNowKillsTheProcess(t *testing.T) {
 	}
 }
 
+// The person cancels the now message while its send, after the kill, makes room for
+// a new process: every tab is told that the chat is free.
+func TestAssistant_CancelANowAfterAKill(t *testing.T) {
+	e := newAsvEnv(t)
+	conv := e.admin.UserID
+	e.midTurn(t, conv)
+	var killed, cancelled atomic.Bool
+	e.setOnInterrupt(func(bool) (assistant.InterruptResult, error) {
+		defer killed.Store(true)
+		return e.kill(conv, 2), nil
+	})
+	e.runner.mu.Lock()
+	e.runner.onLive = func() {
+		e.svc.mu.Lock()
+		st := e.svc.states[conv]
+		sending := st.turnInFlight && !st.procFree
+		e.svc.mu.Unlock()
+		if !killed.Load() || !sending || !cancelled.CompareAndSwap(false, true) {
+			return
+		}
+		if err := e.svc.CancelWaiting(context.Background(), e.admin, conv, e.waitID(conv, 0)); err != nil {
+			t.Errorf("cancelling: %v", err)
+		}
+	}
+	e.runner.mu.Unlock()
+	if _, err := e.svc.SendMessage(context.Background(), e.admin, conv, AssistantSendInput{Text: "at once", Mode: awtNow}); err != nil {
+		t.Fatal(err)
+	}
+	e.svc.delivering.Wait()
+	if !cancelled.Load() || e.sent("at once") != 0 || len(e.rows(conv)) != 0 {
+		t.Fatalf("cancelled %v, written %d times, rows %q", cancelled.Load(), e.sent("at once"), e.rows(conv))
+	}
+	if e.turnState(t, conv).inFlight || e.lastWaiting(t, conv).Busy {
+		t.Fatalf("busy %v, and the tabs were last told %v", e.turnState(t, conv).inFlight, e.lastWaiting(t, conv).Busy)
+	}
+}
+
 // A now message that was never written is sent even when the runner lost the
 // events, since nothing can have read it.
 func TestAssistant_UnwrittenNowSurvivesALostRunner(t *testing.T) {
@@ -805,6 +842,9 @@ func TestAssistant_DismissedDuringARetry(t *testing.T) {
 			}
 			if n := len(e.runner.turnsCopy()); n != turns || e.texts(t) != texts || e.turnState(t, conv).inFlight != busy {
 				t.Fatalf("%d turns, want %d; transcript %q", n, turns, e.texts(t))
+			}
+			if told := e.lastWaiting(t, conv).Busy; told != busy {
+				t.Fatalf("the tabs were last told busy %v", told)
 			}
 		})
 	}

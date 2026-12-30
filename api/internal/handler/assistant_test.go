@@ -593,7 +593,8 @@ type ahtRunner struct {
 	statuses  int              // Status calls
 	// onSend runs inside every SendTurn, outside mu, before it answers.
 	onSend  func(assistant.TurnRequest)
-	noSteer bool // an older runner
+	noSteer bool  // an older runner
+	liveErr error // Live's answer when set
 	// onInterrupt is Interrupt's answer, given outside mu; nil: stopTurn's.
 	onInterrupt func(cancelQueued bool) (assistant.InterruptResult, error)
 	calls       []string // each "send <text>" and "interrupt <cancelQueued>", in order
@@ -635,6 +636,9 @@ func (r *ahtRunner) streamFor(conv uuid.UUID) chan assistant.Event {
 func (r *ahtRunner) Live(context.Context) (assistant.LiveList, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.liveErr != nil {
+		return assistant.LiveList{}, r.liveErr
+	}
 	l := assistant.LiveList{Epoch: "e1", Conversations: slices.Clone(r.live), Steer: !r.noSteer}
 	for _, p := range r.procs {
 		c := *p
@@ -3673,6 +3677,40 @@ func TestAssistantHandler_SteerWithAnOldRunner(t *testing.T) {
 		wantKey(t, e.act(action), "assistant_steer_unavailable")
 	}
 	e.waitStates(t, "one held")
+}
+
+// While the runner is away, as during an upgrade, nobody can say whether it takes a
+// message mid-turn: the answer is that it is away, and not that it can't.
+func TestAssistantHandler_SteerWithTheRunnerAway(t *testing.T) {
+	away := func(e *ahtEnv) {
+		e.runner.mu.Lock()
+		defer e.runner.mu.Unlock()
+		e.runner.liveErr = assistant.ErrRunnerUnreachable
+	}
+	check := func(t *testing.T, w *httptest.ResponseRecorder) {
+		t.Helper()
+		if w.Code != http.StatusServiceUnavailable || errorKeyOf(t, w) != "assistant_runner_unreachable" {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+	}
+	t.Run("a busy chat", func(t *testing.T) {
+		e := newAhtEnv(t, true, time.Hour)
+		e.midTurn(t)
+		one := e.wait(t, "one", "when_finished")
+		away(e)
+		check(t, e.act(waitingAction(one, "now")))
+		check(t, e.post("two", "next_step"))
+		if v := e.waitStates(t, "one held"); v.CanSteer {
+			t.Fatal("can_steer with a runner that is away")
+		}
+	})
+	t.Run("a failed message", func(t *testing.T) {
+		e := newAhtEnv(t, true, time.Hour)
+		failed := e.failedOnes(t, "one")[0]
+		away(e)
+		check(t, e.act(waitingAction(failed, "retry")))
+		e.waitStates(t, "one failed")
+	})
 }
 
 func TestAssistantHandler_WaitingActionGuards(t *testing.T) {

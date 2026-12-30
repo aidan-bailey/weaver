@@ -174,9 +174,6 @@ type Status struct {
 	// ToolSets names the tool sets the runner starts a process with. A runner
 	// that lists none is older than tool sets and runs the assistant set only.
 	ToolSets []string `json:"tool_sets,omitempty"`
-	// Steer says the runner takes a turn's Steer. A runner that doesn't say so
-	// is older and refuses a line mid-turn.
-	Steer bool `json:"steer,omitempty"`
 }
 
 // LiveConversation is one conversation with a running claude process.
@@ -198,7 +195,8 @@ type LiveLine struct {
 type LiveList struct {
 	Epoch         string             `json:"epoch"`
 	Conversations []LiveConversation `json:"conversations"`
-	// Steer is Status.Steer.
+	// Steer says the runner takes a turn's Steer. A runner that doesn't say so
+	// is older and refuses a line mid-turn.
 	Steer bool `json:"steer,omitempty"`
 }
 

@@ -305,10 +305,11 @@ type AssistantService struct {
 	// states, convLocks and views are keyed by conversation ID.
 	mu     sync.Mutex
 	states map[uuid.UUID]*assistantState
-	// convLocks serialise Send, NewChat, Close, process cleanup and the
-	// hand-over of a waiting message per conversation. capLocks, keyed by user, serialise the live-chat cap's
-	// decision. Take a conv lock before a cap lock, never the reverse. They are
-	// separate maps because a General conversation's ID is its user's ID.
+	// convLocks serialise Send, NewChat, Close, process cleanup and the hand-over
+	// of a waiting message per conversation. capLocks, keyed by user, serialise the
+	// live-chat cap's decision. Take a conv lock before a cap lock, never the
+	// reverse. They are separate maps because a General conversation's ID is its
+	// user's ID.
 	convLocks map[uuid.UUID]*sync.Mutex
 	capLocks  map[uuid.UUID]*sync.Mutex
 	// views makes an event's stored message and its in-memory state appear
@@ -875,7 +876,7 @@ func (s *AssistantService) Conversation(ctx context.Context, info *model.AuthInf
 	if limit <= 0 || limit > assistantPageLimit {
 		limit = 50
 	}
-	canSteer := s.canSteer(ctx, c.id) // asks the runner, so not under the view lock
+	canSteer := s.checkSteer(ctx, c.id) == nil // asks the runner, so not under the view lock
 	view := s.viewLock(c.id)
 	view.RLock()
 	defer view.RUnlock()
@@ -1138,7 +1139,8 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 // runner has its line already, unread, it waits on the list and the answer is
 // errAssistantMessageNotWaiting. A message that an earlier send left in doubt is
 // followed first, and with no answer about it nothing is sent: it may have been
-// read before this one. Call it holding the conv lock, after catchUp.
+// read before this one. Once it has claimed the chat it goes on when the caller has
+// gone (detachAction). Call it holding the conv lock, after catchUp.
 func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo, c *assistantConv, turn *renderedTurn, run *assistantRunMark) (*model.AssistantMessage, error) {
 	id, user := c.id, c.user
 	if err := s.settleGone(ctx, id); err != nil {
@@ -1183,6 +1185,10 @@ func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo,
 	st.run = run
 	s.mu.Unlock()
 	s.runChatStopped(id, stale)
+	// From here on the caller going away changes nothing: once the runner has the
+	// line, Claude carries it out, so the message must be kept and followed.
+	ctx, cancel := detachAction(ctx)
+	defer cancel()
 	sent := false
 	var opening *openingLine
 	var sendErr error // the runner's, of a turn it did not take

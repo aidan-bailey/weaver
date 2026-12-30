@@ -5085,7 +5085,7 @@ func TestAssistant_ExitDuringASendDoesNotAnnounce(t *testing.T) {
 	}
 }
 
-// The send's own ctx may be why the runner call failed: the message still goes.
+// The runner call can fail with a ctx's error: the message still goes.
 func TestAssistant_CancelledSendStoresNothing(t *testing.T) {
 	e := newAsvEnv(t)
 	conv := e.admin.UserID
@@ -5106,6 +5106,74 @@ func TestAssistant_CancelledSendStoresNothing(t *testing.T) {
 	}
 	if evs := e.published(conv); len(evs) != 0 {
 		t.Fatalf("published %+v", evs)
+	}
+}
+
+// ctxRunner is a runner whose SendTurn heeds its ctx as the real client does: the
+// line is written whatever becomes of the caller, and one that is gone by then
+// gets no answer. onSent runs in between.
+type ctxRunner struct {
+	*asvRunner
+	onSent func(ctx context.Context)
+}
+
+func (r ctxRunner) SendTurn(ctx context.Context, conv uuid.UUID, req assistant.TurnRequest) (assistant.TurnAccepted, error) {
+	acc, err := r.asvRunner.SendTurn(ctx, conv, req)
+	r.onSent(ctx)
+	if ctx.Err() != nil {
+		return assistant.TurnAccepted{}, fmt.Errorf("%w: %v", assistant.ErrRunnerUnreachable, ctx.Err())
+	}
+	return acc, err
+}
+
+// The page is reloaded while its send into an idle chat is at the runner, which
+// carries the message out: the chat has it, and the reply.
+func TestAssistant_BrowserLeavesDuringAnIdleSend(t *testing.T) {
+	for _, mode := range []string{"", awtStep} {
+		t.Run("mode "+mode, func(t *testing.T) {
+			e := newAsvEnv(t)
+			conv := e.admin.UserID
+			ctx, leave := context.WithCancel(context.Background())
+			defer leave()
+			e.svc.runner = ctxRunner{e.runner, func(context.Context) { leave() }}
+			if _, err := e.svc.SendMessage(ctx, e.admin, conv, AssistantSendInput{Text: "delete the old plan", Mode: mode}); err != nil {
+				t.Fatal(err)
+			}
+			if !e.attached(conv) || !e.turnState(t, conv).inFlight {
+				t.Fatal("nobody follows the turn")
+			}
+			for _, ev := range turnOf(1, e.lastTurn().LineID, "deleted") {
+				e.streamOf(conv) <- ev
+			}
+			e.waitLog(t, "> delete the old plan\n< deleted\n")
+			e.waitFree(t, conv)
+		})
+	}
+}
+
+// A send that goes on without its page has a time limit, and one that is a part of
+// a longer action, such as a Retry, gets no more time than that has left.
+func TestAssistant_SendKeepsItsCallersDeadline(t *testing.T) {
+	e := newAsvEnv(t)
+	conv := e.admin.UserID
+	var got time.Time
+	e.svc.runner = ctxRunner{e.runner, func(ctx context.Context) { got, _ = ctx.Deadline() }}
+	before := time.Now()
+	m := e.send(t, conv, "first")
+	if got.Before(before) || got.After(time.Now().Add(assistantActionTimeout)) {
+		t.Fatalf("the deadline is %v, sent at %v", got, before)
+	}
+	e.streamOf(conv) <- started(1, m.ID.String())
+	e.streamOf(conv) <- assistant.Event{Seq: 2, Type: assistant.EventTurnDone}
+	e.waitFree(t, conv)
+	want := time.Now().Add(assistantActionTimeout / 2)
+	ctx, cancel := context.WithDeadline(context.Background(), want)
+	defer cancel()
+	if _, err := e.svc.Send(ctx, e.admin, conv, "second", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Equal(want) {
+		t.Fatalf("the deadline is %v, want the caller's %v", got, want)
 	}
 }
 

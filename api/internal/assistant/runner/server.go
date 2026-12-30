@@ -83,7 +83,6 @@ func (s *runnerServer) getStatus(w http.ResponseWriter, r *http.Request) {
 	st.APIKeySet = s.m.cfg.APIKey != ""
 	st.Context7KeySet = s.m.cfg.Context7Key != ""
 	st.ToolSets = assistant.ToolSetNames()
-	st.Steer = true
 	writeJSON(w, http.StatusOK, st)
 }
 

@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import type { CodeGraphOutline } from '@/api/codeGraph'
-import { counted } from '@/utils/codeGraph'
+import { counted, leavesOutGroups } from '@/utils/codeGraph'
 
 /** Seven characters of a commit, as the repository's other pages show one. */
 const short = (commit: string) => commit.slice(0, 7)
@@ -21,6 +21,7 @@ export function CodeGraphSummary({
   const number = (count: number) => counted(count, i18n.language)
   const nodes = counts.files + counts.functions + counts.definitions
   const missing = outline.files - outline.files_read
+  const cut = leavesOutGroups(outline)
 
   // As for any other error: the reader's language, else what the API says.
   const failureKey = failure && `errors.${failure.error_key}`
@@ -40,10 +41,10 @@ export function CodeGraphSummary({
           })}
         </p>
       )}
-      {drawing && (drawing.smallGroups > 0 || drawing.weakerLinks || outline.truncated) && (
+      {drawing && (drawing.smallGroups > 0 || drawing.weakerLinks || cut) && (
         <p>
           {[
-            outline.truncated && t('codeGraph.truncatedGroups', number(outline.groups.length)),
+            cut && t('codeGraph.truncatedGroups', number(outline.groups.length)),
             drawing.smallGroups > 0 && t('codeGraph.smallGroups', number(drawing.smallGroups)),
             drawing.weakerLinks && t('codeGraph.strongest'),
           ]

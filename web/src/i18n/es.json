@@ -1733,6 +1733,8 @@
   "codeGraph.linkedGroups": "Grupos enlazados",
   "codeGraph.truncatedMembers_one": "Solo se muestra el {{count}} elemento con más enlaces.",
   "codeGraph.truncatedMembers_other": "Solo se muestran los {{count}} elementos con más enlaces.",
+  "codeGraph.truncatedLinks": "No se muestran todos los enlaces.",
+  "codeGraph.group": "Grupo",
   "codeGraph.linksTo": "Enlaza a",
   "codeGraph.linkedFrom": "Enlazado desde",
   "codeGraph.moreLinks_one": "{{count}} enlace más no aparece en la lista.",

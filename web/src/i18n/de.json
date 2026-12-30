@@ -1733,6 +1733,8 @@
   "codeGraph.linkedGroups": "Verbundene Gruppen",
   "codeGraph.truncatedMembers_one": "Nur das {{count}} am stärksten verbundene Element wird angezeigt.",
   "codeGraph.truncatedMembers_other": "Nur die {{count}} am stärksten verbundenen Elemente werden angezeigt.",
+  "codeGraph.truncatedLinks": "Nicht jede Verbindung wird angezeigt.",
+  "codeGraph.group": "Gruppe",
   "codeGraph.linksTo": "Verweist auf",
   "codeGraph.linkedFrom": "Verwiesen von",
   "codeGraph.moreLinks_one": "{{count}} weitere Verbindung ist nicht aufgeführt.",

@@ -37,13 +37,6 @@ export function drawnLinks(links: Pair[], drawn: Set<number>): Pair[] {
   return links.filter((pair) => kept.has(pair))
 }
 
-/** The groups that `group` links to, from either end of a pair, the strongest first. */
-export function linkedGroups(links: Pair[], group: number): { group: number; links: number }[] {
-  return links
-    .flatMap(([a, b, n]) => (a === group ? [{ group: b, links: n }] : b === group ? [{ group: a, links: n }] : []))
-    .sort((x, y) => y.links - x.links)
-}
-
 /** A line's ID, from its ends', so a newer answer keeps every line that is still there. */
 const lineId = (from: string, to: string) => `${from}|${to}`
 
@@ -74,6 +67,17 @@ export function groupCanvas({ nodes, links }: Pick<CodeGraphGroup, 'nodes' | 'li
       status: l.guess ? 'older' : 'current',
     })),
   }
+}
+
+/** Whether the graph has more groups than the answer names. */
+export function leavesOutGroups({ counts, groups }: Pick<CodeGraphOutline, 'counts' | 'groups'>): boolean {
+  return counts.groups > groups.length
+}
+
+/** What a group's answer lacks. Its `truncated` alone doesn't say: links and linked groups are cut too. */
+export function leftOutOfGroup({ group, nodes, truncated }: Pick<CodeGraphGroup, 'group' | 'nodes' | 'truncated'>): 'members' | 'links' | null {
+  if (group.size > nodes.length) return 'members'
+  return truncated ? 'links' : null
 }
 
 /** Where a node is, as text; a file has no line. */

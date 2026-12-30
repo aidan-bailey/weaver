@@ -261,9 +261,13 @@ async function ask<K extends keyof GraphHandle>(page: Page, name: string, method
 
 /** Waits for a drawing that opened without a node: it fills its canvas, so the camera stands near 1. */
 async function opened(page: Page, name: string) {
-  const ratio = await ask(page, name, 'cameraRatio');
-  expect(ratio, `${name}: the camera`).toBeGreaterThanOrEqual(0.8);
-  expect(ratio, `${name}: the camera`).toBeLessThanOrEqual(1.1);
+  await expect.poll(() => ask(page, name, 'cameraRatio'), `${name}: the camera`).toBeGreaterThanOrEqual(0.8);
+  await expect.poll(() => ask(page, name, 'cameraRatio'), `${name}: the camera`).toBeLessThanOrEqual(1.1);
+}
+
+/** Waits until the camera has gone to a node. It can still be at rest before it sets off, so one look is not enough. */
+async function closeUp(page: Page, name: string) {
+  await expect.poll(() => ask(page, name, 'cameraRatio'), `${name}: the camera`).toBeLessThanOrEqual(0.3);
 }
 
 /** Clicks the dot called `dot`. */
@@ -419,7 +423,7 @@ test.describe('Code graph page', () => {
       await expect(page.getByRole('option').first()).toHaveAccessibleName(`price list #1 (é).ts ${PAGE}`);
       await option.click();
       const canvas = 'Graph of fetchOrders()';
-      expect(await ask(page, canvas, 'cameraRatio')).toBeLessThanOrEqual(0.3);
+      await closeUp(page, canvas);
       expect(await ask(page, canvas, 'focusedEntities')).toContain('priceList()');
       await expect(details(page).getByRole('heading', { name: 'priceList()', exact: true })).toBeVisible();
       await expect(details(page)).toContainText('Adds up what the shown orders cost.');
@@ -504,7 +508,7 @@ test.describe('Code graph page', () => {
       await page.goto(`${root}?group=service_order&node=internal_service_orders_discount&draw=1`);
       for (let visit = 0; visit < 2; visit++) {
         await expect(details(page).getByRole('heading', { name: 'discount()', exact: true })).toBeVisible({ timeout: 15_000 });
-        expect(await ask(page, 'Graph of OrderService', 'cameraRatio')).toBeLessThanOrEqual(0.3);
+        await closeUp(page, 'Graph of OrderService');
         expect(await ask(page, 'Graph of OrderService', 'focusedEntities')).toContain('discount()');
         if (visit === 0) await page.reload();
       }
@@ -548,6 +552,158 @@ test.describe('Code graph page', () => {
       await page.waitForTimeout(1000);
       expect(asked).toBe(2);
       expect(await ask(page, ALL_GROUPS, 'mountCount')).toBe(mounts);
+    });
+  });
+
+  // The address names group_0, where the node `a` was; the newest graph has it in group_1 and no group_0 any more.
+  const NEW = '2026-12-31T08:00:00Z';
+  const oldAddress = '?group=group_0&node=a&draw=1';
+  const [oldGroup, newGroup] = outlineOf([2, 2]).groups;
+  const groupAnswer = (group: object) =>
+    data({ ...META, built_at: NEW, group, nodes: [nodeOf('a'), nodeOf('b')], links: [], linked_groups: [], truncated: false });
+  const nodeAnswer = (group: object, builtAt: string) =>
+    data({ ...META, built_at: builtAt, node: { ...nodeOf('a'), group }, links: [], total: 0 });
+  const missing = refusal('code_graph_name_not_found');
+  const named = (route: Route) => new URL(route.request().url()).searchParams.get('name');
+  const theNode = (page: Page) => details(page).getByRole('heading', { name: 'a()', exact: true });
+
+  /** With the group refused and the node on its way the page only waits; `release` lets the node come. */
+  async function waitsForNode(page: Page, repoId: string, open: () => Promise<unknown>, release: () => void) {
+    const refused = page.waitForResponse((res) => isRoute(new URL(res.url()), repoId, '/group') && res.status() === 409);
+    await open();
+    await refused;
+    await page.waitForTimeout(1000); // time for a wrong answer to show
+    const gone = page.getByText('The newest graph no longer has what this link points at');
+    await expect(gone).toHaveCount(0);
+    await expect(page.getByRole('main').getByRole('alert')).toHaveCount(0);
+    release();
+    await expect(drawing(page, 'Graph of group1()')).toBeVisible();
+    await expect(theNode(page)).toBeVisible();
+    await expect(details(page).getByRole('link', { name: 'group1() pkg' })).toBeVisible();
+    await expect(gone).toHaveCount(0);
+  }
+
+  test('a new graph that has the node in another group shows it there', async ({ page, request, testUser, testProject }) => {
+    await withCodeGraph(request, testUser.token, testProject.key, async ({ id }) => {
+      let outlines = 0;
+      await answer(page, id, '', (route) => data(outlineOf([2, 2], { built_at: outlines++ === 0 ? META.built_at : NEW }))(route));
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      let nodes = 0;
+      await answer(page, id, '/node', async (route) => {
+        if (nodes++ === 0) return nodeAnswer(oldGroup, META.built_at)(route);
+        await held;
+        return nodeAnswer(newGroup, NEW)(route);
+      });
+      let seen = () => {};
+      const nodeSeen = new Promise<void>((resolve) => (seen = resolve));
+      let olds = 0;
+      await answer(page, id, '/group', async (route) => {
+        if (named(route) === newGroup.id) return groupAnswer(newGroup)(route);
+        if (olds++ > 0) return missing(route);
+        // The first sign of the new graph, once the old one's node is on the page.
+        await nodeSeen;
+        return groupAnswer(oldGroup)(route);
+      });
+      await waitsForNode(page, id, async () => {
+        await page.goto(graphPage(testProject.key, id) + oldAddress);
+        await expect(theNode(page)).toBeVisible({ timeout: 15_000 });
+        seen();
+      }, release);
+    });
+  });
+
+  test('an address with a wrong group beside a right node opens the node', async ({ page, request, testUser, testProject }) => {
+    await withCodeGraph(request, testUser.token, testProject.key, async ({ id }) => {
+      await answer(page, id, '', data(outlineOf([2, 2], { built_at: NEW })));
+      let release = () => {};
+      const held = new Promise<void>((resolve) => (release = resolve));
+      await answer(page, id, '/node', async (route) => {
+        await held;
+        return nodeAnswer(newGroup, NEW)(route);
+      });
+      await answer(page, id, '/group', (route) => (named(route) === newGroup.id ? groupAnswer(newGroup) : missing)(route));
+      await waitsForNode(page, id, () => page.goto(graphPage(testProject.key, id) + oldAddress), release);
+    });
+  });
+
+  test('a graph that cannot be reached offers Retry', async ({ page, request, testUser, testProject }) => {
+    await withCodeGraph(request, testUser.token, testProject.key, async ({ id }) => {
+      let next: (route: Route) => unknown = (route) => route.fulfill({ status: 500, body: 'not from the API' });
+      const asked = requests(page, id, '');
+      await answer(page, id, '', (route) => next(route));
+      await page.goto(graphPage(testProject.key, id));
+      const retry = page.getByRole('main').getByRole('button', { name: 'Retry', exact: true });
+      await expect(retry).toBeVisible({ timeout: 15_000 });
+      const failed = page.getByRole('main').getByText("Couldn't load the code graph", { exact: true });
+      await expect(failed).toBeVisible();
+      expect(asked).toHaveLength(2);
+      next = data(outlineOf([3, 2]));
+      await retry.click();
+      await expect(drawing(page, ALL_GROUPS)).toBeVisible();
+      await expect(failed).toHaveCount(0);
+    });
+  });
+
+  test('a link in the panel takes the focus to the panel it opens', async ({ page, request, testUser, testProject }) => {
+    await withCodeGraph(request, testUser.token, testProject.key, async ({ id }) => {
+      const outline = outlineOf([30, 2]);
+      const group = outline.groups[0];
+      const names = Array.from({ length: 30 }, (_, i) => `f${i}`);
+      await answer(page, id, '', data(outline));
+      await answer(page, id, '/group', data({
+        ...META, group, nodes: names.map((n) => nodeOf(n)), links: [{ from: 0, to: 1, relation: 'calls', guess: false }],
+        linked_groups: [], truncated: false,
+      }));
+      let held = Promise.resolve();
+      let release = () => {};
+      const hold = () => (held = new Promise<void>((resolve) => (release = resolve)));
+      await answer(page, id, '/node', async (route) => {
+        await held;
+        const asked = new URL(route.request().url()).searchParams.get('id')!;
+        const others = names.filter((n) => n !== asked).slice(0, 20);
+        await data({
+          ...META, node: { ...nodeOf(asked), group }, total: others.length,
+          links: others.map((n) => ({ node: { ...nodeOf(n), group }, relation: 'calls', guess: false, out: true })),
+        })(route);
+      });
+      const heading = (name: string) => details(page).getByRole('heading', { name, exact: true });
+      const row = (name: string) => details(page).getByRole('link', { name: new RegExp(`^${name}\\(\\)`) });
+
+      // A first load moves no focus.
+      await page.goto(`${graphPage(testProject.key, id)}?group=group_0&draw=1`);
+      await expect(heading('group0()')).toBeVisible({ timeout: 15_000 });
+      // A node chosen before the drawing is there would be where its camera opens, with the other dots out of sight.
+      await opened(page, 'Graph of group0()');
+      await expect(heading('group0()')).not.toBeFocused();
+
+      // From the keyboard, with the answer still on its way when the row has gone.
+      hold();
+      await row('f3').press('Enter');
+      await expect(row('f3')).toHaveCount(0);
+      release();
+      await expect(heading('f3()')).toBeFocused();
+      await page.keyboard.press('Tab');
+      await expect(details(page).getByRole('link', { name: 'pkg/a.go:3', exact: true })).toBeFocused();
+      await row('f4').press('Enter');
+      await expect(heading('f4()')).toBeFocused();
+
+      // Back, and a click in the drawing, leave the focus alone.
+      await page.goBack();
+      await expect(heading('f3()')).toBeVisible();
+      await expect(heading('f3()')).not.toBeFocused();
+      await clickDot(page, 'Graph of group0()', 'f1()');
+      await expect(heading('f1()')).toBeVisible();
+      await expect(heading('f1()')).not.toBeFocused();
+
+      // So does an answer that comes when the reader has gone on to Find.
+      hold();
+      await row('f7').press('Enter');
+      await expect(row('f7')).toHaveCount(0);
+      await find(page).focus();
+      release();
+      await expect(heading('f7()')).toBeVisible();
+      await expect(find(page)).toBeFocused();
     });
   });
 
@@ -603,16 +759,18 @@ test.describe('Code graph page', () => {
       // 151 groups, one of them with fewer than ten members, all linked to the first.
       const sizes = [...Array.from({ length: 150 }, () => 10), 9];
       const outline = outlineOf(sizes, { files: 5, truncated: true });
+      outline.counts.groups = 2100;
       outline.group_links = [...outline.group_links, [0, 5, 1], [0, 6, 1], [0, 7, 1], [0, 8, 1]];
       await answer(page, id, '', data(outline));
-      await answer(page, id, '/group', data({
+      const other = { ...META, group: { ...outline.groups[1], size: 1 }, nodes: [nodeOf('c')], links: [], linked_groups: [], truncated: true };
+      await answer(page, id, '/group', (route) => (route.request().url().includes('group_1') ? data(other) : data({
         ...META,
         group: { ...outline.groups[0], size: 1200 },
         nodes: [nodeOf('a'), nodeOf('b')],
         links: [{ from: 0, to: 1, relation: 'dispatches_to', guess: true }],
         linked_groups: [],
         truncated: true,
-      }));
+      }))(route));
       await answer(page, id, '/node', data({
         ...META,
         node: { ...nodeOf('a'), group: outline.groups[0] },
@@ -633,12 +791,20 @@ test.describe('Code graph page', () => {
       await page.goto(`${graphPage(testProject.key, id)}?group=group_0`);
       await expect(details(page).getByRole('list', { name: '1,200 functions, types and files' })).toBeVisible();
       await expect(details(page).getByText('Only the 2 most linked are shown.')).toBeVisible();
+      await expect(details(page).getByText('Not every link is shown.')).toHaveCount(0);
       await details(page).getByRole('link', { name: /^a\(\)/ }).click();
       await expect(details(page).getByText('258 more links are not listed.')).toBeVisible();
       const row = details(page).getByRole('listitem').filter({ has: page.getByRole('link', { name: 'b() dispatches to · pkg/a.go:3' }) });
       await row.getByText('guess', { exact: true }).hover();
       await expect(page.getByRole('tooltip')).toHaveText('graphify matched the names here, not a resolved reference.');
       await expect(details(page).getByText('guess', { exact: true })).toHaveCount(1);
+      await expect(details(page).getByRole('heading', { name: 'Group', exact: true })).toBeVisible();
+
+      // Every member is there, and only links were cut.
+      await page.goto(`${graphPage(testProject.key, id)}?group=group_1`);
+      await expect(details(page).getByRole('list', { name: '1 function, type or file' })).toBeVisible();
+      await expect(details(page).getByText('Not every link is shown.')).toHaveCount(1);
+      await expect(details(page).getByText('most linked')).toHaveCount(0);
     });
   });
 

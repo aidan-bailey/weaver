@@ -1,12 +1,14 @@
 import { useId, type ReactNode } from 'react'
-import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import type { CodeGraphGroup, GraphNode } from '@/api/codeGraph'
 import { buttonClass } from '@/components/ui/Button'
-import { codeGraphPath, counted, nodePlace } from '@/utils/codeGraph'
+import { codeGraphPath, counted, leftOutOfGroup, nodePlace } from '@/utils/codeGraph'
+import { PanelHeading, PanelLink } from './PanelLink'
 
 const ROW = 'min-w-0 flex-1 rounded px-1 py-1.5 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 dark:hover:bg-gray-800'
 const NAME = 'block text-sm text-indigo-600 [overflow-wrap:anywhere] dark:text-indigo-400'
+/** The small heading over a list, or over a line that needs one. */
+export const LABEL = 'text-xs font-semibold text-gray-700 dark:text-gray-300'
 const DETAIL = 'block text-xs text-gray-500 [overflow-wrap:anywhere] dark:text-gray-400'
 
 /** A list with more rows than this scrolls; a shorter one is shown whole. */
@@ -20,7 +22,7 @@ export function PanelList({ heading, note, rows, children }: { heading: string; 
   const headingId = useId()
   return (
     <section className={`flex min-h-0 flex-col gap-1 ${rows > SHORT_LIST ? '@3xl:min-h-40' : '@3xl:shrink-0'}`}>
-      <h4 id={headingId} className="shrink-0 text-xs font-semibold text-gray-700 dark:text-gray-300">{heading}</h4>
+      <h4 id={headingId} className={`shrink-0 ${LABEL}`}>{heading}</h4>
       {note && <p className="shrink-0 text-xs text-gray-500 dark:text-gray-400">{note}</p>}
       <ul
         aria-labelledby={headingId}
@@ -36,10 +38,10 @@ export function PanelList({ heading, note, rows, children }: { heading: string; 
 export function NodeRow({ node, to, relation, mark }: { node: GraphNode; to: string; relation?: string; mark?: ReactNode }) {
   return (
     <li className="flex items-center gap-2">
-      <Link to={to} className={ROW}>
+      <PanelLink to={to} className={ROW}>
         <span className={NAME}>{node.name}</span>
         <span className={DETAIL}>{relation ? `${relation} · ${nodePlace(node)}` : nodePlace(node)}</span>
-      </Link>
+      </PanelLink>
       {mark}
     </li>
   )
@@ -49,9 +51,9 @@ export function NodeRow({ node, to, relation, mark }: { node: GraphNode; to: str
 export function DrawLink({ base, group, node = '', draw }: { base: string; group: string; node?: string; draw: boolean }) {
   const { t } = useTranslation()
   return (
-    <Link to={codeGraphPath(base, draw ? { group } : { group, node, draw: true })} className={`${buttonClass('secondary', 'sm')} shrink-0`}>
+    <PanelLink to={codeGraphPath(base, draw ? { group } : { group, node, draw: true })} className={`${buttonClass('secondary', 'sm')} shrink-0`}>
       {draw ? t('codeGraph.allGroups') : t('codeGraph.showAsGraph')}
-    </Link>
+    </PanelLink>
   )
 }
 
@@ -59,11 +61,12 @@ export function DrawLink({ base, group, node = '', draw }: { base: string; group
 export function CodeGroupPanel({ answer, base, draw }: { answer: CodeGraphGroup; base: string; draw: boolean }) {
   const { t, i18n } = useTranslation()
   const { group, nodes, linked_groups: linked } = answer
+  const leftOut = leftOutOfGroup(answer)
   return (
     <>
       <div className="shrink-0 space-y-2">
         <div>
-          <h3 className="text-sm font-semibold text-gray-900 [overflow-wrap:anywhere] dark:text-gray-100">{group.name}</h3>
+          <PanelHeading>{group.name}</PanelHeading>
           <p className={DETAIL}>{group.place}</p>
         </div>
         <DrawLink base={base} group={group.id} draw={draw} />
@@ -71,7 +74,7 @@ export function CodeGroupPanel({ answer, base, draw }: { answer: CodeGraphGroup;
       </div>
       <PanelList
         heading={t('codeGraph.nodeCount', counted(group.size, i18n.language))}
-        note={answer.truncated ? t('codeGraph.truncatedMembers', counted(nodes.length, i18n.language)) : undefined}
+        note={leftOut === 'members' ? t('codeGraph.truncatedMembers', counted(nodes.length, i18n.language)) : undefined}
         rows={nodes.length}
       >
         {nodes.map((n) => (
@@ -82,17 +85,18 @@ export function CodeGroupPanel({ answer, base, draw }: { answer: CodeGraphGroup;
         <PanelList heading={t('codeGraph.linkedGroups')} rows={linked.length}>
           {linked.map((g) => (
             <li key={g.id}>
-              <Link to={codeGraphPath(base, { group: g.id })} className={`flex items-center gap-2 ${ROW}`}>
+              <PanelLink to={codeGraphPath(base, { group: g.id })} className={`flex items-center gap-2 ${ROW}`}>
                 <span className="min-w-0 flex-1">
                   <span className={NAME}>{g.name}</span>
                   <span className={DETAIL}>{g.place}</span>
                 </span>
                 <span className="shrink-0 text-xs tabular-nums text-gray-500 dark:text-gray-400">{g.links.toLocaleString(i18n.language)}</span>
-              </Link>
+              </PanelLink>
             </li>
           ))}
         </PanelList>
       )}
+      {leftOut === 'links' && <p className="shrink-0 text-xs text-gray-500 dark:text-gray-400">{t('codeGraph.truncatedLinks')}</p>}
     </>
   )
 }

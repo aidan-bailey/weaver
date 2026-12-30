@@ -9,7 +9,8 @@ import {
   groupCanvas,
   groupsCanvas,
   isCodeGraphFailure,
-  linkedGroups,
+  leavesOutGroups,
+  leftOutOfGroup,
   nodePlace,
   readGraphAddress,
   type GraphAddress,
@@ -69,11 +70,29 @@ describe('drawnLinks', () => {
   })
 })
 
-describe('linkedGroups', () => {
-  it('lists the groups on the other end of either side of a pair, strongest first', () => {
-    const links: Pair[] = [[0, 2, 3], [1, 2, 5], [2, 4, 9], [0, 1, 50]]
-    expect(linkedGroups(links, 2)).toEqual([{ group: 4, links: 9 }, { group: 1, links: 5 }, { group: 0, links: 3 }])
-    expect(linkedGroups(links, 3)).toEqual([])
+describe('what an answer leaves out', () => {
+  const outline = (all: number, sent: number) => ({ counts: { files: 0, functions: 0, definitions: 0, links: 0, guesses: 0, groups: all }, groups: groups(sent, 3) })
+  const answer = (size: number, sent: number, truncated: boolean) => ({
+    group: { id: 'a', name: 'a()', place: 'pkg', size },
+    nodes: Array.from({ length: sent }, (_, i): GraphNode => ({ id: `n${i}`, name: `n${i}()`, path: 'a.go', line: 3, kind: 'function', links: 2 })),
+    truncated,
+  })
+
+  it('is groups only when the graph has more than were sent', () => {
+    expect(leavesOutGroups(outline(3, 2))).toBe(true)
+    expect(leavesOutGroups(outline(2, 2))).toBe(false)
+  })
+
+  it('is members when the group has more than were sent, whatever else was cut', () => {
+    expect(leftOutOfGroup(answer(3, 2, true))).toBe('members')
+  })
+
+  it('is links when a cut answer has every member', () => {
+    expect(leftOutOfGroup(answer(2, 2, true))).toBe('links')
+  })
+
+  it('is nothing when the answer is whole', () => {
+    expect(leftOutOfGroup(answer(2, 2, false))).toBeNull()
   })
 })
 

@@ -1733,6 +1733,8 @@
   "codeGraph.linkedGroups": "Groupes liés",
   "codeGraph.truncatedMembers_one": "Seul le {{count}} élément le plus lié est affiché.",
   "codeGraph.truncatedMembers_other": "Seuls les {{count}} éléments les plus liés sont affichés.",
+  "codeGraph.truncatedLinks": "Tous les liens ne sont pas affichés.",
+  "codeGraph.group": "Groupe",
   "codeGraph.linksTo": "Pointe vers",
   "codeGraph.linkedFrom": "Pointé par",
   "codeGraph.moreLinks_one": "{{count}} lien de plus n'est pas listé.",

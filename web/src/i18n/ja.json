@@ -1733,6 +1733,8 @@
   "codeGraph.linkedGroups": "リンクしているグループ",
   "codeGraph.truncatedMembers_one": "リンクの多い順に {{count}} 件だけを表示しています。",
   "codeGraph.truncatedMembers_other": "リンクの多い順に {{count}} 件だけを表示しています。",
+  "codeGraph.truncatedLinks": "一部のリンクは表示されていません。",
+  "codeGraph.group": "グループ",
   "codeGraph.linksTo": "リンク先",
   "codeGraph.linkedFrom": "リンク元",
   "codeGraph.moreLinks_one": "ほかに {{count}} 件のリンクがあります。",

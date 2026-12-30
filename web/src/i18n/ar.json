@@ -1733,6 +1733,8 @@
   "codeGraph.linkedGroups": "المجموعات المرتبطة",
   "codeGraph.truncatedMembers_one": "يُعرض العنصر الأكثر ارتباطًا فقط ({{count}}).",
   "codeGraph.truncatedMembers_other": "تُعرض العناصر الأكثر ارتباطًا فقط ({{count}}).",
+  "codeGraph.truncatedLinks": "لا تُعرض كل الروابط.",
+  "codeGraph.group": "المجموعة",
   "codeGraph.linksTo": "يرتبط بـ",
   "codeGraph.linkedFrom": "مرتبط من",
   "codeGraph.moreLinks_one": "{{count}} رابط إضافي غير مدرج.",

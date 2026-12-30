@@ -1,17 +1,16 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { Button } from '@/components/ui/Button'
 import { ChunkErrorBoundary } from '@/components/ui/ChunkErrorBoundary'
 import { Spinner } from '@/components/ui/Spinner'
 import { useCodeGraph } from '@/hooks/useCodeGraph'
 import { useResolvedTheme } from '@/hooks/useResolvedTheme'
-import { getLocalizedError, isClientError } from '@/utils/apiError'
+import { isClientError } from '@/utils/apiError'
 import { codeGraphPath, groupCanvas, groupsCanvas, readGraphAddress, type GraphAddress } from '@/utils/codeGraph'
 import { graphColors } from '@/utils/memoryGraph'
 import type { CanvasGraph, Focus } from '@/utils/memoryGraphModel'
 import { CodeGraphFind } from './CodeGraphFind'
-import { CodeGraphState } from './CodeGraphState'
+import { CodeGraphState, LoadError } from './CodeGraphState'
 import { CodeGraphSummary } from './CodeGraphSummary'
 import { CodeGroupPanel } from './CodeGroupPanel'
 import { CodeNodePanel } from './CodeNodePanel'
@@ -28,18 +27,6 @@ interface GoTo {
 
 function Centred({ children }: { children: ReactNode }) {
   return <div className="flex h-full items-center justify-center p-4">{children}</div>
-}
-
-function LoadError({ error, onRetry }: { error: unknown; onRetry: () => void }) {
-  const { t } = useTranslation()
-  return (
-    <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-red-700 dark:text-red-400">
-      <span>{getLocalizedError(error, t, 'codeGraph.loadFailed')}</span>
-      <Button size="sm" variant="secondary" onClick={onRetry}>
-        {t('codeGraph.retry')}
-      </Button>
-    </div>
-  )
 }
 
 /**

@@ -1733,6 +1733,8 @@
   "codeGraph.linkedGroups": "연결된 그룹",
   "codeGraph.truncatedMembers_one": "연결이 가장 많은 {{count}}개만 표시됩니다.",
   "codeGraph.truncatedMembers_other": "연결이 가장 많은 {{count}}개만 표시됩니다.",
+  "codeGraph.truncatedLinks": "일부 연결은 표시되지 않습니다.",
+  "codeGraph.group": "그룹",
   "codeGraph.linksTo": "연결 대상",
   "codeGraph.linkedFrom": "연결 출처",
   "codeGraph.moreLinks_one": "목록에 없는 연결이 {{count}}개 더 있습니다.",

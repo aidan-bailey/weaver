@@ -6,7 +6,8 @@ import { Tooltip } from '@/components/ui/Tooltip'
 import { codeGraphPath, counted, nodePlace } from '@/utils/codeGraph'
 import { relationText } from '@/utils/memoryGraphModel'
 import { repoViewerPath } from '@/utils/repoCode'
-import { DrawLink, NodeRow, PanelList } from './CodeGroupPanel'
+import { DrawLink, LABEL, NodeRow, PanelList } from './CodeGroupPanel'
+import { PanelHeading, PanelLink } from './PanelLink'
 
 const LINK = 'text-indigo-600 [overflow-wrap:anywhere] hover:text-indigo-500 dark:text-indigo-400 dark:hover:text-indigo-300'
 
@@ -42,17 +43,20 @@ export function CodeNodePanel({ answer, base, draw }: { answer: CodeGraphNode; b
     <>
       <div className="shrink-0 space-y-2">
         <div>
-          <h3 className="text-sm font-semibold text-gray-900 [overflow-wrap:anywhere] dark:text-gray-100">{node.name}</h3>
+          <PanelHeading>{node.name}</PanelHeading>
           <Link to={repoViewerPath(base, 'blob', node.path, null, node.line)} className={`text-xs ${LINK}`}>
             {nodePlace(node)}
           </Link>
         </div>
         {node.comment && <p className="text-sm text-gray-700 [overflow-wrap:anywhere] dark:text-gray-300">{node.comment}</p>}
         <div className="flex items-center justify-between gap-2">
-          <Link to={codeGraphPath(base, { group: node.group.id, draw })} className={`min-w-0 text-sm ${LINK}`}>
-            {node.group.name}
-            <span className="block text-xs text-gray-500 dark:text-gray-400">{node.group.place}</span>
-          </Link>
+          <div className="min-w-0">
+            <h4 className={LABEL}>{t('codeGraph.group')}</h4>
+            <PanelLink to={codeGraphPath(base, { group: node.group.id, draw })} className={`block text-sm ${LINK}`}>
+              {node.group.name}
+              <span className="block text-xs text-gray-500 dark:text-gray-400">{node.group.place}</span>
+            </PanelLink>
+          </div>
           <DrawLink base={base} group={node.group.id} node={node.id} draw={draw} />
         </div>
       </div>

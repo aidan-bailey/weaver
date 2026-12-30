@@ -42,7 +42,8 @@ function useOutline(repoId: string) {
 
 /**
  * The repository's graph and what the page's address names in it. A node's own group is the one
- * shown, whatever group the address names. `gone` says that the graph has no such group or node.
+ * shown, whatever group the address names. `gone` says that the graph has no such group or node, and
+ * is not said of a group while the node is on its way: it may be in another one by now.
  *
  * All three are of one graph: when a group's or a node's answer comes from another one than the
  * outline, or is refused, the outline is asked for again, and a new one asks for the others again.
@@ -67,9 +68,11 @@ export function useCodeGraph(repoId: string, address: GraphAddress) {
     placeholderData: (previous, of) => (of?.queryKey[1] === repoId && of.queryKey[3] === groupId ? previous : undefined),
   })
 
+  // The last graph's answer, shown meanwhile, says nothing about where the node is in this one.
+  const nodeOnItsWay = address.node !== '' && (node.isPending || node.isPlaceholderData)
+  const groupError = nodeOnItsWay && isClientError(group.error) ? null : group.error
   const isGone = (error: unknown) => getErrorKey(error) === 'code_graph_name_not_found'
-  // While the node is on its way, a group that is missing may not be the node's own.
-  const gone = isGone(node.error) || (isGone(group.error) && !(address.node !== '' && node.isPending))
+  const gone = isGone(node.error) || isGone(groupError)
 
   const outdated = [group, node].some(
     (q) => isClientError(q.error) || (q.data !== undefined && !q.isPlaceholderData && q.data.built_at !== builtAt),
@@ -79,7 +82,7 @@ export function useCodeGraph(repoId: string, address: GraphAddress) {
     if (outdated) void refetchOutline({ cancelRefetch: false })
   }, [outdated, refetchOutline])
 
-  return { outline, group, node, groupId, gone }
+  return { outline, group: { data: group.data, error: groupError, refetch: group.refetch }, node, groupId, gone }
 }
 
 /** The best matches for a question; the last question's stay while a new one's are on their way. */

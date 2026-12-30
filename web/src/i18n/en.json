@@ -1243,6 +1243,8 @@
   "codeGraph.linkedGroups": "Linked groups",
   "codeGraph.truncatedMembers_one": "Only the {{count}} most linked is shown.",
   "codeGraph.truncatedMembers_other": "Only the {{count}} most linked are shown.",
+  "codeGraph.truncatedLinks": "Not every link is shown.",
+  "codeGraph.group": "Group",
   "codeGraph.linksTo": "Links to",
   "codeGraph.linkedFrom": "Linked from",
   "codeGraph.moreLinks_one": "{{count}} more link is not listed.",

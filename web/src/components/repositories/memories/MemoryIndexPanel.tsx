@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle } from 'lucide-react'
 
-/** The generated MEMORY.md: read-only, with a note that Weaver derives it and a warning when Claude's view of it is cut. `indexSource` says whether the facts ranked its entries or their paths ordered them. */
+/** The generated MEMORY.md: read-only, with a note that Weaver derives it and a warning when Claude's view of it is cut. `indexSource` says whether memory facts had a part in the order, or only type and date. */
 export function MemoryIndexPanel({ index, truncated, indexSource }: { index: string; truncated: boolean; indexSource: 'ranked' | 'frontmatter' }) {
   const { t } = useTranslation()
   return (

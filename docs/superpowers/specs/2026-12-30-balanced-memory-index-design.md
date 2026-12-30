@@ -72,8 +72,9 @@ In prader-rs that dates 439 of the 564 files and leaves 125 undated.
 
 1. If every line fits as it is within both limits, nothing is shortened and nothing is added.
 2. Otherwise each line over 250 bytes is shortened to at most 250, at a word boundary, ending in
-   "…". Only the description is shortened. A link that is over 250 bytes by itself uses the file's
-   path as its name and drops the description, so a link is never broken.
+   "…". Only the description is shortened. A link that is over 250 bytes by itself drops the
+   description, and uses the file's path as its name when that is shorter. A link is never
+   broken, so a path near its 255-byte limit can still make a longer line.
 3. If the shortened lines still don't all fit, the index stops where it must and ends with one
    more line, for which room is kept within both limits:
 

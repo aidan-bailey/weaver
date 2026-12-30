@@ -413,6 +413,9 @@ file and version did the invalidating.
 
 ## 9. The ranked `MEMORY.md`
 
+The order and the fallback below were replaced on 2026-12-30 by
+`docs/superpowers/specs/2026-12-30-balanced-memory-index-design.md`.
+
 The format stays one pointer line per live file, built from frontmatter exactly as
 `buildMemoryIndex` builds it today (memory_rules.go:150-175): `- [name](path) — description`.
 No facts are inlined. Only the order changes, and which files are left out:

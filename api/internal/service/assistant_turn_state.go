@@ -58,7 +58,7 @@ func (st *assistantState) endTurn(stopped bool) {
 // either may be nil.
 func (st *assistantState) freeProcess() (*assistantRunMark, *attentionJob) {
 	var judge *attentionJob
-	if st.attnTurn > 0 && !st.lastStop && !st.lastErr && st.lastReply != "" {
+	if st.attnTurn > 0 && !st.lastStop && !st.lastErr && !st.turnErr && st.lastReply != "" {
 		judge = &attentionJob{turn: st.attnTurn, from: st.turnFrom, prompt: st.turnPrompt, reply: st.lastReply}
 	}
 	st.turnInFlight, st.procFree, st.attnTurn = false, true, 0
@@ -116,9 +116,12 @@ func (s *AssistantService) publishUserMessage(conv uuid.UUID, m *model.Assistant
 
 // unsend undoes the claim of a send that failed: the turn gen of conv, run's
 // mark on it, and the message o, which leaves the transcript unless its turn
-// began all the same and the tabs show it. o is nil when the send failed
-// before storing one. Call it holding the conv lock.
-func (s *AssistantService) unsend(ctx context.Context, conv uuid.UUID, st *assistantState, gen int, run *assistantRunMark, o *openingLine) {
+// may have begun all the same: it is announced, and the runner did not refuse
+// it. With refused it goes even when announced, since the runner never took its
+// line: the event that announced it was an earlier turn's, one still running
+// after its own send failed. o is nil when the send failed before storing one.
+// Call it holding the conv lock.
+func (s *AssistantService) unsend(ctx context.Context, conv uuid.UUID, st *assistantState, gen int, run *assistantRunMark, o *openingLine, refused bool) {
 	view := s.viewLock(conv)
 	view.Lock()
 	defer view.Unlock()
@@ -130,7 +133,7 @@ func (s *AssistantService) unsend(ctx context.Context, conv uuid.UUID, st *assis
 	if st.run == run {
 		st.run = nil
 	}
-	remove := o != nil && !o.announced
+	remove := o != nil && (refused || !o.announced)
 	s.mu.Unlock()
 	if !remove {
 		return

@@ -975,11 +975,11 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 	st.run = run
 	s.mu.Unlock()
 	s.runChatStopped(id, stale)
-	sent := false
+	sent, refused := false, false // refused: the runner answered that another turn runs
 	var opening *openingLine
 	defer func() {
 		if !sent {
-			s.unsend(ctx, id, st, gen, run, opening)
+			s.unsend(ctx, id, st, gen, run, opening, refused)
 		}
 	}()
 
@@ -1129,6 +1129,7 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 		acc, err = s.runner.SendTurn(ctx, id, req)
 	}
 	if err != nil {
+		refused = errors.Is(err, assistant.ErrTurnInFlight)
 		if minted != nil {
 			s.revoke(ctx, id, minted)
 		}

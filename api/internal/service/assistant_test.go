@@ -4564,19 +4564,25 @@ func TestAssistant_StretchJudgedOnceOnItsLastReply(t *testing.T) {
 	}
 }
 
-// A failed last turn leaves the stretch unjudged, also when idle frees it.
+// A failed last turn leaves the stretch unjudged, also when idle frees it, with
+// or without the turn's turn_done.
 func TestAssistant_FailedLastTurnNotJudged(t *testing.T) {
-	e := newAsvEnv(t)
-	j := e.withJudge()
-	conv := e.itemConv(t, e.admin.UserID, 1)
-	e.playTurn(t, conv, "hello",
-		assistant.Event{Seq: 1, Type: assistant.EventTextDone, Text: "Which one?"},
-		assistant.Event{Seq: 2, Type: assistant.EventError, Code: assistant.ErrCodeTurnFailed},
-		assistant.Event{Seq: 3, Type: assistant.EventTurnDone, Busy: true},
-		assistant.Event{Seq: 4, Type: assistant.EventIdle})
-	e.svc.judging.Wait()
-	if turns := j.turnsCopy(); len(turns) != 0 {
-		t.Fatalf("judged %+v", turns)
+	reply := assistant.Event{Seq: 1, Type: assistant.EventTextDone, Text: "Which one?"}
+	failed := assistant.Event{Seq: 2, Type: assistant.EventError, Code: assistant.ErrCodeTurnFailed}
+	for name, evs := range map[string][]assistant.Event{
+		"turn_done, then idle": {reply, failed, {Seq: 3, Type: assistant.EventTurnDone, Busy: true}, {Seq: 4, Type: assistant.EventIdle}},
+		"idle alone":           {reply, failed, {Seq: 3, Type: assistant.EventIdle}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newAsvEnv(t)
+			j := e.withJudge()
+			conv := e.itemConv(t, e.admin.UserID, 1)
+			e.playTurn(t, conv, "hello", evs...)
+			e.svc.judging.Wait()
+			if turns := j.turnsCopy(); len(turns) != 0 {
+				t.Fatalf("judged %+v", turns)
+			}
+		})
 	}
 }
 
@@ -4742,6 +4748,36 @@ func TestAssistant_AnnouncedMessageStaysWhenTheAnswerIsLost(t *testing.T) {
 		t.Fatal("the send succeeded")
 	}
 	if msgs := e.repo.messages(); len(msgs) != 2 || content(t, msgs[1])["text"] != "second" {
+		t.Fatalf("stored %+v", msgs)
+	}
+}
+
+// An earlier turn whose answer was lost still runs: its event announces the
+// next send, which the runner then refuses. A refusal means the line was never
+// taken, so the message goes although the tabs heard of it.
+func TestAssistant_RefusedMessageGoesThoughAnnounced(t *testing.T) {
+	e := newAsvEnv(t)
+	conv := e.admin.UserID
+	e.firstTurn(t, conv)
+	e.runner.onSend = func(assistant.TurnRequest) error {
+		e.emit(assistant.Event{Seq: 2, Type: assistant.EventTextDelta, Text: "the earlier turn's"})
+		e.waitPublished(t, conv, 2)
+		return assistant.ErrTurnInFlight
+	}
+	if _, err := e.svc.Send(context.Background(), e.admin, conv, "refused", nil); errKey(err) != "assistant_turn_in_flight" {
+		t.Fatalf("got %v", err)
+	}
+	if got := eventTypes(e.published(conv)); !slices.Contains(got[1:], assistant.EventUserMessage) {
+		t.Fatalf("published %v: the refused message was not announced, so this tests nothing", got)
+	}
+	if msgs := e.repo.messages(); len(msgs) != 1 || content(t, msgs[0])["text"] != "first" {
+		t.Fatalf("stored %+v, want the first message alone", msgs)
+	}
+	e.emit(assistant.Event{Seq: 3, Type: assistant.EventTurnDone})
+	e.waitPublished(t, conv, 3)
+	e.runner.onSend = nil
+	sent := e.send(t, conv, "again")
+	if msgs := e.repo.messages(); len(msgs) != 2 || msgs[1].ID != sent.ID {
 		t.Fatalf("stored %+v", msgs)
 	}
 }

@@ -18,8 +18,6 @@ import type {
 import type { ChatSendMode } from '@/utils/sendMode'
 import { createSSEParser } from '@/utils/sseParser'
 
-export type { AssistantSendAnswer }
-
 interface DataResponse<T> {
   data: T
 }

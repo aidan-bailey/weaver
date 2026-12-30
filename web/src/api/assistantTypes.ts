@@ -46,7 +46,7 @@ export interface AssistantEvent {
   state?: string
   /** On text_done and turn_done: the turn was stopped. */
   stopped?: boolean
-  /** On turn_done and waiting: the process is not free yet. */
+  /** On turn_done, idle and waiting: the process is not free yet. */
   busy?: boolean
   /** On user_message: the stored message. */
   message?: AssistantMessage
@@ -90,6 +90,8 @@ export interface AssistantMessageContent {
   picks?: AssistantStoredPick[]
   /** The run a user message started, for a transition action's unattended turn. */
   run?: AssistantRunRef
+  /** On a user message that waited and then left the list as a turn of its own (a Retry, a `now` after a kill): the waiting message it was. */
+  waiting_id?: string
 }
 
 /**

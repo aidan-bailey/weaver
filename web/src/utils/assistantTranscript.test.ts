@@ -32,6 +32,7 @@ import {
   type PendingSend,
   type TranscriptState,
 } from './assistantTranscript'
+import { assistantBox } from './assistantBox'
 import { assistantWaitingRows } from './assistantWaiting'
 
 const view: AssistantConversationView = {
@@ -204,6 +205,20 @@ describe('keepOlder', () => {
     const empty = transcriptFromView(page([]))
     expect(keepOlder(before, empty)).toBe(empty)
     expect(keepOlder(null, gap)).toBe(gap)
+  })
+
+  it("leaves out a drawn send, which the load draws again", () => {
+    // Another tab's message was stored first, so the page starts on it.
+    const out: PendingSend = { key: 'send-1', chat: 'c', text: 'mine', tags: [], after: '' }
+    const drawn = drawSend(transcriptFromView(page([])), out)
+    const both = receiveEvent(drawn, [out], 'c', ev({ seq: 0, type: 'user_message', message: userMessage('m1', 'theirs') }))
+    expect(both.state.items.map((i) => i.key)).toEqual(['send-1', 'm1'])
+    const again = loadTranscript(both.state, page(['m1']), both.sends, 'c', [])
+    expect(again.state.items.map((i) => i.key)).toEqual(['m1', 'send-1'])
+    const stored = loadTranscript(both.state, page(['m1', 'm2']), [{ ...out, id: 'm2' }], 'c', [])
+    expect(stored.state.items.map((i) => i.key)).toEqual(['m1', 'm2'])
+    // With nothing else before the page, what comes before it is the page's to say.
+    expect(loadTranscript(both.state, page(['m1'], 'm1'), both.sends, 'c', []).state.olderCursor).toBe('m1')
   })
 
   it('never offers a kept approval as answerable', () => {
@@ -533,11 +548,11 @@ describe('a user message announced to every tab', () => {
   const keys = (s: { items: { key: string }[] }) => s.items.map((i) => i.key)
 
   it('shows a second tab the question and marks the turn running, whatever sequence number it is at', () => {
-    const s = applyAssistantEvent(start, ev({ seq: 0, type: 'user_message', message: userMessage('m2', 'next') }))
+    const s = receiveEvent(start, [], 'c', ev({ seq: 0, type: 'user_message', message: userMessage('m2', 'next') })).state
     expect(s.items.at(-1)).toEqual({ key: 'm2', role: 'user', text: 'next' })
     expect(s.turnInFlight).toBe(true)
     expect(s.lastSeq).toBe(9)
-    expect(applyAssistantEvent(start, ev({ seq: 0, type: 'user_message' }))).toBe(start)
+    expect(receiveEvent(start, [], 'c', ev({ seq: 0, type: 'user_message' })).state).toBe(start)
   })
 
   it("takes the place of the sender's drawn message when it comes before the answer", () => {
@@ -601,14 +616,42 @@ describe('a user message announced to every tab', () => {
     expect(next.sends).toBe(sends)
   })
 
-  it('changes nothing the second time, a finished turn and a newer send included', () => {
-    let s = applyAssistantEvent(start, ev({ seq: 0, type: 'user_message', message: userMessage('m2', 'next') }))
-    s = applyAssistantEvent(s, ev({ seq: 10, type: 'turn_done' }))
+  it('changes nothing the second time, a newer send included', () => {
+    const s = adoptUserMessage(start, [], 'c', userMessage('m2', 'next')).state
     const sends = [send({ after: 'm2' })]
     const again = adoptUserMessage(s, sends, 'c', userMessage('m2', 'next'))
-    expect(again.state).toBe(s)
-    expect(again.state.turnInFlight).toBe(false)
+    expect(again.state).toEqual(s)
     expect(again.sends).toBe(sends)
+  })
+
+  // The hub replays an announcement only when the tab has no numbered event after it, so the turn's end is never among
+  // what the tab has: it comes later in the replay. No E2E does this, since the order needs a page that loads in the
+  // moment between a send and its process's first event.
+  it('marks the turn running for a message the load holds, after a list from before it', () => {
+    const loaded = transcriptFromView({ ...idle, messages: [userMessage('m1', 'hi'), userMessage('m2', 'next')], turn_in_flight: true, can_steer: true })
+    const replay = (...events: AssistantEvent[]) => events.reduce((s, e) => receiveEvent(s, [], 'c', e).state, loaded)
+    const list = ev({ seq: 0, type: 'waiting', waiting: [] })
+    expect(replay(list).turnInFlight).toBe(false)
+    for (const waiting_id of [undefined, 'w1']) {
+      const announced = ev({ seq: 0, type: 'user_message', message: userMessage('m2', 'next'), waiting_id })
+      expect(replay(list, announced)).toEqual(loaded)
+      expect(replay(list, announced, ev({ seq: 10, type: 'turn_done' })).turnInFlight).toBe(false)
+    }
+  })
+
+  it("locks a chat that is open when the message is a run's, until the read at the end of its turn", () => {
+    const run = { id: 'r1', from: 'todo', to: 'done', from_name: 'To Do', to_name: 'Done' }
+    const open = transcriptFromView({ ...idle, can_steer: true })
+    const message: AssistantMessage = { ...userMessage('m2', 'go'), content: { text: 'go', run } }
+    const announced = ev({ seq: 0, type: 'user_message', message })
+    const s = receiveEvent(open, [], 'c', announced).state
+    expect(assistantBox(s, false)).toEqual({ busy: true, menu: null, stop: null })
+    expect(rereadAfter(s, 'c', ev({ seq: 10, type: 'turn_done' }), [])).toHaveLength(1)
+    // The view can hold the message and still have asked whether it can be steered before the run began.
+    const raced = transcriptFromView({ ...idle, messages: [message], turn_in_flight: true, can_steer: true })
+    expect(assistantBox(receiveEvent(raced, [], 'c', announced).state, false)).toEqual({ busy: true, menu: null, stop: null })
+    // A person's message leaves it open.
+    expect(receiveEvent(open, [], 'c', ev({ seq: 0, type: 'user_message', message: userMessage('m2', 'next') })).state.canSteer).toBe(true)
   })
 })
 
@@ -668,9 +711,9 @@ describe('what the assistant is doing', () => {
   })
 
   it('replaces the waiting list, whatever sequence number it is at, and follows whether the process is busy', () => {
-    let s = applyAssistantEvent(transcriptFromView(running), ev({ seq: 0, type: 'waiting', waiting: [held], busy: true }))
+    let s = receiveEvent(transcriptFromView(running), [], 'c', ev({ seq: 0, type: 'waiting', waiting: [held], busy: true })).state
     expect(s).toMatchObject({ waiting: [held], turnInFlight: true, lastSeq: 4 })
-    s = applyAssistantEvent(s, ev({ seq: 0, type: 'waiting', waiting: [] }))
+    s = receiveEvent(s, [], 'c', ev({ seq: 0, type: 'waiting', waiting: [] })).state
     expect(s).toMatchObject({ waiting: [], turnInFlight: false, lastSeq: 4 })
   })
 
@@ -1026,7 +1069,6 @@ describe('a message sent while a turn runs', () => {
     walk(failed, [['its message', stored('m2', 'w1')], ['the list without it', listed()]])
     // Another tab sent the same words as a message of their own.
     expect(shown(stored('m2')(failed))).toEqual({ bubbles: ['m2'], rows: ['w1'] })
-    expect(applyAssistantEvent(failed.state, ev({ seq: 0, type: 'user_message', message: userMessage('m2', 'next') })).waiting).toHaveLength(1)
     // A load while the retry was being sent held both; its message, announced again, says which row it was.
     const both = read({ messages: [userMessage('m1', 'hi'), userMessage('m2', 'next')], waiting: failed.state.waiting })(failed)
     expect(shown(stored('m2', 'w1')(both))).toEqual({ bubbles: ['m2'], rows: [] })

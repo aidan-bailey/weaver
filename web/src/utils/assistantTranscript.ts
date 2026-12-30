@@ -178,27 +178,29 @@ function pageStart(prev: TranscriptState, fresh: TranscriptState): number {
  * Only when the page starts on a message `prev` holds after earlier ones, so nothing is missing in
  * between; otherwise (a new chat, more new messages than a page) the page as it is. Like
  * `prependOlder`, a kept approval is never answerable. A kept streamed message gets a key of its own,
- * since a restarted runner counts its events from the start again.
+ * since a restarted runner counts its events from the start again. A drawn send is not an earlier message:
+ * the load draws it again if it is still out.
  */
 export function keepOlder(prev: TranscriptState | null, fresh: TranscriptState): TranscriptState {
   const at = prev && fresh.items.length > 0 ? pageStart(prev, fresh) : -1
   if (!prev || at <= 0) return fresh
-  const older = prev.items.slice(0, at).map((i) => ({
-    ...i,
-    key: /^ev-\d+$/.test(i.key) ? `${i.key}-before-${fresh.items[0].key}` : i.key,
-    ...(i.role === 'approval' ? { pending: false } : {}),
-  }))
+  const older = prev.items
+    .slice(0, at)
+    .filter((i) => !i.key.startsWith('send-'))
+    .map((i) => ({
+      ...i,
+      key: /^ev-\d+$/.test(i.key) ? `${i.key}-before-${fresh.items[0].key}` : i.key,
+      ...(i.role === 'approval' ? { pending: false } : {}),
+    }))
+  if (older.length === 0) return fresh
   return { ...fresh, items: [...older, ...fresh.items], olderCursor: prev.olderCursor }
 }
 
 /**
- * Applies one streamed event; events at or before lastSeq are ignored, but for the API's snapshots
- * (user_message, waiting), which have no sequence number and may come twice. `receiveEvent` is this for
- * a tab with sends out.
+ * Applies one of the runner's streamed events; those at or before lastSeq are ignored. `receiveEvent` takes
+ * every event, the API's snapshots (user_message, waiting) too, which have no sequence number.
  */
 export function applyAssistantEvent(s: TranscriptState, e: AssistantEvent): TranscriptState {
-  if (e.type === 'user_message') return e.message ? adoptUserMessage(s, [], '', e.message, e.waiting_id).state : s
-  if (e.type === 'waiting') return { ...listWaiting(s, [], '', e.waiting ?? []).state, turnInFlight: e.busy === true }
   if (e.seq <= s.lastSeq) return s
   const next: TranscriptState = { ...s, lastSeq: e.seq }
   const key = `ev-${e.seq}`
@@ -363,7 +365,9 @@ export function startSend(
  * was one: that entry leaves the list. The send of `chat` it was is settled: the one with its id, else the one taken
  * for that entry, or, for a message that is on no list here, the first unanswered send with its text that is taken for
  * no entry. The message takes the place of what was drawn for the send, else it goes at the end. One already shown (the
- * server may announce it twice) is not added again.
+ * server may announce it twice) is not added again, but its turn runs all the same: an announcement comes again only to
+ * a tab that has nothing of what followed it, so the turn's end is still to come. A run's turn can't be steered, which
+ * the chat's view may be too old to say; `rereadAfter` has it read again at the end.
  */
 export function adoptUserMessage(
   s: TranscriptState,
@@ -373,7 +377,9 @@ export function adoptUserMessage(
   waitingId?: string,
 ): { state: TranscriptState; sends: PendingSend[] } {
   const shown = s.items.some((i) => i.key === m.id)
-  if (shown && waitingId === undefined) return { state: s, sends }
+  const item = itemFromMessage(m)
+  const running: TranscriptState = { ...s, turnInFlight: true, ...(item.run ? { canSteer: false } : {}) }
+  if (shown && waitingId === undefined) return { state: running, sends }
   const mine = sends.filter((x) => x.chat === chat)
   const entry = s.waiting.find((w) => w.id === waitingId)
   const named =
@@ -386,14 +392,13 @@ export function adoptUserMessage(
   const send = named ?? (shown || entry ? undefined : byText())
   const rest = send ? sends.filter((x) => x !== send) : sends
   const waiting = entry ? s.waiting.filter((w) => w !== entry) : s.waiting
-  if (shown) return { state: { ...s, waiting }, sends: rest }
-  const item = itemFromMessage(m)
+  if (shown) return { state: { ...running, waiting }, sends: rest }
   const drawn = send !== undefined && s.items.some((i) => i.key === send.key)
   const items = drawn ? s.items.map((i) => (i.key === send.key ? item : i)) : [...s.items, item]
-  return { state: { ...s, items, waiting, turnInFlight: true }, sends: rest }
+  return { state: { ...running, items, waiting }, sends: rest }
 }
 
-/** One streamed event of `chat`, for a tab that may have sends out to it. */
+/** One streamed event of `chat`, for a tab that may have sends out to it. The API's snapshots may come twice. */
 export function receiveEvent(
   s: TranscriptState,
   sends: PendingSend[],

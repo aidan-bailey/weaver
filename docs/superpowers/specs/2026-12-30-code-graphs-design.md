@@ -259,8 +259,9 @@ wanted.
 4. **Mend and name the groups.** graphify groups the nodes before the trim, so a group that held
    together through `uuid.UUID` is left in pieces. The largest piece keeps the group, any other piece
    of ten or more nodes becomes a group, and a smaller one joins the group it has the most links with.
-   One that has come to link with more than 1,000 others stays a group, which bounds the work on a graph
-   made to be slow; the busiest in the three repositories links with 23.
+   A small piece that by its turn has gathered more than 1,000 links with the pieces that joined it stays a
+   group, which bounds the work on a graph made to be slow; the most one has gathered in the three
+   repositories is 19.
    A group is named after its member with the most links inside the group, preferring functions and
    definitions to files unless a file has three times as many, and shown with the folder most of its
    members are in: `AssistantService · api/internal/service`. If two groups in one folder share a

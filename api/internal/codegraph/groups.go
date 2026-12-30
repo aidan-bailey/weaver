@@ -13,10 +13,10 @@ const minGroupNodes = 10
 // function or definition.
 const fileNameLead = 3
 
-// A small part that by its turn links with more other parts than this stays a group. It bounds
-// the work on a graph made to stall the joining, each turn taking that many steps at most, and a
-// part that so much hangs on is no loose end.
-const maxJoinNeighbours = 1000
+// A small part that by its turn has gathered more than this many links with the parts that
+// joined it stays a group. Those links are gone through again at its turn, so without a bound a
+// long row of parts that join one another would take the square of its length.
+const maxGatheredLinks = 1000
 
 // addGroups fills g.Groups and each node's Group from graphify's community of each node, by the
 // node's index.
@@ -31,7 +31,7 @@ func addGroups(g *Graph, community []int) {
 	}
 	part, parts := split(community, near)
 	joinSmallParts(community, near, part, parts)
-	nameGroups(g, near, part, len(parts))
+	nameGroups(g, near, part, parts)
 }
 
 // split cuts each community into the parts that its own links hold together, numbered by their
@@ -62,7 +62,8 @@ func split(community []int, near [][]int) (part []int, parts [][]int) {
 }
 
 // joinSmallParts moves every small part that is not its community's largest to the group or part
-// it has the most links with, by changing part. parts holds each part's nodes as split.
+// it has the most links with, unless it has gathered too much by its turn. A part that has moved
+// is left with no nodes.
 func joinSmallParts(community []int, near [][]int, part []int, parts [][]int) {
 	largest := make(map[int]int) // community -> its largest part, the lowest number on a tie
 	for k, nodes := range parts {
@@ -80,92 +81,49 @@ func joinSmallParts(community []int, near [][]int, part []int, parts [][]int) {
 	}
 	slices.SortStableFunc(small, func(a, b int) int { return cmp.Compare(len(parts[a]), len(parts[b])) })
 
-	between := newPartLinks(near, part, len(parts))
-	joined := make([]int, len(parts)) // part -> the one it joined, or itself
-	for k := range joined {
-		joined[k] = k
-	}
+	gathered := make([]int, len(parts)) // a part -> the links of the nodes that joined it
+	// count holds the links of one turn by the other part, and others the parts it holds. A map
+	// kept from turn to turn would cost each the size of the largest.
+	count := make([]int, len(parts))
+	var others []int
 	for _, k := range small {
-		if to, ok := between.join(k); ok {
-			joined[k] = to
-		}
-	}
-	for n, k := range part {
-		for joined[k] != k {
-			joined[k] = joined[joined[k]] // shortens the way for the next
-			k = joined[k]
-		}
-		part[n] = k
-	}
-}
-
-// partLinks counts the links between parts while small ones join others. A part is kept in a
-// slot: when two join, the slot with more neighbours stays and takes the number of the part
-// joined, so only the other's neighbours are gone through.
-type partLinks struct {
-	slot   []int         // part number -> its slot
-	number []int         // slot -> the number of its part
-	with   []map[int]int // slot -> another slot -> the links between them
-}
-
-func newPartLinks(near [][]int, part []int, parts int) *partLinks {
-	p := &partLinks{slot: make([]int, parts), number: make([]int, parts), with: make([]map[int]int, parts)}
-	for k := range parts {
-		p.slot[k], p.number[k] = k, k
-	}
-	for n, others := range near {
-		for _, m := range others {
-			if a, b := part[n], part[m]; a != b {
-				if p.with[a] == nil {
-					p.with[a] = make(map[int]int)
-				}
-				p.with[a][b]++
-			}
-		}
-	}
-	return p
-}
-
-// join moves the part numbered k to the one it has the most links with, the lowest number on a
-// tie, and returns that number. A part without links stays, and so does one that links with
-// more than maxJoinNeighbours others.
-func (p *partLinks) join(k int) (int, bool) {
-	from := p.slot[k]
-	if len(p.with[from]) == 0 || len(p.with[from]) > maxJoinNeighbours {
-		return 0, false
-	}
-	into, most := 0, 0 // the order of the map does not matter: a tie goes to the lower number
-	for other, n := range p.with[from] {
-		if n > most || n == most && p.number[other] < p.number[into] {
-			into, most = other, n
-		}
-	}
-	to := p.number[into]
-
-	stays, goes := into, from
-	if len(p.with[from]) > len(p.with[into]) {
-		stays, goes = from, into
-	}
-	delete(p.with[stays], goes)
-	p.number[stays], p.slot[to] = to, stays
-	for other, n := range p.with[goes] {
-		if other == stays {
+		if gathered[k] > maxGatheredLinks {
 			continue
 		}
-		delete(p.with[other], goes)
-		p.with[stays][other] += n
-		p.with[other][stays] += n
+		links := 0 // of all its nodes
+		for _, n := range parts[k] {
+			links += len(near[n])
+			for _, m := range near[n] {
+				if other := part[m]; other != k {
+					if count[other] == 0 {
+						others = append(others, other)
+					}
+					count[other]++
+				}
+			}
+		}
+		to, most := -1, 0 // a tie goes to the lower number
+		for _, other := range others {
+			if n := count[other]; n > most || n == most && other < to {
+				to, most = other, n
+			}
+			count[other] = 0
+		}
+		others = others[:0]
+		if to < 0 {
+			continue // without links it stays a group
+		}
+		for _, n := range parts[k] {
+			part[n] = to
+		}
+		parts[to] = append(parts[to], parts[k]...)
+		parts[k] = nil
+		gathered[to] += links
 	}
-	p.with[goes] = nil
-	return to, true
 }
 
-// nameGroups makes a group of each of the count parts that still has nodes, the largest first.
-func nameGroups(g *Graph, near [][]int, part []int, count int) {
-	parts := make([][]int, count)
-	for n, k := range part {
-		parts[k] = append(parts[k], n)
-	}
+// nameGroups makes a group of each part that has nodes, the largest first.
+func nameGroups(g *Graph, near [][]int, part []int, parts [][]int) {
 	inside := make([]int, len(g.Nodes)) // a node's links to its own group
 	for _, l := range g.Links {
 		if part[l.From] == part[l.To] {

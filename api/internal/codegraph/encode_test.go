@@ -168,8 +168,15 @@ func TestDecode_Refuses(t *testing.T) {
 		"a group of a field too many": with(`["b","b()","x/a.ts"]`, `["b","b()","x/a.ts",""]`),
 		"the first kind there is not": with(`1,1,2,"",1]`, `1,1,3,"",1]`),
 		"a kind far from any":         with(`1,1,2,"",1]`, `1,1,200,"",1]`),
-		"a node that is no list":      with(`["c","C",1,1,2,"",1]`, `7`),
-		"a line that is no number":    with(`0,3,1,"Does b."`, `0,"3",1,"Does b."`),
+
+		"a node of nulls":          with(`["c","C",1,1,2,"",1]`, `[null,null,null,null,null,null,null]`),
+		"a node with a null":       with(`["c","C",1,1,2,"",1]`, `["c",null,1,1,2,"",1]`),
+		"a link of nulls":          with(`[1,2,1,true]`, `[null,null,null,null]`),
+		"a group with a null":      with(`["b","b()","x/a.ts"]`, `["b","b()",null]`),
+		"a path that is null":      with(`"c.ts"]`, `null]`),
+		"a relation that is null":  with(`"calls"]`, `null]`),
+		"a node that is no list":   with(`["c","C",1,1,2,"",1]`, `7`),
+		"a line that is no number": with(`0,3,1,"Does b."`, `0,"3",1,"Does b."`),
 
 		"a path past the table":      with(`["c","C",1,`, `["c","C",2,`),
 		"a path below the table":     with(`["c","C",1,`, `["c","C",-1,`),

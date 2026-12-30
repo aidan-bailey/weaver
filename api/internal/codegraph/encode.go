@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 )
 
 // ErrTooLarge says that a graph is too large to store: its text would be, or is, past the limit.
@@ -179,20 +180,26 @@ func decodeStored(dec *json.Decoder) (*Graph, error) {
 
 	words := func(into *[]string) func() error {
 		return func() error {
-			var word string
-			err := dec.Decode(&word)
-			*into = append(*into, word)
-			return err
+			var word *string
+			if err := dec.Decode(&word); err != nil {
+				return err
+			}
+			if word == nil {
+				return errors.New("a path or a relation is null")
+			}
+			*into = append(*into, *word)
+			return nil
 		}
 	}
-	// record reads one record into the fields, which it must have as many of.
+	// record reads one record into the fields, which it must have as many of, none of them null:
+	// a null leaves nil where the pointer to its field was.
 	record := func(fields []any) error {
 		want := len(fields)
 		if err := dec.Decode(&fields); err != nil {
 			return err
 		}
-		if len(fields) != want {
-			return fmt.Errorf("a record of %d fields, want %d", len(fields), want)
+		if len(fields) != want || slices.Contains(fields, nil) {
+			return fmt.Errorf("a record of %d fields, want %d and none of them null", len(fields), want)
 		}
 		return nil
 	}

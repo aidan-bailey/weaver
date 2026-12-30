@@ -198,9 +198,9 @@ func TestGroups_SmallParts(t *testing.T) {
 			want:  []string{"main2_:12 t:1", "main3_:12 s:1", "main0_:12", "main1_:12"},
 		},
 		{
-			// s has more neighbours than a, which it joins. t then has one link with them
-			// and one with b, and the tie goes to a's number, which is lower than b's.
-			name:  "a part keeps its number when one with more neighbours joins it",
+			// s joins a. t then has one link with them and one with b, and the tie goes to a's
+			// number, which is lower than b's, though s's is higher.
+			name:  "a part keeps its number when another joins it",
 			parts: []part{{"a_", 12, 2}, {"b_", 12, 3}, large(0), large(1), {"t", 1, 1}, {"s", 1, 0}},
 			links: [][2]string{{"s00", "a_00"}, {"s00", "a_01"}, {"s00", "main1_00"}, {"s00", "t00"}, {"t00", "b_00"}},
 			want:  []string{"a_:12 s:1 t:1", "b_:12", "main0_:12", "main1_:12"},
@@ -249,36 +249,67 @@ func TestGroups_SmallParts(t *testing.T) {
 	}
 }
 
-func TestGroups_ASmallPartWithOverAThousandNeighboursStays(t *testing.T) {
+func TestGroups_ASmallPartThatHasGatheredOverAThousandLinksStays(t *testing.T) {
 	for _, tt := range []struct {
-		others int // the parts it links with
-		joins  bool
-	}{{1000, true}, {1001, false}} {
-		t.Run(fmt.Sprintf("%d other parts", tt.others), func(t *testing.T) {
-			// s is cut off from main0_, the larger part of its community. It links twice with
-			// main1_, and once with each of the other parts, a node alone in its community.
+		name          string
+		gathered, own int  // the links of the parts that join, and of s itself with yet others
+		through       bool // they join q, which then joins s
+		joins         bool
+	}{
+		{name: "a thousand gathered", gathered: 1000, joins: true},
+		{name: "one more", gathered: 1001},
+		{name: "more than that of its own node", own: 1001, joins: true},
+		// q has 503 links of its own beside the 500 it gathered, and hands on all 1,003.
+		{name: "what a joiner had gathered goes with it", gathered: 500, through: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// s is cut off from main0_, the larger part of its community, and links once with
+			// main1_. Each part that joins is a node with two links into s, or into q, which is
+			// then two nodes, and one link more comes from a node with one.
 			var nodes, links []map[string]any
 			chain(&nodes, &links, "main0_", 12, 0)
 			chain(&nodes, &links, "main1_", 12, 1)
-			nodes = append(nodes, member("s", "s", "a.ts", 0))
-			links = append(links, link("s", "calls", "main1_00"), link("s", "calls", "main1_01"))
-			for i := range tt.others - 1 {
+			nodes = append(nodes, member("s00", "s00", "a.ts", 0))
+			links = append(links, link("s00", "calls", "main1_00"))
+			into := "s"
+			if tt.through {
+				// q is cut off from main2_ and links once with s, which is one node larger, so
+				// that q has its turn first.
+				into = "q"
+				chain(&nodes, &links, "main2_", 12, 2)
+				chain(&nodes, &links, "q", 2, 2)
+				links = append(links, link("q00", "calls", "s00"))
+				nodes = append(nodes, member("s01", "s01", "a.ts", 0), member("s02", "s02", "a.ts", 0))
+				links = append(links, link("s00", "calls", "s01"), link("s01", "calls", "s02"))
+			} else if tt.gathered > 0 {
+				nodes = append(nodes, member("s01", "s01", "a.ts", 0))
+				links = append(links, link("s00", "calls", "s01"))
+			}
+			for i := range (tt.gathered + 1) / 2 {
+				id := fmt.Sprintf("j%04d", i)
+				nodes = append(nodes, member(id, id, "a.ts", 1))
+				links = append(links, link(id, "calls", into+"00"))
+				if 2*i+1 < tt.gathered {
+					links = append(links, link(id, "calls", into+"01"))
+				}
+			}
+			for i := range tt.own {
 				id := fmt.Sprintf("x%04d", i)
-				nodes = append(nodes, member(id, id, "a.ts", 2+i))
-				links = append(links, link("s", "calls", id))
+				nodes = append(nodes, member(id, id, "a.ts", 3+i))
+				links = append(links, link("s00", "calls", id))
 			}
 
 			g := readGrouped(t, nodes, links)
 
 			group := map[string]int{}
-			size := make([]int, len(g.Groups))
 			for _, n := range g.Nodes {
 				group[n.ID] = n.Group
-				size[n.Group]++
 			}
-			joined, alone := group["s"] == group["main1_00"], size[group["s"]] == 1
-			if joined != tt.joins || alone == tt.joins {
-				t.Errorf("s joined main1_: %v, alone: %v; want %v and %v", joined, alone, tt.joins, !tt.joins)
+			if tt.gathered > 0 && group["j0000"] != group["s00"] {
+				t.Fatal("the parts that should join did not end with s")
+			}
+			if got := group["s00"] == group["main1_00"]; got != tt.joins {
+				t.Errorf("s joined main1_: %v, want %v", got, tt.joins)
 			}
 		})
 	}
@@ -409,24 +440,66 @@ func chained(n int, pendants bool) (*Graph, []int) {
 	return g, community
 }
 
-// Every part of the chain joins the next, so what has joined grows by one each time. Going
-// through all of it again at each turn takes the square of the chain's length, and shows in what
+// gathering is n small parts that all join one, b, which a chain of n small parts then follows.
+// Each of the n links twice with b and once with h, h links with two further parts, and b with
+// the head of the chain. Every community has a larger part.
+func gathering(n int) (*Graph, []int) {
+	g := &Graph{}
+	var community []int
+	add := func(id string, of int) int {
+		g.Nodes = append(g.Nodes, Node{ID: id, Name: id, Path: "a.ts", Kind: KindDefinition})
+		community = append(community, of)
+		return len(g.Nodes) - 1
+	}
+	join := func(from, to int, relation string) {
+		g.Links = append(g.Links, Link{From: from, To: to, Relation: relation})
+	}
+	for i := range n {
+		add(fmt.Sprintf("a%06d", i), 2)
+	}
+	h, b := add("b_h", 0), add("c_b", 3)
+	head := len(g.Nodes)
+	for i := range n {
+		if at := add(fmt.Sprintf("d%06d", i), 4+i%2); i > 0 {
+			join(at-1, at, "calls")
+		}
+	}
+	var larger [8]int
+	for of := range larger {
+		larger[of] = add(fmt.Sprintf("e%d_0", of), of)
+		join(larger[of], add(fmt.Sprintf("e%d_1", of), of), "calls")
+	}
+	for x := range n {
+		join(x, b, "calls")
+		join(x, b, "references")
+		join(x, h, "calls")
+	}
+	join(h, larger[6], "calls")
+	join(h, larger[7], "calls")
+	join(b, head, "calls")
+	return g, community
+}
+
+// In each shape small parts join one another in a row, so that what has joined grows. Going
+// through all of it again at each turn takes the square of the row's length, and shows in what
 // is allocated, which does not depend on how busy the machine is.
 func TestGroups_JoiningALongChain(t *testing.T) {
 	const n = 10_000
 	for _, tt := range []struct {
 		name            string
-		pendants        bool
+		shape           func() (*Graph, []int)
 		groups, largest int
 	}{
-		// The last has no link out and stays.
-		{"a chain", false, 3, n},
-		// What has joined has ever more neighbours, until it has too many to move. The rest of
-		// the chain then joins it, and every pendant stays.
-		{"each with a neighbour of its own", true, n + 3, n},
+		// The chain has gathered too much to move about half a thousand parts along, and the
+		// rest of it then joins that part.
+		{"a chain", func() (*Graph, []int) { return chained(n, false) }, 3, n},
+		// The same, and every pendant stays a group.
+		{"each with a neighbour of its own", func() (*Graph, []int) { return chained(n, true) }, n + 3, n},
+		// b has gathered too much to move when its turn comes, and the chain joins it.
+		{"a chain after many that join one", func() (*Graph, []int) { return gathering(n) }, 9, 2*n + 2},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			g, community := chained(n, tt.pendants)
+			g, community := tt.shape()
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)
 			addGroups(g, community)

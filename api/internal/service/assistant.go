@@ -305,6 +305,7 @@ type assistantState struct {
 	run        *assistantRunMark // the run whose turn this is, if any
 	retryArmed bool              // a timer will run deliver again
 	recheck    bool              // the next delivery asks the runner what became of the waiting messages
+	exitUntold bool              // the runner lists no process and no event has said so: the retry is a recheck
 
 	// approvalNotified says this stretch of pending approvals (from the first
 	// request to the list emptying) has already buzzed the owner.

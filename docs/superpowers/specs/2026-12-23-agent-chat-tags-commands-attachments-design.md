@@ -337,6 +337,32 @@ itself, for sessions started before this change.
   session) and loom's rules for a `/name` text: never listed, a mode refused, an unknown name
   refused, and a `command` turn.
 
+## What the building changed (2026-12-31)
+
+Built as designed but for these points, which the reviews and the browser tests brought up. The
+person sees the first four.
+
+- **Who can see a file.** The customer portal shows the person who opened a ticket every attachment
+  of it, so a file sent in this private chat reaches a customer. That rule is older than the batch.
+  While files are attached on an item that is not internal, the box says so. Not covered: an item
+  set back to internal that a customer opened.
+- **Enter in the command list.** The first row was always the one Enter took, so `/context` and Enter
+  twice could run `/compact`, whose description matched. Enter now takes a command only when its
+  name starts with what was typed; the exact name comes first, and another match needs an arrow key.
+  The assistant's list keeps its behaviour.
+- **A paste is text or files, never both.** Cells copied from a spreadsheet carry a picture of
+  themselves; only their text is pasted.
+- **Edit in place of Retry** also stands on too many tags and on a command with tags or files, since
+  the same message can never pass there either.
+- **Loom's cut can hide a message.** Claude may take two waiting messages into one turn, and loom keeps
+  16,384 bytes of a turn's text. A message that such a cut may have taken is drawn as read while the
+  agent worked, whatever its mode, rather than nowhere.
+- **Matching in a cut turn** is stricter than "starts with": the words count only where the cut fell in
+  the words themselves, or else "Look" with tags would take "Look at this too" for its own.
+
+Kept as limits: an upload has no cancel and no time limit, and a failed upload's words come back in the
+box that held them, not in every box of the session.
+
 ## Not verified
 
 No run in this batch meets a real loom or a real Claude session, so three things rest on

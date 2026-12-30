@@ -870,18 +870,14 @@ func TestCodeGraphService_AnswersAtATime(t *testing.T) {
 		// Both places are taken.
 		f.svc.answering <- struct{}{}
 		f.svc.answering <- struct{}{}
-		uncached := f.another(f.data)
 
 		ctx, cancel := context.WithCancel(context.Background())
 		cancelled := make(chan map[string]error)
 		go func() { cancelled <- f.askAll(ctx, f.admin, "", "") }()
-		loading := f.asking(context.Background(), uncached)
 		synctest.Wait()
 		select {
 		case errs := <-cancelled:
 			t.Fatalf("answered with both places taken: %v", errs)
-		case got := <-loading:
-			t.Fatalf("a loaded graph answered with both places taken: %v", got.err)
 		default:
 		}
 		cancel()
@@ -891,11 +887,8 @@ func TestCodeGraphService_AnswersAtATime(t *testing.T) {
 				t.Errorf("%s: error = %v, want the request's end", what, err)
 			}
 		}
+		// With one place free, the five are answered one after another: each gives its place back.
 		<-f.svc.answering
-		if got := <-loading; got.err != nil {
-			t.Error(got.err)
-		}
-		// The place was given back: one is free, and the other still ours.
 		for what, err := range f.askAll(context.Background(), f.admin, "", "") {
 			if err != nil {
 				t.Errorf("%s: %v", what, err)
@@ -941,24 +934,84 @@ func TestCodeGraphService_AnswersAtATime_PlaceHeldForTheWork(t *testing.T) {
 	})
 }
 
-// A waiter for the turn to load that ends while the loader waits for a place harms nobody.
+// A request that has loaded its graph waits for a place with the turn to load, so of the graphs
+// that have left the cache it alone is held by a waiter.
+func TestCodeGraphService_AnswersAtATime_LoadedGraphWaitsForAPlace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newCGFixture(t)
+		other := f.another(f.data)
+		release := f.store.held(f.repoID)
+		first := f.asking(context.Background(), f.repoID)
+		synctest.Wait() // it reads its graph
+		second := f.asking(context.Background(), other)
+		synctest.Wait() // it waits for the turn to load
+		f.svc.answering <- struct{}{}
+		f.svc.answering <- struct{}{}
+		release()
+		synctest.Wait()
+
+		select {
+		case got := <-first:
+			t.Fatalf("a loaded graph answered with both places taken: %v", got.err)
+		default:
+		}
+		loads, turns, next := f.store.loadsOf(f.repoID), len(f.svc.loading), f.store.loadsOf(other)
+		if loads != 1 || turns != 1 || next != 0 {
+			t.Errorf("%d loads, %d turns to load taken, %d loads of the next graph; want 1, 1 and none",
+				loads, turns, next)
+		}
+
+		<-f.svc.answering
+		for _, request := range []<-chan cgAnswered{first, second} {
+			if got := <-request; got.err != nil {
+				t.Error(got.err)
+			}
+		}
+		f.mustAsk(t, f.repoID)
+		if n := f.store.loadsOf(f.repoID); n != 1 {
+			t.Errorf("read %d times, want once", n)
+		}
+		<-f.svc.answering
+		if len(f.svc.loading) != 0 || len(f.svc.answering) != 0 {
+			t.Errorf("%d turns to load and %d places are still taken", len(f.svc.loading), len(f.svc.answering))
+		}
+	})
+}
+
+// A request that ends while it waits for a place after its load gives up the turn to load, and
+// what it loaded stays cached.
 func TestCodeGraphService_AnswersAtATime_CancelledLoaderGivesUpItsTurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newCGFixture(t)
-		f.svc.answering <- struct{}{}
-		f.svc.answering <- struct{}{}
+		release := f.store.held(f.repoID)
 		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 		first := f.asking(ctx, f.repoID)
+		synctest.Wait() // it reads its graph
+		f.svc.answering <- struct{}{}
+		f.svc.answering <- struct{}{}
+		release()
 		synctest.Wait()
+		if loads, turns := f.store.loadsOf(f.repoID), len(f.svc.loading); loads != 1 || turns != 1 {
+			t.Fatalf("%d loads and %d turns to load taken, want it to wait for a place with the turn", loads, turns)
+		}
+
 		cancel()
 		if got := <-first; !errors.Is(got.err, context.Canceled) {
-			t.Errorf("error = %v", got.err)
+			t.Errorf("error = %v, want the request's end", got.err)
+		}
+		if n := len(f.svc.loading); n != 0 {
+			t.Fatalf("%d turns to load are still taken: no graph would be loaded again", n)
 		}
 		<-f.svc.answering
 		<-f.svc.answering
 		f.mustAsk(t, f.repoID)
-		if len(f.svc.loading) != 0 || len(f.svc.answering) != 0 {
-			t.Errorf("%d turns to load and %d places are still taken", len(f.svc.loading), len(f.svc.answering))
+		if n := f.store.loadsOf(f.repoID); n != 1 {
+			t.Errorf("read %d times, want once", n)
+		}
+		f.mustAsk(t, f.another(f.data)) // another graph can be loaded
+		if len(f.svc.answering) != 0 {
+			t.Errorf("%d places are still taken", len(f.svc.answering))
 		}
 	})
 }

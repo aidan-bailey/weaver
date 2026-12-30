@@ -91,8 +91,9 @@ async function waitForGraph(request: APIRequestContext, token: string, repoId: s
 const route = (path: string, query: Record<string, string>) => `${path}?${new URLSearchParams(query)}`;
 
 test.describe('Code graph', () => {
-  // Each test waits for the mirror (30 s at most) and for builds (60 s each).
-  test.describe.configure({ timeout: 150_000 });
+  // The longest wait of a test, at most: 30 s for the mirror, 60 s for a build, and in the last test 30 s for
+  // the deletion and 60 s for the build after it, 180 s in all.
+  test.describe.configure({ timeout: 200_000 });
 
   test('the graph is off until an administrator turns it on', async ({ request, testUser, testProject }) => {
     await withCodeGraph(request, testUser.token, testProject.key, async ({ id, commit, setGraph }) => {

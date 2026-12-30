@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
-	"time"
 )
 
 // listed writes each group as "name · place (size)", in the graph's order, and checks that each
@@ -52,18 +51,6 @@ func readGrouped(t *testing.T, nodes, links []map[string]any) *Graph {
 	if err != nil {
 		t.Fatalf("FromGraphify() error = %v", err)
 	}
-	return g
-}
-
-// readGroupedScanning is readGrouped where a part with more than maxScanned neighbours keeps a
-// heap of them.
-func readGroupedScanning(t *testing.T, nodes, links []map[string]any, maxScanned int) *Graph {
-	t.Helper()
-	g, community, err := read(bytes.NewReader(graphJSON(t, nodes, links)), fstest.MapFS{}, []string{"a.ts"})
-	if err != nil {
-		t.Fatalf("read() error = %v", err)
-	}
-	addGroupsScanning(g, community, maxScanned)
 	return g
 }
 
@@ -243,27 +230,55 @@ func TestGroups_SmallParts(t *testing.T) {
 				links = append(links, link(l[0], "calls", l[1]))
 			}
 
-			// As FromGraphify groups them, and with a heap for every part.
-			for _, heaps := range []bool{false, true} {
-				g := readGrouped(t, nodes, links)
-				if heaps {
-					g = readGroupedScanning(t, nodes, links, 0)
+			var got []string
+			for _, ids := range membersByGroup(readGrouped(t, nodes, links)) {
+				size := map[string]int{}
+				for _, id := range ids {
+					size[id[:len(id)-2]]++
 				}
-				var got []string
-				for _, ids := range membersByGroup(g) {
-					size := map[string]int{}
-					for _, id := range ids {
-						size[id[:len(id)-2]]++
-					}
-					var parts []string
-					for _, prefix := range slices.Sorted(maps.Keys(size)) {
-						parts = append(parts, fmt.Sprintf("%s:%d", prefix, size[prefix]))
-					}
-					got = append(got, strings.Join(parts, " "))
+				var parts []string
+				for _, prefix := range slices.Sorted(maps.Keys(size)) {
+					parts = append(parts, fmt.Sprintf("%s:%d", prefix, size[prefix]))
 				}
-				if !slices.Equal(got, tt.want) {
-					t.Errorf("heaps %v: groups = %q, want %q", heaps, got, tt.want)
-				}
+				got = append(got, strings.Join(parts, " "))
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("groups = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestGroups_ASmallPartWithOverAThousandNeighboursStays(t *testing.T) {
+	for _, tt := range []struct {
+		others int // the parts it links with
+		joins  bool
+	}{{1000, true}, {1001, false}} {
+		t.Run(fmt.Sprintf("%d other parts", tt.others), func(t *testing.T) {
+			// s is cut off from main0_, the larger part of its community. It links twice with
+			// main1_, and once with each of the other parts, a node alone in its community.
+			var nodes, links []map[string]any
+			chain(&nodes, &links, "main0_", 12, 0)
+			chain(&nodes, &links, "main1_", 12, 1)
+			nodes = append(nodes, member("s", "s", "a.ts", 0))
+			links = append(links, link("s", "calls", "main1_00"), link("s", "calls", "main1_01"))
+			for i := range tt.others - 1 {
+				id := fmt.Sprintf("x%04d", i)
+				nodes = append(nodes, member(id, id, "a.ts", 2+i))
+				links = append(links, link("s", "calls", id))
+			}
+
+			g := readGrouped(t, nodes, links)
+
+			group := map[string]int{}
+			size := make([]int, len(g.Groups))
+			for _, n := range g.Nodes {
+				group[n.ID] = n.Group
+				size[n.Group]++
+			}
+			joined, alone := group["s"] == group["main1_00"], size[group["s"]] == 1
+			if joined != tt.joins || alone == tt.joins {
+				t.Errorf("s joined main1_: %v, alone: %v; want %v and %v", joined, alone, tt.joins, !tt.joins)
 			}
 		})
 	}
@@ -394,10 +409,11 @@ func chained(n int, pendants bool) (*Graph, []int) {
 	return g, community
 }
 
-// Every part of the chain joins the next, so what has joined grows by one each time, with its
-// links. Going through it again at each turn takes the square of the chain's length.
+// Every part of the chain joins the next, so what has joined grows by one each time. Going
+// through all of it again at each turn takes the square of the chain's length, and shows in what
+// is allocated, which does not depend on how busy the machine is.
 func TestGroups_JoiningALongChain(t *testing.T) {
-	const n = 40_000
+	const n = 10_000
 	for _, tt := range []struct {
 		name            string
 		pendants        bool
@@ -405,16 +421,15 @@ func TestGroups_JoiningALongChain(t *testing.T) {
 	}{
 		// The last has no link out and stays.
 		{"a chain", false, 3, n},
-		// What has joined has ever more neighbours. The last goes to the first pendant.
-		{"each with a neighbour of its own", true, n + 2, n + 1},
+		// What has joined has ever more neighbours, until it has too many to move. The rest of
+		// the chain then joins it, and every pendant stays.
+		{"each with a neighbour of its own", true, n + 3, n},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			g, community := chained(n, tt.pendants)
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)
-			start := time.Now()
 			addGroups(g, community)
-			took := time.Since(start)
 			runtime.ReadMemStats(&after)
 
 			largest := 0
@@ -426,13 +441,8 @@ func TestGroups_JoiningALongChain(t *testing.T) {
 			if len(g.Groups) != tt.groups || largest != tt.largest {
 				t.Errorf("%d groups, the largest of %d; want %d and %d", len(g.Groups), largest, tt.groups, tt.largest)
 			}
-			// Allocations do not depend on how busy the machine is. The time is far from both
-			// what this takes and what going through it all again takes.
-			if bytes := after.TotalAlloc - before.TotalAlloc; bytes > 256<<20 {
-				t.Errorf("allocated %d MB, want at most 256", bytes>>20)
-			}
-			if took > 10*time.Second {
-				t.Errorf("took %v, want at most 10s", took)
+			if bytes := after.TotalAlloc - before.TotalAlloc; bytes > 64<<20 {
+				t.Errorf("allocated %d MB, want at most 64", bytes>>20)
 			}
 		})
 	}

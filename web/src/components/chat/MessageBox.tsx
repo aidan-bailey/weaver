@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent, ReactElement, ReactNode, Ref } from 'react'
+import type { FocusEvent, KeyboardEvent, ReactElement, ReactNode, Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { SendHorizontal, Square } from 'lucide-react'
@@ -173,8 +173,9 @@ export function MessageBox({
   const [text, setText] = useState(initial.text)
   const [caret, setCaret] = useState(0)
   const [active, setActive] = useState(0)
-  // Escape closes the open picker (only one can be open) until the text changes again.
-  const [dismissed, setDismissed] = useState(false)
+  // Escape closes the open picker (only one can be open) until the text changes again. A draft starts with it closed:
+  // it may end in a tag, which is no search, and the first Enter would pick instead of send.
+  const [dismissed, setDismissed] = useState(initial.text !== '')
   // What the person picked from the `@` popup; only those still written in the text count.
   const [picks, setPicks] = useState<AssistantTagResult[]>(initial.picks)
   const field = useRef<MessageFieldHandle | null>(null)
@@ -244,6 +245,14 @@ export function MessageBox({
     document.addEventListener('mousedown', close)
     return () => document.removeEventListener('mousedown', close)
   }, [anyOpen])
+  // The focus leaving the field closes it too: a floating list would lie over what has the focus now.
+  const onFieldBlur = (e: FocusEvent<HTMLElement>) => {
+    const el = field.current?.element()
+    if (!anyOpen || !el?.contains(e.target)) return
+    // The browser's window lost the focus, not the field.
+    if (el.contains(document.activeElement)) return
+    if (!pickerBox.current?.contains(e.relatedTarget)) setDismissed(true)
+  }
   const activeRow = Math.min(active, Math.max(open ? entries.length - 1 : tagResults.length - 1, 0))
 
   // A pick moves the caret after the inserted command once the new text is in the box.
@@ -361,7 +370,15 @@ export function MessageBox({
     }
   }
 
+  /** A disabled fieldset around the box (a close under way) reaches the field, not a floating picker: it closes unpicked. */
+  const shutUnderPicker = (): boolean => {
+    const off = field.current?.element()?.matches(':disabled') ?? true
+    if (off) setDismissed(true)
+    return off
+  }
+
   const pick = (entry: PickerEntry) => {
+    if (shutUnderPicker()) return
     const next = applySkillPick(text, entry.command)
     pendingCaret.current = next.caret
     write(next.text)
@@ -371,7 +388,7 @@ export function MessageBox({
   }
 
   const pickTag = (r: AssistantTagResult) => {
-    if (!tq) return
+    if (!tq || shutUnderPicker()) return
     const next = applyTagPick(text, tq.start, caret, r.label)
     pendingCaret.current = next.caret
     write(next.text, addTagPick(latest.current.picks, r))
@@ -383,6 +400,12 @@ export function MessageBox({
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     // An Enter that confirms an IME candidate is not a send.
     if (e.nativeEvent.isComposing) return
+    // A held key repeats: the press of a button that gave the box the focus must not send what the box
+    // holds, nor pick from a list.
+    if (e.key === 'Enter' && !e.shiftKey && e.repeat) {
+      e.preventDefault()
+      return
+    }
     if (tagOpen) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         if (tagResults.length === 0) return
@@ -443,11 +466,6 @@ export function MessageBox({
       if (!stop.busy && !e.repeat) stop.onStop()
       return
     }
-    // A held key repeats: the press of a button that gave the box the focus must not send what the box holds.
-    if (e.key === 'Enter' && !e.shiftKey && e.repeat) {
-      e.preventDefault()
-      return
-    }
     if (sendMenu) {
       const mode = sendModeForKey(e, sendMenu.defaultMode, sendMenu.modes)
       if (mode === null) return
@@ -468,7 +486,8 @@ export function MessageBox({
   }
 
   const picker = anyOpen && (
-    <div ref={pickerBox} className="contents">
+    // A press on a heading or the scrollbar must not take the focus from the field either: that would close the picker.
+    <div ref={pickerBox} className="contents" onMouseDown={(e) => e.preventDefault()}>
       {open ? (
         <SkillPicker entries={entries} active={activeRow} onPick={pick} />
       ) : (
@@ -510,7 +529,7 @@ export function MessageBox({
       <div className={styles.box}>
         <TagChips tags={countedTags(text, picks)} />
         {extraChips}
-        <div ref={fieldRow} className="relative flex items-end gap-2">
+        <div ref={fieldRow} onBlur={onFieldBlur} className="relative flex items-end gap-2">
           {picker && tagOpen && styles.pickerFloats ? createPortal(picker, document.body) : picker}
           <BeforeLock locked={blocked} onLock={noteFocus} />
           <MessageField

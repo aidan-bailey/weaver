@@ -141,28 +141,28 @@ func (s *AgentSessionService) Send(ctx context.Context, info *model.AuthInfo, pr
 // composeSend is the text loom gets for a message with files or tags, and how
 // many of each it holds. The tags' details are read with the sender's own
 // access, in the namespace and project of the send's URL.
-func (s *AgentSessionService) composeSend(ctx context.Context, info *model.AuthInfo, itemID uuid.UUID, projectKey string, itemNumber int, send AgentSend) (string, int, int, error) {
-	files, err := s.messageFiles(ctx, itemID, send.Attachments)
+func (s *AgentSessionService) composeSend(ctx context.Context, info *model.AuthInfo, itemID uuid.UUID, projectKey string, itemNumber int, send AgentSend) (text string, files, tags int, err error) {
+	named, err := s.messageFiles(ctx, itemID, send.Attachments)
 	if err != nil {
 		return "", 0, 0, err
 	}
 	var block string
-	var tags []model.AssistantStoredTag
+	var stored []model.AssistantStoredTag
 	if len(send.Tags) > 0 {
 		if s.tags == nil {
 			return "", 0, 0, errTagUnavailable(tagFallbackLabel(send.Tags[0]))
 		}
-		block, tags, err = s.tags.Render(ctx, info, send.Tags, model.AssistantTagContext{Namespace: send.Namespace, ProjectKey: projectKey})
+		block, stored, err = s.tags.Render(ctx, info, send.Tags, model.AssistantTagContext{Namespace: send.Namespace, ProjectKey: projectKey})
 		if err != nil {
 			// As it is: the tag service's message is what the sender reads.
 			return "", 0, 0, err
 		}
 	}
-	text, err := composeAgentMessage(send.Text, fmt.Sprintf("%s-%d", projectKey, itemNumber), files, block, tags)
+	text, err = composeAgentMessage(send.Text, fmt.Sprintf("%s-%d", projectKey, itemNumber), named, block, stored)
 	if err != nil {
 		return "", 0, 0, err
 	}
-	return text, len(files), len(tags), nil
+	return text, len(named), len(stored), nil
 }
 
 // messageFiles is the attachments a send names, in its order and each once.

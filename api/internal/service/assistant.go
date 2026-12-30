@@ -292,11 +292,12 @@ type AssistantService struct {
 	hooking sync.WaitGroup
 
 	// delivering counts the deliveries startDeliver began and not yet returned, and
-	// the events being handled that may begin one (mayDeliver); tests wait on it.
-	// handle Adds under mu before the event changes anything a test can see, and
-	// lets go once the delivery is counted, so a Wait that follows any effect of the
-	// event never races an Add: keep the Add there, not where the step is known. A
-	// Wait beside such an event that no test has seen the effect of still would.
+	// the events being handled that may begin one (mayDeliver). Production code
+	// never waits on it, only tests do. handle counts such an event under mu before
+	// the event changes anything a test can see, so that a test which waits after
+	// seeing an effect never races the Add, and lets go once the delivery is
+	// counted: keep the Add there, not where the step is known. A Wait beside an
+	// event no test has seen an effect of still races it.
 	delivering sync.WaitGroup
 
 	hub *assistantHub

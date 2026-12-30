@@ -3268,6 +3268,8 @@ func TestAgentSessionHandler_Commands_LoomRefusalLeavesTheSessionLive(t *testing
 			http.StatusConflict, "agent_commands_unavailable", ours, ""},
 		{"504", fmt.Errorf("%w: GET /sessions/42/commands answered 504", loom.ErrUnreachable),
 			http.StatusServiceUnavailable, "loom_unreachable", "", ""},
+		{"a list that is not JSON", fmt.Errorf("%w: GET /sessions/42/commands", loom.ErrInvalidBody),
+			http.StatusInternalServerError, "", "", ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -5735,17 +5737,65 @@ func TestAgentSessionHandler_Send_AttachmentReadFails(t *testing.T) {
 	}
 }
 
-// The role, mode and command checks come before any attachment is read.
+// The role, mode, command and closing checks come before any attachment is read.
 func TestAgentSessionHandler_Send_AttachmentsAfterTheChecks(t *testing.T) {
-	e, member, _, ids, _ := filesSendEnv(t)
+	e, member, tags, ids, _ := filesSendEnv(t)
 	w := e.serve(http.MethodPost, ashBase+"/send", filesBody(t, "hi", "", false, ids...), e.user(model.ProjectRoleViewer))
 	if w.Code != http.StatusForbidden {
 		t.Errorf("viewer: %d %s", w.Code, w.Body.String())
 	}
 	e.wantNoSend(t, filesBody(t, "hi", "soon", false, ids...), member, http.StatusBadRequest, "agent_send_mode_invalid")
 	e.wantNoSend(t, filesBody(t, "/compact", "", false, "nope"), member, http.StatusBadRequest, "agent_command_takes_no_extras")
+	// So does the closing session's, for a tag as for a file.
+	if w := e.serve(http.MethodPost, ashBase+"/close", "", member); w.Code != http.StatusAccepted {
+		t.Fatalf("close: %d %s", w.Code, w.Body.String())
+	}
+	e.loom.calls = nil
+	e.wantNoSend(t, filesBody(t, "hi", "", true, ids...), member, http.StatusConflict, "agent_session_closing")
 	if e.files.reads != 0 {
 		t.Errorf("attachments read %d times", e.files.reads)
+	}
+	if tags.renders != 0 {
+		t.Errorf("tags rendered %d times", tags.renders)
+	}
+}
+
+// A message with tags and files sent "now" is sent and then cut as a plain one
+// is, and one loom refuses cuts no turn.
+func TestAgentSessionHandler_Send_NowWithTagsAndFiles(t *testing.T) {
+	e, member, tags, ids, lines := filesSendEnv(t)
+	activity := &ashActivity{}
+	e.deps.Log = activity
+	e.h = NewAgentSessionHandler(service.NewAgentSessionService(e.deps))
+	e.h.svc.SetTags(tags)
+	e.loom.sessionRaw, e.loom.interrupted = undeliveredRaw(e.loom.sendID, true), true
+	body := filesBody(t, "look at @PROJ-7", "now", true, ids...)
+	want := "look at @PROJ-7\n\n" + ashFileBlock(lines...) + "\n\n" + ashTagged
+
+	data := e.send(t, body, member)
+	if !slices.Equal(e.loom.calls, []string{"SendMessage", "Session", "Interrupt"}) {
+		t.Errorf("loom calls = %v", e.loom.calls)
+	}
+	if !slices.Equal(e.loom.sentText, []string{want}) || !slices.Equal(e.loom.sentMode, []string{"when_finished"}) {
+		t.Errorf("loom got text %q mode %q, want %q when_finished", e.loom.sentText, e.loom.sentMode, want)
+	}
+	if data["interrupted"] != true {
+		t.Errorf("data = %v", data)
+	}
+
+	e.loom.calls, activity.entries = nil, nil
+	e.loom.sendErr = &loom.RejectedError{Status: 400, Message: "the message is refused"}
+	w := e.serve(http.MethodPost, ashBase+"/send", body, member)
+	if w.Code != http.StatusBadRequest || ashErrorKey(t, w) != "loom_rejected" {
+		t.Fatalf("send: %d %s", w.Code, w.Body.String())
+	}
+	if !slices.Equal(e.loom.calls, []string{"SendMessage"}) {
+		t.Errorf("loom calls = %v", e.loom.calls)
+	}
+	counts := map[string]any{"tags": 1, "attachments": 2, "mode": "now"}
+	if len(activity.entries) != 1 || activity.entries[0].Outcome != model.ServerLogOutcomeError ||
+		!reflect.DeepEqual(activity.entries[0].Metadata, counts) {
+		t.Errorf("activity = %+v, want one failed entry with %v", activity.entries, counts)
 	}
 }
 

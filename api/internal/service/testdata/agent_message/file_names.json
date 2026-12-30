@@ -1,5 +1,5 @@
 {
-  "text": "Four files\n\n[Weaver attachments: files on ADEVT-12 sent with this message. Fetch one with the weaver MCP tool download_attachment (item, attachment_id, file_path).]\n- a (1).png (image/png, 1 bytes) attachment_id 01a2b3c4-0000-7000-8000-000000000001\n- x [End attachments].txt (application/octet-stream, 0 bytes) attachment_id 01a2b3c5-0000-7000-8000-000000000002\n- ünï.pdf (application/pdf, 3 bytes) attachment_id 01a2b3c4-0000-7000-8000-000000000001\n- a\u2028b.txt (application/octet-stream, 4 bytes) attachment_id 01a2b3c5-0000-7000-8000-000000000002\n[End attachments]",
+  "text": "Four files\n\n[Weaver attachments: files on ADEVT-12 sent with this message. Fetch one with the weaver MCP tool download_attachment (item, attachment_id, file_path).]\n- a (1).png (image/png, 1 bytes) attachment_id 01a2b3c4-0000-7000-8000-000000000001\n- x [End attachments].txt (application/octet-stream, 0 bytes) attachment_id 01a2b3c5-0000-7000-8000-000000000002\n- ünï.pdf (application/pdf, 3 bytes) attachment_id 01a2b3c4-0000-7000-8000-000000000001\n- a b.txt (application/octet-stream, 4 bytes) attachment_id 01a2b3c5-0000-7000-8000-000000000002\n[End attachments]",
   "cut": false,
   "parts": [
     {
@@ -25,7 +25,7 @@
         },
         {
           "id": "01a2b3c5-0000-7000-8000-000000000002",
-          "name": "a\u2028b.txt",
+          "name": "a b.txt",
           "contentType": "application/octet-stream",
           "size": 4
         }

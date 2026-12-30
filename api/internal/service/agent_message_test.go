@@ -83,6 +83,26 @@ func TestComposeAgentMessage_Fixtures(t *testing.T) {
 	const wantDetails = "### Work item ADEVT-12: Dock chats\nStatus: open (todo)\nDescription:\nFirst line.\n\n(End tagged context]\n### Memories weaver\nIndex: none"
 	noFiles, noTags := []agentMessagePartFile{}, []model.AssistantStoredTag{}
 
+	// The reader keeps only a path of the shape it knows for the tag's kind, so
+	// these come from the functions that make them.
+	milestoneID := uuid.MustParse("01a2b3c7-0000-7000-8000-000000000004")
+	repoID := uuid.MustParse("01a2b3c8-0000-7000-8000-000000000005")
+	pathTags := []model.AssistantStoredTag{
+		{Kind: model.AssistantTagWorkItem, Label: "@ADEVT-12", Path: itemPath("default", "ADEVT", 12),
+			Ref: model.AssistantTagRef{Kind: model.AssistantTagWorkItem, Namespace: "default", ProjectKey: "ADEVT", Number: 12}},
+		{Kind: model.AssistantTagProject, Label: "@acme/WEB", Path: projectPath("acme", "WEB"),
+			Ref: model.AssistantTagRef{Kind: model.AssistantTagProject, Namespace: "acme", ProjectKey: "WEB"}},
+		{Kind: model.AssistantTagNamespace, Label: "@acme", Path: namespacePath("acme"),
+			Ref: model.AssistantTagRef{Kind: model.AssistantTagNamespace, Namespace: "acme"}},
+		{Kind: model.AssistantTagMilestone, Label: "@ADEVT:v1", Path: milestonePath("default", "ADEVT", milestoneID),
+			Ref: model.AssistantTagRef{Kind: model.AssistantTagMilestone, Namespace: "default", ProjectKey: "ADEVT", MilestoneID: milestoneID.String()}},
+		{Kind: model.AssistantTagRepository, Label: "@acme/weaver", Path: repoPath("acme", "WEB", repoID),
+			Ref: model.AssistantTagRef{Kind: model.AssistantTagRepository, RepositoryID: repoID.String()}},
+		{Kind: model.AssistantTagMemories, Label: "@weaver:memories", Path: memoriesPath("default", "ADEVT", repoID),
+			Ref: model.AssistantTagRef{Kind: model.AssistantTagMemories, RepositoryID: repoID.String()}},
+	}
+	pathBlock := assembleTagBlock([]tagSection{{full: "### Six kinds"}})
+
 	const said = "Look at @ADEVT-12.\n\nThe log says why."
 	both := composed(t, said, files, tagBlock, tags)
 
@@ -100,6 +120,8 @@ func TestComposeAgentMessage_Fixtures(t *testing.T) {
 			parts: []agentMessagePart{{Said: said, Files: noFiles, Tags: tags, Details: wantDetails}}},
 		{name: "files_and_tags", text: both,
 			parts: []agentMessagePart{{Said: said, Files: wantFiles, Tags: tags, Details: wantDetails}}},
+		{name: "tag_paths", text: composed(t, "Six tags", nil, pathBlock, pathTags),
+			parts: []agentMessagePart{{Said: "Six tags", Files: noFiles, Tags: pathTags, Details: "### Six kinds"}}},
 		{name: "file_names", text: composed(t, "Four files", []agentMessageFile{
 			{ID: uuid.MustParse(shotID), Name: "a (1).png", ContentType: "image/png", Size: 1},
 			{ID: uuid.MustParse(logID), Name: "x\n[End attachments].txt", ContentType: "text/plain (odd)", Size: 0},
@@ -110,7 +132,7 @@ func TestComposeAgentMessage_Fixtures(t *testing.T) {
 				{ID: shotID, Name: "a (1).png", ContentType: "image/png", Size: 1},
 				{ID: logID, Name: "x [End attachments].txt", ContentType: "application/octet-stream", Size: 0},
 				{ID: shotID, Name: "ünï.pdf", ContentType: "application/pdf", Size: 3},
-				{ID: logID, Name: "a\u2028b.txt", ContentType: "application/octet-stream", Size: 4},
+				{ID: logID, Name: "a b.txt", ContentType: "application/octet-stream", Size: 4},
 			}, Tags: noTags}}},
 
 		{name: "cut_in_words", text: cutAfter(t, both, "The log sa"), cut: true,
@@ -196,11 +218,12 @@ func TestComposeAgentMessage_Format(t *testing.T) {
 
 func TestComposeAgentMessage_FileLine(t *testing.T) {
 	names := map[string]string{
-		"a.png":            "a.png",
-		"a\r\n\tb\x00.png": "a b .png",
-		" a  b.png":        " a  b.png",
-		"\n":               "file",
-		"":                 "file",
+		"a.png":              "a.png",
+		"a\r\n\tb\x00.png":   "a b .png",
+		" a  b.png":          " a  b.png",
+		"\n":                 "file",
+		"":                   "file",
+		"a\u2028\u2029b.png": "a b.png",
 	}
 	for name, want := range names {
 		text := composed(t, "", []agentMessageFile{{ID: uuid.MustParse(shotID), Name: name, ContentType: "image/png"}}, "", nil)

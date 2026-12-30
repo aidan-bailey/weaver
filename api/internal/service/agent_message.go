@@ -45,7 +45,7 @@ type agentMessageFile struct {
 }
 
 var (
-	controlRun = regexp.MustCompile(`\p{Cc}+`)
+	controlRun = regexp.MustCompile(`[\p{Cc}\p{Zl}\p{Zp}]+`)
 	// plainContentType is a content type the reader can tell from the rest of
 	// its line: no parenthesis, and no whitespace but the spaces after a ";".
 	plainContentType = regexp.MustCompile(`^(?:[^()\s\p{Z}\p{Cc}]|; *)+$`)

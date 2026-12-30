@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/model"
@@ -2209,6 +2210,80 @@ func TestAssistant_PlainSendBeforeTheRetry(t *testing.T) {
 					t.Fatalf("turns %+v", got)
 				}
 			})
+		}
+	}
+}
+
+// downWaitingRepo fails every read of the waiting messages.
+type downWaitingRepo struct{ AssistantRepo }
+
+func (downWaitingRepo) ListWaiting(context.Context, uuid.UUID) ([]model.AssistantWaitingMessage, error) {
+	return nil, errors.New("database down")
+}
+
+func (downWaitingRepo) TakeWaiting(context.Context, uuid.UUID, uuid.UUID) (*model.AssistantMessage, uuid.UUID, error) {
+	return nil, uuid.Nil, errors.New("database down")
+}
+
+// handle counts an event in delivering by mayDeliver, before it has applied it,
+// so mayDeliver must say yes wherever stepWaiting can then ask for a delivery.
+func TestAssistant_MayDeliverCoversStepWaiting(t *testing.T) {
+	// Every event type of the assistant package, and whether an event of it can
+	// ask for a delivery when the turn does not end with it.
+	types := map[assistant.EventType]bool{
+		assistant.EventSession:           false,
+		assistant.EventTextDelta:         false,
+		assistant.EventTextDone:          false,
+		assistant.EventToolStarted:       false,
+		assistant.EventToolFinished:      false,
+		assistant.EventApprovalRequested: false,
+		assistant.EventApprovalResolved:  true,
+		assistant.EventTurnDone:          true,
+		assistant.EventError:             false,
+		assistant.EventProcessExited:     false,
+		assistant.EventLine:              true,
+		assistant.EventIdle:              true,
+		assistant.EventUserMessage:       false,
+		assistant.EventWaiting:           false,
+	}
+
+	// One service finds a message waiting, the other can't read the list.
+	e := newAsvEnv(t)
+	conv := uuid.New()
+	held := &model.AssistantWaitingMessage{ID: uuid.New(), ConversationID: conv, Mode: awtAfter, State: awtHeld}
+	if err := e.repo.AddWaiting(context.Background(), held, false); err != nil {
+		t.Fatal(err)
+	}
+	down := e.newService(t, downWaitingRepo{e.repo}, e.runner, zerolog.Nop())
+	services := []struct {
+		name string
+		svc  *AssistantService
+	}{{"a message waits", e.svc}, {"the list can't be read", down}}
+
+	line := uuid.NewString()
+	for typ, asks := range types {
+		asked := false // without the turn's end
+		for _, s := range services {
+			for _, state := range []string{"", assistant.LineQueued, assistant.LineStarted, assistant.LineCancelled, assistant.LineEnded} {
+				for _, flags := range [][3]bool{ // busy, opening, ends
+					{false, false, false}, {false, false, true}, {false, true, false}, {false, true, true},
+					{true, false, false}, {true, false, true}, {true, true, false}, {true, true, true},
+				} {
+					busy, opening, ends := flags[0], flags[1], flags[2]
+					ev := assistant.Event{Type: typ, LineID: line, State: state, Busy: busy}
+					if !s.svc.stepWaiting(context.Background(), conv, ev, opening, ends).next {
+						continue
+					}
+					asked = asked || !ends
+					if !mayDeliver(ev, ends) {
+						t.Errorf("%s: %s (state %q, busy %v, opening %v, ends %v) asks for a delivery that mayDeliver does not foresee",
+							s.name, typ, state, busy, opening, ends)
+					}
+				}
+			}
+		}
+		if asked != asks {
+			t.Errorf("%s: asks for a delivery without the turn's end = %v, want %v", typ, asked, asks)
 		}
 	}
 }

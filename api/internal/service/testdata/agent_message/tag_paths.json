@@ -1,0 +1,73 @@
+{
+  "text": "Six tags\n\n[Weaver tagged context: entities the user tagged in this message]\nTags: [{\"kind\":\"work_item\",\"label\":\"@ADEVT-12\",\"path\":\"/d/projects/ADEVT/items/12\",\"ref\":{\"kind\":\"work_item\",\"namespace\":\"default\",\"project_key\":\"ADEVT\",\"number\":12}},{\"kind\":\"project\",\"label\":\"@acme/WEB\",\"path\":\"/acme/projects/WEB\",\"ref\":{\"kind\":\"project\",\"namespace\":\"acme\",\"project_key\":\"WEB\"}},{\"kind\":\"namespace\",\"label\":\"@acme\",\"path\":\"/acme/projects\",\"ref\":{\"kind\":\"namespace\",\"namespace\":\"acme\"}},{\"kind\":\"milestone\",\"label\":\"@ADEVT:v1\",\"path\":\"/d/projects/ADEVT/milestones/01a2b3c7-0000-7000-8000-000000000004\",\"ref\":{\"kind\":\"milestone\",\"namespace\":\"default\",\"project_key\":\"ADEVT\",\"milestone_id\":\"01a2b3c7-0000-7000-8000-000000000004\"}},{\"kind\":\"repository\",\"label\":\"@acme/weaver\",\"path\":\"/acme/projects/WEB/repositories/01a2b3c8-0000-7000-8000-000000000005\",\"ref\":{\"kind\":\"repository\",\"repository_id\":\"01a2b3c8-0000-7000-8000-000000000005\"}},{\"kind\":\"memories\",\"label\":\"@weaver:memories\",\"path\":\"/d/projects/ADEVT/repositories/01a2b3c8-0000-7000-8000-000000000005/memories\",\"ref\":{\"kind\":\"memories\",\"repository_id\":\"01a2b3c8-0000-7000-8000-000000000005\"}}]\n### Six kinds\n[End tagged context]",
+  "cut": false,
+  "parts": [
+    {
+      "said": "Six tags",
+      "files": [],
+      "tags": [
+        {
+          "kind": "work_item",
+          "label": "@ADEVT-12",
+          "path": "/d/projects/ADEVT/items/12",
+          "ref": {
+            "kind": "work_item",
+            "namespace": "default",
+            "project_key": "ADEVT",
+            "number": 12
+          }
+        },
+        {
+          "kind": "project",
+          "label": "@acme/WEB",
+          "path": "/acme/projects/WEB",
+          "ref": {
+            "kind": "project",
+            "namespace": "acme",
+            "project_key": "WEB"
+          }
+        },
+        {
+          "kind": "namespace",
+          "label": "@acme",
+          "path": "/acme/projects",
+          "ref": {
+            "kind": "namespace",
+            "namespace": "acme"
+          }
+        },
+        {
+          "kind": "milestone",
+          "label": "@ADEVT:v1",
+          "path": "/d/projects/ADEVT/milestones/01a2b3c7-0000-7000-8000-000000000004",
+          "ref": {
+            "kind": "milestone",
+            "namespace": "default",
+            "project_key": "ADEVT",
+            "milestone_id": "01a2b3c7-0000-7000-8000-000000000004"
+          }
+        },
+        {
+          "kind": "repository",
+          "label": "@acme/weaver",
+          "path": "/acme/projects/WEB/repositories/01a2b3c8-0000-7000-8000-000000000005",
+          "ref": {
+            "kind": "repository",
+            "repository_id": "01a2b3c8-0000-7000-8000-000000000005"
+          }
+        },
+        {
+          "kind": "memories",
+          "label": "@weaver:memories",
+          "path": "/d/projects/ADEVT/repositories/01a2b3c8-0000-7000-8000-000000000005/memories",
+          "ref": {
+            "kind": "memories",
+            "repository_id": "01a2b3c8-0000-7000-8000-000000000005"
+          }
+        }
+      ],
+      "details": "### Six kinds",
+      "cut": false
+    }
+  ]
+}

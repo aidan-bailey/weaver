@@ -820,7 +820,10 @@ func (f *asFakeLoom) Chats(context.Context, int64) (loom.Chats, error) {
 }
 func (f *asFakeLoom) Mockup(context.Context, int64) (json.RawMessage, error) { return nil, nil }
 
-func (f *asFakeLoom) Commands(context.Context, int64) (json.RawMessage, error) { return nil, nil }
+// Commands is not faked, as Diff below is not.
+func (f *asFakeLoom) Commands(context.Context, int64) (json.RawMessage, error) {
+	return nil, errors.New("asFakeLoom: Commands is not faked")
+}
 
 // Diff is not faked: a test that reaches it gets an error, not an empty body
 // it could take for a patch.

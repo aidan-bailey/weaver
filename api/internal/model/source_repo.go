@@ -63,6 +63,9 @@ type SourceRepo struct {
 	// CodeIntelligence is the admin's switch to index the repository's mirror
 	// for code intelligence; the service lists only repositories it is on for.
 	CodeIntelligence bool
+	// CodeGraph is the admin's switch to build a code graph of the repository
+	// after each sync of its default branch.
+	CodeGraph bool
 	// AuthSource is one of SourceRepoAuth*, set by SourceRepoService on the
 	// repositories it returns; empty where it was not computed.
 	AuthSource string

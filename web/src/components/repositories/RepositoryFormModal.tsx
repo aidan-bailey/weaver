@@ -27,9 +27,11 @@ interface RepositoryFormModalProps {
   slug?: string
   /** Show the code intelligence switch (Serena configured, a system administrator, editing). */
   showCodeIntelligence?: boolean
+  /** Show the code graph switch (repository copies kept, a system administrator, editing). */
+  showCodeGraph?: boolean
 }
 
-export function RepositoryFormModal({ repo, onClose, onCreate, onUpdate, isSubmitting, error, loomWorkspaces, loomWorkspacesError, slug, showCodeIntelligence = false }: RepositoryFormModalProps) {
+export function RepositoryFormModal({ repo, onClose, onCreate, onUpdate, isSubmitting, error, loomWorkspaces, loomWorkspacesError, slug, showCodeIntelligence = false, showCodeGraph = false }: RepositoryFormModalProps) {
   const { t } = useTranslation()
   const [url, setUrl] = useState('')
   const [name, setName] = useState(repo?.name ?? '')
@@ -45,6 +47,7 @@ export function RepositoryFormModal({ repo, onClose, onCreate, onUpdate, isSubmi
     [openedWith],
   )
   const [codeIntelligence, setCodeIntelligence] = useState(repo?.code_intelligence ?? false)
+  const [codeGraph, setCodeGraph] = useState(repo?.code_graph ?? false)
 
   // Tokens only apply to GitHub; the API rejects them for other hosts with a
   // translated error, so the create form always offers the field.
@@ -58,8 +61,8 @@ export function RepositoryFormModal({ repo, onClose, onCreate, onUpdate, isSubmi
     }
     const input = buildUpdateRepoInput(
       repo,
-      { name, token, clearToken, loomWorkspace, codeIntelligence },
-      { loom: loomWorkspaces !== undefined, codeIntelligence: showCodeIntelligence },
+      { name, token, clearToken, loomWorkspace, codeIntelligence, codeGraph },
+      { loom: loomWorkspaces !== undefined, codeIntelligence: showCodeIntelligence, codeGraph: showCodeGraph },
     )
     onUpdate(input)
   }
@@ -137,6 +140,15 @@ export function RepositoryFormModal({ repo, onClose, onCreate, onUpdate, isSubmi
               <Toggle enabled={codeIntelligence} onChange={setCodeIntelligence} label={t('repositories.codeIntelligence')} />
             </div>
             <p className="text-xs text-gray-500 dark:text-gray-400">{t('repositories.codeIntelligenceHint')}</p>
+          </div>
+        )}
+        {repo && showCodeGraph && (
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-sm font-medium text-gray-700 dark:text-gray-300">{t('repositories.codeGraph')}</span>
+              <Toggle enabled={codeGraph} onChange={setCodeGraph} label={t('repositories.codeGraph')} />
+            </div>
+            <p className="text-xs text-gray-500 dark:text-gray-400">{t('repositories.codeGraphHint')}</p>
           </div>
         )}
         {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}

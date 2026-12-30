@@ -37,6 +37,8 @@ type updateSourceRepoRequest struct {
 	LoomWorkspace json.RawMessage `json:"loom_workspace,omitempty"`
 	// CodeIntelligence is a system administrator's switch; absent leaves it.
 	CodeIntelligence *bool `json:"code_intelligence,omitempty"`
+	// CodeGraph is a system administrator's switch; absent leaves it.
+	CodeGraph *bool `json:"code_graph,omitempty"`
 }
 
 type sourceRepoIDRequest struct {
@@ -66,6 +68,8 @@ type sourceRepoResponse struct {
 	// CodeIntelligence says the repository's mirror is served to the code
 	// intelligence service; false by default.
 	CodeIntelligence bool `json:"code_intelligence"`
+	// CodeGraph says a code graph is built of the repository; false by default.
+	CodeGraph bool `json:"code_graph"`
 	// Mirror is set on catalog and project responses and left out of work
 	// item responses; status "none" means no project links the repository.
 	Mirror *mirrorResponse `json:"mirror,omitempty"`
@@ -126,6 +130,7 @@ func toSourceRepoResponse(r *model.SourceRepo) sourceRepoResponse {
 		SyncError:        r.SyncError,
 		LoomWorkspace:    r.LoomWorkspace,
 		CodeIntelligence: r.CodeIntelligence,
+		CodeGraph:        r.CodeGraph,
 		Mirror:           toMirrorResponse(r.Mirror),
 		CloneURL:         r.CloneURL,
 		CreatedAt:        r.CreatedAt.UTC(),
@@ -219,7 +224,7 @@ func (h *SourceRepoHandler) UpdateNamespace(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
 		return
 	}
-	input := service.UpdateSourceRepoInput{Name: req.Name, Token: req.Token, CodeIntelligence: req.CodeIntelligence}
+	input := service.UpdateSourceRepoInput{Name: req.Name, Token: req.Token, CodeIntelligence: req.CodeIntelligence, CodeGraph: req.CodeGraph}
 	if req.LoomWorkspace != nil {
 		input.LoomWorkspaceSet = true
 		if string(req.LoomWorkspace) != "null" {

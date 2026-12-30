@@ -251,6 +251,9 @@ type UpdateSourceRepoInput struct {
 	// CodeIntelligence turns the code intelligence service on or off for the
 	// repository; nil leaves it. Only a system administrator may set it.
 	CodeIntelligence *bool
+	// CodeGraph turns the repository's code graph on or off; nil leaves it.
+	// Only a system administrator may set it.
+	CodeGraph *bool
 }
 
 func errRepoURLInvalid() error {
@@ -460,7 +463,7 @@ func (s *SourceRepoService) CreateNamespaceRepo(ctx context.Context, info *model
 }
 
 // UpdateNamespaceRepo renames a repository, changes its token or, for a system
-// administrator, switches code intelligence. A token
+// administrator, switches code intelligence and the code graph. A token
 // change resets the sync status and queues a sync. Requires namespace owner/admin.
 func (s *SourceRepoService) UpdateNamespaceRepo(ctx context.Context, info *model.AuthInfo, slug string, repoID uuid.UUID, input UpdateSourceRepoInput) (*model.SourceRepo, error) {
 	ns, err := s.namespaceFor(ctx, info, slug, model.NamespaceRoleOwner, model.NamespaceRoleAdmin)
@@ -477,6 +480,13 @@ func (s *SourceRepoService) UpdateNamespaceRepo(ctx context.Context, info *model
 				"only a system administrator can change code intelligence", nil)
 		}
 		repo.CodeIntelligence = *input.CodeIntelligence
+	}
+	if input.CodeGraph != nil {
+		if info.GlobalRole != model.RoleAdmin {
+			return nil, model.NewKeyedError(model.ErrForbidden, "code_graph_admin_only",
+				"Only a system administrator can change the code graph.", nil)
+		}
+		repo.CodeGraph = *input.CodeGraph
 	}
 
 	if input.Name != nil {

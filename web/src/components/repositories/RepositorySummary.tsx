@@ -55,6 +55,7 @@ export function RepositorySummary({ repo, showSync = false, extra, to }: Reposit
         )}
         {repo.stars != null && <span>{t('repositories.stars', { n: repo.stars })}</span>}
         {repo.code_intelligence && <Badge color="indigo">{t('repositories.codeIntelligence')}</Badge>}
+        {repo.code_graph && <Badge color="indigo">{t('repositories.codeGraph')}</Badge>}
         {showSync && <SyncStatusBadge repo={repo} />}
         {repo.mirror && <MirrorStatusBadge mirror={repo.mirror} />}
         {extra}

@@ -776,6 +776,42 @@ func TestUpdateNamespaceRepo_CodeIntelligence(t *testing.T) {
 	}
 }
 
+func TestUpdateNamespaceRepo_CodeGraph(t *testing.T) {
+	e := newSRTestEnv(t)
+	repo := e.seedRepo(t, e.ns.ID, "https://github.com/a/b")
+	ctx := context.Background()
+	on, off := true, false
+
+	// A namespace admin is refused with the key, and nothing else in the
+	// request is applied.
+	_, err := e.svc.UpdateNamespaceRepo(ctx, e.nsUser(model.NamespaceRoleAdmin), "acme", repo.ID,
+		UpdateSourceRepoInput{Name: strPtrSR("x"), CodeGraph: &on})
+	if !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("namespace admin: %v, want ErrForbidden", err)
+	}
+	if key, _ := model.ErrorKey(err); key != "code_graph_admin_only" {
+		t.Fatalf("error key = %q", key)
+	}
+	if stored := e.catalog.repos[repo.ID]; stored.Name != repo.Name || stored.CodeGraph {
+		t.Fatalf("a refused request changed the repository: %+v", stored)
+	}
+
+	// A system administrator sets and clears it; other fields still apply.
+	root := adminAuthInfo()
+	got, err := e.svc.UpdateNamespaceRepo(ctx, root, "acme", repo.ID, UpdateSourceRepoInput{CodeGraph: &on})
+	if err != nil || !got.CodeGraph || !e.catalog.repos[repo.ID].CodeGraph {
+		t.Fatalf("set: %+v, %v", got, err)
+	}
+	got, err = e.svc.UpdateNamespaceRepo(ctx, e.nsUser(model.NamespaceRoleAdmin), "acme", repo.ID, UpdateSourceRepoInput{Name: strPtrSR("Renamed")})
+	if err != nil || !got.CodeGraph || got.Name != "Renamed" {
+		t.Fatalf("an update without the field must keep it: %+v, %v", got, err)
+	}
+	got, err = e.svc.UpdateNamespaceRepo(ctx, root, "acme", repo.ID, UpdateSourceRepoInput{CodeGraph: &off})
+	if err != nil || got.CodeGraph || e.catalog.repos[repo.ID].CodeGraph {
+		t.Fatalf("clear: %+v, %v", got, err)
+	}
+}
+
 // --- Mirrors ---
 
 type srFakeMirrors struct {

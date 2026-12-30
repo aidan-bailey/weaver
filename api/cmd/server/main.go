@@ -938,6 +938,7 @@ func main() {
 	}
 	systemSettings.SetAssistantAvailable(assistantService.Available)
 	systemSettings.SetCodeIntelligenceAvailable(serenaCfg != nil)
+	systemSettings.SetCodeGraphAvailable(mirrorCfg.Enabled())
 	agentSessions := handler.NewAgentSessionHandler(agentSessionService)
 	assistantHandler := handler.NewAssistantHandler(assistantService, 15*time.Second)
 	admin := handler.NewAdminHandler(adminService)

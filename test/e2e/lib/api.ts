@@ -2523,9 +2523,16 @@ export interface SourceRepoResponse {
   sync_status: string;
   loom_workspace?: string | null;
   code_intelligence?: boolean;
+  code_graph?: boolean;
 }
 
-type RepositoryUpdate = { name?: string; token?: string; loom_workspace?: string | null; code_intelligence?: boolean };
+type RepositoryUpdate = {
+  name?: string;
+  token?: string;
+  loom_workspace?: string | null;
+  code_intelligence?: boolean;
+  code_graph?: boolean;
+};
 
 export async function createNamespaceRepository(
   request: APIRequestContext,

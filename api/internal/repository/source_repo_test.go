@@ -60,3 +60,55 @@ func TestUpdate_WritesCodeIntelligence(t *testing.T) {
 		t.Errorf("the UPDATE lost its other fields or its guard: %s", updateSourceRepoQuery)
 	}
 }
+
+// codeGraphScanner is codeIntelligenceScanner for the sr.code_graph column.
+type codeGraphScanner struct {
+	value bool
+	got   int // destinations Scan received
+}
+
+func (s *codeGraphScanner) Scan(dest ...any) error {
+	s.got = len(dest)
+	for i, col := range strings.Split(sourceRepoColumns, ",") {
+		if strings.TrimSpace(col) != "sr.code_graph" || i >= len(dest) {
+			continue
+		}
+		if p, ok := dest[i].(*bool); ok {
+			*p = s.value
+		}
+	}
+	return nil
+}
+
+func TestSourceRepoColumns_IncludeCodeGraph(t *testing.T) {
+	if !strings.Contains(sourceRepoColumns, "sr.code_graph") {
+		t.Fatalf("sourceRepoColumns lacks sr.code_graph: %s", sourceRepoColumns)
+	}
+	// the column goes after code_intelligence, where scanSourceRepo reads it
+	if strings.Index(sourceRepoColumns, "sr.code_intelligence") > strings.Index(sourceRepoColumns, "sr.code_graph") {
+		t.Error("sr.code_graph must follow sr.code_intelligence")
+	}
+
+	for _, want := range []bool{true, false} {
+		s := &codeGraphScanner{value: want}
+		var repo model.SourceRepo
+		if err := scanSourceRepo(s, &repo); err != nil {
+			t.Fatalf("scanSourceRepo: %v", err)
+		}
+		if repo.CodeGraph != want {
+			t.Errorf("CodeGraph = %v, want %v", repo.CodeGraph, want)
+		}
+		if n := len(strings.Split(sourceRepoColumns, ",")); s.got != n {
+			t.Errorf("scanSourceRepo passed %d destinations for %d columns", s.got, n)
+		}
+	}
+}
+
+func TestUpdate_WritesCodeGraph(t *testing.T) {
+	if !strings.Contains(updateSourceRepoQuery, "code_graph = $8") {
+		t.Errorf("the UPDATE does not set code_graph from $8: %s", updateSourceRepoQuery)
+	}
+	if !strings.Contains(updateSourceRepoQuery, "code_intelligence = $7") || !strings.Contains(updateSourceRepoQuery, "WHERE id = $1 AND deleted_at IS NULL") {
+		t.Errorf("the UPDATE lost its other fields or its guard: %s", updateSourceRepoQuery)
+	}
+}

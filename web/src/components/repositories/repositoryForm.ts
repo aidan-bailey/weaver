@@ -8,12 +8,14 @@ export interface RepositoryFormValues {
   /** The chosen loom workspace; '' means none. */
   loomWorkspace: string
   codeIntelligence: boolean
+  codeGraph: boolean
 }
 
 /** Which optional controls the form shows; a hidden control's field is never sent. */
 export interface RepositoryFormVisibility {
   loom: boolean
   codeIntelligence: boolean
+  codeGraph: boolean
 }
 
 /** The PATCH body for an edit: only what differs from `repo` (or, for the token, what was typed). */
@@ -27,6 +29,9 @@ export function buildUpdateRepoInput(repo: SourceRepo, form: RepositoryFormValue
   }
   if (show.codeIntelligence && form.codeIntelligence !== repo.code_intelligence) {
     input.code_intelligence = form.codeIntelligence
+  }
+  if (show.codeGraph && form.codeGraph !== repo.code_graph) {
+    input.code_graph = form.codeGraph
   }
   return input
 }

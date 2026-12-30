@@ -49,6 +49,8 @@ export function RepositoryCatalog({ slug, canManage, description }: RepositoryCa
   const { data: publicSettings } = usePublicSettings()
   // Only a system administrator may set it, and only where Serena is configured.
   const showCodeIntelligence = publicSettings?.code_intelligence_available === true && user?.global_role === 'admin'
+  // The same, for code graphs, which need Weaver to keep copies of repositories.
+  const showCodeGraph = publicSettings?.code_graph_available === true && user?.global_role === 'admin'
   const loomWorkspaces = useLoomWorkspaces(slug, showLoom && formOpen)
   const [editing, setEditing] = useState<SourceRepo | null>(null)
   const [formError, setFormError] = useState('')
@@ -165,6 +167,7 @@ export function RepositoryCatalog({ slug, canManage, description }: RepositoryCa
           loomWorkspacesError={loomWorkspaces.isError}
           slug={slug}
           showCodeIntelligence={showCodeIntelligence}
+          showCodeGraph={showCodeGraph}
         />
       )}
 

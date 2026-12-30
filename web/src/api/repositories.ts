@@ -54,6 +54,8 @@ export interface SourceRepo {
   loom_workspace: string | null
   /** Whether Serena's language servers run over this repository (a system administrator turns it on). */
   code_intelligence: boolean
+  /** Whether Weaver builds a code graph of this repository (a system administrator turns it on). */
+  code_graph: boolean
   /** Set on catalog and project responses; absent on work item responses. */
   mirror?: RepoMirror
   /** Weaver's git URL for the repository's copy; always sent, null when Weaver does not host copies or the response is not annotated (work item responses). */
@@ -83,6 +85,8 @@ export interface UpdateRepoInput {
   loom_workspace?: string | null
   /** Accepted from system administrators only; anyone else is refused with 403. */
   code_intelligence?: boolean
+  /** Accepted from system administrators only, as `code_intelligence` is. */
+  code_graph?: boolean
 }
 
 // --- Namespace catalog ---

@@ -27,6 +27,7 @@ type SystemSettingHandler struct {
 	loomEnabled   bool
 	loomWebURL    string
 	codeIntelOn   bool
+	codeGraphOn   bool
 	assistantOn   func(ctx context.Context) bool
 }
 
@@ -43,6 +44,10 @@ func (h *SystemSettingHandler) SetLoomEnabled(on bool) { h.loomEnabled = on }
 // SetCodeIntelligenceAvailable makes GetPublic report whether the Serena
 // service is configured (SERENA_URL and SERENA_TOKEN).
 func (h *SystemSettingHandler) SetCodeIntelligenceAvailable(on bool) { h.codeIntelOn = on }
+
+// SetCodeGraphAvailable makes GetPublic report whether code graphs can be
+// built: Weaver keeps copies of repositories (MIRROR_DIR).
+func (h *SystemSettingHandler) SetCodeGraphAvailable(on bool) { h.codeGraphOn = on }
 
 // SetAssistantAvailable makes GetPublic report assistant_available from fn
 // (configured and switched on).
@@ -179,6 +184,8 @@ func (h *SystemSettingHandler) GetPublic(w http.ResponseWriter, r *http.Request)
 
 	// code_intelligence_available comes from env config (SERENA_URL, SERENA_TOKEN).
 	settings["code_intelligence_available"] = json.RawMessage(strconv.FormatBool(h.codeIntelOn))
+	// code_graph_available comes from env config (MIRROR_DIR).
+	settings["code_graph_available"] = json.RawMessage(strconv.FormatBool(h.codeGraphOn))
 
 	writeData(w, http.StatusOK, settings)
 }

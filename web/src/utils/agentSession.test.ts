@@ -65,7 +65,7 @@ const row = (over: Partial<AgentSession> = {}): AgentSession => ({
 const repo = (id: string, ws: string | null): WorkItemRepo => ({
   id, namespace_id: 'n', name: id, url: `https://github.com/a/${id}`, provider: 'github', has_token: false,
   full_name: `a/${id}`, description: null, default_branch: 'main', visibility: null, archived: null, stars: null,
-  sync_status: 'ok', sync_error: null, last_synced_at: null, loom_workspace: ws, code_intelligence: false, clone_url: null, created_at: '', updated_at: '',
+  sync_status: 'ok', sync_error: null, last_synced_at: null, loom_workspace: ws, code_intelligence: false, code_graph: false, clone_url: null, created_at: '', updated_at: '',
   assigned: true, linked_by: 'u', linked_at: '',
 })
 

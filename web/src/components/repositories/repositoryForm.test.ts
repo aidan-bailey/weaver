@@ -6,13 +6,13 @@ const repo: SourceRepo = {
   id: 'r1', namespace_id: 'n1', name: 'acme/api', url: 'https://github.com/acme/api', provider: 'github',
   has_token: true, full_name: 'acme/api', description: null, default_branch: 'main', visibility: null,
   archived: null, stars: null, sync_status: 'ok', sync_error: null, last_synced_at: null,
-  loom_workspace: 'ws-a', code_intelligence: false, clone_url: null, created_at: '', updated_at: '',
+  loom_workspace: 'ws-a', code_intelligence: false, code_graph: false, clone_url: null, created_at: '', updated_at: '',
 }
 
 const unchanged: RepositoryFormValues = {
-  name: 'acme/api', token: '', clearToken: false, loomWorkspace: 'ws-a', codeIntelligence: false,
+  name: 'acme/api', token: '', clearToken: false, loomWorkspace: 'ws-a', codeIntelligence: false, codeGraph: false,
 }
-const showAll = { loom: true, codeIntelligence: true }
+const showAll = { loom: true, codeIntelligence: true, codeGraph: true }
 
 describe('buildUpdateRepoInput', () => {
   it('sends nothing for an unchanged form', () => {
@@ -29,9 +29,29 @@ describe('buildUpdateRepoInput', () => {
   })
 
   it('never sends code_intelligence when the switch is hidden, even if the value differs', () => {
-    const input = buildUpdateRepoInput(repo, { ...unchanged, codeIntelligence: true }, { loom: true, codeIntelligence: false })
+    const input = buildUpdateRepoInput(repo, { ...unchanged, codeIntelligence: true }, { loom: true, codeIntelligence: false, codeGraph: true })
     expect(input).toEqual({})
     expect('code_intelligence' in input).toBe(false)
+  })
+
+  it('sends only code_graph when the switch is flipped on', () => {
+    expect(buildUpdateRepoInput(repo, { ...unchanged, codeGraph: true }, showAll)).toEqual({ code_graph: true })
+  })
+
+  it('sends code_graph false when it is flipped off', () => {
+    const on = { ...repo, code_graph: true }
+    expect(buildUpdateRepoInput(on, { ...unchanged, codeGraph: false }, showAll)).toEqual({ code_graph: false })
+  })
+
+  it('sends nothing for a code graph switch left on', () => {
+    const on = { ...repo, code_graph: true }
+    expect(buildUpdateRepoInput(on, { ...unchanged, codeGraph: true }, showAll)).toEqual({})
+  })
+
+  it('never sends code_graph when the switch is hidden, even if the value differs', () => {
+    const input = buildUpdateRepoInput(repo, { ...unchanged, codeGraph: true }, { loom: true, codeIntelligence: true, codeGraph: false })
+    expect(input).toEqual({})
+    expect('code_graph' in input).toBe(false)
   })
 
   it('sends a trimmed name only when it changed', () => {
@@ -61,7 +81,7 @@ describe('buildUpdateRepoInput', () => {
   })
 
   it('never sends the loom workspace when loom is hidden', () => {
-    expect(buildUpdateRepoInput(repo, { ...unchanged, loomWorkspace: 'ws-b' }, { loom: false, codeIntelligence: true })).toEqual({})
+    expect(buildUpdateRepoInput(repo, { ...unchanged, loomWorkspace: 'ws-b' }, { loom: false, codeIntelligence: true, codeGraph: true })).toEqual({})
   })
 
   it('combines several changes', () => {

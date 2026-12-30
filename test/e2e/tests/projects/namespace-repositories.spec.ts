@@ -120,7 +120,42 @@ test.describe('Repository catalog', () => {
     }
   });
 
-  test('a namespace admin is not offered code intelligence and the API refuses it', async ({ request, browser, testUser }) => {
+  test('a system admin turns the code graph on', async ({ page, request }) => {
+    const adminToken = getAdminToken();
+    const slug = uniqueSlug();
+    await api.createNamespace(request, adminToken, slug, 'Code Graph NS');
+    try {
+      await api.createNamespaceRepository(request, adminToken, slug, { url: 'https://git.example.test/acme/mapped' });
+
+      // The system admin sees the switch (the E2E stack keeps repository copies) and the badge follows the save.
+      const publicSettings = page.waitForResponse((r) => r.url().includes('/api/v1/settings/public'));
+      await page.goto(`/${slug}/settings?tab=repositories`);
+      await publicSettings;
+      const row = page.getByRole('listitem').filter({ has: page.getByRole('link', { name: 'acme/mapped' }) });
+      await expect(row.getByRole('link', { name: 'acme/mapped' })).toBeVisible();
+      await expect(row.getByText('Code graph', { exact: true })).toHaveCount(0);
+
+      await row.getByRole('button', { name: 'Edit', exact: true }).click();
+      const dialog = page.getByRole('dialog');
+      const toggle = dialog.getByRole('switch', { name: 'Code graph', exact: true });
+      await expect(toggle).toHaveAttribute('aria-checked', 'false');
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-checked', 'true');
+      await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(dialog).not.toBeVisible({ timeout: 10000 });
+      await expect(row.getByText('Code graph', { exact: true })).toBeVisible();
+
+      await page.reload();
+      await expect(row.getByText('Code graph', { exact: true })).toBeVisible();
+      await row.getByRole('button', { name: 'Edit', exact: true }).click();
+      await expect(page.getByRole('dialog').getByRole('switch', { name: 'Code graph', exact: true })).toHaveAttribute('aria-checked', 'true');
+      await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
+    } finally {
+      await api.deleteNamespace(request, adminToken, slug);
+    }
+  });
+
+  test('a namespace admin is not offered code intelligence or a code graph and the API refuses both', async ({ request, browser, testUser }) => {
     const adminToken = getAdminToken();
     const slug = uniqueSlug();
     await api.createNamespace(request, adminToken, slug, 'Code Intel NS');
@@ -133,12 +168,14 @@ test.describe('Repository catalog', () => {
       const repo = await api.createNamespaceRepository(request, adminToken, slug, { url: 'https://git.example.test/acme/intel' });
       await api.addNamespaceMember(request, adminToken, slug, testUser.id, 'admin');
 
-      // A namespace admin manages the catalog but is not offered the switch, and the API refuses it.
+      // A namespace admin manages the catalog but is not offered the switches, and the API refuses them.
       const adminPage = await context.newPage();
       const adminSettings = adminPage.waitForResponse((r) => r.url().includes('/api/v1/settings/public'));
       await adminPage.goto(`/${slug}/settings?tab=repositories`);
-      // The feature is on, so only the role can keep the switch away.
-      expect((await (await adminSettings).json()).data.code_intelligence_available).toBe(true);
+      // Both features are on, so only the role can keep the switches away.
+      const { data: features } = await (await adminSettings).json();
+      expect(features.code_intelligence_available).toBe(true);
+      expect(features.code_graph_available).toBe(true);
       const adminRow = adminPage.getByRole('listitem').filter({ has: adminPage.getByRole('link', { name: 'acme/intel' }) });
       await adminRow.getByRole('button', { name: 'Edit', exact: true }).click();
       const adminDialog = adminPage.getByRole('dialog');
@@ -146,9 +183,13 @@ test.describe('Repository catalog', () => {
       await expect(adminDialog.getByLabel('Name', { exact: true })).toBeVisible();
       await expect(adminDialog.getByRole('switch', { name: 'Code intelligence', exact: true })).toHaveCount(0);
       await expect(adminDialog.getByText('Code intelligence', { exact: true })).toHaveCount(0);
+      await expect(adminDialog.getByRole('switch', { name: 'Code graph', exact: true })).toHaveCount(0);
+      await expect(adminDialog.getByText('Code graph', { exact: true })).toHaveCount(0);
 
       const refused = await api.tryUpdateNamespaceRepository(request, testUser.token, slug, repo.id, { code_intelligence: true });
       expect(refused).toEqual({ status: 403, errorKey: 'code_intelligence_admin_only' });
+      const graphRefused = await api.tryUpdateNamespaceRepository(request, testUser.token, slug, repo.id, { code_graph: true });
+      expect(graphRefused).toEqual({ status: 403, errorKey: 'code_graph_admin_only' });
     } finally {
       await context?.close();
       await api.deleteNamespace(request, adminToken, slug);

@@ -77,20 +77,26 @@ Checked by reading the wheel and by running it without network access over the t
   and `source_location`.
 - Two runs over the same files gave byte-identical output for all three repositories, as long as the
   directory holding them had the same name. That name goes into the IDs of definitions in files at
-  the repository's root, and through them it shifted loom's groups (419 with one name, 415 with
-  another). The parent's name, the disk and the order the files were written in changed nothing.
+  the repository's root, and through them it shifted loom's groups (in one trial, 419 with one name and
+  415 with another). The parent's name, the disk and the order the files were written in changed nothing.
 - It sends nothing anywhere. It skips directories it takes for build output (`dist`, `build`,
   `target`) without saying so.
+- It resolves imports with the project files it finds on disk: `go.mod`, `tsconfig*.json`,
+  `jsconfig.json`, `package.json`, `pnpm-workspace.yaml` and `Cargo.toml`. Without them, a Go
+  reference to another package and a TypeScript import of `@/…` end at an outside name. In weaver,
+  22 references between Go packages reached a definition without `go.mod`, and 5,457 with it. A file
+  named in a `.graphifyignore` still resolves imports, but gives no nodes.
 - Its wheels install on Debian for x86-64 and ARM. On Alpine they install for x86-64 only.
-- Five things in its output would mislead people, so the build corrects them:
+- Six things in its output would mislead people, so the build corrects them:
 
   | In the output | Size of it | What the build does |
   |---|---|---|
-  | Every Go file links to every file of each package it imports | 30,518 of weaver's 90,732 links | drops `imports_from` links that come from Go files |
-  | Outside names are nodes: `context.Context` has 3,319 links | 412 nodes in weaver | drops nodes with no file, or every route would run through them |
+  | Every Go file links to every file of each package it imports | 30,518 of weaver's 89,718 links | drops `imports_from` links that come from Go files |
+  | Outside names are nodes: `context.Context` has 3,319 links | 445 nodes in weaver | drops nodes with no file, or every route would run through them |
   | A method is named `.ClaimDue()`, without its type | 96 nodes named `.GetByID()` | names it `RepoMirrorRepository.ClaimDue()`, from the `method` link |
-  | An interface method links to every type that has its methods; for a one-method interface that is nearly any type | 187 of weaver's 1,511 such links, 6 of loom's 654 | drops them when the interface has one method and more than three types fit |
-  | Configuration and data keys (`uses`, `strict`, `prettier`) are nodes | 797 of weaver's 16,602 | gives graphify no YAML, JSON or TOML files |
+  | An interface method links to every type that has its methods; for a one-method interface that is nearly any type | 187 of weaver's 1,510 such links, 6 of loom's 672 | drops them when the interface has one method and more than three types fit |
+  | Configuration and data keys (`uses`, `strict`, `prettier`) are nodes | 797 of weaver's 16,602 | gives graphify no YAML, JSON or TOML files, and hides the project files above from its scan |
+  | A group can hold together only through an outside name | weaver's largest was 619 nodes in 459 pieces that don't link to each other, loom's was 716 in 520 | mends such groups (section 3) |
 
 ### Measurements
 
@@ -100,19 +106,22 @@ development machine:
 | | weaver | loom | warper |
 |---|---|---|---|
 | Files | 1,496 | 888 | 41 |
-| Time | 24 s | 15 s | 4.5 s |
-| Peak memory | 238 MB | 220 MB | 135 MB |
-| Nodes kept | 15,363 | 12,190 | 1,259 |
-| Links kept | 29,289 | 27,747 | 4,180 |
-| Groups | 814 | 419 | 63 |
-| Groups of ten or more, and the nodes in them | 402 (13,972) | 309 (11,718) | 48 (1,175) |
-| Pairs of those groups that link | 1,373 | 1,011 | 284 |
-| Largest group | 409 | 280 | 66 |
-| Stored size, compressed | 0.89 MB | 0.96 MB | 0.07 MB |
+| Time | 22 s | 15 s | 3.5 s |
+| Peak memory | 267 MB | 223 MB | 142 MB |
+| Nodes kept | 15,363 | 12,189 | 1,259 |
+| Links kept | 49,699 | 35,582 | 4,180 |
+| Groups | 657 | 409 | 63 |
+| Groups of ten or more, and the nodes in them | 393 (14,783) | 227 (11,579) | 48 (1,179) |
+| Pairs of drawn groups that link, and the lines drawn | 3,060 (898) | 1,185 (502) | 396 (119) |
+| Largest group | 272 | 485 | 66 |
+| Stored size, compressed | 0.86 MB | 0.89 MB | 0.05 MB |
 
 The memory graph's layout took 2.6 s in a browser for 1,321 entities and 3.4 s for 3,303
 (`web/src/utils/memoryGraphLayout.ts`), so both the groups and any one group draw comfortably, and
-all nodes at once would not.
+all nodes at once would not. The lines between groups are the harder part. Laid out with the app's own
+code, weaver with all 3,060 of them is two solid masses. With the three strongest of each group it
+falls into areas a person recognises: agent sessions, pull requests, the memory graph, the dock, the
+MCP server.
 
 ### Weaver
 
@@ -158,8 +167,8 @@ listed at the end)
 
 | | Approach | Result |
 |---|---|---|
-| **Picked** (my call) | Names, paths and the comment written above each definition | "Where are phone push notifications sent?" gives `PushService.Notify()` first. The right code came first or second for nine of the fifteen, within the first six for four more, and was missed for two. |
-| Rejected | Names and paths only | The same question gave SQL indexes named `sla_notifications_sent`. `PushService` did not appear at all. |
+| **Picked** (my call) | Names, paths and the comment written above each definition | The right code came first or second for nine of the fifteen, within the first six for four more, eleventh for one, and was missed for one. |
+| Rejected | Names and paths only | First or second for four of the fifteen, and within the first six for one more. "How does loom decide which queued job runs next?" never reached `Admit()`, whose name has none of those words. |
 
 **How the code reaches the extractor**
 
@@ -174,7 +183,7 @@ Docker's default rights)
 
 | | Approach | Trade-off |
 |---|---|---|
-| **Picked** (my call) | A root directory of its own inside the worker's image, entered with `chroot` as `nobody` | It sees Python, graphify and the exported files, and nothing else: no mirror, key file, `/proc` or shell. The rest of the image, git included, stays as it is. All three graphs came out as before, byte for byte. It adds 299 MB on disk. |
+| **Picked** (my call) | A root directory of its own inside the worker's image, entered with `chroot` as `nobody` | It sees Python, graphify and the exported files, and nothing else: no mirror, key file, `/proc` or shell. The rest of the image, git included, stays as it is. All three graphs came out as before, byte for byte. It adds 269 MB on disk. |
 | Rejected | `nobody` in the worker's own file system | Simpler, but every mirror is readable from there. |
 | Rejected | The worker's image moves from Alpine to Debian | One directory fewer, but the worker's git goes from 2.45 back to 2.39, and the mirrors stay readable. |
 
@@ -218,6 +227,9 @@ wanted.
    regular files only: no symbolic links and no submodules. The directory is always called `repo`,
    and the random part of its path is in its parent, so that the same commit gives the same graph.
    - **Kept:** source files by extension, in the languages graphify reads.
+   - **Written beside them, only to resolve imports:** the project files graphify reads, and a
+     `.graphifyignore` that names them, so that they give no nodes. They don't count as files of the
+     graph.
    - **Left out:** configuration and data formats (JSON, YAML, TOML), tests, vendored code, build
      output, and any file over 1 MB. The lists at the end say what counts as each.
    - More than 20,000 files or 200 MB of them fails the build with `code_graph_too_large`.
@@ -228,8 +240,9 @@ wanted.
      (`SysProcAttr` with `Chroot`, `Credential` and `Setpgid`), and the export is written there. It
      has the worker's network, but nothing to sign in anywhere with.
    - If that is refused, the build fails with `code_graph_extractor_blocked`. It never falls back to
-     running outside the directory. Docker's default rights allow it; a container that drops
-     `SYS_CHROOT`, `SETUID` or `SETGID`, or runs as another user, doesn't.
+     running outside the directory. Docker's default rights allow it. A container that drops
+     `SYS_CHROOT`, `SETUID`, `SETGID` or `CHOWN`, or runs as another user, doesn't, and one that drops
+     `KILL` could not end a build that runs too long.
    - Without `GRAPHIFY_ROOT` (an install without Docker) it runs as the worker's own user, with the
      clean environment.
    - It is the first process the kernel kills when memory runs out, as git is today. It has no
@@ -240,13 +253,16 @@ wanted.
 3. **Trim.** Weaver reads `graph.json` as a stream and keeps what the tools and the page use, with
    the corrections in the table above. For each node it also keeps the first 400 characters of the
    comment directly above the definition (for Python, the docstring, which graphify gives as a
-   `rationale` node). With 200, one of the fifteen questions lost its answer; 400 adds 0.06 MB to
+   `rationale` node). With 200, one of the fifteen questions lost its answer; 400 adds 0.05 MB to
    weaver's graph. From the interface links it keeps, it adds one "implemented by" link between
    the interface and the type.
-4. **Name the groups.** A group is named after its member with the most links inside the group,
-   preferring functions and definitions to files, and shown with the folder most of its members are
-   in: `AssistantService · api/internal/service`. If two groups in one folder share a name, the
-   file replaces the folder.
+4. **Mend and name the groups.** graphify groups the nodes before the trim, so a group that held
+   together through `uuid.UUID` is left in pieces. The largest piece keeps the group, any other piece
+   of ten or more nodes becomes a group, and a smaller one joins the group it has the most links with.
+   A group is named after its member with the most links inside the group, preferring functions and
+   definitions to files unless a file has three times as many, and shown with the folder most of its
+   members are in: `AssistantService · api/internal/service`. If two groups in one folder share a
+   name, the file replaces the folder.
 5. **Store.** One `UPDATE` replaces the row's graph, under the lease. Until then the previous graph
    keeps answering. If the branch moved during the build, this graph is stored for the commit it was
    built from, and the next check builds the newer one.
@@ -270,24 +286,28 @@ the ones tried on the real graphs, and the word lists tried are at the end. The 
 as long as the pass mark for the fifteen questions holds.
 
 **A question.** Names, comments, paths and the question are split into words the same way: at case
-changes, digits and punctuation, in lower case, without common words, with common English endings
-removed and a short list of irregular verbs (`sent` is `send`).
+changes, digits and punctuation, in lower case, with common English endings removed and a short list of
+irregular verbs (`sent` is `send`). Of a question, common words and the repository's own name are left
+out, since they say nothing about where to look.
 
 - A word weighs `ln(1 + nodes / nodes that have it)`.
-- It counts in full when it is in a node's name, 0.6 in its comment and 0.3 in its path.
+- It counts in full when it is in a node's name, 0.8 in the first sentence of its comment, 0.4 in the
+  rest of the comment and 0.3 in its path.
 - A node's score is the matched share of the question, times the share of the question's words it
   has at all, times `0.7 + 0.3 ×` the share of its name the question covers, times
-  `1 + 0.06 × log2(1 + links)`. SQL counts 0.6, since migrations repeat every table's name.
+  `1 + 0.06 × log2(1 + links)`. The shares are of weight, over the words the graph has. SQL counts
+  0.6, since migrations repeat every table's name.
 - A name typed exactly comes first.
-- The six best nodes, at most two from one file, start the answer. It then grows along links, best
-  node first, to the number of nodes asked for. Containment and imports pull less than calls and
+- The six best nodes, at most two from one file and one of each name, start the answer. It then grows
+  along links, best node first, to the number of nodes asked for. Containment and imports pull less than calls and
   uses, guesses pull less, and heavily linked nodes pull less.
 - The answer is those nodes and the links among them. Words that match nothing are named, so an
   agent knows to rephrase.
 
 **A route.** The cheapest way between two nodes, whichever way the links point. A step costs 1,
 containment 1.6, an import 1.4, a guess 0.4 more, and passing through a node costs
-`log2(1 + its links) / 4`, which keeps routes out of helpers everything calls. Up to three routes
+`log2(1 + its links) / 4`, which keeps routes out of helpers everything calls. Each change of direction
+costs 1 more, because "one function uses both" says less than a chain does. Up to three routes
 are given, each avoiding the middle nodes of the ones before. A route has at most eight steps:
 longer ones, when tried, connected things only by accident. With this,
 `RepoCodeHandler → RepoCodeServicer → RepoCodeService → RepoCodeReader → Reader` is what Weaver's
@@ -298,7 +318,8 @@ any of these:
 
 - a name as printed, with or without `()`: `PushService.Notify`, `resolveRepoAccess()`;
 - a method's name without its type: `ClaimDue`;
-- a file's path;
+- a file's path (graphify gives 43 of loom's files and one of weaver's no node of their own; such a path
+  stands for the most linked node in the file);
 - `path:line` or `path:name`: `api/internal/service/push.go:275`;
 - a node's ID, which the page uses.
 
@@ -307,8 +328,10 @@ two or more in 7 places in loom and 3 in weaver, and the bare method name `Creat
 Up to ten are all tried, and the answer says which it used. Above ten, the call fails and lists ten of
 them, as name and `path:line`.
 
-**An outline.** Counts by kind of node and of link, the groups by size, the most linked nodes, and how
-many links each pair of groups has, in one total whichever way they point.
+**An outline.** Counts by kind of node and of link, the groups by size, the most linked functions and
+definitions, and how many links each pair of groups has, in one total whichever way they point. Files
+are not among the most linked: they were 15 of warper's first twenty, which only says how much each
+holds.
 
 ### 6. API
 
@@ -317,15 +340,15 @@ Read-only routes under `/api/v1/repositories/{repoId}`, with the access rule of 
 
 | Route | Answers | Agent keys |
 |---|---|---|
-| `GET /graph` | the outline: counts, all groups with their three most linked members, the number of links between each pair of groups, the 20 most linked nodes | open |
+| `GET /graph` | the outline: counts, all groups with their three most linked members, the number of links between each pair of groups, the 20 most linked functions and definitions | open |
 | `GET /graph/group?name=` | one group, by its ID or name: members, the links among them, the groups it links to | open |
 | `GET /graph/search?q=&limit=&expand=` | a question's nodes and links; `limit` is 30 by default and at most 100; `expand=false` gives matches only | open |
 | `GET /graph/paths?from=&to=` | up to three routes | open |
 | `GET /graph/node?id=` | one node and its links both ways, at most 200 | closed: only the page asks |
 
-Every answer carries `commit`, `built_at`, `head_commit`, `behind`, and `files` with `files_read`
-(they differ only when the extractor skipped something, and then the page and tools say so).
-`GET /graph` also carries `last_error` when a newer build failed.
+Every answer carries `commit`, `built_at`, `head_commit`, `behind`, `last_error` when a newer build
+failed, and `files` with `files_read`: the source files the rule keeps, any over 1 MB included, and those
+the graph has. The two differ only when something was skipped, and then the page and tools say so.
 
 The checks run in this order: may the caller read the repository (a bare 404 if not), is it
 mirrored (the existing keys), then:
@@ -350,10 +373,10 @@ All three are `read` tools, in every set. They take lists, resolve repositories 
 |---|---|---|
 | `search_graph` | `questions`, `repository`, `max_nodes` (30, at most 100) | each question's nodes with file, line, group and comment, then the links among them |
 | `find_graph_paths` | `paths` (pairs of `from` and `to`), `repository` | up to three routes per pair, one step per line |
-| `get_graph` | `repositories`, `groups`, `offset` | per repository the counts, the largest groups and the most linked nodes; with `groups`, the members of those groups |
+| `get_graph` | `repositories`, `groups`, `offset` | per repository the counts, the largest groups and the most linked functions and definitions; with `groups`, the members of those groups |
 
 `get_graph` lists a group's members, most linked first, one per line, without their comments or the
-links among them. The largest group takes 27,138 characters that way, of the 40,000 a result may have.
+links among them. The largest group takes 20,052 characters that way, of the 40,000 a result may have.
 `offset` skips members when one group is named, and groups when none is and there is one repository;
 with anything else it is refused. A list that was cut ends with the exact call for the rest.
 
@@ -379,7 +402,7 @@ PushService -method-> PushService.Notify()
 FeedPusher.Notify() ~dispatches to~> PushService.Notify()
 ```
 
-The three definitions take about 2,190 bytes as drafted, so `maxDefinitionBytes` rises from 29,200 to
+The three definitions take about 2,230 bytes as drafted, so `maxDefinitionBytes` rises from 29,200 to
 31,400, with the reason beside it.
 
 ### 8. The page
@@ -395,13 +418,13 @@ The panel's figures here are examples:
 weaver ↗  Synced 2 min ago  34fe02e            Code  Memories  Pull requests [Code graph]
 
 [ Find a function, type or file… ]
-15,363 functions, types and files in 814 groups, from 1,496 files, at 34fe02e (10:12).
-412 groups of fewer than ten are not drawn. Tests, vendored code, build output and
-configuration files are left out.
+15,363 functions, types and files in 657 groups, from 1,496 files, at 34fe02e (10:12).
+264 groups of fewer than ten are not drawn, and each group shows its three strongest links.
+Tests, vendored code, build output and configuration files are left out.
 +-------------------------------------------------+ +-------------------------------+
 |              o AuthService                      | | PushService                   |
 |    O AssistantService      o PushService        | | api/internal/service          |
-|         \        ________/                      | | 48 functions and types        |
+|         \        ________/                      | | 48 functions, types and files |
 |      o   O AgentSessionService      o Client    | | [Show as graph]               |
 |    LabelManager()     |                         | |                               |
 |                  o useLoadMore()                | | PushService.Notify()  push.go |
@@ -411,11 +434,13 @@ configuration files are left out.
 ```
 
 - **All groups.** A dot is a group, sized by its members and named; colour marks groups that link
-  closely. A line, without an arrowhead, is all the links between two groups. Their number shows when
+  closely. A line, without an arrowhead, is all the links between two groups. It is drawn when it is
+  among the three strongest of either group; the side panel lists every group one links to, and the
+  summary says that weaker lines are left out. The number of links shows when
   either group is pointed at or selected, or when zoomed in, as relation names do in the memory graph,
   and in the side panel. When there are more than 150 groups, those with fewer than ten members are
   counted in the summary but not drawn.
-- **A click on a group** shows it in the side panel: its functions and types, most linked first, and
+- **A click on a group** shows it in the side panel: its members, most linked first, and
   the groups it links to. **Show as graph** draws its members as dots, with "All groups" to go back.
 - **A click on a function or type**, in the list or the drawing, shows its comment, its file and
   line as a link to the code, and what it links to and from, in any group. Each of those is a link
@@ -456,12 +481,12 @@ anything your branch changed. The assistant needs no new text: its tools describ
   can build it too.
 - From that stage only Python with graphify (`/usr/local`), the C libraries (`/usr/lib*`, `/lib*`) and
   `/etc/ld.so.cache` go into the image, as `/opt/graphify`, with a writable `/dev/shm` and `/work` and
-  no set-uid bits. So the extractor's root has no shell and no `su`. It takes 299 MB on disk; the
-  image goes from 120 MB to roughly 500 MB as `docker images` counts it.
+  no set-uid bits. So the extractor's root has no shell and no `su`. It takes 269 MB on disk; the
+  image goes from 120 MB to roughly 470 MB as `docker images` counts it.
 - The pinned version is also a constant in `api/internal/codegraph`, and a test holds it to the lock
   file.
 - The worker's memory limit in `docker-compose.yml` rises from 512 MB to 1 GB. The extractor needs
-  about 240 MB for weaver, so an install that keeps 512 MB still works for these three repositories.
+  about 270 MB for weaver, so an install that keeps 512 MB still works for these three repositories.
 - New settings: `CODE_GRAPH_POLL_INTERVAL` (1m), `CODE_GRAPH_TIMEOUT` (5m), `GRAPHIFY_BIN`
   (`graphify`) and `GRAPHIFY_ROOT` (empty). The image sets the last two itself, so no compose file
   has to. An install without Docker installs graphify itself. Without it, builds fail with
@@ -512,7 +537,8 @@ the fixture again, and ask the questions again.
 
 ## My calls (correct any)
 
-1. **Comments are searched too.** Names alone missed the obvious answer to simple questions.
+1. **Comments are searched too.** Names and paths alone found five of the fifteen answers in the first
+   six; with comments it is thirteen.
 2. **Configuration files and build output are left out**, beside tests and vendored code. Their keys
    are not functions or types.
 3. **The tab and link show only when the switch is on.** Seven of the ten repositories here would
@@ -521,14 +547,16 @@ the fixture again, and ask the questions again.
    parser over the repository's code on the server.
 5. **The extractor runs in a root directory of its own, as `nobody`, with a clean environment.** As
    `nobody` alone it could read the copies of every other repository.
-6. **The worker's image grows to roughly 500 MB**: 299 MB more on disk, most of it Python and the
+6. **The worker's image grows to roughly 470 MB**: 269 MB more on disk, most of it Python and the
    parsers for some thirty languages.
 7. **Small groups are not drawn in a big graph**, only counted and still found by search.
 8. **Guesses are shown as guesses**, and the least reliable kind is dropped.
 9. **Turning the switch off deletes the graph.** Turning it on again builds a new one within about
    two minutes.
-10. **The outline is one answer, not pages**: 170 KB for weaver, 72 KB for loom, 12 KB for warper.
+10. **The outline is one answer, not pages**: 166 KB for weaver, 73 KB for loom, 12 KB for warper.
     The tool prints only the largest groups from it.
+11. **The page draws each group's three strongest links**, says so, and lists the rest in the side
+    panel. With every line drawn, weaver is two solid masses.
 
 ## Left to the builder
 
@@ -554,20 +582,24 @@ The builder asks them again after tuning, and after every graphify upgrade.
 **Pass mark:** at least nine wanted answers in the first two, and thirteen in the first six. A single
 question may move.
 
+So that the numbers would not fit these fifteen alone, they were also tried on 52 questions about
+functions and types picked at random from the three repositories. Of those, 21 had the wanted answer in
+the first two and 31 in the first six. When tuning, keep an eye on both sets.
+
 | Repository | Question | Wanted | Found |
 |---|---|---|---|
-| weaver | how does the repository mirror decide a repository is due for a sync? | `RepoMirrorRepository.ClaimDue()` | first |
+| weaver | how does the repository mirror decide a repository is due for a sync? | `RepoMirrorRepository.ClaimDue()` | second, after `MirrorTask.Run()` |
 | weaver | how are agent sessions started from a work item? | `AgentSessionService.Start()` | second |
 | weaver | where are phone push notifications sent? | `PushService.Notify()` | first |
 | weaver | how is the memory graph laid out and drawn? | `MemoryGraphCanvas()` | first |
 | weaver | how are API keys hashed and checked? | `HashAPIKey()` | first |
 | weaver | which code sends email? | `Sender.Send()` in `api/internal/email` | sixth, after two interfaces for it and its own type |
 | weaver | how does the assistant ask for approval before a tool runs? | `Manager.RequestApproval()` | fifth |
-| weaver | what checks that a user may read a source repository? | `resolveRepoAccess()` | missed; `RepoWriteProjectAccess`, in the same file, came first |
+| weaver | what checks that a user may read a source repository? | `resolveRepoAccess()` | eleventh; `RepoWriteProjectAccess`, in the same file, came first |
 | loom | how is a git worktree created for a new session? | `NewGitWorktree()` | first |
-| loom | what kills a session and keeps its uncommitted work? | `GitWorktree.KeepWork()` | second |
-| loom | how does the web page get live updates? | `connectStream()` | fifth |
-| loom | how does loom decide which queued job runs next? | `Admit()` | sixth |
+| loom | what kills a session and keeps its uncommitted work? | `GitWorktree.KeepWork()` | first |
+| loom | how does the web page get live updates? | `connectStream()` | sixth |
+| loom | how does loom decide which queued job runs next? | `Admit()` | third |
 | warper | how is a markdown document rendered to HTML? | `render.py` | second |
 | warper | how does the store open and upgrade its database? | `open_store()` | second |
 | warper | how is the cost of a project worked out? | the plan's estimates | missed; no name or comment has "cost" |
@@ -577,23 +609,32 @@ question may move.
 What gave the results above. They are a start, not a contract.
 
 - **Extensions kept:** `.go .ts .tsx .mts .cts .js .jsx .mjs .cjs .py .sql .sh .bash .rs .java .kt .kts
-  .c .h .cc .cpp .hpp .cs .rb .php .swift .scala .lua .vue .svelte .ex .exs .zig .dart .r .jl .m .mm
-  .ps1 .groovy .hs .ml .f90 .pas`
+  .c .h .cc .cpp .cxx .hpp .cs .rb .rake .php .swift .scala .lua .luau .vue .svelte .astro .ex .exs .erl
+  .hrl .escript .zig .dart .r .jl .m .mm .ps1 .psm1 .psd1 .groovy .gradle .ml .mli .f .f90 .f95 .f03 .f08
+  .pas .pp .lpr .dpr .dpk .sol .vb .v .sv .svh .vh .cls .trigger .lisp .cl .lsp .asd .cob .cbl .cobol
+  .cpy .ino .cu .cuh .metal .ets`, in any case
+- **Project files, written only to resolve imports:** `go.mod package.json pnpm-workspace.yaml
+  tsconfig*.json jsconfig.json Cargo.toml`
 - **Directories left out, at any depth and in any case:** `vendor node_modules third_party
   bower_components test tests __tests__ testdata __mocks__ e2e fixtures dist build target`
 - **Files left out:** `*_test.go`, `*_test.py`, `test_*.py`, `conftest.py`, `*.min.js`, `*.d.ts`, and
   `.test.`, `.spec.` or `.stories.` before a JavaScript or TypeScript extension.
-- **Splitting into words:** `[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+`, then lower case.
+- **Splitting into words:** `[A-Z]{2,}(?=s(?![A-Za-z]))|[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+`,
+  then lower case, dropping a lone `s`. So `userIDs` is `user`, `id`.
 - **Common words dropped from a question:** `a an the is are was be been do does did how what where
   which who when why that this these those of to in on at for from by with and or not it its as if then
   than can may must into over under out about there here use uses used using make makes made get gets
   happen happens i we you code function functions one all any each s`
 - **Endings:** the first of these that leaves at least three letters is cut: `ifications ification
   ifying ifies ified ify` (leaving `if`), `ications ication ations ation ings ing`, `ies ied` (leaving
-  `y`), `ers er ed es s`. Then a doubled last letter, except `l` and `s`, is halved, and a final `e` is
-  dropped from words of more than four letters.
+  `y`), `ers er ed es s`. A last `s` after an `s` or a `u` stays (`class`, `status`). Then a doubled last
+  letter, except `l` and `s`, is halved, and a final `e` is dropped, both only from words of more than
+  three letters.
 - **Irregular verbs:** `sent` send, `built` build, `drawn` and `drew` draw, `ran` run, `kept` keep,
-  `held` hold, `wrote` and `written` write, `found` find, `chose` and `chosen` choose, `laid` lay.
+  `held` hold, `wrote` and `written` write, `found` find, `chose` and `chosen` choose, `laid` lay,
+  `tries` and `tried` try.
+- **The first sentence of a comment** ends at the first full stop that follows a small letter, a digit,
+  `)` or a backtick and has a space after it.
 - **The comment above a definition:** up to 14 lines directly above it that start with `//`, `#`, `*`,
   `/*` or `--`, or end with `*/`. Decorators and an `export default` line between them are skipped.
 - **Growth from the first six:** a node's priority is `1.5 ×` its own score `+ 0.5 × p × w / (1 +

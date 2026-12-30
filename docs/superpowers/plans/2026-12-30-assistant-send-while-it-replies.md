@@ -75,6 +75,7 @@ const (
 	Busy    bool            `json:"busy,omitempty"`    // on turn_done and waiting: the process is not free
 	Message json.RawMessage `json:"message,omitempty"`
 	Waiting json.RawMessage `json:"waiting,omitempty"`
+	WaitingID string        `json:"waiting_id,omitempty"` // on user_message: the waiting message the stored one was; absent for a plain send (added in Task 7)
 // TurnRequest gains
 	LineID string `json:"line_id,omitempty"` // the line's uuid; empty: the runner makes one
 	Steer  bool   `json:"steer,omitempty"`   // write to the running process as it is, mid-turn too; never start one
@@ -354,7 +355,8 @@ Split `send` into `send` (takes the conv lock) and `sendLocked`, and the renderi
 - **`deliver`**, holding the conv lock: under the view lock pick with `nextWaiting`, give the row a new line id (or keep the one it has: an unknown write), set `handed`, set the turn in flight; when the process was free also start a turn generation and `startJudgedTurn`, as a send does. Then `SendTurn{Text: Line, LineID, Steer: true}`. Nothing to hand while the turn was kept in flight for it: clear the flag and publish.
 - **`deliver` is started** after an accept, a line `started`, an approval resolved, a `turn_done` or `idle` that frees the process, and by the retry timer.
 - **A failed `SendTurn`:** `ErrNoConversation` fails every held and handed row. Anything else asks `Live`: the process is gone → fail them; the line is listed → it stays `handed`; not listed → `held`, no line id; `Live` fails too → `held`, line id kept, and `deliver` runs again after 5 s (`s.afterFunc`).
-- **`line{started}`:** the opening line → clear `opening`; else `TakeWaiting`, publish `user_message` and `waiting`, and note the message as the turn's prompt for the judge. **`line{cancelled}`** of a row: `failed` (Task 8 adds the case of our own `cancel_queued`). An id no row has is ignored.
+- **`line{started}`:** the opening line → clear `opening`; else `TakeWaiting`, publish `user_message` and `waiting`, and note the message as the turn's prompt for the judge. **`line{cancelled}`** of a row: `failed` (Task 8 adds the case of our own `cancel_queued`). An id no row has is ignored. A `user_message` for a taken row carries its id as `waiting_id`, so the browser never matches a stored message to the list by text.
+- **A failed query** never strands a row: it arms the 5 s retry, and `deliver` first settles a row left `handed` from the state `Live` gives its line (gone process or `cancelled`: `failed`; not listed: `held`, no line id; `started` or `ended` with all events handled: taken into the transcript; else left for its events). One function, which Task 9 uses too.
 - **`process_exited`:** `FailWaiting`, then publish the list.
 - **`turn_done`/`idle` that frees the process:** if a row is `handed` or `nextWaiting` finds one, the turn stays in flight and the event is published with `Busy`, so the panel and the tab list never flash idle.
 
@@ -397,6 +399,7 @@ Split `send` into `send` (takes the conv lock) and `sendLocked`, and the renderi
 - **`line{cancelled}` while `takingBack`:** the row goes back to `held` with no line id, whichever of the event and the route's answer comes first; the other then finds no row with that line.
 - **Killed during a now:** `FailWaiting` spares `nowID`. Wait until the exit's events are handled (5 s at most), then send the now message through `sendLocked`, rendered again from `Request` with this caller, and delete its row; if that fails the row is `failed`. The send's answer is then the 201 with the stored message.
 - **Retry:** `retrying` admits one at a time (a second gets `assistant_message_not_waiting`). Render from `Request` with the caller's credentials and send with mode `next_step`; the failed row is deleted in the same step that adds the new one, or after a plain send succeeded. A refusal leaves the failed row.
+- **While a Retry's or a now-after-a-kill's message is stored and its row not yet deleted,** the row is left out of the view and of the published list (it is back when the send fails), and the message's `user_message` carries its `waiting_id`: a tab that loads in those seconds shows it once.
 
 - [ ] **Step 1: Failing handler tests:**
   - `TestAssistantHandler_Interrupt`: true, the runner got `cancel_queued` false; after `turn_done{Stopped}` the next send is a 201. With nothing running: false and no call to the runner.
@@ -423,7 +426,7 @@ Split `send` into `send` (takes the conv lock) and `sendLocked`, and the renderi
 **Interfaces (Produces):** `func (s *AssistantService) ResumeUntilReachable(ctx context.Context)`: calls `ResumeConsumers`, and on an error waits 2 s, doubling to 30 s, and tries again until it works or `ctx` ends.
 
 **Rules:**
-- **A crash in `processGone`** (the runner lost the process, so no `process_exited` comes) does what Task 7 does on that event: `FailWaiting` (sparing `nowID`), then `publishWaiting`. `stopKeyed` does the same, since its chat stays open and its consumer is gone.
+- **A crash in `processGone`** (the runner lost the process, so no `process_exited` comes) does what Task 7 does on that event: `FailWaiting` (sparing `nowID`), then `publishWaiting`. `stopKeyed` does the same, since its chat stays open and its consumer is gone. The crash's two events count in the view's `last_seq`: today they do not, so every later load gets the stored error a second time.
 - **New chat and close** delete the rows (`ResetConversation`, `ClearWaiting`) under the view lock, after the state is dropped, so a `deliver` that was waiting finds nothing.
 - **`ResumeConsumers`:** a conversation that already has a consumer counts as resumed and is not touched. For each resumed one, before its consumer starts, by the state the runner's list gives a `handed` row's line: `queued`, `started` or `ended`, the row stays as it is, since the replay brings its `line{started}` and moves it to the transcript in its place; `cancelled`, or not listed, it is `failed`. Failing a read message first would clear its line id, and the replayed `started` would find no row: the message would offer Retry and go twice. (The runner lists its last 50 finished lines, and nothing writes a line while the API is away.) A listed `queued` line no row has becomes `opening`. Then the consumer replays what was missed, and `deliver` runs. `FailWaitingElsewhere` covers every other conversation.
 - **Startup order** stays: `Recover` once, then `ResumeUntilReachable` in place of `ResumeConsumers`, but the run dispatcher must not wait for an unreachable runner: start it after the first try, as today.

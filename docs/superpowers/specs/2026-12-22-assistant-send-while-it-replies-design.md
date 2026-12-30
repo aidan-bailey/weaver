@@ -220,7 +220,7 @@ fact read.
   `held` or `handed`), `POST …/waiting/{id}/retry` (as a send answers; 409 unless `failed`).
 - **The conversation view** gains `waiting` (the list, in order), `running_tools`
   (`{tool_use_id, tool, summary}`, in start order) and `can_steer`.
-- **New events.** `user_message` carries a stored user message; `waiting` carries the whole
+- **New events.** `user_message` carries a stored user message, and the waiting message it was, if any (`waiting_id`); `waiting` carries the whole
   list. Both are snapshots a tab can apply twice without harm, so they need no place in the
   runner's sequence. `turn_done` gains `stopped`. A stopped turn always leaves a stored assistant
   message marked `interrupted`, announced like any reply: it holds the reply's text so far, or

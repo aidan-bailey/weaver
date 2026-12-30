@@ -450,6 +450,41 @@ func (r *ahtRepo) SetWaitingState(_ context.Context, id uuid.UUID, state string,
 	return nil
 }
 
+func (r *ahtRepo) PromoteWaiting(_ context.Context, conv, id uuid.UUID) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rows := r.waitingOf(conv)
+	for i := range r.waiting {
+		if m := &r.waiting[i]; m.ConversationID == conv && m.ID == id && m.State != model.AssistantWaitingFailed {
+			m.Mode, m.Position = model.AssistantModeNow, rows[0].Position-1
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// deleteWaiting deletes conv's message id if ok holds of it.
+func (r *ahtRepo) deleteWaiting(conv, id uuid.UUID, ok func(model.AssistantWaitingMessage) bool) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := len(r.waiting)
+	r.waiting = slices.DeleteFunc(r.waiting, func(m model.AssistantWaitingMessage) bool {
+		return m.ConversationID == conv && m.ID == id && ok(m)
+	})
+	return len(r.waiting) < n
+}
+
+func (r *ahtRepo) CancelWaiting(_ context.Context, conv, id uuid.UUID) (bool, error) {
+	return r.deleteWaiting(conv, id, func(m model.AssistantWaitingMessage) bool {
+		return m.State == model.AssistantWaitingFailed || m.State == model.AssistantWaitingHeld && m.LineID == nil
+	}), nil
+}
+
+func (r *ahtRepo) DeleteWaiting(_ context.Context, conv, id uuid.UUID) error {
+	r.deleteWaiting(conv, id, func(model.AssistantWaitingMessage) bool { return true })
+	return nil
+}
+
 func (r *ahtRepo) TakeWaiting(ctx context.Context, conv, line uuid.UUID) (*model.AssistantMessage, uuid.UUID, error) {
 	r.mu.Lock()
 	i := slices.IndexFunc(r.waiting, func(m model.AssistantWaitingMessage) bool {
@@ -499,6 +534,9 @@ type ahtRunner struct {
 	// onSend runs inside every SendTurn, outside mu, before it answers.
 	onSend  func(assistant.TurnRequest)
 	noSteer bool // an older runner
+	// onInterrupt is Interrupt's answer, given outside mu; nil: stopTurn's.
+	onInterrupt func(cancelQueued bool) (assistant.InterruptResult, error)
+	calls       []string // each "send <text>" and "interrupt <cancelQueued>", in order
 	// procs are the processes SendTurn started, as Live lists them after live;
 	// the events a consumer reads keep them.
 	procs map[uuid.UUID]*assistant.LiveConversation
@@ -587,7 +625,12 @@ func linesBusy(lines []assistant.LiveLine) bool {
 
 func (r *ahtRunner) SendTurn(_ context.Context, conv uuid.UUID, req assistant.TurnRequest) (assistant.TurnAccepted, error) {
 	r.mu.Lock()
+	if req.Steer && r.procs[conv] == nil {
+		r.mu.Unlock()
+		return assistant.TurnAccepted{}, assistant.ErrNoConversation // a steer starts no process
+	}
 	r.turns = append(r.turns, req)
+	r.calls = append(r.calls, "send "+req.Text)
 	sendErr, onSend := r.sendErr, r.onSend
 	r.mu.Unlock()
 	if onSend != nil {
@@ -613,6 +656,40 @@ func (r *ahtRunner) Answer(context.Context, uuid.UUID, string, assistant.Approva
 	defer r.mu.Unlock()
 	r.answers++
 	return r.answerErr
+}
+
+// stopTurn is what an interrupt does to conv's lines: the turn ends, and the
+// lines still queued are dropped with cancelQueued. Call it holding r.mu.
+func stopTurn(lines []assistant.LiveLine, cancelQueued bool) assistant.InterruptResult {
+	var res assistant.InterruptResult
+	for i := range lines {
+		switch {
+		case lines[i].State == assistant.LineStarted:
+			lines[i].State, res.Interrupted = assistant.LineEnded, true
+		case lines[i].State == assistant.LineQueued && cancelQueued:
+			lines[i].State = assistant.LineCancelled
+			res.Cancelled = append(res.Cancelled, lines[i].ID)
+		}
+	}
+	return res
+}
+
+func (r *ahtRunner) Interrupt(_ context.Context, conv uuid.UUID, cancelQueued bool) (assistant.InterruptResult, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.noSteer {
+		return assistant.InterruptResult{}, assistant.ErrSteerUnsupported
+	}
+	r.calls = append(r.calls, fmt.Sprint("interrupt ", cancelQueued))
+	if f := r.onInterrupt; f != nil {
+		r.mu.Unlock()
+		defer r.mu.Lock()
+		return f(cancelQueued)
+	}
+	if r.procs[conv] == nil {
+		return assistant.InterruptResult{}, nil
+	}
+	return stopTurn(r.procs[conv].Lines, cancelQueued), nil
 }
 
 func (r *ahtRunner) Stop(context.Context, uuid.UUID) error { return nil }
@@ -2613,7 +2690,7 @@ func (e *ahtEnv) waitTurns(t *testing.T, n int) []assistant.TurnRequest {
 			return turns[2:]
 		}
 		if len(turns) > n+2 || time.Now().After(deadline) {
-			t.Fatalf("%d turns after the opening one, want %d", len(turns)-2, n)
+			t.Fatalf("%d turns after the opening one, want %d: %+v", len(turns)-2, n, turns)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -2795,17 +2872,13 @@ func TestAssistantHandler_NextStepWaitsForTheApproval(t *testing.T) {
 	e := newAhtEnv(t, true, time.Hour)
 	e.midTurn(t)
 	e.feed(t, assistant.Event{Seq: 3, Type: assistant.EventApprovalRequested, ApprovalID: "a1", Tool: "update_items"})
-	for _, mode := range []string{"next_step", "now"} {
-		if w := e.wait(t, mode, mode); w.State != "held" {
-			t.Fatalf("%+v", w)
-		}
+	if w := e.wait(t, "then this", "next_step"); w.State != "held" {
+		t.Fatalf("%+v", w)
 	}
 	e.waitTurns(t, 0)
-	e.waitStates(t, "now held, next_step held") // now is first in the list
+	e.waitStates(t, "then this held")
 	e.feed(t, assistant.Event{Seq: 4, Type: assistant.EventApprovalResolved, ApprovalID: "a1", Outcome: assistant.OutcomeAllowed})
-	if turns := e.waitTurns(t, 1); turns[0].Text != "now" {
-		t.Fatalf("turns %+v", turns)
-	}
+	e.waitTurns(t, 1)
 }
 
 func TestAssistantHandler_ModeWithNoTurn(t *testing.T) {
@@ -2930,4 +3003,504 @@ func TestAssistantHandler_ProcessExitFailsWaiting(t *testing.T) {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 	e.waitStates(t, "one failed, two failed")
+}
+
+// --- Stop, now, cancel, retry ---
+
+// act posts one of the actions on General's waiting messages, or "interrupt".
+func (e *ahtEnv) act(action string) *httptest.ResponseRecorder {
+	return e.serve("POST", ahtBase+"/conversation/"+action, "", e.admin)
+}
+
+func waitingAction(w service.AssistantWaitingView, action string) string {
+	return "waiting/" + w.ID.String() + "/" + action
+}
+
+// stop interrupts General and returns the answer.
+func (e *ahtEnv) stop(t *testing.T) bool {
+	t.Helper()
+	w := e.act("interrupt")
+	var resp struct {
+		Data map[string]bool `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("interrupt: %d %s", w.Code, w.Body)
+	}
+	got, ok := resp.Data["interrupted"]
+	if !ok {
+		t.Fatalf("interrupt: %s", w.Body)
+	}
+	return got
+}
+
+// setOnInterrupt sets what the runner does for an interrupt.
+func (e *ahtEnv) setOnInterrupt(f func(cancelQueued bool) (assistant.InterruptResult, error)) {
+	e.runner.mu.Lock()
+	defer e.runner.mu.Unlock()
+	e.runner.onInterrupt = f
+}
+
+// interrupted is the runner's own answer to an interrupt of General.
+func (e *ahtEnv) interrupted(cancelQueued bool) assistant.InterruptResult {
+	e.runner.mu.Lock()
+	defer e.runner.mu.Unlock()
+	return stopTurn(e.runner.procs[e.admin.UserID].Lines, cancelQueued)
+}
+
+// callsCopy is what the runner was asked after midTurn's own two sends.
+func (e *ahtEnv) callsCopy() []string {
+	e.runner.mu.Lock()
+	defer e.runner.mu.Unlock()
+	return slices.Clone(e.runner.calls[2:])
+}
+
+func (e *ahtEnv) wantCalls(t *testing.T, want ...string) {
+	t.Helper()
+	if got := e.callsCopy(); !slices.Equal(got, want) {
+		t.Fatalf("the runner was asked %q, want %q", got, want)
+	}
+}
+
+func wantKey(t *testing.T, w *httptest.ResponseRecorder, key string) {
+	t.Helper()
+	if w.Code != http.StatusConflict || errorKeyOf(t, w) != key {
+		t.Fatalf("%d %s, want %s", w.Code, w.Body, key)
+	}
+}
+
+// stoppedTurn is the end of a stopped turn, as events seq and seq+1.
+func stoppedTurn(seq int64) []assistant.Event {
+	return []assistant.Event{{Seq: seq, Type: assistant.EventTextDone, Stopped: true}, {Seq: seq + 1, Type: assistant.EventTurnDone, Stopped: true}}
+}
+
+// exit lets go of General's process and reports it as event seq, in one step.
+func (e *ahtEnv) exit(seq int64) {
+	e.runner.mu.Lock()
+	delete(e.runner.procs, e.admin.UserID)
+	e.runner.mu.Unlock()
+	e.runner.stream <- assistant.Event{Seq: seq, Type: assistant.EventProcessExited}
+}
+
+// failedOnes is a chat whose process ended before it read texts, and what they
+// were on the list.
+func (e *ahtEnv) failedOnes(t *testing.T, texts ...string) []service.AssistantWaitingView {
+	t.Helper()
+	e.midTurn(t)
+	want := make([]string, len(texts))
+	for i, text := range texts {
+		e.wait(t, text, "when_finished")
+		want[i] = text + " failed"
+	}
+	// The runner lets go of a crashed process before it tells of it: no delivery
+	// may find it free in between.
+	e.runner.mu.Lock()
+	delete(e.runner.procs, e.admin.UserID)
+	e.runner.mu.Unlock()
+	e.runner.stream <- assistant.Event{Seq: 3, Type: assistant.EventError, Code: assistant.ErrCodeClaudeCrashed}
+	e.runner.stream <- assistant.Event{Seq: 4, Type: assistant.EventTurnDone}
+	e.exit(5)
+	e.waitTurns(t, 0)
+	e.waitStates(t, strings.Join(want, ", "))
+	return e.waitView(t, "an idle chat", func(v service.AssistantConversationView) bool { return !v.TurnInFlight }).Waiting
+}
+
+func TestAssistantHandler_Interrupt(t *testing.T) {
+	e := newAhtEnv(t, true, time.Hour)
+	if e.stop(t) {
+		t.Fatal("a chat with no turn was interrupted")
+	}
+	e.secondTab(t)
+	if e.stop(t) || len(e.runner.calls) != 1 {
+		t.Fatalf("with nothing running the runner was asked %q", e.runner.calls)
+	}
+	e.feed(t, lineStarted(2, e.say(t, "opening").ID.String()))
+	if !e.stop(t) {
+		t.Fatal("not interrupted")
+	}
+	e.wantCalls(t, "interrupt false")
+	v := e.feed(t, stoppedTurn(3)...)
+	if last := v.Messages[len(v.Messages)-1]; v.TurnInFlight || !strings.Contains(string(last.Content), `"interrupted":true`) {
+		t.Fatalf("view %+v, last %s", v, last.Content)
+	}
+	if w := e.post("next", ""); w.Code != http.StatusCreated {
+		t.Fatalf("the next send: %d %s", w.Code, w.Body)
+	}
+}
+
+// Stop leaves what waits: a handed line starts by itself, and the rest follow.
+func TestAssistantHandler_InterruptLetsTheListGoIn(t *testing.T) {
+	e := newAhtEnv(t, true, time.Hour)
+	e.midTurn(t)
+	e.wait(t, "one", "next_step")
+	one := e.waitTurns(t, 1)[0]
+	e.wait(t, "two", "when_finished")
+	if !e.stop(t) {
+		t.Fatal("not interrupted")
+	}
+	e.waitStates(t, "one handed, two held")
+	evs := stoppedTurn(3)
+	evs[1].Busy = true
+	e.feed(t, append(evs, lineStarted(5, one.LineID), assistant.Event{Seq: 6, Type: assistant.EventTurnDone})...)
+	e.waitTurns(t, 2)
+	e.wantCalls(t, "send one", "interrupt false", "send two")
+}
+
+func TestAssistantHandler_InterruptFails(t *testing.T) {
+	e := newAhtEnv(t, true, time.Hour)
+	e.midTurn(t)
+	e.setOnInterrupt(func(bool) (assistant.InterruptResult, error) {
+		return assistant.InterruptResult{}, assistant.ErrRunnerUnreachable
+	})
+	if w := e.act("interrupt"); w.Code != http.StatusServiceUnavailable || errorKeyOf(t, w) != "assistant_runner_unreachable" {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	e.setOnInterrupt(nil)
+	if !e.stop(t) { // the failed one is over
+		t.Fatal("not interrupted")
+	}
+	e.wantCalls(t, "interrupt false", "interrupt false")
+}
+
+func TestAssistantHandler_InterruptCancelsTheApproval(t *testing.T) {
+	e := newAhtEnv(t, true, time.Hour)
+	e.midTurn(t)
+	v := e.feed(t, assistant.Event{Seq: 3, Type: assistant.EventApprovalRequested, ApprovalID: "a1", Tool: "update_items"})
+	if len(v.PendingApprovals) != 1 {
+		t.Fatalf("pending %+v", v.PendingApprovals)
+	}
+	if !e.stop(t) {
+		t.Fatal("not interrupted")
+	}
+	v = e.feed(t, append([]assistant.Event{{Seq: 4, Type: assistant.EventApprovalResolved, ApprovalID: "a1", Outcome: assistant.OutcomeCancelled}}, stoppedTurn(5)...)...)
+	if len(v.PendingApprovals) != 0 || v.TurnInFlight {
+		t.Fatalf("view %+v", v)
+	}
+}
+
+// The runner is asked in this order: the interrupt, the now line, then the
+// rest in theirs, the line the interrupt dropped under a new id. The event that
+// tells of the dropped line comes before or after the interrupt's answer.
+func TestAssistantHandler_NowMidTurn(t *testing.T) {
+	for _, eventFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the event first %v", eventFirst), func(t *testing.T) {
+			e := newAhtEnv(t, true, time.Hour)
+			tab := e.midTurn(t)
+			e.wait(t, "step", "next_step")
+			dropped := e.waitTurns(t, 1)[0].LineID
+			e.wait(t, "last", "when_finished")
+			gone := assistant.Event{Seq: 3, Type: assistant.EventLine, LineID: dropped, State: assistant.LineCancelled}
+			e.setOnInterrupt(func(cancelQueued bool) (assistant.InterruptResult, error) {
+				res := e.interrupted(cancelQueued)
+				if eventFirst {
+					e.feed(t, gone)
+				}
+				return res, nil
+			})
+			if w := e.wait(t, "at once", "now"); w.State != "handed" || w.Mode != "now" {
+				t.Fatalf("answered %+v", w)
+			}
+			e.waitStates(t, "at once handed, step held, last held")
+			if !eventFirst {
+				e.feed(t, gone)
+				e.waitStates(t, "at once handed, step held, last held")
+			}
+			e.feed(t, append(stoppedTurn(4), lineStarted(6, e.waitTurns(t, 2)[1].LineID))...)
+			step := e.waitTurns(t, 3)[2]
+			if step.LineID == dropped {
+				t.Fatal("the dropped line was written again under its id")
+			}
+			e.feed(t, lineStarted(7, step.LineID), assistant.Event{Seq: 8, Type: assistant.EventTurnDone})
+			e.waitTurns(t, 4)
+			e.wantCalls(t, "send step", "interrupt true", "send at once", "send step", "send last")
+			for _, ws := range waitingEvents(t, eventsUntil(t, tab, 8)) {
+				if strings.Contains(ws, "failed") {
+					t.Fatalf("published %q", ws)
+				}
+			}
+		})
+	}
+}
+
+func TestAssistantHandler_SecondNow(t *testing.T) {
+	e := newAhtEnv(t, true, time.Hour)
+	e.midTurn(t)
+	e.setOnInterrupt(func(cancelQueued bool) (assistant.InterruptResult, error) {
+		if w := e.wait(t, "second", "now"); w.State != "held" {
+			t.Errorf("the second was answered %+v", w)
+		}
+		return e.interrupted(cancelQueued), nil
+	})
+	if w := e.wait(t, "first", "now"); w.State != "held" {
+		t.Fatalf("the first was answered %+v", w)
+	}
+	second := e.waitTurns(t, 1)[0]
+	e.feed(t, append(stoppedTurn(3), lineStarted(5, second.LineID))...)
+	e.waitTurns(t, 2)
+	e.wantCalls(t, "interrupt true", "send second", "send first")
+}
+
+func TestAssistantHandler_StopWhileNowIsOut(t *testing.T) {
+	e := newAhtEnv(t, true, time.Hour)
+	e.midTurn(t)
+	e.setOnInterrupt(func(cancelQueued bool) (assistant.InterruptResult, error) {
+		if !e.stop(t) {
+			t.Error("the stop was answered false")
+		}
+		return e.interrupted(cancelQueued), nil
+	})
+	e.wait(t, "at once", "now")
+	e.waitTurns(t, 1)
+	e.wantCalls(t, "interrupt true", "send at once")
+}
+
+func TestAssistantHandler_SendWaitingNow(t *testing.T) {
+	e := newAhtEnv(t, true, time.Hour)
+	e.midTurn(t)
+	e.wait(t, "one", "when_finished")
+	two := e.wait(t, "two", "when_finished")
+	if w := e.act(waitingAction(two, "now")); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"data":{}}` {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	v := e.waitStates(t, "two handed, one held")
+	if v.Waiting[0].Mode != "now" {
+		t.Fatalf("%+v", v.Waiting[0])
+	}
+	line := e.waitTurns(t, 1)[0].LineID
+	e.wantCalls(t, "interrupt true", "send two")
+	// A second click, with the message on its way: it doesn't stop its own turn.
+	if w := e.act(waitingAction(two, "now")); w.Code != http.StatusOK {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	e.feed(t, append(stoppedTurn(3), lineStarted(5, line))...)
+	wantKey(t, e.act(waitingAction(two, "now")), "assistant_message_not_waiting")
+	e.wantCalls(t, "interrupt true", "send two")
+}
+
+func TestAssistantHandler_CancelWaiting(t *testing.T) {
+	e := newAhtEnv(t, true, time.Hour)
+	tab := e.midTurn(t)
+	one := e.wait(t, "one", "next_step")
+	e.waitTurns(t, 1)
+	two := e.wait(t, "two", "when_finished")
+	if w := e.act(waitingAction(two, "cancel")); w.Code != http.StatusNoContent {
+		t.Fatalf("a held one: %d %s", w.Code, w.Body)
+	}
+	e.waitStates(t, "one handed")
+	wantKey(t, e.act(waitingAction(two, "cancel")), "assistant_message_not_held")
+	wantKey(t, e.act(waitingAction(one, "cancel")), "assistant_message_not_held")
+	line := e.waitTurns(t, 1)[0].LineID
+	if v := e.feed(t, lineStarted(3, line), assistant.Event{Seq: 4, Type: assistant.EventTurnDone}); v.TurnInFlight {
+		t.Fatal("the chat stays busy for a cancelled message")
+	}
+	e.waitTurns(t, 1)
+	if ws := waitingEvents(t, eventsUntil(t, tab, 4)); !slices.Contains(ws, "one handed") {
+		t.Fatalf("lists %q", ws)
+	}
+
+	e = newAhtEnv(t, true, time.Hour)
+	failed := e.failedOnes(t, "one")[0]
+	if w := e.act(waitingAction(failed, "cancel")); w.Code != http.StatusNoContent {
+		t.Fatalf("a failed one: %d %s", w.Code, w.Body)
+	}
+	e.waitStates(t, "")
+}
+
+func TestAssistantHandler_RetryWaiting(t *testing.T) {
+	t.Run("an idle chat", func(t *testing.T) {
+		e := newAhtEnv(t, true, time.Hour)
+		failed := e.failedOnes(t, "one", "two")
+		stream, stop := startStream(t, e.router(e.admin), 0, "?after=5")
+		defer stop()
+		e.runner.onSend = func(assistant.TurnRequest) {
+			// A tab that loads while the message is on its way sees it once.
+			v := e.view(t)
+			if n := len(v.Messages); waitingStates(v.Waiting) != "two failed" || !strings.Contains(string(v.Messages[n-1].Content), `"one"`) {
+				t.Errorf("waiting %q, the last message %s", waitingStates(v.Waiting), v.Messages[n-1].Content)
+			}
+			wantKey(t, e.act(waitingAction(failed[0], "cancel")), "assistant_message_not_held")
+		}
+		w := e.act(waitingAction(failed[0], "retry"))
+		var resp struct {
+			Data model.AssistantMessage `json:"data"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &resp)
+		if w.Code != http.StatusCreated || resp.Data.Role != model.AssistantRoleUser {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		if got := e.waitTurns(t, 1)[0]; got.Text != "one" || got.Steer || got.WeaverAPIKey == "" || got.LineID != resp.Data.ID.String() {
+			t.Fatalf("turn %+v", got)
+		}
+		v := e.feed(t, lineStarted(6, resp.Data.ID.String()))
+		if waitingStates(v.Waiting) != "two failed" || v.Messages[len(v.Messages)-1].ID != resp.Data.ID {
+			t.Fatalf("view %+v", v)
+		}
+		for _, ev := range eventsUntil(t, stream, 6) {
+			if ev.Type == assistant.EventUserMessage && ev.WaitingID != failed[0].ID.String() {
+				t.Fatalf("announced as the waiting message %q", ev.WaitingID)
+			}
+		}
+		wantKey(t, e.act(waitingAction(failed[0], "retry")), "assistant_message_not_waiting")
+	})
+	t.Run("a busy chat", func(t *testing.T) {
+		e := newAhtEnv(t, true, time.Hour)
+		failed := e.failedOnes(t, "one")[0]
+		e.feed(t, lineStarted(6, e.say(t, "meanwhile").ID.String()))
+		w := e.act(waitingAction(failed, "retry"))
+		if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"mode":"next_step"`) {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		e.waitStates(t, "one handed")
+		if got := e.waitTurns(t, 2)[1]; got.Text != "one" || !got.Steer {
+			t.Fatalf("turn %+v", got)
+		}
+	})
+	t.Run("not a failed one", func(t *testing.T) {
+		e := newAhtEnv(t, true, time.Hour)
+		e.midTurn(t)
+		wantKey(t, e.act(waitingAction(e.wait(t, "one", "when_finished"), "retry")), "assistant_message_not_waiting")
+		wantKey(t, e.act("waiting/"+uuid.NewString()+"/retry"), "assistant_message_not_waiting")
+	})
+	t.Run("the runner refuses", func(t *testing.T) {
+		e := newAhtEnv(t, true, time.Hour)
+		failed := e.failedOnes(t, "one")[0]
+		e.runner.sendErr = assistant.ErrAPIKeyMissing
+		wantKey(t, e.act(waitingAction(failed, "retry")), "assistant_api_key_missing")
+		if v := e.waitStates(t, "one failed"); len(v.Messages) != 3 || v.TurnInFlight { // the two of midTurn and the crash
+			t.Fatalf("view %+v", v)
+		}
+	})
+}
+
+func TestAssistantHandler_RetryTwice(t *testing.T) {
+	e := newAhtEnv(t, true, time.Hour)
+	failed := e.failedOnes(t, "one")[0]
+	e.runner.onSend = func(assistant.TurnRequest) {
+		wantKey(t, e.act(waitingAction(failed, "retry")), "assistant_message_not_waiting")
+	}
+	if w := e.act(waitingAction(failed, "retry")); w.Code != http.StatusCreated {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	e.waitTurns(t, 1)
+}
+
+func TestAssistantHandler_NowAfterAKill(t *testing.T) {
+	// The runner kills the process, which has read none of what waits.
+	kill := func(e *ahtEnv) {
+		e.setOnInterrupt(func(bool) (assistant.InterruptResult, error) {
+			for _, ev := range stoppedTurn(4) {
+				e.runner.stream <- ev
+			}
+			e.exit(6)
+			return assistant.InterruptResult{Interrupted: true, Killed: true}, nil
+		})
+	}
+	begin := func(t *testing.T) (*ahtEnv, service.AssistantWaitingView) {
+		t.Helper()
+		e := newAhtEnv(t, true, time.Hour)
+		e.midTurn(t)
+		e.feed(t, assistant.Event{Seq: 3, Type: assistant.EventSession, SessionID: "s1"})
+		e.wait(t, "step", "next_step")
+		e.waitTurns(t, 1)
+		last := e.wait(t, "last", "when_finished")
+		kill(e)
+		return e, last
+	}
+	// check checks the turn that text began on a new process.
+	check := func(t *testing.T, e *ahtEnv, text, rest string) {
+		t.Helper()
+		got := e.waitTurns(t, 2)[1]
+		if got.Text != text || got.Steer || got.ResumeSessionID != "s1" || got.WeaverAPIKey == "" {
+			t.Fatalf("turn %+v", got)
+		}
+		v := e.waitStates(t, rest)
+		if last := v.Messages[len(v.Messages)-1]; !v.TurnInFlight || last.ID.String() != got.LineID || !strings.Contains(string(last.Content), text) {
+			t.Fatalf("view %+v, the last message %s", v, last.Content)
+		}
+	}
+	t.Run("a send", func(t *testing.T) {
+		e, _ := begin(t)
+		w := e.post("at once", "now")
+		if w.Code != http.StatusCreated || !strings.Contains(w.Body.String(), `"role":"user"`) {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		check(t, e, "at once", "step failed, last failed")
+	})
+	t.Run("a waiting message", func(t *testing.T) {
+		e, last := begin(t)
+		if w := e.act(waitingAction(last, "now")); w.Code != http.StatusOK {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		check(t, e, "last", "step failed")
+	})
+	t.Run("the send fails", func(t *testing.T) {
+		e, _ := begin(t)
+		e.runner.mu.Lock()
+		e.runner.sendErr = assistant.ErrAPIKeyMissing
+		e.runner.mu.Unlock()
+		if w := e.wait(t, "at once", "now"); w.State != "failed" {
+			t.Fatalf("answered %+v", w)
+		}
+		if v := e.waitStates(t, "at once failed, step failed, last failed"); v.TurnInFlight {
+			t.Fatal("the chat stays busy")
+		}
+	})
+}
+
+func TestAssistantHandler_SteerDuringARun(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	ctx := context.Background()
+	conv, err := e.h.svc.EnsureRunChat(ctx, e.admin.UserID, ahtItemID(5), ahtAssistantAgentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := &model.AssistantWaitingMessage{ConversationID: conv, UserID: e.admin.UserID, Mode: model.AssistantModeNextStep,
+		State: model.AssistantWaitingFailed, Content: json.RawMessage(`{"text":"old"}`), Request: json.RawMessage(`{"text":"old"}`)}
+	_ = e.repo.AddWaiting(ctx, failed, false)
+	if err := e.h.svc.StartRun(ctx, conv, service.AssistantRunTurn{RunID: uuid.New(), User: e.admin, Text: "triage it"}); err != nil {
+		t.Fatal(err)
+	}
+	path := ahtBase + "/conversations/" + conv.String()
+	row := path + "/waiting/" + failed.ID.String()
+	for _, target := range []string{path + "/interrupt", row + "/now", row + "/retry"} {
+		wantKey(t, e.serve("POST", target, "", e.admin), "assistant_steer_unavailable")
+	}
+	if w := e.serve("POST", row+"/cancel", "", e.admin); w.Code != http.StatusNoContent {
+		t.Fatalf("dismissing a failed message: %d %s", w.Code, w.Body)
+	}
+	if got := e.runner.calls; len(got) != 1 { // the run's own turn
+		t.Fatalf("the runner was asked %q", got)
+	}
+}
+
+func TestAssistantHandler_SteerWithAnOldRunner(t *testing.T) {
+	e := newAhtEnv(t, true, time.Hour)
+	e.midTurn(t)
+	one := e.wait(t, "one", "when_finished")
+	e.runner.mu.Lock()
+	e.runner.noSteer = true
+	e.runner.mu.Unlock()
+	for _, action := range []string{"interrupt", waitingAction(one, "now"), waitingAction(one, "retry")} {
+		wantKey(t, e.act(action), "assistant_steer_unavailable")
+	}
+	e.waitStates(t, "one held")
+}
+
+func TestAssistantHandler_WaitingActionGuards(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	other := &model.AuthInfo{UserID: uuid.New(), Email: "bob@example.test", GlobalRole: model.RoleAdmin}
+	tab := e.createTemp(t, e.admin)
+	path := ahtBase + "/conversations/" + tab.ID.String()
+	for _, action := range []string{"cancel", "now", "retry"} {
+		for _, base := range []string{ahtBase + "/conversation", path} {
+			if w := e.serve("POST", base+"/waiting/nope/"+action, "", e.admin); w.Code != http.StatusBadRequest {
+				t.Errorf("%s with no uuid: %d %s", action, w.Code, w.Body)
+			}
+		}
+		if w := e.serve("POST", path+"/waiting/"+uuid.NewString()+"/"+action, "", other); w.Code != http.StatusNotFound {
+			t.Errorf("%s in another's chat: %d %s", action, w.Code, w.Body)
+		}
+	}
+	if w := e.serve("POST", path+"/interrupt", "", other); w.Code != http.StatusNotFound {
+		t.Errorf("an interrupt of another's chat: %d %s", w.Code, w.Body)
+	}
 }

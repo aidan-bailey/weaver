@@ -50,8 +50,9 @@ const deleteWaitingQuery = `DELETE FROM assistant_waiting_messages WHERE convers
 const takeWaitingQuery = `DELETE FROM assistant_waiting_messages WHERE conversation_id = $1 AND line_id = $2
 	RETURNING id, user_id, content`
 
-// failWaitingQuery fails a chat's held and handed messages but one. A failed
-// row has no line id: it is never "maybe written".
+// failWaitingQuery fails a chat's held and handed messages but one, and clears
+// their line ids. A failed row has one only after a Retry whose write got no
+// answer, for the take if that line is reported started after all.
 const failWaitingQuery = `UPDATE assistant_waiting_messages SET state = 'failed', line_id = NULL
 	WHERE conversation_id = $1 AND state IN ('held', 'handed') AND id <> $2`
 

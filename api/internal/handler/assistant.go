@@ -47,6 +47,10 @@ func (h *AssistantHandler) Routes(r chi.Router) {
 	r.Get("/tags", h.Tags)
 	r.Get("/agents", h.Agents)
 	r.Post("/conversation/approvals/{approvalId}", h.Answer)
+	r.Post("/conversation/interrupt", h.Interrupt)
+	r.Post("/conversation/waiting/{waitingId}/cancel", h.CancelWaiting)
+	r.Post("/conversation/waiting/{waitingId}/now", h.SendWaitingNow)
+	r.Post("/conversation/waiting/{waitingId}/retry", h.RetryWaiting)
 
 	// The General routes above are the pre-tabs API; the routes below take any
 	// conversation by ID. The item routes come first so "items" never reads as
@@ -62,6 +66,10 @@ func (h *AssistantHandler) Routes(r chi.Router) {
 	r.Post("/conversations/{conversationId}/messages", h.SendByID)
 	r.Get("/conversations/{conversationId}/stream", h.StreamByID)
 	r.Post("/conversations/{conversationId}/approvals/{approvalId}", h.AnswerByID)
+	r.Post("/conversations/{conversationId}/interrupt", h.InterruptByID)
+	r.Post("/conversations/{conversationId}/waiting/{waitingId}/cancel", h.CancelWaitingByID)
+	r.Post("/conversations/{conversationId}/waiting/{waitingId}/now", h.SendWaitingNowByID)
+	r.Post("/conversations/{conversationId}/waiting/{waitingId}/retry", h.RetryWaitingByID)
 	r.Post("/conversations/{conversationId}/close", h.Close)
 }
 
@@ -252,11 +260,106 @@ func (h *AssistantHandler) send(w http.ResponseWriter, r *http.Request, conv uui
 		handleAssistantError(w, r, err, "assistant send")
 		return
 	}
+	writeSendResult(w, res)
+}
+
+// writeSendResult answers a send, or a retry of one.
+func writeSendResult(w http.ResponseWriter, res *service.AssistantSendResult) {
 	if res.Waiting != nil {
 		writeData(w, http.StatusAccepted, res.Waiting)
 		return
 	}
 	writeData(w, http.StatusCreated, res.Message)
+}
+
+// Interrupt handles POST /api/v1/assistant/conversation/interrupt: it stops the
+// running turn. interrupted is false when none ran.
+func (h *AssistantHandler) Interrupt(w http.ResponseWriter, r *http.Request) {
+	h.withGeneral(h.interrupt)(w, r)
+}
+
+// InterruptByID handles POST /api/v1/assistant/conversations/{conversationId}/interrupt.
+func (h *AssistantHandler) InterruptByID(w http.ResponseWriter, r *http.Request) {
+	withConversationID(h.interrupt)(w, r)
+}
+
+func (h *AssistantHandler) interrupt(w http.ResponseWriter, r *http.Request, conv uuid.UUID) {
+	interrupted, err := h.svc.Interrupt(r.Context(), model.AuthInfoFromContext(r.Context()), conv)
+	if err != nil {
+		handleAssistantError(w, r, err, "assistant interrupt")
+		return
+	}
+	writeData(w, http.StatusOK, struct {
+		Interrupted bool `json:"interrupted"`
+	}{interrupted})
+}
+
+// withWaitingID adapts a handler body that takes a conversation ID and a waiting
+// message's to one that takes the first, reading the other from {waitingId}.
+func withWaitingID(f func(w http.ResponseWriter, r *http.Request, conv, id uuid.UUID)) func(http.ResponseWriter, *http.Request, uuid.UUID) {
+	return func(w http.ResponseWriter, r *http.Request, conv uuid.UUID) {
+		if id, ok := parseUUIDParam(w, r, "waitingId", "waitingId must be a waiting message id"); ok {
+			f(w, r, conv, id)
+		}
+	}
+}
+
+// CancelWaiting handles POST /api/v1/assistant/conversation/waiting/{waitingId}/cancel:
+// it takes back a message Claude Code doesn't have, or dismisses a failed one.
+func (h *AssistantHandler) CancelWaiting(w http.ResponseWriter, r *http.Request) {
+	h.withGeneral(withWaitingID(h.cancelWaiting))(w, r)
+}
+
+// CancelWaitingByID handles POST /api/v1/assistant/conversations/{conversationId}/waiting/{waitingId}/cancel.
+func (h *AssistantHandler) CancelWaitingByID(w http.ResponseWriter, r *http.Request) {
+	withConversationID(withWaitingID(h.cancelWaiting))(w, r)
+}
+
+func (h *AssistantHandler) cancelWaiting(w http.ResponseWriter, r *http.Request, conv, id uuid.UUID) {
+	if err := h.svc.CancelWaiting(r.Context(), model.AuthInfoFromContext(r.Context()), conv, id); err != nil {
+		handleAssistantError(w, r, err, "assistant cancel waiting message")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// SendWaitingNow handles POST /api/v1/assistant/conversation/waiting/{waitingId}/now:
+// it stops the running turn, and the message goes next.
+func (h *AssistantHandler) SendWaitingNow(w http.ResponseWriter, r *http.Request) {
+	h.withGeneral(withWaitingID(h.sendWaitingNow))(w, r)
+}
+
+// SendWaitingNowByID handles POST /api/v1/assistant/conversations/{conversationId}/waiting/{waitingId}/now.
+func (h *AssistantHandler) SendWaitingNowByID(w http.ResponseWriter, r *http.Request) {
+	withConversationID(withWaitingID(h.sendWaitingNow))(w, r)
+}
+
+func (h *AssistantHandler) sendWaitingNow(w http.ResponseWriter, r *http.Request, conv, id uuid.UUID) {
+	if err := h.svc.SendWaitingNow(r.Context(), model.AuthInfoFromContext(r.Context()), conv, id); err != nil {
+		handleAssistantError(w, r, err, "assistant send waiting message now")
+		return
+	}
+	writeData(w, http.StatusOK, struct{}{})
+}
+
+// RetryWaiting handles POST /api/v1/assistant/conversation/waiting/{waitingId}/retry:
+// it sends a failed message again and answers as Send does.
+func (h *AssistantHandler) RetryWaiting(w http.ResponseWriter, r *http.Request) {
+	h.withGeneral(withWaitingID(h.retryWaiting))(w, r)
+}
+
+// RetryWaitingByID handles POST /api/v1/assistant/conversations/{conversationId}/waiting/{waitingId}/retry.
+func (h *AssistantHandler) RetryWaitingByID(w http.ResponseWriter, r *http.Request) {
+	withConversationID(withWaitingID(h.retryWaiting))(w, r)
+}
+
+func (h *AssistantHandler) retryWaiting(w http.ResponseWriter, r *http.Request, conv, id uuid.UUID) {
+	res, err := h.svc.RetryWaiting(r.Context(), model.AuthInfoFromContext(r.Context()), conv, id)
+	if err != nil {
+		handleAssistantError(w, r, err, "assistant retry waiting message")
+		return
+	}
+	writeSendResult(w, res)
 }
 
 type assistantAnswerRequest struct {

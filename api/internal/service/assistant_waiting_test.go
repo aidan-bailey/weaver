@@ -796,6 +796,13 @@ func (r *waitingFailRepo) TakeWaiting(ctx context.Context, conv, line uuid.UUID)
 	return r.asvRepo.TakeWaiting(ctx, conv, line)
 }
 
+func (r *waitingFailRepo) DeleteWaiting(ctx context.Context, conv, id uuid.UUID) error {
+	if err := r.err("delete"); err != nil {
+		return err
+	}
+	return r.asvRepo.DeleteWaiting(ctx, conv, id)
+}
+
 func (r *waitingFailRepo) FailWaiting(ctx context.Context, conv, except uuid.UUID) (bool, error) {
 	if err := r.err("fail"); err != nil {
 		return false, err

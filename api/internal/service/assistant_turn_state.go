@@ -32,6 +32,7 @@ type openingLine struct {
 	line      uuid.UUID
 	message   *model.AssistantMessage
 	announced bool
+	waiting   uuid.UUID // the waiting message it was, else uuid.Nil
 }
 
 // The assistantState methods below are called holding AssistantService.mu.
@@ -95,10 +96,10 @@ func (st *assistantState) finishTool(toolUseID string) string {
 	return summary
 }
 
-// openedBy follows the opening line through ev: it returns the line's message
+// openedBy follows the opening line through ev: it returns the line, to announce,
 // when ev is the first event of its turn and nobody has announced it, and lets
 // go of a line that has started or never will.
-func (st *assistantState) openedBy(ev assistant.Event) *model.AssistantMessage {
+func (st *assistantState) openedBy(ev assistant.Event) *openingLine {
 	o := st.opening
 	if o == nil {
 		return nil
@@ -118,7 +119,7 @@ func (st *assistantState) openedBy(ev assistant.Event) *model.AssistantMessage {
 		return nil
 	}
 	o.announced = true
-	return o.message
+	return o
 }
 
 // freeProcess is st.freeProcess for conv, whose state st is, with the judgement
@@ -147,12 +148,14 @@ func (s *AssistantService) publishUserMessage(conv uuid.UUID, m *model.Assistant
 
 // unsend undoes the claim of a send that failed: the turn gen of conv, run's
 // mark on it, and the message o, which leaves the transcript unless its turn
-// may have begun all the same: it is announced, and the runner did not refuse
-// it. With refused it goes even when announced, since the runner never took its
-// line: the event that announced it was an earlier turn's, one still running
-// after its own send failed. o is nil when the send failed before storing one.
-// Call it holding the conv lock.
-func (s *AssistantService) unsend(ctx context.Context, conv uuid.UUID, st *assistantState, gen int, run *assistantRunMark, o *openingLine, refused bool) {
+// may have begun all the same: it is announced, and err, the runner's, is no
+// answer. A refused one goes even when announced, since the runner never took its
+// line: the event that announced it was an earlier turn's, one still running after
+// its own send failed. A waiting message that was sent again is back on the list
+// when its message goes, and off it for good when that stays. o is nil when the
+// send failed before storing one, and err when the runner took nothing because it
+// was not asked. Call it holding the conv lock.
+func (s *AssistantService) unsend(ctx context.Context, conv uuid.UUID, st *assistantState, gen int, run *assistantRunMark, o *openingLine, err error) {
 	view := s.viewLock(conv)
 	view.Lock()
 	defer view.Unlock()
@@ -164,13 +167,25 @@ func (s *AssistantService) unsend(ctx context.Context, conv uuid.UUID, st *assis
 	if st.run == run {
 		st.run = nil
 	}
-	remove := o != nil && (refused || !o.announced)
+	inDoubt := err != nil && !assistant.Answered(err)
+	remove := o != nil && !(inDoubt && o.announced)
 	s.mu.Unlock()
-	if !remove {
+	if o == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), assistantUnsendTimeout)
 	defer cancel()
+	if o.waiting != uuid.Nil {
+		if remove {
+			s.relist(ctx, conv, o.waiting, o.line, inDoubt)
+		} else {
+			s.dropWaiting(ctx, conv, o.waiting)
+		}
+		defer s.publishWaiting(ctx, conv)
+	}
+	if !remove {
+		return
+	}
 	if err := s.repo.DeleteMessage(ctx, conv, o.message.ID); err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("conversation_id", conv.String()).Str("message_id", o.message.ID.String()).
 			Msg("deleting an assistant message whose send failed")

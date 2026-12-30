@@ -472,6 +472,41 @@ func (r *asvRepo) SetWaitingState(_ context.Context, id uuid.UUID, state string,
 	return nil
 }
 
+func (r *asvRepo) PromoteWaiting(_ context.Context, conv, id uuid.UUID) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rows := r.waitingOf(conv)
+	for i := range r.waiting {
+		if m := &r.waiting[i]; m.ConversationID == conv && m.ID == id && m.State != model.AssistantWaitingFailed {
+			m.Mode, m.Position = model.AssistantModeNow, rows[0].Position-1
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// deleteWaiting deletes conv's message id if ok holds of it.
+func (r *asvRepo) deleteWaiting(conv, id uuid.UUID, ok func(model.AssistantWaitingMessage) bool) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := len(r.waiting)
+	r.waiting = slices.DeleteFunc(r.waiting, func(m model.AssistantWaitingMessage) bool {
+		return m.ConversationID == conv && m.ID == id && ok(m)
+	})
+	return len(r.waiting) < n
+}
+
+func (r *asvRepo) CancelWaiting(_ context.Context, conv, id uuid.UUID) (bool, error) {
+	return r.deleteWaiting(conv, id, func(m model.AssistantWaitingMessage) bool {
+		return m.State == model.AssistantWaitingFailed || m.State == model.AssistantWaitingHeld && m.LineID == nil
+	}), nil
+}
+
+func (r *asvRepo) DeleteWaiting(_ context.Context, conv, id uuid.UUID) error {
+	r.deleteWaiting(conv, id, func(model.AssistantWaitingMessage) bool { return true })
+	return nil
+}
+
 func (r *asvRepo) TakeWaiting(ctx context.Context, conv, line uuid.UUID) (*model.AssistantMessage, uuid.UUID, error) {
 	r.mu.Lock()
 	i := slices.IndexFunc(r.waiting, func(m model.AssistantWaitingMessage) bool {
@@ -542,6 +577,9 @@ type asvRunner struct {
 	afterLive func()
 	liveCalls int
 	noSteer   bool // an older runner
+	// onInterrupt is Interrupt's answer, given outside mu; nil: stopTurn's.
+	onInterrupt func(cancelQueued bool) (assistant.InterruptResult, error)
+	interrupts  []bool // cancelQueued of each Interrupt
 	// lines and lastSeq are what Live reports of each conversation. SendTurn and
 	// the events a consumer reads keep them; a test may set them.
 	lines   map[uuid.UUID][]assistant.LiveLine
@@ -717,6 +755,37 @@ func (r *asvRunner) answersCopy() []asvAnswer {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]asvAnswer(nil), r.answers...)
+}
+
+// stopTurn is what an interrupt does to conv's lines: the turn ends, and the
+// lines still queued are dropped with cancelQueued. Call it holding r.mu.
+func stopTurn(lines []assistant.LiveLine, cancelQueued bool) assistant.InterruptResult {
+	var res assistant.InterruptResult
+	for i := range lines {
+		switch {
+		case lines[i].State == assistant.LineStarted:
+			lines[i].State, res.Interrupted = assistant.LineEnded, true
+		case lines[i].State == assistant.LineQueued && cancelQueued:
+			lines[i].State = assistant.LineCancelled
+			res.Cancelled = append(res.Cancelled, lines[i].ID)
+		}
+	}
+	return res
+}
+
+func (r *asvRunner) Interrupt(ctx context.Context, conv uuid.UUID, cancelQueued bool) (assistant.InterruptResult, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return assistant.InterruptResult{}, err
+	}
+	r.interrupts = append(r.interrupts, cancelQueued)
+	if f := r.onInterrupt; f != nil {
+		r.mu.Unlock()
+		defer r.mu.Lock()
+		return f(cancelQueued)
+	}
+	return stopTurn(r.lines[conv], cancelQueued), nil
 }
 
 func (r *asvRunner) Stop(_ context.Context, id uuid.UUID) error {

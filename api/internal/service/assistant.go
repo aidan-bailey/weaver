@@ -52,6 +52,9 @@ type AssistantRunner interface {
 	Live(ctx context.Context) (assistant.LiveList, error)
 	SendTurn(ctx context.Context, conv uuid.UUID, req assistant.TurnRequest) (assistant.TurnAccepted, error)
 	Answer(ctx context.Context, conv uuid.UUID, approvalID string, a assistant.ApprovalAnswer) error
+	// Interrupt stops conv's running turn, dropping the lines still waiting for
+	// a turn with cancelQueued.
+	Interrupt(ctx context.Context, conv uuid.UUID, cancelQueued bool) (assistant.InterruptResult, error)
 	Stop(ctx context.Context, conv uuid.UUID) error
 	Events(ctx context.Context, conv uuid.UUID, after int64, fn func(assistant.Event) error) error
 }
@@ -101,6 +104,14 @@ type AssistantRepo interface {
 	// SetWaitingState sets a waiting message's state and line, whatever they
 	// were; a message that is gone is no error.
 	SetWaitingState(ctx context.Context, id uuid.UUID, state string, line *uuid.UUID) error
+	// PromoteWaiting puts a held or handed message first with mode now, and
+	// reports whether it did.
+	PromoteWaiting(ctx context.Context, conv, id uuid.UUID) (bool, error)
+	// CancelWaiting deletes a message that has failed, or is held with no line
+	// written, and reports whether it did.
+	CancelWaiting(ctx context.Context, conv, id uuid.UUID) (bool, error)
+	// DeleteWaiting deletes a waiting message, whatever its state.
+	DeleteWaiting(ctx context.Context, conv, id uuid.UUID) error
 	// TakeWaiting moves the message written as line into the transcript and
 	// returns its row there, or nil when no waiting message has that line.
 	TakeWaiting(ctx context.Context, conv, line uuid.UUID) (*model.AssistantMessage, uuid.UUID, error)
@@ -249,6 +260,7 @@ type AssistantService struct {
 	runDefault    int
 	now           func() time.Time
 	retryBase     time.Duration
+	exitWait      time.Duration // assistantExitWait
 
 	// judging counts the turn judgements dispatched and not yet finished;
 	// tests wait on it. freeProcess Adds under mu, before its caller starts
@@ -285,6 +297,11 @@ type AssistantService struct {
 	// together to Conversation, so a reader's LastSeq never runs ahead of
 	// (or behind) the messages it was given.
 	views map[uuid.UUID]*sync.RWMutex
+	// retrying and unlisted are keyed by a waiting message's ID and guarded by
+	// mu. retrying holds the messages a Retry is out for; unlisted the ones a send
+	// has stored as its own (storeTurn), true when only the row's delete is left.
+	retrying map[uuid.UUID]bool
+	unlisted map[uuid.UUID]bool
 }
 
 // assistantState is the in-memory view of one live conversation.
@@ -308,6 +325,13 @@ type assistantState struct {
 	run        *assistantRunMark // the run whose turn this is, if any
 	retryArmed bool              // a timer will run deliver again
 	recheck    bool              // the next delivery asks the runner what became of the waiting messages
+
+	stopping   bool      // a Stop's interrupt is out
+	nowID      uuid.UUID // the waiting message a now's interrupt is out for (claimNow), else uuid.Nil
+	takingBack uuid.UUID // the line that the last now's interrupt may have dropped: its message is held again, not failed
+	// exited hears from processGone, for a now, that the process is gone, and
+	// whether every event of it was handled. Its buffer holds the one report.
+	exited chan<- bool
 
 	// approvalNotified says this stretch of pending approvals (from the first
 	// request to the list emptying) has already buzzed the owner.
@@ -348,10 +372,10 @@ func NewAssistantService(d AssistantDeps) *AssistantService {
 	return &AssistantService{
 		repo: d.Repo, runner: d.Runner, settings: d.Settings, keys: d.KeyMinter, revoker: d.KeyRevoker,
 		savedSearches: d.SavedSearches, projects: d.Projects, workflows: d.Workflows, namespaces: d.Namespaces, workItems: d.WorkItems,
-		users: d.Users, skills: d.Skills, tags: d.Tags, agents: d.Agents, judge: d.Judge, screens: d.Screens, push: d.Push, afterFunc: afterFunc, log: d.Log, baseURL: strings.TrimRight(d.BaseURL, "/"), runDefault: runConcurrencyDefault(d.RunConcurrency), now: now, retryBase: time.Second,
+		users: d.Users, skills: d.Skills, tags: d.Tags, agents: d.Agents, judge: d.Judge, screens: d.Screens, push: d.Push, afterFunc: afterFunc, log: d.Log, baseURL: strings.TrimRight(d.BaseURL, "/"), runDefault: runConcurrencyDefault(d.RunConcurrency), now: now, retryBase: time.Second, exitWait: assistantExitWait,
 		hub: newAssistantHub(), bg: bg, stopBg: stop, states: map[uuid.UUID]*assistantState{},
 		convLocks: map[uuid.UUID]*sync.Mutex{}, capLocks: map[uuid.UUID]*sync.Mutex{},
-		views: map[uuid.UUID]*sync.RWMutex{},
+		views: map[uuid.UUID]*sync.RWMutex{}, retrying: map[uuid.UUID]bool{}, unlisted: map[uuid.UUID]bool{},
 	}
 }
 
@@ -817,9 +841,9 @@ func (s *AssistantService) Conversation(ctx context.Context, info *model.AuthInf
 	if err != nil {
 		return nil, fmt.Errorf("listing assistant messages: %w", err)
 	}
-	waiting, err := s.repo.ListWaiting(ctx, c.id)
+	waiting, err := s.listedWaiting(ctx, c.id)
 	if err != nil {
-		return nil, fmt.Errorf("listing waiting assistant messages: %w", err)
+		return nil, err
 	}
 	v := &AssistantConversationView{Messages: msgs, PendingApprovals: []assistant.Event{}, RunningTools: []AssistantRunningTool{},
 		Waiting: waitingViews(waiting), CanSteer: canSteer}
@@ -951,15 +975,7 @@ func (s *AssistantService) SendMessage(ctx context.Context, info *model.AuthInfo
 	if err != nil {
 		return nil, err
 	}
-	picks, err := s.resolvePicks(ctx, c.id, in.Picks)
-	if err != nil {
-		return nil, err
-	}
-	pc := in.Context
-	if c.temp {
-		pc = nil // a temp chat never sees the page: no preamble, no skill context
-	}
-	turn, err := s.renderTurn(ctx, info, c, text, pc, in.Tags, picks, false)
+	turn, err := s.renderInput(ctx, info, c, text, in)
 	if err != nil {
 		return nil, err
 	}
@@ -971,6 +987,20 @@ func (s *AssistantService) SendMessage(ctx context.Context, info *model.AuthInfo
 		return nil, err
 	}
 	return &AssistantSendResult{Message: m}, nil
+}
+
+// renderInput checks in's picks and renders in as a turn of c, with text as its
+// checked words.
+func (s *AssistantService) renderInput(ctx context.Context, info *model.AuthInfo, c *assistantConv, text string, in AssistantSendInput) (*renderedTurn, error) {
+	picks, err := s.resolvePicks(ctx, c.id, in.Picks)
+	if err != nil {
+		return nil, err
+	}
+	pc := in.Context
+	if c.temp {
+		pc = nil // a temp chat never sees the page: no preamble, no skill context
+	}
+	return s.renderTurn(ctx, info, c, text, pc, in.Tags, picks, false)
 }
 
 // assistantTurnText trims a turn's text and refuses an oversized one, and an
@@ -1005,6 +1035,7 @@ func (c assistantUserContent) prompt() string { return personTurnPrompt(c.Text, 
 type renderedTurn struct {
 	content assistantUserContent
 	line    string
+	waiting uuid.UUID // the waiting message this sends again, else uuid.Nil
 }
 
 // renderTurn renders one user message of c, whose text and picks are already
@@ -1053,7 +1084,9 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 // before SendTurn, and the stored message carries the run. A mark a run left
 // behind (its turn's end never read) is replaced, and that stale run ends with
 // chat_stopped. The message is stored before SendTurn, so a fast reply can't
-// sort before it, and leaves the transcript when the send fails. Call it
+// sort before it, and leaves the transcript when the send fails. A turn that is
+// a waiting message sent again takes that one off the list, or puts it back when
+// the send fails; a now's may take over the turn that is kept for it. Call it
 // holding the conv lock.
 func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo, c *assistantConv, turn *renderedTurn, run *assistantRunMark) (*model.AssistantMessage, error) {
 	id, user := c.id, c.user
@@ -1062,7 +1095,8 @@ func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo,
 	}
 	s.mu.Lock()
 	st := s.state(id)
-	if st.turnInFlight {
+	kept := turn.waiting != uuid.Nil && st.nowID == turn.waiting && st.procFree
+	if st.turnInFlight && !kept {
 		s.mu.Unlock()
 		return nil, errAssistantTurnInFlight
 	}
@@ -1085,11 +1119,12 @@ func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo,
 	st.run = run
 	s.mu.Unlock()
 	s.runChatStopped(id, stale)
-	sent, refused := false, false // refused: the runner answered that another turn runs
+	sent := false
 	var opening *openingLine
+	var sendErr error // the runner's, of a turn it did not take
 	defer func() {
 		if !sent {
-			s.unsend(ctx, id, st, gen, run, opening, refused)
+			s.unsend(ctx, id, st, gen, run, opening, sendErr)
 		}
 	}()
 
@@ -1184,10 +1219,10 @@ func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo,
 	}
 	m := &model.AssistantMessage{ConversationID: id, UserID: user, Role: model.AssistantRoleUser,
 		Content: mustJSON(stored)}
-	if err := s.repo.AppendMessage(ctx, m); err != nil {
-		return nil, fmt.Errorf("storing assistant message: %w", err)
+	if err := s.storeTurn(ctx, m, turn.waiting); err != nil {
+		return nil, err
 	}
-	opening = &openingLine{line: m.ID, message: m}
+	opening = &openingLine{line: m.ID, message: m, waiting: turn.waiting}
 	req.LineID = m.ID.String()
 
 	var minted *uuid.UUID
@@ -1221,7 +1256,7 @@ func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo,
 		acc, err = s.runner.SendTurn(ctx, id, req)
 	}
 	if err != nil {
-		refused = errors.Is(err, assistant.ErrTurnInFlight)
+		sendErr = err
 		if minted != nil {
 			s.revoke(ctx, id, minted)
 		}
@@ -1251,7 +1286,11 @@ func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo,
 		s.hub.reset(id) // sequence numbers restart with the epoch
 	}
 	if announce {
-		s.publishUserMessage(id, opening.message, uuid.Nil)
+		s.publishUserMessage(id, opening.message, opening.waiting)
+	}
+	if opening.waiting != uuid.Nil {
+		s.dropWaiting(ctx, id, opening.waiting)
+		s.publishWaiting(ctx, id)
 	}
 	view.Unlock()
 	if newEpoch {
@@ -2360,7 +2399,7 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 	}
 	s.mu.Unlock()
 	if opened != nil {
-		s.publishUserMessage(conv, opened, uuid.Nil)
+		s.publishUserMessage(conv, opened.message, opened.waiting)
 	}
 
 	switch {
@@ -2453,9 +2492,10 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 }
 
 // processGone cleans up after a process ends. The waiting messages it did not
-// read fail before the chat is free, so no send comes between. If that query
-// fails the chat is freed all the same, and the retry or the next send, which
-// settles first (settleGone), fails them. When the runner lost the process
+// read fail before the chat is free, so no send comes between; the one a now's
+// interrupt is out for is spared, since the now decides what becomes of it
+// (goNow). If that query fails the chat is freed all the same, and the retry or
+// the next send, which settles first (settleGone), fails them. When the runner lost the process
 // (crashed) with this process's turn still in flight, it closes the turn with
 // a claude_crashed error, ending a run's turn as well. It revokes the stored
 // key unless the conversation is live again, which only a later Send can
@@ -2479,7 +2519,7 @@ func (s *AssistantService) processGone(ctx context.Context, conv uuid.UUID, cras
 	s.mu.Unlock()
 	failed, ferr := false, error(nil)
 	if st != nil {
-		if failed, ferr = s.repo.FailWaiting(ctx, conv, uuid.Nil); ferr != nil {
+		if failed, ferr = s.repo.FailWaiting(ctx, conv, s.nowOf(conv)); ferr != nil {
 			log.Ctx(ctx).Error().Err(ferr).Str("conversation_id", conv.String()).Msg("failing an ended process's waiting assistant messages")
 		}
 	}
@@ -2490,6 +2530,10 @@ func (s *AssistantService) processGone(ctx context.Context, conv uuid.UUID, cras
 	var ended *assistantRunMark
 	if st != nil {
 		st.tools, st.opening, st.procFree = nil, nil, true
+		if st.exited != nil {
+			st.exited <- !crashed // heard once the conv lock is free
+			st.exited = nil
+		}
 	}
 	if crash {
 		st.clearTurn()

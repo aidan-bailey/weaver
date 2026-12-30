@@ -172,7 +172,7 @@ func TestServer_TurnAndEvents(t *testing.T) {
 		}
 		got = append(got, f.event)
 	}
-	if got[0] != string(assistant.EventSession) {
+	if !slices.Equal(got[:2], []string{string(assistant.EventLine), string(assistant.EventSession)}) {
 		t.Fatalf("events %v", got)
 	}
 }
@@ -382,5 +382,31 @@ func TestServer_StatusListsToolSets(t *testing.T) {
 	}
 	if want := []string{assistant.ToolSetAssistant, assistant.ToolSetReader, assistant.ToolSetAuthor}; !slices.Equal(st.ToolSets, want) {
 		t.Fatalf("tool_sets %v, want %v", st.ToolSets, want)
+	}
+}
+
+// A steer with no process is the API's cue that the chat has ended.
+func TestServer_SteerNoConversation(t *testing.T) {
+	h, srv := newServerHarness(t, time.Second, 0)
+	resp := do(t, srv, "POST", "/v1/conversations/"+h.conv.String()+"/turns", testToken,
+		`{"text":"hi","weaver_api_key":"k","line_id":"`+lineOne+`","steer":true}`)
+	if resp.StatusCode != http.StatusNotFound || errorBody(t, resp) != "no_conversation" {
+		t.Fatalf("%d, want 404 no_conversation", resp.StatusCode)
+	}
+	if st := h.starts(t); len(st) != 0 {
+		t.Fatalf("a steer started claude: %v", st)
+	}
+}
+
+func TestServer_StatusSteer(t *testing.T) {
+	_, srv := newServerHarness(t, time.Second, 0)
+	for _, path := range []string{"/v1/status", "/v1/conversations"} {
+		b, err := io.ReadAll(do(t, srv, "GET", path, testToken, "").Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), `"steer":true`) {
+			t.Fatalf("%s does not say steer: %s", path, b)
+		}
 	}
 }

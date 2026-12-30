@@ -169,9 +169,25 @@ func TestParser_ResultError(t *testing.T) {
 	}
 }
 
+// An error the reply already reported silences its own result only: the next
+// turn's failure is reported again.
+func TestParser_TurnErrorResetsEachTurn(t *testing.T) {
+	p := &Parser{}
+	failed := []byte(`{"type":"result","is_error":true,"result":"Not logged in"}`)
+	first := p.Line([]byte(`{"type":"assistant","error":"authentication_failed"}`)).Events
+	first = append(first, p.Line(failed).Events...)
+	want := []assistant.EventType{assistant.EventError, assistant.EventTurnDone}
+	if got := types(first); !slices.Equal(got, want) {
+		t.Fatalf("first turn %v, want %v", got, want)
+	}
+	if got := types(p.Line(failed).Events); !slices.Equal(got, want) {
+		t.Fatalf("second turn %v, want %v", got, want)
+	}
+}
+
 func TestParser_IgnoresUnknown(t *testing.T) {
 	p := &Parser{}
-	for _, l := range []string{``, `not json`, `{"type":"mystery"}`, `{"type":"system","subtype":"status"}`, `{"type":"rate_limit_event"}`, `{"type":"assistant"}`, `{"type":"user","message":{"content":"plain text"}}`} {
+	for _, l := range []string{``, `not json`, `{"type":"mystery"}`, `{"type":"system","subtype":"status"}`, `{"type":"rate_limit_event"}`, `{"type":"assistant"}`, `{"type":"control_response"}`, `{"type":"command_lifecycle"}`, `{"type":"user","message":{"content":"plain text"}}`} {
 		if out := p.Line([]byte(l)); len(out.Events) != 0 || out.Line != nil || out.Control != nil || out.TurnEnd != nil {
 			t.Errorf("%q gave %+v", l, out)
 		}

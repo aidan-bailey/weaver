@@ -81,6 +81,7 @@ func (s *runnerServer) getStatus(w http.ResponseWriter, r *http.Request) {
 	st.APIKeySet = s.m.cfg.APIKey != ""
 	st.Context7KeySet = s.m.cfg.Context7Key != ""
 	st.ToolSets = assistant.ToolSetNames()
+	st.Steer = true
 	writeJSON(w, http.StatusOK, st)
 }
 
@@ -115,6 +116,8 @@ func (s *runnerServer) turn(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, ErrTurnInFlight):
 		writeJSONError(w, http.StatusConflict, "turn_in_flight")
+	case errors.Is(err, ErrNoConversation):
+		writeJSONError(w, http.StatusNotFound, "no_conversation")
 	case errors.Is(err, ErrKeyRequired):
 		writeJSONError(w, http.StatusConflict, "key_required")
 	case errors.Is(err, ErrAPIKeyMissing):

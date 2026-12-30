@@ -22,11 +22,12 @@ import (
 )
 
 var (
-	// ErrTurnInFlight is a turn sent before the previous one finished.
+	// ErrTurnInFlight is a turn, not a steer, sent while the process is busy.
 	ErrTurnInFlight = errors.New("a turn is already in flight")
 	// ErrKeyRequired is a turn that would start a process without a Weaver key.
 	ErrKeyRequired = errors.New("a weaver key is required to start the conversation")
-	// ErrNoConversation is a conversation with no process and no buffered events.
+	// ErrNoConversation is a subscription to a conversation with no process and
+	// no buffered events, or a steer to one with no process.
 	ErrNoConversation = errors.New("no such conversation")
 	// ErrApprovalGone is an answer to an approval that is not pending.
 	ErrApprovalGone = errors.New("the approval is no longer pending")
@@ -78,7 +79,16 @@ type process struct {
 	// toolSet is the Weaver tool set the process started with (normToolSet of
 	// the turn's); its approvals follow it.
 	toolSet assistant.ToolSet
+	// lines, writing and wrote are guarded by Manager.mu. writing is set while a
+	// goroutine writes to stdin without it; wrote, on Manager.mu, says it is done.
+	lines   lineList
+	writing bool
+	wrote   *sync.Cond
 }
+
+// busy is whether a line the process was given has not ended. Caller holds
+// Manager.mu.
+func (p *process) busy() bool { return p.lines.busy() }
 
 // normToolSet is a turn's tool set name, the assistant set when it names none.
 func normToolSet(name string) string {
@@ -104,7 +114,6 @@ type conversation struct {
 	turnStarts []int64 // seq of the first event of each buffered turn
 	subs       map[int]chan assistant.Event
 	nextSub    int
-	inFlight   bool
 	approveAll bool
 	pending    map[string]*pendingApproval
 	idle       *time.Timer
@@ -171,24 +180,47 @@ func (m *Manager) startTurn(c *conversation) {
 	}
 }
 
-// Send delivers one user turn, starting the conversation's process when none
-// runs, or when the running one is on the other credential, Context7 value or
-// tool set. A tool set the runner does not know is assistant.ErrUnknownToolSet.
+// Send delivers one user line and returns the sequence number its events come
+// after. A plain turn starts the conversation's process when none runs, or when
+// the running one is on the other credential, Context7 value or tool set, and
+// is ErrTurnInFlight while the process is busy. A steer goes to the running
+// process as it is, mid-turn too, and is ErrNoConversation with none. A line
+// the process was already given is accepted and not written again. A tool set
+// the runner does not know is assistant.ErrUnknownToolSet.
 func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRequest) (int64, error) {
 	set, ok := assistant.ToolSetByName(normToolSet(req.ToolSet))
 	if !ok {
 		return 0, assistant.ErrUnknownToolSet
 	}
-	if err := m.retireStale(ctx, conv, req, set); err != nil {
-		return 0, err
+	if req.LineID == "" {
+		req.LineID = uuid.NewString()
+	}
+	if !req.Steer {
+		if err := m.retireStale(ctx, conv, req, set); err != nil {
+			return 0, err
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c := m.conv(conv)
-	if c.inFlight {
-		return 0, ErrTurnInFlight
+	// Waiting for another write to end lets go of m.mu, so each round looks again.
+	for c.proc != nil {
+		p := c.proc
+		if p.lines.known(req.LineID) {
+			return c.seq, nil
+		}
+		if p.busy() && !req.Steer {
+			return 0, ErrTurnInFlight
+		}
+		if !p.writing {
+			break
+		}
+		p.wrote.Wait()
 	}
 	if c.proc == nil {
+		if req.Steer {
+			return 0, ErrNoConversation
+		}
 		if req.WeaverAPIKey == "" {
 			return 0, ErrKeyRequired
 		}
@@ -198,19 +230,38 @@ func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRe
 		}
 		c.proc = p
 	}
+	p := c.proc
 	if c.idle != nil {
 		c.idle.Stop()
 		c.idle = nil
 	}
-	c.inFlight = true
 	after := c.seq
-	m.startTurn(c)
-	if _, err := c.proc.stdin.Write(UserLine("", req.Text)); err != nil {
-		c.inFlight = false
-		_ = c.proc.cmd.Process.Kill()
+	if !p.busy() {
+		m.startTurn(c)
+	}
+	p.lines.add(req.LineID)
+	if err := m.write(p, UserLine(req.LineID, req.Text)); err != nil {
+		p.lines.remove(req.LineID)
 		return 0, fmt.Errorf("writing the turn to claude: %w", err)
 	}
 	return after, nil
+}
+
+// write gives p one stdin line, and kills p when that fails: part of the line
+// may have gone out. Caller holds m.mu and has seen that p.writing is false;
+// write lets go of m.mu for the write itself, as a full pipe blocks it until
+// claude reads on, which may in turn wait for read to take claude's output.
+func (m *Manager) write(p *process, line []byte) error {
+	p.writing = true
+	m.mu.Unlock()
+	_, err := p.stdin.Write(line)
+	m.mu.Lock()
+	p.writing = false
+	p.wrote.Broadcast()
+	if err != nil {
+		_ = p.cmd.Process.Kill()
+	}
+	return err
 }
 
 // retireStale stops conv's idle process when the turn asks for the other
@@ -220,12 +271,13 @@ func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRe
 // wasn't asked for, whatever became of the API's stop on a settings change.
 // Without a Weaver key to start one with it is ErrKeyRequired, which the API
 // answers by minting a key and sending again; a switch to key mode with no key
-// leaves the process running and refuses the turn.
+// leaves the process running and refuses the turn. A line the process already
+// has is no new turn, so it stops nothing.
 func (m *Manager) retireStale(ctx context.Context, conv uuid.UUID, req assistant.TurnRequest, set assistant.ToolSet) error {
 	want := normAuth(req.Auth)
 	m.mu.Lock()
 	c := m.convs[conv]
-	if c == nil || c.proc == nil || c.inFlight || (c.proc.auth == want && c.proc.context7 == req.Context7 && c.proc.toolSet.Name == set.Name) {
+	if c == nil || c.proc == nil || c.proc.busy() || c.proc.lines.known(req.LineID) || (c.proc.auth == want && c.proc.context7 == req.Context7 && c.proc.toolSet.Name == set.Name) {
 		m.mu.Unlock()
 		return nil
 	}
@@ -290,7 +342,7 @@ func (m *Manager) start(_ context.Context, c *conversation, req assistant.TurnRe
 		_ = os.Remove(cfgPath)
 		return nil, fmt.Errorf("starting claude: %w", err)
 	}
-	p := &process{cmd: cmd, stdin: stdin, cfgPath: cfgPath, done: make(chan struct{}), auth: normAuth(req.Auth), context7: req.Context7, toolSet: set}
+	p := &process{cmd: cmd, stdin: stdin, cfgPath: cfgPath, done: make(chan struct{}), auth: normAuth(req.Auth), context7: req.Context7, toolSet: set, wrote: sync.NewCond(&m.mu)}
 	go m.read(c, p, stdout)
 	return p, nil
 }
@@ -301,18 +353,12 @@ func (m *Manager) read(c *conversation, p *process, stdout io.Reader) {
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 64<<10), 4<<20)
 	for sc.Scan() {
-		evs := parser.Line(sc.Bytes()).Events
-		if len(evs) == 0 {
+		out := parser.Line(sc.Bytes())
+		if len(out.Events) == 0 && out.Line == nil {
 			continue
 		}
 		m.mu.Lock()
-		for _, ev := range evs {
-			m.emit(c, ev)
-			if ev.Type == assistant.EventTurnDone {
-				c.inFlight = false
-				m.armIdle(c, p)
-			}
-		}
+		m.handle(c, p, out)
 		m.mu.Unlock()
 	}
 	if err := p.cmd.Wait(); err != nil {
@@ -321,10 +367,14 @@ func (m *Manager) read(c *conversation, p *process, stdout io.Reader) {
 	_ = os.Remove(p.cfgPath)
 
 	m.mu.Lock()
-	if c.inFlight {
+	// A write cut off by the exit fails its send, which takes its line back: what
+	// is left was accepted, and is lost.
+	for p.writing {
+		p.wrote.Wait()
+	}
+	if p.busy() {
 		m.emit(c, assistant.Event{Type: assistant.EventError, Code: assistant.ErrCodeClaudeCrashed})
 		m.emit(c, assistant.Event{Type: assistant.EventTurnDone})
-		c.inFlight = false
 	}
 	m.cancelPending(c, "the conversation was stopped")
 	c.approveAll = false
@@ -340,6 +390,40 @@ func (m *Manager) read(c *conversation, p *process, stdout io.Reader) {
 	close(p.done)
 }
 
+// handle applies one stdout line's meaning to the process's lines and tells the
+// subscribers. Caller holds m.mu.
+func (m *Manager) handle(c *conversation, p *process, out Output) {
+	if l := out.Line; l != nil {
+		wasBusy := p.busy()
+		if state := p.lines.apply(l.ID, l.State); state != "" {
+			m.emit(c, assistant.Event{Type: assistant.EventLine, LineID: l.ID, State: state})
+		}
+		// A turn's last lifecycle line comes after its result, which already
+		// ended the line; this is a line dropped with no result to follow.
+		if wasBusy && !p.busy() {
+			m.emit(c, assistant.Event{Type: assistant.EventIdle})
+			m.armIdle(c, p)
+		}
+	}
+	if end := out.TurnEnd; end != nil {
+		for _, id := range p.lines.endTurn(end.Lines) {
+			m.emit(c, assistant.Event{Type: assistant.EventLine, LineID: id, State: assistant.LineStarted})
+		}
+		if end.Stopped {
+			m.cancelPending(c, "the turn was stopped")
+		}
+	}
+	for _, ev := range out.Events {
+		if ev.Type == assistant.EventTurnDone {
+			ev.Busy = p.busy()
+		}
+		m.emit(c, ev)
+	}
+	if out.TurnEnd != nil && !p.busy() {
+		m.armIdle(c, p)
+	}
+}
+
 // armIdle schedules an idle stop. Caller holds m.mu.
 func (m *Manager) armIdle(c *conversation, p *process) {
 	if m.cfg.IdleTimeout <= 0 {
@@ -350,7 +434,7 @@ func (m *Manager) armIdle(c *conversation, p *process) {
 	}
 	c.idle = time.AfterFunc(m.cfg.IdleTimeout, func() {
 		m.mu.Lock()
-		stillIdle := c.proc == p && !c.inFlight && len(c.pending) == 0
+		stillIdle := c.proc == p && !p.busy() && len(c.pending) == 0
 		m.mu.Unlock()
 		if stillIdle {
 			_ = m.Stop(context.Background(), c.conv)
@@ -530,11 +614,12 @@ func (m *Manager) Stop(ctx context.Context, conv uuid.UUID) error {
 func (m *Manager) Live() assistant.LiveList {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := assistant.LiveList{Epoch: m.epoch, Conversations: []assistant.LiveConversation{}}
+	out := assistant.LiveList{Epoch: m.epoch, Steer: true, Conversations: []assistant.LiveConversation{}}
 	for _, c := range m.convs {
 		if c.proc != nil {
 			out.Conversations = append(out.Conversations, assistant.LiveConversation{
-				ConversationID: c.conv, LastSeq: c.seq, TurnInFlight: c.inFlight,
+				ConversationID: c.conv, LastSeq: c.seq, TurnInFlight: c.proc.busy(),
+				Lines: slices.Clone(c.proc.lines.lines),
 			})
 		}
 	}

@@ -76,7 +76,7 @@ type Event struct {
 	LineID     string    `json:"line_id,omitempty"`
 	State      string    `json:"state,omitempty"`
 	Stopped    bool      `json:"stopped,omitempty"` // on turn_done and text_done
-	Busy       bool      `json:"busy,omitempty"`    // on turn_done and waiting: the process is not free
+	Busy       bool      `json:"busy,omitempty"`    // on turn_done, idle and waiting: the process is not free, or a waiting message goes next
 	// Message and Waiting are the API's: the runner never sets them.
 	Message json.RawMessage `json:"message,omitempty"`
 	Waiting json.RawMessage `json:"waiting,omitempty"`

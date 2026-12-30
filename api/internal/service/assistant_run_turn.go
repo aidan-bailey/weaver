@@ -178,7 +178,11 @@ func (s *AssistantService) StartRun(ctx context.Context, conv uuid.UUID, t Assis
 		From: t.From, To: t.To, FromName: t.FromName, ToName: t.ToName},
 		rule: t.Rule, plain: t.SkillName == nil,
 		item: assistant.RunItem{Namespace: c.item.Namespace, ProjectKey: c.item.ProjectKey, Number: c.item.Number}}
-	if _, err := s.send(ctx, t.User, c, text, nil, nil, nil, run); err != nil {
+	turn, err := s.renderTurn(ctx, t.User, c, text, nil, nil, nil, run.plain)
+	if err != nil {
+		return err
+	}
+	if _, err := s.send(ctx, t.User, c, turn, run); err != nil {
 		return err
 	}
 	return nil

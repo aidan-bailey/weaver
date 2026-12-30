@@ -45,6 +45,15 @@ func (st *assistantState) clearTurn() {
 	st.opening = nil
 }
 
+// beginStretch starts a busy stretch on a free process and returns its turn
+// generation. from and prompt are what a judgement of it is told.
+func (st *assistantState) beginStretch(from, prompt string) int {
+	st.turnGen++
+	st.attnTurn, st.lastReply, st.turnErr, st.lastErr, st.lastStop = 0, "", false, false, false
+	st.turnFrom, st.turnPrompt = from, prompt
+	return st.turnGen
+}
+
 // endTurn ends one turn, which was stopped or not. The process may have more
 // to do: freeProcess ends the busy stretch.
 func (st *assistantState) endTurn(stopped bool) {
@@ -62,11 +71,16 @@ func (st *assistantState) freeProcess() (*assistantRunMark, *attentionJob) {
 		judge = &attentionJob{turn: st.attnTurn, from: st.turnFrom, prompt: st.turnPrompt, reply: st.lastReply}
 	}
 	st.turnInFlight, st.procFree, st.attnTurn = false, true, 0
-	ended := takeRun(st)
-	if ended != nil && ended.turnGen != st.turnGen {
-		ended = nil
+	return st.endRun(), judge
+}
+
+// endRun detaches the run's mark and returns the run whose stretch this is, if
+// it is one's.
+func (st *assistantState) endRun() *assistantRunMark {
+	if r := takeRun(st); r != nil && r.turnGen == st.turnGen {
+		return r
 	}
-	return ended, judge
+	return nil
 }
 
 // finishTool takes a finished tool off the running ones and returns the
@@ -105,6 +119,18 @@ func (st *assistantState) openedBy(ev assistant.Event) *model.AssistantMessage {
 	}
 	o.announced = true
 	return o.message
+}
+
+// freeProcess is st.freeProcess for conv, whose state st is, with the judgement
+// filled in and counted: the caller starts judgeTurn with it. Call it holding
+// s.mu.
+func (s *AssistantService) freeProcess(conv uuid.UUID, st *assistantState) (*assistantRunMark, *attentionJob) {
+	ended, judge := st.freeProcess()
+	if judge != nil {
+		judge.conv, judge.at = conv, s.now().UTC()
+		s.judging.Add(1)
+	}
+	return ended, judge
 }
 
 // publishUserMessage tells every tab of conv about a stored user message. Call

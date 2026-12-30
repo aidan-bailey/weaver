@@ -90,6 +90,20 @@ type AssistantRepo interface {
 	AppendMessage(ctx context.Context, m *model.AssistantMessage) error
 	// DeleteMessage takes a user message out of the transcript.
 	DeleteMessage(ctx context.Context, conv, id uuid.UUID) error
+	// ListWaiting returns the chat's waiting messages in the order they go.
+	ListWaiting(ctx context.Context, conv uuid.UUID) ([]model.AssistantWaitingMessage, error)
+	// AddWaiting stores m as the chat's last waiting message, or its first,
+	// giving it its ID, Position and CreatedAt.
+	AddWaiting(ctx context.Context, m *model.AssistantWaitingMessage, first bool) error
+	// SetWaitingState sets a waiting message's state and line, whatever they
+	// were; a message that is gone is no error.
+	SetWaitingState(ctx context.Context, id uuid.UUID, state string, line *uuid.UUID) error
+	// TakeWaiting moves the message written as line into the transcript and
+	// returns its row there, or nil when no waiting message has that line.
+	TakeWaiting(ctx context.Context, conv, line uuid.UUID) (*model.AssistantMessage, error)
+	// FailWaiting fails every held or handed message of the chat but except
+	// (uuid.Nil: all of them), and reports whether any did.
+	FailWaiting(ctx context.Context, conv, except uuid.UUID) (bool, error)
 	SetApprovalOutcome(ctx context.Context, conversationID uuid.UUID, approvalID, outcome string) error
 	ListMessages(ctx context.Context, conversationID uuid.UUID, before *uuid.UUID, limit int) ([]model.AssistantMessage, error)
 	// ClearAttention drops the stored verdict and bumps the attention turn,
@@ -189,8 +203,8 @@ type AssistantDeps struct {
 	// Push buzzes the owner's devices when an approval has waited PushWaitDelay;
 	// nil: approvals never notify (the worker, which never sees one).
 	Push AssistantPush
-	// AfterFunc runs f in its own goroutine after d, for the approval timers;
-	// nil: time.AfterFunc. A timer is never stopped, f checks the state when it fires.
+	// AfterFunc runs f in its own goroutine after d, for the approval timers and
+	// a waiting message's next try; nil: time.AfterFunc. A timer is never stopped, f checks the state when it fires.
 	AfterFunc func(d time.Duration, f func())
 	BaseURL   string
 	// RunConcurrency is ASSISTANT_RUN_CONCURRENCY, the run limit's default
@@ -234,7 +248,7 @@ type AssistantService struct {
 	retryBase     time.Duration
 
 	// judging counts the turn judgements dispatched and not yet finished;
-	// tests wait on it. The turn-end handler Adds under mu, before it starts
+	// tests wait on it. freeProcess Adds under mu, before its caller starts
 	// the judgement's goroutine, so a Wait that follows the turn's end never
 	// races an Add: keep the Add there, not inside judgeTurn.
 	judging sync.WaitGroup
@@ -243,6 +257,10 @@ type AssistantService struct {
 	// hook's goroutine, on the goroutine that saw the turn end or the call
 	// refused, so a Wait that follows that event never races the Add.
 	hooking sync.WaitGroup
+
+	// delivering counts the deliveries startDeliver began and not yet returned;
+	// tests wait on it.
+	delivering sync.WaitGroup
 
 	hub *assistantHub
 	// runHooks hears when a run's turn ends (SetRunHooks); guarded by mu.
@@ -254,8 +272,8 @@ type AssistantService struct {
 	// states, convLocks and views are keyed by conversation ID.
 	mu     sync.Mutex
 	states map[uuid.UUID]*assistantState
-	// convLocks serialise Send, NewChat, Close and process cleanup per
-	// conversation. capLocks, keyed by user, serialise the live-chat cap's
+	// convLocks serialise Send, NewChat, Close, process cleanup and the
+	// hand-over of a waiting message per conversation. capLocks, keyed by user, serialise the live-chat cap's
 	// decision. Take a conv lock before a cap lock, never the reverse. They are
 	// separate maps because a General conversation's ID is its user's ID.
 	convLocks map[uuid.UUID]*sync.Mutex
@@ -275,14 +293,17 @@ type assistantState struct {
 	pending      []assistant.Event
 	tools        []AssistantRunningTool // the turn's running tools, in start order
 	opening      *openingLine           // a plain send's line until it has started
-	procFree     bool                   // the runner's process has nothing to do
-	lastStop     bool                   // the last turn of this busy stretch was stopped
-	lastSeq      int64
-	epoch        string
-	consumer     context.CancelFunc
-	gen          int               // the running consumer's generation
-	restart      bool              // a Send wants the ending consumer to keep reading
-	run          *assistantRunMark // the run whose turn this is, if any
+	// procFree says the runner's process has nothing to do. A waiting message
+	// handed to a free process leaves it set until its line has started.
+	procFree   bool
+	lastStop   bool // the last turn of this busy stretch was stopped
+	lastSeq    int64
+	epoch      string
+	consumer   context.CancelFunc
+	gen        int               // the running consumer's generation
+	restart    bool              // a Send wants the ending consumer to keep reading
+	run        *assistantRunMark // the run whose turn this is, if any
+	retryArmed bool              // a timer will run deliver again
 
 	// approvalNotified says this stretch of pending approvals (from the first
 	// request to the list emptying) has already buzzed the owner.
@@ -763,7 +784,12 @@ type AssistantConversationView struct {
 	PartialText      string                   `json:"partial_text"`
 	PendingApprovals []assistant.Event        `json:"pending_approvals"`
 	RunningTools     []AssistantRunningTool   `json:"running_tools"` // [] when none
-	LastSeq          int64                    `json:"last_seq"`
+	// Waiting are the messages sent while the assistant replied that Claude Code
+	// has not read, in the order they go; [] when none.
+	Waiting []AssistantWaitingView `json:"waiting"`
+	// CanSteer says a send may carry a mode while a turn runs.
+	CanSteer bool  `json:"can_steer"`
+	LastSeq  int64 `json:"last_seq"`
 }
 
 // Conversation returns up to limit of conv's messages before the cursor
@@ -779,6 +805,7 @@ func (s *AssistantService) Conversation(ctx context.Context, info *model.AuthInf
 	if limit <= 0 || limit > assistantPageLimit {
 		limit = 50
 	}
+	canSteer := s.canSteer(ctx, c.id) // asks the runner, so not under the view lock
 	view := s.viewLock(c.id)
 	view.RLock()
 	defer view.RUnlock()
@@ -786,7 +813,12 @@ func (s *AssistantService) Conversation(ctx context.Context, info *model.AuthInf
 	if err != nil {
 		return nil, fmt.Errorf("listing assistant messages: %w", err)
 	}
-	v := &AssistantConversationView{Messages: msgs, PendingApprovals: []assistant.Event{}, RunningTools: []AssistantRunningTool{}}
+	waiting, err := s.repo.ListWaiting(ctx, c.id)
+	if err != nil {
+		return nil, fmt.Errorf("listing waiting assistant messages: %w", err)
+	}
+	v := &AssistantConversationView{Messages: msgs, PendingApprovals: []assistant.Event{}, RunningTools: []AssistantRunningTool{},
+		Waiting: waitingViews(waiting), CanSteer: canSteer}
 	if len(msgs) == limit {
 		id := msgs[0].ID
 		v.NextCursor = &id
@@ -860,17 +892,32 @@ func (s *AssistantService) state(conv uuid.UUID) *assistantState {
 
 // AssistantSendInput is what a user sends to a chat: their words, the page
 // they are on (used only for General), the entities they @-tagged and the
-// picks they made on screens the chat's agent showed.
+// picks they made on screens the chat's agent showed. A waiting message keeps
+// it as JSON (AssistantWaitingMessage.Request).
 type AssistantSendInput struct {
-	Text    string
-	Context *model.AssistantPageContext
-	Tags    []model.AssistantTagRef
-	Picks   []model.AssistantPick
+	Text    string                      `json:"text"`
+	Context *model.AssistantPageContext `json:"context,omitempty"`
+	Tags    []model.AssistantTagRef     `json:"tags,omitempty"`
+	Picks   []model.AssistantPick       `json:"picks,omitempty"`
+	// Mode says when a message sent during a turn is read: AssistantModeNextStep,
+	// AssistantModeNow or AssistantModeWhenFinished. Empty refuses the send then.
+	Mode string `json:"-"`
 }
 
-// Send sends one user turn with no picks; see SendMessage.
+// AssistantSendResult is what a send became: the stored Message of a turn it
+// began, or, sent with a mode while a turn ran, the Waiting message.
+type AssistantSendResult struct {
+	Message *model.AssistantMessage
+	Waiting *AssistantWaitingView
+}
+
+// Send sends one user turn with no picks and no mode; see SendMessage.
 func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv uuid.UUID, text string, pc *model.AssistantPageContext, tags ...model.AssistantTagRef) (*model.AssistantMessage, error) {
-	return s.SendMessage(ctx, info, conv, AssistantSendInput{Text: text, Context: pc, Tags: tags})
+	res, err := s.SendMessage(ctx, info, conv, AssistantSendInput{Text: text, Context: pc, Tags: tags})
+	if err != nil {
+		return nil, err
+	}
+	return res.Message, nil
 }
 
 // SendMessage sends one user turn to conv. It mints the chat's Weaver key when
@@ -881,10 +928,16 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv 
 // block before the turn is claimed, so a tag that cannot be resolved fails the
 // send with nothing stored or sent, and the resolved tags are stored with the
 // message. in.Picks are checked the same way and go in a block after the tags;
-// a turn of picks alone may have no text.
-func (s *AssistantService) SendMessage(ctx context.Context, info *model.AuthInfo, conv uuid.UUID, in AssistantSendInput) (*model.AssistantMessage, error) {
+// a turn of picks alone may have no text. While a turn runs a send without a
+// mode is refused; one with a mode joins the waiting messages.
+func (s *AssistantService) SendMessage(ctx context.Context, info *model.AuthInfo, conv uuid.UUID, in AssistantSendInput) (*AssistantSendResult, error) {
 	if err := s.gate(ctx, info); err != nil {
 		return nil, err
+	}
+	switch in.Mode {
+	case "", model.AssistantModeNextStep, model.AssistantModeNow, model.AssistantModeWhenFinished:
+	default:
+		return nil, errAssistantSendModeInvalid
 	}
 	text, err := assistantTurnText(in.Text, len(in.Picks) > 0)
 	if err != nil {
@@ -902,7 +955,18 @@ func (s *AssistantService) SendMessage(ctx context.Context, info *model.AuthInfo
 	if c.temp {
 		pc = nil // a temp chat never sees the page: no preamble, no skill context
 	}
-	return s.send(ctx, info, c, text, pc, in.Tags, picks, nil)
+	turn, err := s.renderTurn(ctx, info, c, text, pc, in.Tags, picks, false)
+	if err != nil {
+		return nil, err
+	}
+	if in.Mode != "" {
+		return s.sendOrWait(ctx, info, c, turn, in)
+	}
+	m, err := s.send(ctx, info, c, turn, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &AssistantSendResult{Message: m}, nil
 }
 
 // assistantTurnText trims a turn's text and refuses an oversized one, and an
@@ -919,18 +983,35 @@ func assistantTurnText(text string, hasPicks bool) (string, error) {
 	return text, nil
 }
 
-// send sends one turn of c, whose text is already checked. With run set the
-// turn is that run's: it always starts a fresh process (stopping a live one,
-// so no "approve for this chat" carries over), the conversation's state is
-// marked as the run's before SendTurn, and the stored message carries the
-// run. A mark a run left behind (its turn's end never read) is replaced, and
-// that stale run ends with chat_stopped. The message is stored before
-// SendTurn, so a fast reply can't sort before it, and leaves the transcript
-// when the send fails.
-func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *assistantConv, text string, pc *model.AssistantPageContext, tags []model.AssistantTagRef, picks []model.AssistantStoredPick, run *assistantRunMark) (*model.AssistantMessage, error) {
-	id, user := c.id, c.user
+// assistantUserContent is a user message as the transcript stores it.
+type assistantUserContent struct {
+	Text  string                      `json:"text"`
+	Skill *model.AssistantSkillRef    `json:"skill,omitempty"`
+	Run   *model.AssistantRunRef      `json:"run,omitempty"`
+	Tags  []model.AssistantStoredTag  `json:"tags,omitempty"`
+	Picks []model.AssistantStoredPick `json:"picks,omitempty"`
+}
+
+// prompt is what a judgement is told a person's message was: the text as typed,
+// never the expanded request.
+func (c assistantUserContent) prompt() string { return personTurnPrompt(c.Text, c.Picks) }
+
+// renderedTurn is a user message ready to go: what the transcript stores of it
+// and the line Claude Code gets.
+type renderedTurn struct {
+	content assistantUserContent
+	line    string
+}
+
+// renderTurn renders one user message of c, whose text and picks are already
+// checked: the skill it invokes, the page's preamble, the tags, the picks and
+// the request, joined into the line. Every message goes through it, one that
+// waits too, so the two never differ. With plain the text is never parsed for a
+// skill. It holds no lock, and a skill or tag it cannot resolve refuses the
+// message.
+func (s *AssistantService) renderTurn(ctx context.Context, info *model.AuthInfo, c *assistantConv, text string, pc *model.AssistantPageContext, tags []model.AssistantTagRef, picks []model.AssistantStoredPick, plain bool) (*renderedTurn, error) {
 	request, skill := text, (*model.AssistantSkill)(nil)
-	if run == nil || !run.plain { // a prompt-only run's text is never parsed for a skill
+	if !plain {
 		var err error
 		if request, skill, err = s.invokedSkill(ctx, info, c, text, pc); err != nil {
 			return nil, err
@@ -940,10 +1021,38 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 	if err != nil {
 		return nil, err
 	}
-	lock := s.convLock(id)
+	if c.item != nil {
+		pc = &model.AssistantPageContext{Namespace: c.item.Namespace, ProjectKey: c.item.ProjectKey,
+			Page: "item", ItemNumber: c.item.Number}
+	}
+	t := &renderedTurn{content: assistantUserContent{Text: text, Tags: storedTags, Picks: picks}}
+	var block string
+	if skill != nil {
+		block = skillBlock(skill)
+		t.content.Skill = &model.AssistantSkillRef{ID: skill.ID, Scope: skill.Scope, Name: skill.Name, Version: skill.Version}
+	}
+	t.line = joinTurn(block, s.preambleFor(ctx, info, pc), tagBlock, buildPicksBlock(picks), request)
+	return t, nil
+}
+
+// send takes the conv lock and sends turn as one turn of c; see sendLocked.
+func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *assistantConv, turn *renderedTurn, run *assistantRunMark) (*model.AssistantMessage, error) {
+	lock := s.convLock(c.id)
 	lock.Lock()
 	defer lock.Unlock()
+	return s.sendLocked(ctx, info, c, turn, run)
+}
 
+// sendLocked sends turn as one turn of c. With run set the turn is that run's:
+// it always starts a fresh process (stopping a live one, so no "approve for
+// this chat" carries over), the conversation's state is marked as the run's
+// before SendTurn, and the stored message carries the run. A mark a run left
+// behind (its turn's end never read) is replaced, and that stale run ends with
+// chat_stopped. The message is stored before SendTurn, so a fast reply can't
+// sort before it, and leaves the transcript when the send fails. Call it
+// holding the conv lock.
+func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo, c *assistantConv, turn *renderedTurn, run *assistantRunMark) (*model.AssistantMessage, error) {
+	id, user := c.id, c.user
 	s.mu.Lock()
 	st := s.state(id)
 	if st.turnInFlight {
@@ -954,20 +1063,14 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 	// fast turn_done nor the turn's first events are lost.
 	st.turnInFlight, st.procFree = true, false
 	st.clearTurn()
-	st.turnGen++
-	gen := st.turnGen
 	st.user = user
+	gen := st.beginStretch(attention.FromPerson, turn.content.prompt())
 	if run != nil {
-		run.turnGen = st.turnGen // marked before SendTurn, so the turn's first event is the run's
-	}
-	// What a judgement of this turn is told: the text as typed, never the
-	// expanded request, or for a run its move and skill.
-	st.attnTurn, st.lastReply, st.turnErr, st.lastErr, st.lastStop = 0, "", false, false, false
-	st.turnFrom, st.turnPrompt = attention.FromPerson, personTurnPrompt(text, picks)
-	if run != nil {
+		run.turnGen = gen // marked before SendTurn, so the turn's first event is the run's
+		// A judgement is told a run's move and skill.
 		var skillName string
-		if skill != nil {
-			skillName = skill.Name
+		if turn.content.Skill != nil {
+			skillName = turn.content.Skill.Name
 		}
 		st.turnFrom, st.turnPrompt = attention.FromMove, attention.MovePrompt(run.ref.FromName, run.ref.ToName, skillName)
 	}
@@ -1052,16 +1155,7 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 		}
 	}
 
-	req := assistant.TurnRequest{ResumeSessionID: deref(row.ClaudeSessionID), ToolSet: agent.Set.Name}
-	if c.item != nil {
-		pc = &model.AssistantPageContext{Namespace: c.item.Namespace, ProjectKey: c.item.ProjectKey,
-			Page: "item", ItemNumber: c.item.Number}
-	}
-	var block string
-	if skill != nil {
-		block = skillBlock(skill)
-	}
-	req.Text = joinTurn(block, s.preambleFor(ctx, info, pc), tagBlock, buildPicksBlock(picks), request)
+	req := assistant.TurnRequest{Text: turn.line, ResumeSessionID: deref(row.ClaudeSessionID), ToolSet: agent.Set.Name}
 	req.Context7 = s.context7Setting(ctx)
 	if req.SystemPrompt, err = s.systemPrompt(ctx, info, c.item, req.Context7, agent.promptAgent()); err != nil {
 		return nil, err
@@ -1076,16 +1170,7 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 		return nil, err
 	}
 
-	stored := struct {
-		Text  string                      `json:"text"`
-		Skill *model.AssistantSkillRef    `json:"skill,omitempty"`
-		Run   *model.AssistantRunRef      `json:"run,omitempty"`
-		Tags  []model.AssistantStoredTag  `json:"tags,omitempty"`
-		Picks []model.AssistantStoredPick `json:"picks,omitempty"`
-	}{Text: text, Tags: storedTags, Picks: picks}
-	if skill != nil {
-		stored.Skill = &model.AssistantSkillRef{ID: skill.ID, Scope: skill.Scope, Name: skill.Name, Version: skill.Version}
-	}
+	stored := turn.content
 	if run != nil {
 		ref := run.ref
 		stored.Run = &ref
@@ -2044,14 +2129,7 @@ func (s *AssistantService) Sweep(ctx context.Context) error {
 	return nil
 }
 
-func isLive(l assistant.LiveList, conv uuid.UUID) bool {
-	for _, c := range l.Conversations {
-		if c.ConversationID == conv {
-			return true
-		}
-	}
-	return false
-}
+func isLive(l assistant.LiveList, conv uuid.UUID) bool { return liveConversation(l, conv) != nil }
 
 // startConsumer starts the conversation's background consumer from the state's epoch
 // and lastSeq. With one running it keeps it, asking it to read past a
@@ -2156,6 +2234,7 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 	var judge *attentionJob
 	// approval is the pending approval to start the push timer of, if any.
 	var approval string
+	var step waitingStep
 	defer func() {
 		s.runTurnEnded(conv, ended, "")
 		if refusal != nil {
@@ -2166,6 +2245,9 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 		}
 		if judge != nil {
 			go s.judgeTurn(s.bg, *judge)
+		}
+		if step.next {
+			s.startDeliver(conv)
 		}
 	}()
 	view := s.viewLock(conv)
@@ -2178,7 +2260,8 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 		s.mu.Unlock()
 		return
 	}
-	user := st.user
+	user, procFree := st.user, st.procFree
+	aboutOpening := st.opening != nil && ev.LineID == st.opening.line.String()
 	opened := st.openedBy(ev)
 	var msg *model.AssistantMessage
 	persist := true
@@ -2259,6 +2342,7 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 			log.Ctx(ctx).Error().Err(err).Msg("storing approval outcome")
 		}
 	}
+	step = s.stepWaiting(ctx, conv, ev, aboutOpening, procFree)
 
 	free := false // ev leaves the process with nothing to do
 	s.mu.Lock()
@@ -2286,6 +2370,15 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 		if r := st.run; r != nil && r.turnGen == st.turnGen && r.errCode == "" {
 			r.errCode = cmp.Or(ev.Code, assistant.ErrCodeTurnFailed)
 		}
+	case assistant.EventLine:
+		if ev.State == assistant.LineStarted {
+			st.procFree = false
+		}
+		if m := step.taken; m != nil {
+			// The message is part of the stretch, whose judgement is told the last.
+			st.turnInFlight = true
+			st.turnFrom, st.turnPrompt = attention.FromPerson, userContent(m.Content).prompt()
+		}
 	case assistant.EventTurnDone:
 		st.endTurn(ev.Stopped)
 		free = !ev.Busy
@@ -2293,17 +2386,26 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 		st.clearTurn()
 		free = true
 	}
-	if free {
-		if ended, judge = st.freeProcess(); judge != nil {
-			judge.conv, judge.at = conv, s.now().UTC()
-			s.judging.Add(1)
-		}
+	switch {
+	case free && step.keeps:
+		// The turn stays in flight for a waiting message, so no tab reads the
+		// chat as idle before it goes. A run ends all the same.
+		ended = st.endRun()
+		st.turnInFlight, st.procFree, ev.Busy = true, true, true
+	case free:
+		ended, judge = s.freeProcess(conv, st)
 	}
 	s.mu.Unlock()
 	if approval != "" {
 		// Not under the lock: a timer function may run at once. A timer is never
 		// stopped; when it fires it checks that the approval is still pending.
 		s.afterFunc(PushWaitDelay, func() { s.approvalWaited(conv, approval) })
+	}
+	if step.taken != nil {
+		s.publishUserMessage(conv, step.taken)
+	}
+	if step.changed {
+		s.publishWaiting(ctx, conv)
 	}
 	s.hub.publish(conv, ev)
 

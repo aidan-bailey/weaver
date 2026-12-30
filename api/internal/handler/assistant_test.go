@@ -125,11 +125,12 @@ func (r *ahtAgentRepo) SoftDelete(_ context.Context, id uuid.UUID) error {
 }
 
 type ahtRepo struct {
-	mu     sync.Mutex
-	convs  map[uuid.UUID]*model.AssistantConversation
-	msgs   []model.AssistantMessage
-	order  []uuid.UUID   // item conversations, oldest first
-	agents *ahtAgentRepo // the agents ListOpenItemConversations joins
+	mu      sync.Mutex
+	convs   map[uuid.UUID]*model.AssistantConversation
+	msgs    []model.AssistantMessage
+	waiting []model.AssistantWaitingMessage
+	order   []uuid.UUID   // item conversations, oldest first
+	agents  *ahtAgentRepo // the agents ListOpenItemConversations joins
 }
 
 // ahtItemID is the work item the fake item services resolve for number n.
@@ -333,6 +334,7 @@ func (r *ahtRepo) ListWithKeys(context.Context) ([]model.AssistantConversation, 
 }
 
 func (r *ahtRepo) ResetConversation(_ context.Context, u uuid.UUID) error {
+	r.dropWaiting(u)
 	r.mu.Lock()
 	kept := r.msgs[:0]
 	for _, m := range r.msgs {
@@ -402,6 +404,87 @@ func (r *ahtRepo) ListMessages(_ context.Context, conv uuid.UUID, before *uuid.U
 	return out, nil
 }
 
+// --- waiting messages, as the repository keeps them ---
+
+// waitingOf returns conv's waiting messages in the order they go. Call it
+// holding r.mu.
+func (r *ahtRepo) waitingOf(conv uuid.UUID) []model.AssistantWaitingMessage {
+	out := []model.AssistantWaitingMessage{}
+	for _, m := range r.waiting {
+		if m.ConversationID == conv {
+			out = append(out, m)
+		}
+	}
+	slices.SortFunc(out, func(a, b model.AssistantWaitingMessage) int { return int(a.Position - b.Position) })
+	return out
+}
+
+func (r *ahtRepo) ListWaiting(_ context.Context, conv uuid.UUID) ([]model.AssistantWaitingMessage, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.waitingOf(conv), nil
+}
+
+func (r *ahtRepo) AddWaiting(_ context.Context, m *model.AssistantWaitingMessage, first bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m.ID, m.CreatedAt, m.Position = uuid.Must(uuid.NewV7()), time.Now().UTC(), 1
+	if rows := r.waitingOf(m.ConversationID); len(rows) > 0 {
+		m.Position = rows[len(rows)-1].Position + 1
+		if first {
+			m.Position = rows[0].Position - 1
+		}
+	}
+	r.waiting = append(r.waiting, *m)
+	return nil
+}
+
+func (r *ahtRepo) SetWaitingState(_ context.Context, id uuid.UUID, state string, line *uuid.UUID) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.waiting {
+		if r.waiting[i].ID == id {
+			r.waiting[i].State, r.waiting[i].LineID = state, line
+		}
+	}
+	return nil
+}
+
+func (r *ahtRepo) TakeWaiting(ctx context.Context, conv, line uuid.UUID) (*model.AssistantMessage, error) {
+	r.mu.Lock()
+	i := slices.IndexFunc(r.waiting, func(m model.AssistantWaitingMessage) bool {
+		return m.ConversationID == conv && m.LineID != nil && *m.LineID == line
+	})
+	if i < 0 {
+		r.mu.Unlock()
+		return nil, nil
+	}
+	w := r.waiting[i]
+	r.waiting = slices.Delete(r.waiting, i, i+1)
+	r.mu.Unlock()
+	m := &model.AssistantMessage{ConversationID: conv, UserID: w.UserID, Role: model.AssistantRoleUser, Content: w.Content}
+	return m, r.AppendMessage(ctx, m)
+}
+
+func (r *ahtRepo) FailWaiting(_ context.Context, conv, except uuid.UUID) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	any := false
+	for i := range r.waiting {
+		if m := &r.waiting[i]; m.ConversationID == conv && m.ID != except && m.State != model.AssistantWaitingFailed {
+			m.State, m.LineID, any = model.AssistantWaitingFailed, nil, true
+		}
+	}
+	return any, nil
+}
+
+// dropWaiting deletes conv's waiting messages.
+func (r *ahtRepo) dropWaiting(conv uuid.UUID) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.waiting = slices.DeleteFunc(r.waiting, func(m model.AssistantWaitingMessage) bool { return m.ConversationID == conv })
+}
+
 type ahtRunner struct {
 	mu        sync.Mutex
 	sendErr   error
@@ -414,7 +497,8 @@ type ahtRunner struct {
 	status    assistant.Status // what Status answers
 	statuses  int              // Status calls
 	// onSend runs inside every SendTurn, outside mu, before it answers.
-	onSend func(assistant.TurnRequest)
+	onSend  func(assistant.TurnRequest)
+	noSteer bool // an older runner
 }
 
 func (r *ahtRunner) Status(context.Context) (assistant.Status, error) {
@@ -450,7 +534,7 @@ func (r *ahtRunner) streamFor(conv uuid.UUID) chan assistant.Event {
 func (r *ahtRunner) Live(context.Context) (assistant.LiveList, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return assistant.LiveList{Epoch: "e1", Conversations: r.live}, nil
+	return assistant.LiveList{Epoch: "e1", Conversations: r.live, Steer: !r.noSteer}, nil
 }
 
 func (r *ahtRunner) SendTurn(_ context.Context, _ uuid.UUID, req assistant.TurnRequest) (assistant.TurnAccepted, error) {
@@ -2416,4 +2500,364 @@ func TestAssistantHandler_StoppedReplyStored(t *testing.T) {
 			}
 		})
 	}
+}
+
+// --- a message sent while the assistant replies ---
+
+// post sends text to General with a mode ("" for none).
+func (e *ahtEnv) post(text, mode string) *httptest.ResponseRecorder {
+	body, _ := json.Marshal(map[string]string{"text": text, "mode": mode})
+	return e.serve("POST", ahtBase+"/conversation/messages", string(body), e.admin)
+}
+
+// wait posts text with a mode during a turn and returns the waiting message.
+func (e *ahtEnv) wait(t *testing.T, text, mode string) service.AssistantWaitingView {
+	t.Helper()
+	w := e.post(text, mode)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("%q %s: %d %s", text, mode, w.Code, w.Body)
+	}
+	var resp struct {
+		Data service.AssistantWaitingView `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	return resp.Data
+}
+
+func lineStarted(seq int64, line string) assistant.Event {
+	return assistant.Event{Seq: seq, Type: assistant.EventLine, LineID: line, State: assistant.LineStarted}
+}
+
+// midTurn begins General's second turn, whose opening line has started as
+// event 2, and returns another tab's stream, open since before it.
+func (e *ahtEnv) midTurn(t *testing.T) <-chan string {
+	t.Helper()
+	tab := e.secondTab(t)
+	e.feed(t, lineStarted(2, e.say(t, "opening").ID.String()))
+	return tab
+}
+
+// waitTurns waits until the runner got n turns, the first two midTurn's own,
+// and returns the ones after those.
+func (e *ahtEnv) waitTurns(t *testing.T, n int) []assistant.TurnRequest {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		turns := e.runner.turnsCopy()
+		if len(turns) == n+2 {
+			return turns[2:]
+		}
+		if len(turns) > n+2 || time.Now().After(deadline) {
+			t.Fatalf("%d turns after the opening one, want %d", len(turns)-2, n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// waitView waits until ok holds of General's view and returns it.
+func (e *ahtEnv) waitView(t *testing.T, what string, ok func(service.AssistantConversationView) bool) service.AssistantConversationView {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		v := e.view(t)
+		if ok(v) {
+			return v
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s; waiting %+v", what, v.Waiting)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// waitingStates is a list's texts and states, in order.
+func waitingStates(ws []service.AssistantWaitingView) string {
+	var out []string
+	for _, w := range ws {
+		out = append(out, w.Text+" "+w.State)
+	}
+	return strings.Join(out, ", ")
+}
+
+func (e *ahtEnv) waitStates(t *testing.T, want string) service.AssistantConversationView {
+	t.Helper()
+	return e.waitView(t, want, func(v service.AssistantConversationView) bool { return waitingStates(v.Waiting) == want })
+}
+
+// waitingEvents decodes the lists of a stream's waiting events.
+func waitingEvents(t *testing.T, evs []assistant.Event) []string {
+	t.Helper()
+	var out []string
+	for _, ev := range evs {
+		if ev.Type != assistant.EventWaiting {
+			continue
+		}
+		var ws []service.AssistantWaitingView
+		if err := json.Unmarshal(ev.Waiting, &ws); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, waitingStates(ws))
+	}
+	return out
+}
+
+func TestAssistantHandler_NextStepMidTurn(t *testing.T) {
+	ref := model.AssistantTagRef{Kind: model.AssistantTagWorkItem, Namespace: "personal", ProjectKey: "ADEVT", Number: 22}
+	stored := model.AssistantStoredTag{Kind: model.AssistantTagWorkItem, Label: "@ADEVT-22", Ref: ref}
+	fake := &ahtTags{block: "[tag block for ADEVT-22]", stored: []model.AssistantStoredTag{stored}}
+	e := newAhtEnvWithTags(t, fake)
+	tab := e.midTurn(t)
+	if w := e.serve("GET", ahtBase+"/conversation", "", e.admin); !strings.Contains(w.Body.String(), `"waiting":[]`) ||
+		!strings.Contains(w.Body.String(), `"can_steer":true`) {
+		t.Fatalf("a turn with nothing waiting: %s", w.Body)
+	}
+	body := `{"text":"also this","mode":"next_step","tags":[{"kind":"work_item","namespace":"personal","project_key":"ADEVT","number":22}],` +
+		`"context":{"namespace":"default","project_key":"ADEVT","page":"item","item_number":5}}`
+	w := e.serve("POST", ahtBase+"/conversation/messages", body, e.admin)
+	var resp struct {
+		Data map[string]any `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	if d := resp.Data; w.Code != http.StatusAccepted || d["id"] == "" || d["text"] != "also this" || d["mode"] != "next_step" || d["state"] != "handed" || d["tags"] == nil {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	got := e.waitTurns(t, 1)[0]
+	if _, err := uuid.Parse(got.LineID); err != nil || !got.Steer || got.LineID == resp.Data["id"] {
+		t.Fatalf("turn %+v", got)
+	}
+	// The line is the one a plain send of the same body gets.
+	plain := newAhtEnvWithTags(t, fake)
+	if w := plain.serve("POST", ahtBase+"/conversation/messages", strings.Replace(body, `"mode":"next_step",`, "", 1), plain.admin); w.Code != http.StatusCreated {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if want := plain.runner.turnsCopy()[0].Text; got.Text != want || !strings.Contains(want, fake.block) {
+		t.Fatalf("line %q, a plain send's %q", got.Text, want)
+	}
+	v := e.waitStates(t, "also this handed")
+	if n := len(v.Messages); n != 2 || !v.TurnInFlight || !reflect.DeepEqual(v.Waiting[0].Tags, []model.AssistantStoredTag{stored}) {
+		t.Fatalf("view %+v", v)
+	}
+	v = e.feed(t, assistant.Event{Seq: 3, Type: assistant.EventTextDone, Text: "Looking."}, lineStarted(4, got.LineID))
+	last := v.Messages[len(v.Messages)-1]
+	if len(v.Waiting) != 0 || !v.TurnInFlight || last.Role != model.AssistantRoleUser || !strings.Contains(string(last.Content), "also this") ||
+		!strings.Contains(string(last.Content), "@ADEVT-22") {
+		t.Fatalf("once read: %+v, last %s", v, last.Content)
+	}
+	evs := eventsUntil(t, tab, 4)
+	if names := eventNames(evs); names != "user_message line waiting waiting text_done user_message waiting line" {
+		t.Fatalf("the other tab got %q", names)
+	}
+	if ws := waitingEvents(t, evs); !slices.Equal(ws, []string{"also this held", "also this handed", ""}) {
+		t.Fatalf("lists %q", ws)
+	}
+	if m := evs[len(evs)-3]; !strings.Contains(string(m.Message), last.ID.String()) {
+		t.Fatalf("announced %s, stored %s", m.Message, last.ID)
+	}
+}
+
+func TestAssistantHandler_WhenFinished(t *testing.T) {
+	e := newAhtEnv(t, true, time.Hour)
+	tab := e.midTurn(t)
+	if w := e.wait(t, "then this", "when_finished"); w.State != "held" {
+		t.Fatalf("%+v", w)
+	}
+	e.feed(t, assistant.Event{Seq: 3, Type: assistant.EventTurnDone, Busy: true})
+	e.waitTurns(t, 0)
+	e.runner.mu.Lock()
+	e.runner.onSend = func(assistant.TurnRequest) {
+		if v := e.view(t); !v.TurnInFlight {
+			t.Error("the chat reads idle while its next message is written")
+		}
+	}
+	e.runner.mu.Unlock()
+	if v := e.feed(t, assistant.Event{Seq: 4, Type: assistant.EventTurnDone}); !v.TurnInFlight {
+		t.Fatal("the chat reads idle with a message to go")
+	}
+	line := e.waitTurns(t, 1)[0].LineID
+	if v := e.feed(t, lineStarted(5, line), assistant.Event{Seq: 6, Type: assistant.EventTextDone, Text: "Done."}); !v.TurnInFlight {
+		t.Fatal("the chat reads idle in the message's own turn")
+	}
+	if v := e.feed(t, assistant.Event{Seq: 7, Type: assistant.EventTurnDone}); v.TurnInFlight || len(v.Waiting) != 0 {
+		t.Fatalf("after its turn %+v", v)
+	}
+	e.waitTurns(t, 1)
+	for _, ev := range eventsUntil(t, tab, 7) {
+		if (ev.Type == assistant.EventTurnDone || ev.Type == assistant.EventWaiting) && ev.Busy != (ev.Seq != 7) {
+			t.Fatalf("event %+v", ev)
+		}
+	}
+}
+
+func TestAssistantHandler_TwoHeldGoInOrder(t *testing.T) {
+	e := newAhtEnv(t, true, time.Hour)
+	e.midTurn(t)
+	e.wait(t, "one", "when_finished")
+	e.wait(t, "two", "when_finished")
+	e.feed(t, assistant.Event{Seq: 3, Type: assistant.EventTurnDone})
+	one := e.waitTurns(t, 1)[0]
+	e.waitStates(t, "one handed, two held")
+	e.feed(t, lineStarted(4, one.LineID), assistant.Event{Seq: 5, Type: assistant.EventTextDone, Text: "Done."})
+	e.waitTurns(t, 1) // the second waits for the first's turn, not its start
+	e.feed(t, assistant.Event{Seq: 6, Type: assistant.EventTurnDone})
+	turns := e.waitTurns(t, 2)
+	if turns[0].Text != "one" || turns[1].Text != "two" {
+		t.Fatalf("turns %+v", turns)
+	}
+}
+
+// At most one line waits at the runner: the second next step goes once the
+// first is read, ahead of a when-finished that was sent before both.
+func TestAssistantHandler_NextStepsOneAtATime(t *testing.T) {
+	e := newAhtEnv(t, true, time.Hour)
+	e.midTurn(t)
+	e.wait(t, "last", "when_finished")
+	e.wait(t, "one", "next_step")
+	if w := e.wait(t, "two", "next_step"); w.State != "held" {
+		t.Fatalf("%+v", w)
+	}
+	one := e.waitTurns(t, 1)[0]
+	e.feed(t, lineStarted(3, one.LineID))
+	if turns := e.waitTurns(t, 2); turns[0].Text != "one" || turns[1].Text != "two" || turns[0].LineID == turns[1].LineID {
+		t.Fatalf("turns %+v", turns)
+	}
+	e.waitStates(t, "last held, two handed")
+}
+
+func TestAssistantHandler_NextStepWaitsForTheApproval(t *testing.T) {
+	e := newAhtEnv(t, true, time.Hour)
+	e.midTurn(t)
+	e.feed(t, assistant.Event{Seq: 3, Type: assistant.EventApprovalRequested, ApprovalID: "a1", Tool: "update_items"})
+	for _, mode := range []string{"next_step", "now"} {
+		if w := e.wait(t, mode, mode); w.State != "held" {
+			t.Fatalf("%+v", w)
+		}
+	}
+	e.waitTurns(t, 0)
+	e.waitStates(t, "now held, next_step held") // now is first in the list
+	e.feed(t, assistant.Event{Seq: 4, Type: assistant.EventApprovalResolved, ApprovalID: "a1", Outcome: assistant.OutcomeAllowed})
+	if turns := e.waitTurns(t, 1); turns[0].Text != "now" {
+		t.Fatalf("turns %+v", turns)
+	}
+}
+
+func TestAssistantHandler_ModeWithNoTurn(t *testing.T) {
+	for _, mode := range []string{"next_step", "now", "when_finished"} {
+		e := newAhtEnv(t, true, time.Second)
+		w := e.post("hi", mode)
+		if w.Code != http.StatusCreated || !strings.Contains(w.Body.String(), `"role":"user"`) {
+			t.Fatalf("%s: %d %s", mode, w.Code, w.Body)
+		}
+		v := e.view(t)
+		if turns := e.runner.turnsCopy(); len(turns) != 1 || turns[0].Steer || len(v.Waiting) != 0 || len(v.Messages) != 1 {
+			t.Fatalf("%s: turns %+v, view %+v", mode, turns, v)
+		}
+	}
+}
+
+func TestAssistantHandler_NoModeMidTurn(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	e.midTurn(t)
+	w := e.post("two", "")
+	if w.Code != http.StatusConflict || errorKeyOf(t, w) != "assistant_turn_in_flight" {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if v := e.view(t); len(v.Waiting) != 0 || len(v.Messages) != 2 {
+		t.Fatalf("view %+v", v)
+	}
+	e.waitTurns(t, 0)
+}
+
+func TestAssistantHandler_ModeInvalid(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	if w := e.post("hi", "later"); w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "assistant_send_mode_invalid" {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if n := len(e.runner.turnsCopy()); n != 0 {
+		t.Fatalf("%d turns", n)
+	}
+}
+
+func TestAssistantHandler_OldRunner(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	e.runner.noSteer = true
+	e.midTurn(t)
+	if v := e.view(t); v.CanSteer {
+		t.Fatal("can_steer with a runner that cannot")
+	}
+	w := e.post("two", "next_step")
+	if w.Code != http.StatusConflict || errorKeyOf(t, w) != "assistant_steer_unavailable" {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if v := e.view(t); len(v.Waiting) != 0 {
+		t.Fatalf("waiting %+v", v.Waiting)
+	}
+}
+
+func TestAssistantHandler_ModeDuringARun(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	ctx := context.Background()
+	conv, err := e.h.svc.EnsureRunChat(ctx, e.admin.UserID, ahtItemID(5), ahtAssistantAgentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := ahtBase + "/conversations/" + conv.String()
+	canSteer := func(want string) {
+		t.Helper()
+		if w := e.serve("GET", path, "", e.admin); !strings.Contains(w.Body.String(), `"can_steer":`+want) {
+			t.Fatalf("want can_steer %s: %s", want, w.Body)
+		}
+	}
+	canSteer("true")
+	if err := e.h.svc.StartRun(ctx, conv, service.AssistantRunTurn{RunID: uuid.New(), User: e.admin, Text: "triage it"}); err != nil {
+		t.Fatal(err)
+	}
+	canSteer("false")
+	w := e.serve("POST", path+"/messages", `{"text":"and this","mode":"next_step"}`, e.admin)
+	if w.Code != http.StatusConflict || errorKeyOf(t, w) != "assistant_steer_unavailable" {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if w := e.serve("POST", path+"/messages", `{"text":"and this"}`, e.admin); errorKeyOf(t, w) != "assistant_turn_in_flight" {
+		t.Fatalf("no mode: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestAssistantHandler_WaitingFull(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	e.midTurn(t)
+	for i := range 20 {
+		e.wait(t, fmt.Sprint(i), "when_finished")
+	}
+	w := e.post("one more", "now")
+	if w.Code != http.StatusConflict || errorKeyOf(t, w) != "assistant_waiting_full" {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if v := e.view(t); len(v.Waiting) != 20 {
+		t.Fatalf("%d waiting", len(v.Waiting))
+	}
+}
+
+func TestAssistantHandler_ProcessExitFailsWaiting(t *testing.T) {
+	e := newAhtEnv(t, true, time.Hour)
+	tab := e.midTurn(t)
+	e.wait(t, "one", "next_step")
+	e.waitTurns(t, 1)
+	e.wait(t, "two", "when_finished")
+	e.runner.stream <- assistant.Event{Seq: 3, Type: assistant.EventError, Code: assistant.ErrCodeClaudeCrashed}
+	v := e.feed(t, assistant.Event{Seq: 4, Type: assistant.EventTurnDone}, assistant.Event{Seq: 5, Type: assistant.EventProcessExited})
+	if got := waitingStates(v.Waiting); got != "one failed, two failed" || v.TurnInFlight {
+		t.Fatalf("waiting %q, in flight %v", got, v.TurnInFlight)
+	}
+	evs := eventsUntil(t, tab, 5)
+	ws := waitingEvents(t, evs)
+	if ws[len(ws)-1] != "one failed, two failed" {
+		t.Fatalf("lists %q", ws)
+	}
+	e.waitTurns(t, 1)
+	// The chat goes on: the next send starts a process, and the rows stay.
+	if w := e.post("again", "next_step"); w.Code != http.StatusCreated {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	e.waitStates(t, "one failed, two failed")
 }

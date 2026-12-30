@@ -570,7 +570,9 @@ func (r *AssistantRepository) DeleteStaleTemp(ctx context.Context, idleBefore ti
 // transcript, the chat's screens and its waiting messages, in one transaction
 // (New chat). It locks the chat's row first, as CreateScreen and TakeWaiting
 // do, so a screen being created or a message being taken waits for the reset
-// or is deleted by it, never left behind.
+// or is deleted by it, never left behind. AddWaiting takes no such lock: the
+// caller must keep an add and a reset apart (AssistantService's view lock), or
+// a message added during the reset lands in the new chat.
 func (r *AssistantRepository) ResetConversation(ctx context.Context, id uuid.UUID) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {

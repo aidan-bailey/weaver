@@ -35,6 +35,7 @@ type asvRepo struct {
 	items    map[uuid.UUID]model.AssistantItemRef // by work item ID
 	deleted  map[uuid.UUID]bool                   // soft-deleted work items
 	msgs     []model.AssistantMessage
+	waiting  []model.AssistantWaitingMessage
 	progress []int64
 	resets   []uuid.UUID
 	closes   []string // "<id> true|false", one per SetClosed
@@ -298,6 +299,7 @@ func (r *asvRepo) ListWithKeys(_ context.Context) ([]model.AssistantConversation
 }
 
 func (r *asvRepo) ResetConversation(_ context.Context, id uuid.UUID) error {
+	r.dropWaiting(id)
 	r.mu.Lock()
 	r.resets = append(r.resets, id)
 	var keep []model.AssistantMessage
@@ -424,6 +426,87 @@ func (r *asvRepo) conv(id uuid.UUID) model.AssistantConversation {
 	return *r.convs[id]
 }
 
+// --- waiting messages, as the repository keeps them ---
+
+// waitingOf returns conv's waiting messages in the order they go. Call it
+// holding r.mu.
+func (r *asvRepo) waitingOf(conv uuid.UUID) []model.AssistantWaitingMessage {
+	out := []model.AssistantWaitingMessage{}
+	for _, m := range r.waiting {
+		if m.ConversationID == conv {
+			out = append(out, m)
+		}
+	}
+	slices.SortFunc(out, func(a, b model.AssistantWaitingMessage) int { return int(a.Position - b.Position) })
+	return out
+}
+
+func (r *asvRepo) ListWaiting(_ context.Context, conv uuid.UUID) ([]model.AssistantWaitingMessage, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.waitingOf(conv), nil
+}
+
+func (r *asvRepo) AddWaiting(_ context.Context, m *model.AssistantWaitingMessage, first bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m.ID, m.CreatedAt, m.Position = uuid.Must(uuid.NewV7()), time.Now().UTC(), 1
+	if rows := r.waitingOf(m.ConversationID); len(rows) > 0 {
+		m.Position = rows[len(rows)-1].Position + 1
+		if first {
+			m.Position = rows[0].Position - 1
+		}
+	}
+	r.waiting = append(r.waiting, *m)
+	return nil
+}
+
+func (r *asvRepo) SetWaitingState(_ context.Context, id uuid.UUID, state string, line *uuid.UUID) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.waiting {
+		if r.waiting[i].ID == id {
+			r.waiting[i].State, r.waiting[i].LineID = state, line
+		}
+	}
+	return nil
+}
+
+func (r *asvRepo) TakeWaiting(ctx context.Context, conv, line uuid.UUID) (*model.AssistantMessage, error) {
+	r.mu.Lock()
+	i := slices.IndexFunc(r.waiting, func(m model.AssistantWaitingMessage) bool {
+		return m.ConversationID == conv && m.LineID != nil && *m.LineID == line
+	})
+	if i < 0 {
+		r.mu.Unlock()
+		return nil, nil
+	}
+	w := r.waiting[i]
+	r.waiting = slices.Delete(r.waiting, i, i+1)
+	r.mu.Unlock()
+	m := &model.AssistantMessage{ConversationID: conv, UserID: w.UserID, Role: model.AssistantRoleUser, Content: w.Content}
+	return m, r.AppendMessage(ctx, m)
+}
+
+func (r *asvRepo) FailWaiting(_ context.Context, conv, except uuid.UUID) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	any := false
+	for i := range r.waiting {
+		if m := &r.waiting[i]; m.ConversationID == conv && m.ID != except && m.State != model.AssistantWaitingFailed {
+			m.State, m.LineID, any = model.AssistantWaitingFailed, nil, true
+		}
+	}
+	return any, nil
+}
+
+// dropWaiting deletes conv's waiting messages.
+func (r *asvRepo) dropWaiting(conv uuid.UUID) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.waiting = slices.DeleteFunc(r.waiting, func(m model.AssistantWaitingMessage) bool { return m.ConversationID == conv })
+}
+
 type asvRunner struct {
 	mu        sync.Mutex
 	epoch     string
@@ -453,10 +536,17 @@ type asvRunner struct {
 	// onSend runs inside every SendTurn, outside mu, before it answers; an
 	// error is SendTurn's answer.
 	onSend func(assistant.TurnRequest) error
+	// onLive runs at the start of every Live, outside mu.
+	onLive  func()
+	noSteer bool // an older runner
+	// lines and lastSeq are what Live reports of each conversation.
+	lines   map[uuid.UUID][]assistant.LiveLine
+	lastSeq map[uuid.UUID]int64
 }
 
 func newAsvRunner() *asvRunner {
 	return &asvRunner{epoch: "e1", live: map[uuid.UUID]bool{}, inFlight: map[uuid.UUID]bool{},
+		lines: map[uuid.UUID][]assistant.LiveLine{}, lastSeq: map[uuid.UUID]int64{},
 		stream: make(chan assistant.Event, 64), streams: map[uuid.UUID]chan assistant.Event{}}
 }
 
@@ -472,14 +562,21 @@ func (r *asvRunner) Status(context.Context) (assistant.Status, error) {
 
 func (r *asvRunner) Live(context.Context) (assistant.LiveList, error) {
 	r.mu.Lock()
+	onLive := r.onLive
+	r.mu.Unlock()
+	if onLive != nil {
+		onLive()
+	}
+	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.liveErr != nil {
 		return assistant.LiveList{}, r.liveErr
 	}
-	l := assistant.LiveList{Epoch: r.epoch}
+	l := assistant.LiveList{Epoch: r.epoch, Steer: !r.noSteer}
 	for id, ok := range r.live {
 		if ok {
-			l.Conversations = append(l.Conversations, assistant.LiveConversation{ConversationID: id, TurnInFlight: r.inFlight[id]})
+			l.Conversations = append(l.Conversations, assistant.LiveConversation{ConversationID: id, TurnInFlight: r.inFlight[id],
+				LastSeq: r.lastSeq[id], Lines: slices.Clone(r.lines[id])})
 		}
 	}
 	return l, nil

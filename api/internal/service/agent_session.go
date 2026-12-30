@@ -138,6 +138,7 @@ type LoomClient interface {
 	Turns(ctx context.Context, id int64, query url.Values) (json.RawMessage, error)
 	Mockup(ctx context.Context, id int64) (json.RawMessage, error)
 	Diff(ctx context.Context, id int64, against string) (json.RawMessage, error)
+	Commands(ctx context.Context, id int64) (json.RawMessage, error)
 	FlowDoc(ctx context.Context, id int64, plan, doc string) (json.RawMessage, error)
 	JobLog(ctx context.Context, id, job int64, after string) (json.RawMessage, error)
 	Land(ctx context.Context, id int64, head string) (json.RawMessage, error)
@@ -598,6 +599,18 @@ func errAgentSendModeInvalid() error {
 func errAgentCommandTakesNoExtras() error {
 	return model.NewKeyedError(model.ErrValidation, "agent_command_takes_no_extras",
 		"a slash command goes without tags and files; remove them or send them in a message of their own", nil)
+}
+
+// errAgentCommandsUnavailable is loom failing to list a session's commands:
+// with its words in msg, or "" from a loom that predates the list.
+func errAgentCommandsUnavailable(msg string) error {
+	english := "loom can't list this session's commands"
+	var params map[string]string
+	if msg != "" {
+		english += ": " + msg
+		params = map[string]string{"message": msg}
+	}
+	return model.NewKeyedError(model.ErrConflict, "agent_commands_unavailable", english, params)
 }
 
 // errAgentAttachmentUnavailable is one answer for every file that can't be
@@ -1959,6 +1972,31 @@ func (s *AgentSessionService) Diff(ctx context.Context, info *model.AuthInfo, pr
 		return nil, errAgentDiffUnavailable()
 	case errors.Is(err, loom.ErrInvalidBody):
 		return nil, errAgentDiffUnreadable()
+	case err != nil:
+		return nil, loomError(err)
+	}
+	return raw, nil
+}
+
+// Commands relays the slash commands of the active session, loom's JSON
+// unchanged. Requires owner/admin/member, the roles that may send one.
+//
+// It never ends the row, and does not use relayError, for Diff's reason: a 404
+// here may be a loom that lacks the route while the session is live.
+// loom.ErrNotFound and a 409 are both agent_commands_unavailable, the 409 with
+// loom's words.
+func (s *AgentSessionService) Commands(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (json.RawMessage, error) {
+	row, err := s.active(ctx, info, projectKey, itemNumber, agentWriteRoles)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := s.loom.Commands(ctx, *row.LoomSessionID)
+	var rej *loom.RejectedError
+	switch {
+	case errors.Is(err, loom.ErrNotFound):
+		return nil, errAgentCommandsUnavailable("")
+	case errors.As(err, &rej) && rej.Status == http.StatusConflict:
+		return nil, errAgentCommandsUnavailable(rej.Message)
 	case err != nil:
 		return nil, loomError(err)
 	}

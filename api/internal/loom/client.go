@@ -544,6 +544,24 @@ func (c *Client) Diff(ctx context.Context, id int64, against string) (json.RawMe
 	return json.RawMessage(data), nil
 }
 
+// commandsPath is the session's slash commands. The path is loom's to name; a
+// different one is changed here alone.
+const commandsPath = "/commands"
+
+// Commands returns the slash commands of the session as loom answers them,
+// unchanged. A body that is not valid JSON, which is what one cut at maxBody
+// is, is ErrInvalidBody and is never relayed.
+func (c *Client) Commands(ctx context.Context, id int64) (json.RawMessage, error) {
+	data, err := c.do(ctx, c.http, http.MethodGet, sessionPath(id, commandsPath), nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if !json.Valid(data) {
+		return nil, fmt.Errorf("%w: GET %s", ErrInvalidBody, sessionPath(id, commandsPath))
+	}
+	return json.RawMessage(data), nil
+}
+
 // flowDocPath is a session's flow document (its design document or plan).
 // The path is loom's to name; a different one is changed here alone.
 const flowDocPath = "/flow/doc"

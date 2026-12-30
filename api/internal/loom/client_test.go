@@ -986,6 +986,34 @@ func TestDiff(t *testing.T) {
 	}
 }
 
+func TestClient_Commands(t *testing.T) {
+	s, c := newStub(t)
+	list := `{"commands":[{"name":"compact","description":"Compact the conversation","runnable":true}]}`
+	s.on("GET", "/api/v1/sessions/7/commands", 200, list)
+	raw, err := c.Commands(context.Background(), 7)
+	if err != nil || string(raw) != list {
+		t.Fatalf("commands: %q, %v", raw, err)
+	}
+	s.on("GET", "/api/v1/sessions/8/commands", 409, `{"error":"the session is paused"}`)
+	var rej *RejectedError
+	if _, err := c.Commands(context.Background(), 8); !errors.As(err, &rej) || rej.Status != 409 || rej.Message != "the session is paused" {
+		t.Fatalf("409: %v", err)
+	}
+	s.on("GET", "/api/v1/sessions/9/commands", 404, `{"error":"not found"}`)
+	if _, err := c.Commands(context.Background(), 9); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("404: %v", err)
+	}
+	s.on("GET", "/api/v1/sessions/10/commands", 504, ``)
+	if _, err := c.Commands(context.Background(), 10); !errors.Is(err, ErrUnreachable) {
+		t.Fatalf("504: %v", err)
+	}
+	// A body cut short (maxBody) is never relayed.
+	s.on("GET", "/api/v1/sessions/11/commands", 200, `{"commands":[{"name":"comp`)
+	if raw, err := c.Commands(context.Background(), 11); !errors.Is(err, ErrInvalidBody) || raw != nil {
+		t.Fatalf("cut body: %q, %v", raw, err)
+	}
+}
+
 // An against mode is sent as loom's query parameter only when it is set, so a plain read asks
 // loom exactly what it asked before the mode existed.
 func TestDiff_SendsAgainstOnlyWhenSet(t *testing.T) {

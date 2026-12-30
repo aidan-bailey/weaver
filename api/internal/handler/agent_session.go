@@ -752,6 +752,21 @@ func (h *AgentSessionHandler) Diff(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusOK, raw)
 }
 
+// Commands handles GET …/agent-session/commands: the session's slash commands,
+// as loom answers them.
+func (h *AgentSessionHandler) Commands(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	raw, err := h.svc.Commands(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to read agent session commands")
+		return
+	}
+	writeData(w, http.StatusOK, raw)
+}
+
 // Document handles GET …/agent-session/document?plan=&doc=: one document of the
 // session's flow (its design or its plan), as loom answers it. Nothing here
 // logs the body.

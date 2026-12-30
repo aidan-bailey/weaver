@@ -468,6 +468,7 @@ var agentClosedRoutes = map[string]bool{
 	"POST /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/agent-session/close":                              true,
 	"POST /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/agent-session/close/copy-now":                     true,
 	"POST /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/agent-session/close/skip-wrap-up":                 true,
+	"GET /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/agent-session/commands":                            true,
 	"GET /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/agent-session/diff":                                true,
 	"GET /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/agent-session/document":                            true,
 	"GET /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/agent-session/documents":                           true,

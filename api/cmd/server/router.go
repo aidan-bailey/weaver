@@ -624,6 +624,7 @@ func newRouter(d routerDeps) chi.Router {
 									r.Get("/launch-options", agentSessions.LaunchOptions)
 									r.Post("/send", agentSessions.Send)
 									r.Get("/tags", agentSessions.Tags)
+									r.Get("/commands", agentSessions.Commands)
 									r.Post("/interrupt", agentSessions.Interrupt)
 									r.Post("/messages/{msg}/cancel", agentSessions.CancelMessage)
 									r.Post("/messages/{msg}/now", agentSessions.MessageNow)

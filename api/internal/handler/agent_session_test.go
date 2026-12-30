@@ -491,6 +491,18 @@ type ashLoom struct {
 	cancelled    []string
 	cancelErr    error
 	calls        []string // SendMessage, Session, Interrupt and CancelMessage in call order
+
+	commandsRaw   string
+	commandsErr   error
+	commandsAsked []int64 // the session of each Commands call
+}
+
+func (f *ashLoom) Commands(_ context.Context, id int64) (json.RawMessage, error) {
+	f.commandsAsked = append(f.commandsAsked, id)
+	if f.commandsErr != nil {
+		return nil, f.commandsErr
+	}
+	return json.RawMessage(f.commandsRaw), nil
 }
 
 func (f *ashLoom) Workspaces(context.Context) ([]loom.Workspace, error) {
@@ -753,6 +765,7 @@ func (e *ashEnv) router(info *model.AuthInfo) http.Handler {
 		r.Get("/stream", e.h.Stream)
 		r.Get("/mockup", e.h.Mockup)
 		r.Get("/diff", e.h.Diff)
+		r.Get("/commands", e.h.Commands)
 		r.Get("/document", e.h.Document)
 		r.Get("/jobs/{job}/log", e.h.JobLog)
 		r.Post("/land", e.h.Land)
@@ -3197,6 +3210,91 @@ func TestAgentSessionHandler_Diff_Loom404LeavesTheSessionLive(t *testing.T) {
 	srData(t, w, &view)
 	if w.Code != http.StatusOK || view.Session["ended_at"] != nil {
 		t.Fatalf("get after: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// --- commands ---
+
+func TestAgentSessionHandler_Commands(t *testing.T) {
+	e := newASHEnv(t, true)
+	member := e.user(model.ProjectRoleMember)
+
+	w := e.serve(http.MethodGet, ashBase+"/commands", "", member)
+	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_session_not_found" {
+		t.Fatalf("commands before start: %d %s", w.Code, w.Body.String())
+	}
+
+	e.startAgent(t)
+	// A field Weaver doesn't know reaches the page as loom sent it.
+	e.loom.commandsRaw = `{"commands":[{"name":"compact","description":"Compact","runnable":true,"later":1}]}`
+	for _, role := range []string{model.ProjectRoleOwner, model.ProjectRoleAdmin, model.ProjectRoleMember} {
+		w = e.serve(http.MethodGet, ashBase+"/commands", "", e.user(role))
+		var data json.RawMessage
+		srData(t, w, &data)
+		if w.Code != http.StatusOK || string(data) != e.loom.commandsRaw {
+			t.Fatalf("%s: %d %s", role, w.Code, w.Body.String())
+		}
+	}
+	if !slices.Equal(e.loom.commandsAsked, []int64{42, 42, 42}) {
+		t.Errorf("asked about sessions %v", e.loom.commandsAsked)
+	}
+
+	// The list is for those who may run a command.
+	e.loom.commandsAsked = nil
+	w = e.serve(http.MethodGet, ashBase+"/commands", "", e.user(model.ProjectRoleViewer))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("viewer: %d %s", w.Code, w.Body.String())
+	}
+	if len(e.loom.commandsAsked) != 0 {
+		t.Errorf("loom was asked for a viewer")
+	}
+}
+
+func TestAgentSessionHandler_Commands_LoomRefusalLeavesTheSessionLive(t *testing.T) {
+	const ours = "loom can't list this session's commands"
+	tests := []struct {
+		name        string
+		err         error
+		wantStatus  int
+		wantKey     string
+		wantMessage string // the answer's English message
+		wantWords   string // loom's words, the answer's message parameter
+	}{
+		{"404, a loom without the list", loom.ErrNotFound,
+			http.StatusConflict, "agent_commands_unavailable", ours, ""},
+		{"409, not now", &loom.RejectedError{Status: 409, Message: "the session is paused"},
+			http.StatusConflict, "agent_commands_unavailable", ours + ": the session is paused", "the session is paused"},
+		{"409 without words", &loom.RejectedError{Status: 409},
+			http.StatusConflict, "agent_commands_unavailable", ours, ""},
+		{"504", fmt.Errorf("%w: GET /sessions/42/commands answered 504", loom.ErrUnreachable),
+			http.StatusServiceUnavailable, "loom_unreachable", "", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newASHEnv(t, true)
+			member := e.startAgent(t)
+			e.loom.commandsErr = tc.err
+
+			w := e.serve(http.MethodGet, ashBase+"/commands", "", member)
+			if w.Code != tc.wantStatus || ashErrorKey(t, w) != tc.wantKey || ashErrorMessage(t, w) != tc.wantWords {
+				t.Fatalf("commands: %d %s", w.Code, w.Body.String())
+			}
+			var body struct {
+				Error struct {
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			// The answer's message ends in the error's kind, as every keyed one does.
+			if want := tc.wantMessage + ": conflict"; tc.wantMessage != "" && body.Error.Message != want {
+				t.Errorf("message = %q, want %q", body.Error.Message, want)
+			}
+			if row := e.onlyRow(t); row.EndedAt != nil {
+				t.Fatalf("the row was ended at %v", row.EndedAt)
+			}
+		})
 	}
 }
 

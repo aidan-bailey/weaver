@@ -1006,6 +1006,8 @@ describe('a turn loom cut', () => {
   it('finds a file by the name the API writes for it', () => {
     const typed = message('Look', { files: [{ ...file(1), name: 'a\n\tb.png' }] })
     expect(carries(cutAt(upTo(composed('Look', { files: [{ ...file(1), name: 'a b.png' }] }), 'a b.p')), typed)).toBe(true)
+    const separated = message('Look', { files: [{ ...file(1), name: 'a\u2028\u2029b.png' }] })
+    expect(carries(cutAt(upTo(composed('Look', { files: [{ ...file(1), name: 'a b.png' }] }), 'a b.p')), separated)).toBe(true)
     const blank = message('Look', { files: [{ ...file(1), name: ' ' }] })
     expect(carries(cutAt(upTo(composed('Look', { files: [{ ...file(1), name: 'file' }] }), '- file (')), blank)).toBe(true)
   })

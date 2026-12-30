@@ -204,7 +204,7 @@ export function readAgentMessage(text: string, cut = false): MessagePart[] {
 
 /** Whether a line that loom may have cut can be the file's: it goes by the name, as the API writes it, and the id. */
 function mayNameFile(line: string, file: MessageFile): boolean {
-  const name = file.name.replace(/\p{Cc}+/gu, ' ')
+  const name = file.name.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ')
   const id = /\) attachment_id ([0-9a-f-]*)$/.exec(line)?.[1] ?? ''
   return sharesStart(line, `- ${name.trim() === '' ? 'file' : name} (`) && file.id.startsWith(id)
 }

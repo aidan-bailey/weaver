@@ -560,10 +560,11 @@ export async function uploadAttachment(
 export async function deleteAttachment(
   projectKey: string,
   itemNumber: number,
-  attachmentId: string
+  attachmentId: string,
+  namespaceSlug?: string
 ) {
   await api.delete(
-    `${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/attachments/${attachmentId}`
+    `${nsPrefix(namespaceSlug)}/projects/${projectKey}/items/${itemNumber}/attachments/${attachmentId}`
   )
 }
 

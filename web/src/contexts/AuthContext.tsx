@@ -7,6 +7,7 @@ import { clearSends } from '@/utils/agentSendStore'
 import { clearSteered } from '@/utils/agentSteered'
 import { restorePushSubscription, turnOffPush } from '@/utils/pushDevice'
 import { resetChosenSendMode } from '@/utils/sendModeStore'
+import { clearStaged } from '@/utils/stagedFilesStore'
 
 /** How long signing out waits for this device's push subscription to be removed. */
 const PUSH_OFF_WAIT_MS = 2000
@@ -89,6 +90,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     clearToken()
     resetChosenSendMode()
     clearSends()
+    clearStaged()
     clearSteered(localStorage)
     setUser(null)
     setForcePasswordChange(false)

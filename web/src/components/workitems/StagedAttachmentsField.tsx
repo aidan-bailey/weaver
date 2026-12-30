@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { useTranslation, Trans } from 'react-i18next'
+import { FileChip } from '@/components/chat/FileChip'
 import { ScrollableRow } from '@/components/ui/ScrollableRow'
 import { formatFileSize } from '@/utils/fileSize'
 import type { StagedAttachment } from '@/utils/stagedAttachments'
@@ -15,12 +16,6 @@ interface StagedAttachmentsFieldProps {
   /** Set while the staged files upload; the zone becomes a progress bar. */
   progress?: StagedUploadProgress | null
   disabled?: boolean
-}
-
-/** Short uppercase type tag for a filename, e.g. "crash.log.txt" -> "TXT". */
-function fileKind(filename: string): string {
-  const ext = filename.includes('.') ? filename.split('.').pop() ?? '' : ''
-  return (ext || 'file').slice(0, 4).toUpperCase()
 }
 
 /**
@@ -108,25 +103,14 @@ export function StagedAttachmentsField({ staged, onAdd, onRemove, maxUploadSize,
         ) : (
           <ScrollableRow className="min-w-0 flex-1">
             {staged.map((s) => (
-              <span
+              <FileChip
                 key={s.id}
-                className="inline-flex shrink-0 items-center gap-2 rounded-md border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-800 px-2 py-1"
-              >
-                <span className="rounded bg-gray-200 dark:bg-gray-700 px-1 text-[0.625rem] font-semibold tracking-wide text-gray-600 dark:text-gray-300">
-                  {fileKind(s.file.name)}
-                </span>
-                <span className="max-w-[14rem] truncate text-sm text-gray-900 dark:text-gray-100">{s.file.name}</span>
-                <span className="text-xs text-gray-400 dark:text-gray-500">{formatFileSize(s.file.size)}</span>
-                <button
-                  type="button"
-                  onClick={() => onRemove(s.id)}
-                  disabled={disabled}
-                  aria-label={t('workitems.form.attachmentsRemove', { filename: s.file.name })}
-                  className="text-gray-400 hover:text-gray-600 disabled:opacity-50 dark:hover:text-gray-300"
-                >
-                  &times;
-                </button>
-              </span>
+                name={s.file.name}
+                size={s.file.size}
+                onRemove={() => onRemove(s.id)}
+                disabled={disabled}
+                removeLabel={t('workitems.form.attachmentsRemove', { filename: s.file.name })}
+              />
             ))}
           </ScrollableRow>
         )}

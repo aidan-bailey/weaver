@@ -115,7 +115,8 @@ export interface AgentSends {
   modes: boolean
   /** Bumps on each send, so the pane scrolls to the end. */
   sent: number
-  send: (text: string, mode: ChatSendMode | null, extras?: SendExtras) => void
+  /** `slug`: the namespace of the click, for a message whose files uploaded since. */
+  send: (text: string, mode: ChatSendMode | null, extras?: SendExtras, slug?: string) => void
   /** Sends the row's message again, its tags and files with it; `row.retry` says in which mode. */
   retry: (row: WaitingRow) => void
   dismiss: (row: WaitingRow) => void
@@ -156,7 +157,7 @@ interface UseAgentSendsArgs {
 export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, session, turns, replyDraft }: UseAgentSendsArgs): AgentSends {
   const { t } = useTranslation()
   const qc = useQueryClient()
-  const box = useReplyDraft(replyDraft)
+  const box = useReplyDraft(sessionKey, replyDraft)
   const subscribe = useCallback((listener: () => void) => subscribeSends(sessionKey, listener), [sessionKey])
   const state = useSyncExternalStore(subscribe, () => getSends(sessionKey))
   const [sent, setSent] = useState(0)
@@ -293,7 +294,13 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
     void readSession()
   }
 
-  function send(text: string, mode: ChatSendMode | null, extras: SendExtras = NO_EXTRAS): void {
+  // The namespace is resolved now: without one the request takes the one that is active when it goes out, which may be later.
+  function send(
+    text: string,
+    mode: ChatSendMode | null,
+    extras: SendExtras = NO_EXTRAS,
+    slug = namespace ?? getNamespaceSlug() ?? 'default',
+  ): void {
     const asked = modes ? mode : null
     const key = `local-${Date.now()}-${++made}`
     const knownIds = (undelivered ?? []).map((entry) => entry.id)
@@ -305,8 +312,7 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
       begin(s, { key, text, tags, files, mode: asked, knownIds, sinceTurn: newestTurn(held), sentAt }),
     )
     setSent((n) => n + 1)
-    // Resolved now: without one the request takes the namespace that is active when it goes out, which may be later.
-    void post(key, text, asked, namespace ?? getNamespaceSlug() ?? 'default', extras)
+    void post(key, text, asked, slug, extras)
   }
 
   /** Forgets the row's message, and stops drawing loom's entry of it, which loom drops by itself. */
@@ -325,9 +331,7 @@ export function useAgentSends({ sessionKey, projectKey, itemNumber, namespace, s
 
   function edit(row: WaitingRow): void {
     const last = getSends(sessionKey).sends.find((s) => s.key === row.key)
-    // The box can't hold files yet: a message with some keeps its row, rather than lose them without a word.
-    if (last === undefined || last.files.length > 0) return
-    if (box.putBack(last)) dismiss(row)
+    if (last !== undefined && box.putBack(last)) dismiss(row)
   }
 
   /** A notice about no particular message. */

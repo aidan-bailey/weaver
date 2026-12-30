@@ -63,11 +63,11 @@ export function useWorkItems(projectKey: string, filter: WorkItemFilter = {}, re
   })
 }
 
-export function useWorkItem(projectKey: string, itemNumber: number, namespace?: string) {
+export function useWorkItem(projectKey: string, itemNumber: number, namespace?: string, enabled = true) {
   return useQuery({
     queryKey: namespacedKey(['projects', projectKey, 'items', itemNumber], namespace),
     queryFn: () => getWorkItem(projectKey, itemNumber, namespace),
-    enabled: !!projectKey && itemNumber > 0,
+    enabled: enabled && !!projectKey && itemNumber > 0,
   })
 }
 

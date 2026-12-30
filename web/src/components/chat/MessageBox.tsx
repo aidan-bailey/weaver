@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { FocusEvent, KeyboardEvent, ReactElement, ReactNode, Ref } from 'react'
+import type { ClipboardEvent, DragEvent, FocusEvent, KeyboardEvent, ReactElement, ReactNode, Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { SendHorizontal, Square } from 'lucide-react'
@@ -19,6 +19,8 @@ import { EMPTY_DRAFT, type BoxDraft, type MessageDraft } from '@/utils/boxDraft'
 import { utf8Length } from '@/utils/loomAsks'
 import { commandHeld, firstRow, holdsBack, putBack, stepRow, takesFocusBack } from '@/utils/messageBox'
 import { sendModeForKey, type ChatSendMode } from '@/utils/sendMode'
+import { filesIn } from '@/utils/stagedFiles'
+import { AttachButton, BoxFiles, type BoxAttach } from './BoxFiles'
 import { CommandPicker, type CommandEntry } from './CommandPicker'
 import { BeforeLock, MessageField, type MessageFieldHandle } from './MessageField'
 import { SendMenu } from './SendMenu'
@@ -49,7 +51,8 @@ const LOOKS = {
   },
   agent: {
     box: 'flex flex-col gap-2',
-    field: TEXT_INPUT,
+    // A disabled field may keep a drop to itself, and the browser then opens the file: the box around it gets the drop.
+    field: `${TEXT_INPUT} disabled:pointer-events-none`,
     error: `text-sm ${ERROR_TEXT}`,
     errorIsAlert: false,
     send: 'button',
@@ -122,6 +125,8 @@ export interface MessageBoxProps {
   tagPicker?: TagSource
   /** Whether a text is a command that goes without a mode, tags or files: the `@` picker stays shut. */
   plainCommand?: (text: string) => boolean
+  /** Takes files by paste, drop and pick. Its `beforeSend` runs first where the box holds some, and they alone may be sent. */
+  attach?: BoxAttach
   /** The most a message may hold, in UTF-8 bytes of its trimmed text, and what the box says past it. */
   limit?: { bytes: number; message: string }
   /** A kept draft: the box starts from it and reports each change (the agent dock keeps one across a switch of item). */
@@ -167,6 +172,7 @@ export function MessageBox({
   commandPicker,
   tagPicker,
   plainCommand,
+  attach,
   limit,
   draft,
   restore,
@@ -202,7 +208,8 @@ export function MessageBox({
   const [sending, setSending] = useState(false)
   // What is in the box now, for a send that settles after more typing or after the box unmounted.
   const latest = useRef<BoxDraft>({ text, picks })
-  const blocked = busy || disabled
+  const uploading = attach?.busy ?? false
+  const blocked = busy || disabled || uploading
   const appliedSeq = useRef<number | null>(null)
   const restoredSeq = useRef<number | null>(null)
   // Bumped by each prefill and restore so the focus effect runs even when the text did not change.
@@ -234,6 +241,9 @@ export function MessageBox({
   const asksCommands = text.startsWith('/') ? commandPicker?.onOpen : undefined
   useEffect(() => asksCommands?.(), [asksCommands])
   const command = plainCommand?.(text) ?? false
+  // Files were pasted or dropped beside a command, which takes none: the box says so until the command is gone.
+  const [refusedByCommand, setRefusedByCommand] = useState(false)
+  if (refusedByCommand && !command) setRefusedByCommand(false)
   // The tag query is null whenever the command query is not, so at most one popup is open.
   const tq = query === null && tagPicker && !command ? tagQuery(text, caret) : null
   const tagOpen = !blocked && !dismissed && tq !== null
@@ -309,6 +319,16 @@ export function MessageBox({
     onRestored?.(restore.seq)
   }, [restore, fill, onRestored])
 
+  // The words went with their files while this box was up, sent by one that is gone (a dock switch during the upload).
+  const attachSent = attach?.sent ?? null
+  const sentSeq = useRef(attachSent?.seq)
+  useLayoutEffect(() => {
+    if (attachSent === null || sentSeq.current === attachSent.seq) return
+    sentSeq.current = attachSent.seq
+    const { text: held } = latest.current
+    if (held !== '' && held.trim() === attachSent.text) write('', [])
+  }, [attachSent, write])
+
   // A disabled box cannot take focus: wait until the chat can take messages,
   // and drop the request if focus went elsewhere (say a form's modal) meanwhile.
   useEffect(() => {
@@ -330,7 +350,8 @@ export function MessageBox({
   const noteFocus = () => {
     lockedWithFocus.current = field.current?.element()?.contains(document.activeElement) ?? false
   }
-  const modes = sendMenu !== undefined
+  // One that takes files locks while they upload too.
+  const modes = sendMenu !== undefined || attach !== undefined
   useLayoutEffect(() => {
     if (blocked || !lockedWithFocus.current) return
     lockedWithFocus.current = false
@@ -347,26 +368,36 @@ export function MessageBox({
 
   const over = limit !== undefined && utf8Length(text.trim()) > limit.bytes
   const tagged = countedTags(text, picks)
-  // The box takes no files yet (ADEVT-626).
-  const heldCommand = commandHeld({ command, tags: tagged.length, files: false })
-  const sendOff = blocked || sending || over || heldCommand || (!text.trim() && !allowEmpty)
+  const withFiles = attach !== undefined && attach.files.length > 0
+  const heldCommand = commandHeld({ command, tags: tagged.length, files: withFiles })
+  const empty = !text.trim() && !allowEmpty && !withFiles
+  const sendOff = blocked || sending || over || heldCommand || empty
+
+  // An upload may take minutes: the message then goes by what the host knows at its end, not at the press.
+  const latestSend = useRef(onSend)
+  useLayoutEffect(() => {
+    latestSend.current = onSend
+  })
 
   const submit = async (asked: ChatSendMode | null = sendMenu?.defaultMode ?? null) => {
     const mode = command ? null : asked
     const raw = text
     const trimmed = raw.trim()
-    if ((!trimmed && !allowEmpty) || blocked || over || heldCommand || sendingNow.current) return
+    if (empty || blocked || over || heldCommand || sendingNow.current) return
     sendingNow.current = true
     setSending(true)
     const sentPicks = picks
     const tags = tagged.map(storedFromResult)
-    if (clearOnSend) {
-      write('', [])
-      setCaret(0)
-    }
     let sent = false
+    let cleared = false
     try {
-      sent = await onSend(trimmed, tags, mode)
+      if (withFiles && !(await attach.beforeSend())) return
+      if (clearOnSend) {
+        write('', [])
+        setCaret(0)
+        cleared = true
+      }
+      sent = await (withFiles ? latestSend.current : onSend)(trimmed, tags, mode)
       if (sent && !clearOnSend) {
         // Clear only what was sent: text typed while the send was running stays, with the picks it holds, in
         // the box and in the kept draft. The box may have unmounted mid-send (a hop to another agent): this
@@ -376,7 +407,7 @@ export function MessageBox({
       }
     } finally {
       // The host drew the message and the box let it go: a failed send gets its text back.
-      if (clearOnSend && !sent) {
+      if (cleared && !sent) {
         const back = putBack(raw, latest.current.text)
         pendingCaret.current = back.length
         write(back, latest.current.picks.reduce(addTagPick, sentPicks))
@@ -387,9 +418,12 @@ export function MessageBox({
     }
   }
 
+  /** The box takes nothing now, or a disabled fieldset is around it (a close under way). */
+  const fieldOff = () => field.current?.element()?.matches(':disabled') ?? true
+
   /** A disabled fieldset around the box (a close under way) reaches the field, not a floating picker: it closes unpicked. */
   const shutUnderPicker = (): boolean => {
-    const off = field.current?.element()?.matches(':disabled') ?? true
+    const off = fieldOff()
     if (off) setDismissed(true)
     return off
   }
@@ -500,6 +534,48 @@ export function MessageBox({
     takeFocus()
   }
 
+  /** One rule for the paperclip, a paste and a drop: none adds a file beside a command, or while the box takes nothing. */
+  const addFiles = (files: File[], from: { pasted?: boolean; folders?: string[] }) => {
+    if (!attach || files.length + (from.folders?.length ?? 0) === 0) return
+    if (fieldOff()) return
+    if (command) setRefusedByCommand(true)
+    else attach.onAdd(files, from)
+  }
+
+  const onPaste = (e: ClipboardEvent<HTMLElement>) => {
+    const { files, folders } = filesIn(e.clipboardData)
+    if (files.length + folders.length === 0) return
+    // Text beside the files is pasted as ever.
+    if (!e.clipboardData.types.includes('text/plain')) e.preventDefault()
+    addFiles(files, { pasted: true, folders })
+  }
+
+  // Taken from the browser, which would open the file, also where the box can't have it now.
+  const [dragging, setDragging] = useState(false)
+  const onDragOver = (e: DragEvent<HTMLElement>) => {
+    if (!e.dataTransfer.types.includes('Files')) return
+    e.preventDefault()
+    const off = fieldOff()
+    e.dataTransfer.dropEffect = off ? 'none' : 'copy'
+    setDragging(!off)
+  }
+  const onDrop = (e: DragEvent<HTMLElement>) => {
+    setDragging(false)
+    if (!e.dataTransfer.types.includes('Files')) return
+    e.preventDefault()
+    const { files, folders } = filesIn(e.dataTransfer)
+    addFiles(files, { folders })
+  }
+  const takesFiles = attach && {
+    onPaste,
+    onDragOver,
+    onDragLeave: (e: DragEvent<HTMLElement>) => {
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false)
+    },
+    onDrop,
+    className: dragging ? 'rounded-md ring-2 ring-indigo-400 ring-offset-4 dark:ring-indigo-500 dark:ring-offset-gray-900' : undefined,
+  }
+
   const picker = anyOpen && (
     // A press on a heading or the scrollbar must not take the focus from the field either: that would close the picker.
     <div ref={pickerBox} className="contents" onMouseDown={(e) => e.preventDefault()}>
@@ -527,7 +603,7 @@ export function MessageBox({
     </div>
   )
 
-  const status = holdsBack(sending, text) ? t('chat.waiting.sending') : notice
+  const status = holdsBack(sending || uploading, text) ? t('chat.waiting.sending') : notice
 
   const sendButton =
     styles.send === 'icon' ? (
@@ -548,10 +624,11 @@ export function MessageBox({
     )
 
   return (
-    <div>
+    <div {...takesFiles}>
       <div className={styles.box}>
         <TagChips tags={tagged} />
         {extraChips}
+        {attach && <BoxFiles attach={attach} onRemoved={takeFocus} />}
         <div ref={fieldRow} onBlur={onFieldBlur} className="relative flex items-end gap-2">
           {picker && (open || styles.tagsFloat) ? createPortal(picker, document.body) : picker}
           <BeforeLock locked={blocked} onLock={noteFocus} />
@@ -574,6 +651,15 @@ export function MessageBox({
             className={styles.field}
             testId={styles.testIds?.field}
           />
+          {attach && (
+            <AttachButton
+              disabled={blocked || command}
+              onPick={(files) => {
+                addFiles(files, {})
+                takeFocus()
+              }}
+            />
+          )}
           {stop &&
             (styles.send === 'icon' ? (
               <button
@@ -610,7 +696,7 @@ export function MessageBox({
             {limit.message}
           </p>
         )}
-        {heldCommand && (
+        {(heldCommand || refusedByCommand) && (
           <p role="alert" className={`text-xs ${ERROR_TEXT}`}>
             {t('chat.command.noExtras')}
           </p>

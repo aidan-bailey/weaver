@@ -10,6 +10,8 @@ import type { MessageHome } from '@/components/chat/SentMessage'
 import { useAgentCommands } from '@/hooks/useAgentCommands'
 import type { AgentSends } from '@/hooks/useAgentSends'
 import { useSendMode } from '@/hooks/useSendMode'
+import { useStagedFiles } from '@/hooks/useStagedFiles'
+import { useWorkItem } from '@/hooks/useWorkItems'
 import { canReply } from '@/utils/agentSession'
 import { MAX_MESSAGE_BYTES } from '@/utils/loomAsks'
 import { commandEntries, isLoomCommand, LOOM_COMMAND_CHARS } from '@/utils/loomCommands'
@@ -30,7 +32,8 @@ interface ReplyBoxProps {
 
 /**
  * ReplyBox sends a reply to the session from the shared message box, held to loom's message limit. Where the
- * session's loom has send modes it offers them, and Stop while a turn runs. `/` offers the session's commands.
+ * session's loom has send modes it offers them, and Stop while a turn runs. `/` offers the session's commands. Files
+ * upload to the item as their message is sent.
  */
 export function ReplyBox({ boxRef, sessionKey, session, sends, home }: ReplyBoxProps): ReactElement | null {
   const { t } = useTranslation()
@@ -43,12 +46,16 @@ export function ReplyBox({ boxRef, sessionKey, session, sends, home }: ReplyBoxP
     (query: string) => commands && commandEntries(commands, query, t('agent.commands.needsArgument')),
     [commands, t],
   )
+  const staged = useStagedFiles(sessionKey, home)
+  const { data: item } = useWorkItem(projectKey, itemNumber, home.namespace, staged.attach.files.length > 0)
+  const seenInPortal = staged.attach.files.length > 0 && item !== undefined && item.visibility !== 'internal'
   if (!canReply(session)) {
     return session.group === 'paused' ? <p className={`text-xs ${MUTED}`}>{t('agent.reply.paused')}</p> : null
   }
   // The message's row is drawn at once, so the box is done with it: how the POST goes shows on the row.
   async function reply(text: string, tags: AssistantStoredTag[], mode: ChatSendMode | null): Promise<boolean> {
-    sends.send(text, mode, { tags, files: [] })
+    const { files, namespace: slug } = staged.take(text)
+    sends.send(text, mode, { tags, files }, slug)
     return true
   }
   const working = session.status === 'Running'
@@ -88,6 +95,7 @@ export function ReplyBox({ boxRef, sessionKey, session, sends, home }: ReplyBoxP
         searchKey: (q) => namespacedKey(['agent-tags', projectKey, itemNumber, q], namespace),
       }}
       plainCommand={isLoomCommand}
+      attach={{ ...staged.attach, warning: seenInPortal ? t('chat.files.portalWarning') : null }}
       draft={sends.box.draft}
       restore={sends.box.restore}
       onRestored={sends.box.onRestored}

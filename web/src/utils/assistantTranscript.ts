@@ -130,18 +130,45 @@ export function prependOlder(s: TranscriptState, v: AssistantConversationView): 
   return { ...s, items: [...older, ...s.items], olderCursor: v.next_cursor }
 }
 
+/** Whether a transcript item is the stored one: by id, or for one streamed or drawn here, whose key is not an id, by what it says. */
+function isSameMessage(item: TranscriptItem, stored: TranscriptItem): boolean {
+  if (item.key === stored.key) return true
+  return (
+    !isStored(item) &&
+    item.role === stored.role &&
+    (item.text ?? '') === (stored.text ?? '') &&
+    item.tool === stored.tool &&
+    item.approvalId === stored.approvalId &&
+    item.code === stored.code
+  )
+}
+
+/** Where the page `fresh` starts in `prev`; -1 when that is not certain. */
+function pageStart(prev: TranscriptState, fresh: TranscriptState): number {
+  const byId = prev.items.findIndex((i) => i.key === fresh.items[0]?.key)
+  if (byId >= 0 || !fresh.olderCursor) return byId
+  // A turn longer than a page: its first message was streamed here, under a key of its own. The two must
+  // line up item by item to the end, or messages missing in between would go unnoticed.
+  const at = prev.items.length - fresh.items.length
+  return at > 0 && fresh.items.every((i, n) => isSameMessage(prev.items[at + n], i)) ? at : -1
+}
+
 /**
  * A reloaded newest page with the earlier messages `prev` had loaded put back before it, so a reload
  * (the dock switching back to the assistant, a dropped stream) keeps what the user scrolled up to read.
  * Only when the page starts on a message `prev` holds after earlier ones, so nothing is missing in
  * between; otherwise (a new chat, more new messages than a page) the page as it is. Like
- * `prependOlder`, a kept approval is never answerable.
+ * `prependOlder`, a kept approval is never answerable. A kept streamed message gets a key of its own,
+ * since a restarted runner counts its events from the start again.
  */
 export function keepOlder(prev: TranscriptState | null, fresh: TranscriptState): TranscriptState {
-  const first = fresh.items[0]
-  const at = prev && first ? prev.items.findIndex((i) => i.key === first.key) : -1
+  const at = prev && fresh.items.length > 0 ? pageStart(prev, fresh) : -1
   if (!prev || at <= 0) return fresh
-  const older = prev.items.slice(0, at).map((i) => (i.role === 'approval' ? { ...i, pending: false } : i))
+  const older = prev.items.slice(0, at).map((i) => ({
+    ...i,
+    key: /^ev-\d+$/.test(i.key) ? `${i.key}-before-${fresh.items[0].key}` : i.key,
+    ...(i.role === 'approval' ? { pending: false } : {}),
+  }))
   return { ...fresh, items: [...older, ...fresh.items], olderCursor: prev.olderCursor }
 }
 
@@ -208,11 +235,17 @@ export function waitsForApproval(s: TranscriptState): boolean {
 }
 
 /**
- * Whether the view should be read again after `e`: the process became free, and the chat could not be
- * steered when it was read, which may have been because of what just ended (a run).
+ * Whether to read `chat`'s view again after `e`: the process became free, and the chat could not be
+ * steered when it was read, which may have been because of what just ended (a run). `done` names the
+ * turn ends already followed by a read. The list with this one comes back, or null for no read: a turn
+ * end the view does not count in its last_seq (a crash's) is streamed again after each read, and would
+ * otherwise be followed by reads without end.
  */
-export function rereadsAfter(s: TranscriptState, e: AssistantEvent): boolean {
-  return (e.type === 'turn_done' || e.type === 'idle') && !e.busy && !s.canSteer
+export function rereadAfter(s: TranscriptState, chat: string, e: AssistantEvent, done: string[]): string[] | null {
+  if ((e.type !== 'turn_done' && e.type !== 'idle') || e.busy || s.canSteer) return null
+  // The time tells it from an event with the same number of a restarted runner, which counts from the start.
+  const end = `${chat} ${e.seq} ${e.at}`
+  return done.includes(end) ? null : [...done, end]
 }
 
 /** Whether an item's key is a stored message's id, not one made here for a streamed event or a send. */
@@ -324,14 +357,54 @@ export function withUnconfirmed(loaded: TranscriptState, sends: PendingSend[]): 
   return { state, held }
 }
 
+/** The keys of `chat`'s sends that have their answer. Read them before asking for a view: see `loadTranscript`. */
+export function answeredSends(sends: PendingSend[], chat: string): string[] {
+  return sends.filter((x) => x.chat === chat && x.id !== undefined).map((x) => x.key)
+}
+
 /**
- * The send `key` came back stored as `messageId`, but a load that read after
- * the store already holds that message: the transcript without the drawn copy,
- * or null when the transcript does not hold it.
+ * `chat`'s transcript from a view just read, with the earlier messages `prev` holds of it and the
+ * sends the view lacks, and the sends still to settle. `answered` names the sends that had their
+ * answer before the view was asked for. They are settled whatever it holds: their messages were
+ * stored by then, so one it lacks is above the page, or the chat was emptied since.
  */
-export function takeHeldSend(s: TranscriptState, key: string, messageId: string): TranscriptState | null {
-  if (!s.items.some((i) => i.key === messageId)) return null
-  return { ...s, items: s.items.filter((i) => i.key !== key) }
+export function loadTranscript(
+  prev: TranscriptState | null,
+  view: AssistantConversationView,
+  sends: PendingSend[],
+  chat: string,
+  answered: string[],
+): { state: TranscriptState; sends: PendingSend[] } {
+  const page = transcriptFromView(view)
+  const mine = sends.filter((x) => x.chat === chat && !answered.includes(x.key))
+  // A kept message is older than the whole page, so the page alone settles what is held.
+  const settled = new Set([...answered, ...withUnconfirmed(page, mine).held])
+  return {
+    state: withUnconfirmed(keepOlder(prev, page), mine).state,
+    sends: sends.some((x) => settled.has(x.key)) ? sends.filter((x) => !settled.has(x.key)) : sends,
+  }
+}
+
+/**
+ * The send `key` came back stored as `messageId`. `s` is its chat's transcript, null when that is not
+ * the one loaded. A transcript that already holds the message (it was read after the store) loses the
+ * drawn copy, and the send is settled. One that shows neither (an older message with the same text was
+ * taken for it) gets it drawn. Until its announcement or a load settles it, the send stays listed with
+ * its id. Nothing changes when the announcement settled it first.
+ */
+export function answerSend(
+  s: TranscriptState | null,
+  sends: PendingSend[],
+  key: string,
+  messageId: string,
+): { state: TranscriptState | null; sends: PendingSend[] } {
+  const send = sends.find((x) => x.key === key)
+  if (!send) return { state: s, sends }
+  if (s?.items.some((i) => i.key === messageId)) {
+    return { state: { ...s, items: s.items.filter((i) => i.key !== key) }, sends: sends.filter((x) => x !== send) }
+  }
+  const shown = s === null || s.items.some((i) => i.key === key)
+  return { state: shown ? s : drawSend(s, send), sends: sends.map((x) => (x === send ? { ...x, id: messageId } : x)) }
 }
 
 /** The last user message with its tags, which Retry sends again; null when there is none. */

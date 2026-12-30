@@ -9,19 +9,22 @@ import type {
 } from '@/api/assistantTypes'
 import {
   adoptUserMessage,
+  answeredSends,
   applyAssistantEvent,
+  answerSend,
   drawSend,
   keepOlder,
   lastUserTurn,
+  loadTranscript,
   newestStoredId,
   newSendKey,
   prependOlder,
-  rereadsAfter,
-  takeHeldSend,
+  rereadAfter,
   transcriptFromView,
   waitsForApproval,
   withUnconfirmed,
   type PendingSend,
+  type TranscriptState,
 } from './assistantTranscript'
 
 const view: AssistantConversationView = {
@@ -410,7 +413,9 @@ describe('unconfirmed sends', () => {
     expect(keys(state)).toEqual(['m1', 'm2'])
     expect(held).toEqual([])
     // The answer then settles it with nothing drawn to take out.
-    expect(keys(takeHeldSend(state, 'send-1', 'm2') ?? state)).toEqual(['m1', 'm2'])
+    const answered = answerSend(state, [out], 'send-1', 'm2')
+    expect(keys(answered.state!)).toEqual(['m1', 'm2'])
+    expect(answered.sends).toEqual([])
   })
 
   it('one stored message stands for one send only', () => {
@@ -451,10 +456,42 @@ describe('unconfirmed sends', () => {
     expect(held).toEqual([])
   })
 
-  it('a send confirmed after a load already holds its message takes the drawn copy out', () => {
-    const drawn = drawSend(transcriptFromView(page(['m1', 'm2'])), { key: 'send-1', text: 'close this', tags: [] })
-    expect(keys(takeHeldSend(drawn, 'send-1', 'm2') ?? drawn)).toEqual(['m1', 'm2'])
-    expect(takeHeldSend(drawn, 'send-1', 'm3')).toBeNull()
+  it('an answer to a send whose message the transcript already holds takes the drawn copy out and settles it', () => {
+    const out = send({ text: 'close this' })
+    const { state, sends } = answerSend(drawSend(transcriptFromView(page(['m1', 'm2'])), out), [out], 'send-1', 'm2')
+    expect(keys(state!)).toEqual(['m1', 'm2'])
+    expect(sends).toEqual([])
+  })
+
+  it('an answer to a drawn send keeps it, now with its id', () => {
+    const out = send()
+    const drawn = drawSend(transcriptFromView(page(['m1'])), out)
+    const next = answerSend(drawn, [out, send({ key: 'send-2' })], 'send-1', 'm2')
+    expect(next.state).toBe(drawn)
+    expect(next.sends.map((x) => [x.key, x.id])).toEqual([['send-1', 'm2'], ['send-2', undefined]])
+  })
+
+  it('an answer draws a send that an older message with its text had hidden, and its announcement takes its place', () => {
+    // A draft that reopens a chat: nothing was loaded at the send, so `after` is empty.
+    const old: AssistantConversationView = { ...page([]), messages: [userMessage('m1', 'next')] }
+    const out = send({ after: '' })
+    const { state } = withUnconfirmed(transcriptFromView(old), [out])
+    expect(keys(state)).toEqual(['m1'])
+    const answered = answerSend(state, [out], 'send-1', 'm5')
+    expect(keys(answered.state!)).toEqual(['m1', 'send-1'])
+    expect(answered.state!.turnInFlight).toBe(true)
+    const adopted = adoptUserMessage(answered.state!, answered.sends, 'c', userMessage('m5', 'next'))
+    expect(keys(adopted.state)).toEqual(['m1', 'm5'])
+    expect(adopted.sends).toEqual([])
+  })
+
+  it('an answer to a send of a chat that is not loaded only gives it its id; one already settled changes nothing', () => {
+    expect(answerSend(null, [send()], 'send-1', 'm2')).toEqual({ state: null, sends: [send({ id: 'm2' })] })
+    const s = transcriptFromView(page(['m1']))
+    const others = [send({ key: 'send-2' })]
+    const next = answerSend(s, others, 'send-1', 'm2')
+    expect(next.state).toBe(s)
+    expect(next.sends).toBe(others)
   })
 
   it('a reload that keeps the earlier messages draws an unconfirmed send after them, once', () => {
@@ -503,14 +540,14 @@ describe('a user message announced to every tab', () => {
     expect(keys(state)).toEqual(['m1', 'm2'])
     expect(state.partial).toBe('W')
     expect(sends).toEqual([])
-    expect(keys(takeHeldSend(state, 'send-1', 'm2') ?? state)).toEqual(['m1', 'm2'])
+    expect(keys(answerSend(state, sends, 'send-1', 'm2').state!)).toEqual(['m1', 'm2'])
   })
 
   it("takes the place of the sender's drawn message when it comes after the answer", () => {
     const out = send()
     const drawn = drawSend(start, out)
-    expect(takeHeldSend(drawn, 'send-1', 'm2')).toBeNull()
-    const { state, sends } = adoptUserMessage(drawn, [{ ...out, id: 'm2' }], 'c', userMessage('m2', 'next'))
+    const answered = answerSend(drawn, [out], 'send-1', 'm2')
+    const { state, sends } = adoptUserMessage(answered.state!, answered.sends, 'c', userMessage('m2', 'next'))
     expect(keys(state)).toEqual(['m1', 'm2'])
     expect(sends).toEqual([])
   })
@@ -659,13 +696,116 @@ describe('what the assistant is doing', () => {
     ])
   })
 
-  it('reads the view again when the process is free and the chat could not be steered', () => {
+  describe('reading the view again', () => {
     const cannot = transcriptFromView(running)
-    const can = transcriptFromView({ ...running, can_steer: true })
-    expect(rereadsAfter(cannot, ev({ seq: 5, type: 'turn_done' }))).toBe(true)
-    expect(rereadsAfter(cannot, ev({ seq: 5, type: 'idle' }))).toBe(true)
-    expect(rereadsAfter(cannot, ev({ seq: 5, type: 'turn_done', busy: true }))).toBe(false)
-    expect(rereadsAfter(can, ev({ seq: 5, type: 'turn_done' }))).toBe(false)
-    expect(rereadsAfter(cannot, ev({ seq: 5, type: 'text_done' }))).toBe(false)
+    const end = ev({ seq: 5, type: 'turn_done', at: '2026-12-30T10:00:00Z' })
+
+    it('follows the process becoming free when the chat could not be steered', () => {
+      const can = transcriptFromView({ ...running, can_steer: true })
+      expect(rereadAfter(cannot, 'c', end, [])).toHaveLength(1)
+      expect(rereadAfter(cannot, 'c', { ...end, type: 'idle' }, [])).toHaveLength(1)
+      expect(rereadAfter(cannot, 'c', { ...end, busy: true }, [])).toBeNull()
+      expect(rereadAfter(can, 'c', end, [])).toBeNull()
+      expect(rereadAfter(cannot, 'c', { ...end, type: 'text_done' }, [])).toBeNull()
+    })
+
+    it('happens once for a turn end that every reload streams again', () => {
+      // A crash's turn_done is past the view's last_seq, so the stream after each reload repeats it.
+      const done = rereadAfter(cannot, 'c', end, [])!
+      expect(rereadAfter(cannot, 'c', end, done)).toBeNull()
+      // Two ends that both repeat do not take turns either.
+      const both = rereadAfter(cannot, 'c', { ...end, seq: 6, type: 'idle' }, done)!
+      expect(rereadAfter(cannot, 'c', end, both)).toBeNull()
+      expect(rereadAfter(cannot, 'c', { ...end, seq: 6, type: 'idle' }, both)).toBeNull()
+    })
+
+    it("still follows another chat's end, and one with the same number from a restarted runner", () => {
+      const done = rereadAfter(cannot, 'c', end, [])!
+      expect(rereadAfter(cannot, 'other', end, done)).not.toBeNull()
+      expect(rereadAfter(cannot, 'c', { ...end, at: '2026-12-30T11:00:00Z' }, done)).not.toBeNull()
+    })
+  })
+})
+
+describe('loading a view while sends are listed', () => {
+  const page = (messages: AssistantMessage[], over: Partial<AssistantConversationView> = {}): AssistantConversationView => ({
+    messages, turn_in_flight: false, partial_text: '', pending_approvals: [], last_seq: 9, can_steer: true, ...over,
+  })
+  const send = (over: Partial<PendingSend> = {}): PendingSend => ({ key: 'send-1', chat: 'c', text: 'next', tags: [], after: 'm1', ...over })
+  const keys = (s: TranscriptState) => s.items.map((i) => i.key)
+
+  it('does not bring an answered message back into a chat emptied since', () => {
+    // Sent, then away and back before the answer: the load holds the message, the send stays listed.
+    const back = loadTranscript(null, page([userMessage('m1', 'hi'), userMessage('m2', 'next')]), [send()], 'c', [])
+    expect(keys(back.state)).toEqual(['m1', 'm2'])
+    expect(back.sends).toHaveLength(1)
+    // The answer comes while yet another chat is loaded, then New chat empties this one.
+    const { sends } = answerSend(null, back.sends, 'send-1', 'm2')
+    const empty = loadTranscript(back.state, page([]), sends, 'c', answeredSends(sends, 'c'))
+    expect(empty.state).toMatchObject({ items: [], turnInFlight: false })
+    expect(empty.sends).toEqual([])
+  })
+
+  it('names only the answered sends of the chat', () => {
+    const sends = [send({ id: 'm2' }), send({ key: 'send-2' }), send({ key: 'send-3', chat: 'other', id: 'm3' })]
+    expect(answeredSends(sends, 'c')).toEqual(['send-1'])
+  })
+
+  it('keeps a send answered while the view was read, and draws it when the view lacks it', () => {
+    const answered = [send({ id: 'm2' }), send({ key: 'send-2', chat: 'other' })]
+    const lacks = loadTranscript(null, page([userMessage('m1', 'hi')]), answered, 'c', [])
+    expect(keys(lacks.state)).toEqual(['m1', 'send-1'])
+    expect(lacks.sends).toBe(answered)
+    const holds = loadTranscript(null, page([userMessage('m2', 'next')]), answered, 'c', [])
+    expect(keys(holds.state)).toEqual(['m2'])
+    expect(holds.sends.map((x) => x.key)).toEqual(['send-2'])
+  })
+
+  it('puts the earlier messages back, then the page, then the send', () => {
+    const prev = transcriptFromView(page([userMessage('m0', 'a'), userMessage('m1', 'hi')]))
+    expect(keys(loadTranscript(prev, page([userMessage('m1', 'hi')]), [send()], 'c', []).state)).toEqual(['m0', 'm1', 'send-1'])
+  })
+})
+
+describe('keepOlder after a turn longer than a page', () => {
+  const reply = (id: string, text: string): AssistantMessage => ({ id, role: 'assistant', content: { text }, created_at: '' })
+  const tool = (id: string, name: string): AssistantMessage => ({ id, role: 'tool', content: { tool: name, summary: '', is_error: false }, created_at: '' })
+  const page = (messages: AssistantMessage[], cursor?: string): AssistantConversationView => ({
+    messages, turn_in_flight: false, partial_text: '', pending_approvals: [], last_seq: 14, next_cursor: cursor,
+  })
+  let prev = transcriptFromView({ ...page([userMessage('m1', 'hi'), userMessage('m2', 'go')], 'm1'), last_seq: 10 })
+  prev = applyAssistantEvent(prev, ev({ seq: 11, type: 'text_done', text: 'one' }))
+  prev = applyAssistantEvent(prev, ev({ seq: 12, type: 'tool_finished', tool: 'get_items' }))
+  prev = applyAssistantEvent(prev, ev({ seq: 13, type: 'text_done', text: 'two' }))
+  const keys = (s: TranscriptState) => s.items.map((i) => i.key)
+
+  it('knows the streamed messages the page holds by what they say', () => {
+    const s = keepOlder(prev, transcriptFromView(page([tool('m4', 'get_items'), reply('m5', 'two')], 'm4')))
+    expect(s.items.map((i) => i.text ?? i.tool)).toEqual(['hi', 'go', 'one', 'get_items', 'two'])
+    expect(keys(s).slice(3)).toEqual(['m4', 'm5'])
+    expect(s.olderCursor).toBe('m1')
+  })
+
+  it('gives a kept streamed message a key no later event can have', () => {
+    const s = keepOlder(prev, transcriptFromView({ ...page([tool('m4', 'get_items'), reply('m5', 'two')], 'm4'), last_seq: 0 }))
+    const again = applyAssistantEvent(s, ev({ seq: 11, type: 'text_done', text: 'after a restart' }))
+    expect(new Set(keys(again)).size).toBe(again.items.length)
+    expect(newestStoredId(s.items)).toBe('m5')
+  })
+
+  it('takes the page as it is when the two do not line up to the end', () => {
+    for (const messages of [
+      [tool('m4', 'get_items'), reply('m5', 'other')],
+      [tool('m5', 'get_items'), reply('m6', 'two'), reply('m7', 'three')],
+      [reply('m5', 'two'), reply('m6', 'three')],
+    ]) {
+      const fresh = transcriptFromView(page(messages, messages[0].id))
+      expect(keepOlder(prev, fresh)).toBe(fresh)
+    }
+  })
+
+  it('takes a page with nothing before it as it is', () => {
+    const fresh = transcriptFromView(page([tool('m4', 'get_items'), reply('m5', 'two')]))
+    expect(keepOlder(prev, fresh)).toBe(fresh)
   })
 })

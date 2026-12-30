@@ -720,7 +720,7 @@
   "errors.assistant_steer_unavailable": "ここではアシスタントの応答中にメッセージを送れません。応答が終わってから送信してください。",
   "errors.assistant_message_not_held": "このメッセージはもうキャンセルできません。すでにアシスタントに渡されています。",
   "errors.assistant_message_not_waiting": "このメッセージはもう待機していません。",
-  "errors.assistant_waiting_full": "このチャットではすでに20件のメッセージが待機しています。どれかをキャンセルするか、アシスタントが1件読むまでお待ちください。",
+  "errors.assistant_waiting_full": "このチャットではすでに{{max}}件のメッセージが待機しています。どれかをキャンセルするか、アシスタントが1件読むまでお待ちください。",
   "errors.label_name_required": "ラベルには名前が必要です。",
   "errors.label_name_too_long": "ラベル名は{{max}}文字以内で入力してください。",
   "errors.label_name_has_comma": "ラベル名にカンマは使えません。",

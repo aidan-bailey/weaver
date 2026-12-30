@@ -16,6 +16,7 @@ import { getLocalizedError } from '@/utils/apiError'
 import { applySkillPick, pickerEntries, pickerQuery, type PickerEntry } from '@/utils/assistantSkills'
 import { addTagPick, applyTagPick, countedTags, orderTagResults, storedFromResult, tagKeyAction, tagQuery, tagResultsCurrent } from '@/utils/assistantTags'
 import { utf8Length } from '@/utils/loomAsks'
+import { putBack } from '@/utils/messageDraft'
 import { sendModeForKey, type ChatSendMode } from '@/utils/sendMode'
 import { MessageField, type MessageFieldHandle } from './MessageField'
 import { SendMenu } from './SendMenu'
@@ -66,14 +67,14 @@ export type MessageBoxLook = keyof typeof LOOKS
 
 const NO_TAG_CONTEXT: TagContext = {}
 
-interface MessageBoxProps {
+export interface MessageBoxProps {
   look: MessageBoxLook
   /** The field's accessible name. */
   label: string
   placeholder: string
   /** The send button's name. */
   sendLabel: string
-  /** A turn is running: the box waits for it. */
+  /** The box waits for something (a turn, in a chat that takes no message meanwhile) and takes no typing. */
   busy?: boolean
   /** The chat cannot take messages (not signed in, unreachable). */
   disabled?: boolean
@@ -114,7 +115,7 @@ interface MessageBoxProps {
   onPrefillApplied?: (seq: number) => void
   /**
    * The host draws a sent message at once: Send empties the box, and a send that resolves false puts the text and
-   * its picks back, unless the box was typed in since.
+   * its picks back, before anything typed since.
    */
   clearOnSend?: boolean
   /** Chips the host keeps (the assistant's held screen picks), drawn beside the tag chips above the field. */
@@ -260,6 +261,23 @@ export function MessageBox({
     field.current.focusEnd()
   }, [blocked, focusRequest])
 
+  // A box that offers send modes stays open, but the first message of a new chat locks it until the chat is read. The
+  // field had the focus and loses it by being disabled: it has it again once the box opens, unless the person went
+  // elsewhere. A box without modes locks for each reply and leaves the focus alone.
+  const lockedWithFocus = useRef(false)
+  const modes = sendMenu !== undefined
+  useLayoutEffect(() => {
+    const el = field.current?.element()
+    if (blocked) {
+      if (el?.contains(document.activeElement)) lockedWithFocus.current = true
+      return
+    }
+    if (!lockedWithFocus.current) return
+    lockedWithFocus.current = false
+    const now = document.activeElement
+    if (modes && (now === null || now === document.body || el?.contains(now))) field.current?.focusEnd()
+  }, [blocked, modes])
+
   const over = limit !== undefined && utf8Length(text.trim()) > limit.bytes
   const sendOff = blocked || sending || over || (!text.trim() && !allowEmpty)
 
@@ -290,13 +308,13 @@ export function MessageBox({
         setCaret(0)
       }
     } finally {
-      // The host drew the message and the box let it go: a failed send gets its text back, unless something
-      // was typed over it.
-      if (clearOnSend && !sent && latestText.current === '') {
-        pendingCaret.current = raw.length
-        write(raw)
-        setPicks(sentPicks)
-        setCaret(raw.length)
+      // The host drew the message and the box let it go: a failed send gets its text back.
+      if (clearOnSend && !sent) {
+        const back = putBack(raw, latestText.current)
+        pendingCaret.current = back.length
+        write(back)
+        setPicks((since) => since.reduce(addTagPick, sentPicks))
+        setCaret(back.length)
       }
       sendingNow.current = false
       setSending(false)
@@ -348,6 +366,8 @@ export function MessageBox({
       }
       if (e.key === 'Escape') {
         e.preventDefault()
+        // As for the skill picker below: a <Modal> around the box must not close on it.
+        e.stopPropagation()
         setDismissed(true)
         return
       }

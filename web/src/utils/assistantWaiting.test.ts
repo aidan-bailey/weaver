@@ -3,7 +3,7 @@ import type { TFunction } from 'i18next'
 import { describe, expect, it } from 'vitest'
 import type { AssistantWaitingMessage } from '@/api/assistantTypes'
 import type { PendingSend } from './assistantTranscript'
-import { assistantWaitingRows, waitingActionError } from './assistantWaiting'
+import { assistantWaitingRows, sendErrorText, waitingActionError } from './assistantWaiting'
 
 const ENDED = 'ended first'
 
@@ -93,10 +93,30 @@ describe('assistantWaitingRows', () => {
   })
 })
 
+const refusal = (error_key: string) =>
+  new AxiosError('refused', undefined, undefined, undefined, { status: 409, data: { error: { error_key } } } as AxiosResponse)
+
+describe('sendErrorText', () => {
+  const t = ((key: string) => (key.startsWith('errors.') ? `said ${key.slice(7)}` : key)) as unknown as TFunction
+
+  it('says nothing of a turn that was running to a box that locks while one does', () => {
+    expect(sendErrorText(refusal('assistant_turn_in_flight'), null, t)).toBeNull()
+  })
+
+  it('says it to a box that stays open, which would get its text back with no word', () => {
+    expect(sendErrorText(refusal('assistant_turn_in_flight'), 'next_step', t)).toBe('said assistant_turn_in_flight')
+  })
+
+  it('says why any other send failed', () => {
+    for (const mode of [null, 'now'] as const) {
+      expect(sendErrorText(refusal('assistant_steer_unavailable'), mode, t)).toBe('said assistant_steer_unavailable')
+      expect(sendErrorText(new Error('network'), mode, t)).toBe('assistant.sendFailed')
+    }
+  })
+})
+
 describe('waitingActionError', () => {
   const t = ((key: string) => (key === 'errors.assistant_steer_unavailable' ? 'not now' : key)) as unknown as TFunction
-  const refusal = (error_key: string) =>
-    new AxiosError('refused', undefined, undefined, undefined, { status: 409, data: { error: { error_key } } } as AxiosResponse)
 
   it('says nothing when the message was read first', () => {
     expect(waitingActionError(refusal('assistant_message_not_held'), t)).toBeNull()

@@ -720,7 +720,7 @@
   "errors.assistant_steer_unavailable": "L'assistant ne peut pas recevoir de message ici pendant qu'il répond. Envoyez-le une fois la réponse terminée.",
   "errors.assistant_message_not_held": "Ce message ne peut plus être annulé : l'assistant l'a déjà reçu.",
   "errors.assistant_message_not_waiting": "Ce message n'est plus en attente.",
-  "errors.assistant_waiting_full": "20 messages sont déjà en attente dans cette conversation. Annulez-en un ou attendez que l'assistant en ait lu un.",
+  "errors.assistant_waiting_full": "{{max}} messages sont déjà en attente dans cette conversation. Annulez-en un ou attendez que l'assistant en ait lu un.",
   "errors.label_name_required": "Une étiquette doit avoir un nom.",
   "errors.label_name_too_long": "Le nom d’une étiquette ne peut pas dépasser {{max}} caractères.",
   "errors.label_name_has_comma": "Le nom d’une étiquette ne peut pas contenir de virgule.",

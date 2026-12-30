@@ -2,16 +2,27 @@ import type { ReactElement, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AssistantSkillsInEffect } from '@/api/assistantSkillTypes'
 import type { AssistantStoredTag } from '@/api/assistantTypes'
-import { MessageBox, type TagContext } from '@/components/chat/MessageBox'
+import { MessageBox, type MessageBoxProps, type TagContext } from '@/components/chat/MessageBox'
+import { MUTED } from '@/components/ui/styles'
 import type { AssistantPrefill } from '@/contexts/dockContext'
+import type { ChatSendMode } from '@/utils/sendMode'
 
 interface AssistantInputProps {
-  /** A turn is running: the input waits for it. */
+  /** The box is locked: a turn runs in a chat that takes no message meanwhile, or the chat is being made. */
   busy: boolean
   /** The assistant cannot take messages (not signed in, unreachable). */
   disabled: boolean
-  /** Resolves true once the message was accepted; on false the box puts the text back. */
-  onSend: (text: string, tags: AssistantStoredTag[]) => Promise<boolean>
+  /**
+   * Resolves true once the message was accepted; on false the box puts the text back. `mode` is null without
+   * `sendMenu`. It comes in an object, so a host's third parameter of another meaning is a type error.
+   */
+  onSend: (text: string, tags: AssistantStoredTag[], opts: { mode: ChatSendMode | null }) => Promise<boolean>
+  /** The send modes, in a chat that takes messages while it replies. */
+  sendMenu?: MessageBoxProps['sendMenu']
+  /** Stop, while a turn runs that can be stopped. */
+  stop?: MessageBoxProps['stop']
+  /** What the last stop, or action on a waiting message, has to say. */
+  notice: string | null
   /** Why the last send failed, shown under the box. */
   error: string | null
   /** The text changed: the panel drops the error. */
@@ -37,6 +48,9 @@ export function AssistantInput({
   busy,
   disabled,
   onSend,
+  sendMenu,
+  stop,
+  notice,
   error,
   onEdit,
   skills,
@@ -51,26 +65,31 @@ export function AssistantInput({
   const idle = agentName === undefined ? t('assistant.placeholder') : t('assistant.agentPlaceholder', { agent: agentName })
   const working = agentName === undefined ? t('assistant.thinking') : t('assistant.agentThinking', { agent: agentName })
   return (
-    <MessageBox
-      look="assistant"
-      label={idle}
-      placeholder={busy ? working : idle}
-      sendLabel={t('assistant.send')}
-      busy={busy}
-      disabled={disabled}
-      // Two arguments on purpose: the box also passes the send mode, and a host's function may have an optional
-      // third parameter of its own (`AssistantChatPane`'s `doSend` has `withPicks`). Nothing type-checks the two
-      // against each other.
-      onSend={(text, tags) => onSend(text, tags)}
-      error={error}
-      onEdit={onEdit}
-      skillPicker={{ skills }}
-      tagPicker={{ context: tagContext }}
-      prefill={prefill}
-      onPrefillApplied={onPrefillApplied}
-      clearOnSend
-      extraChips={extraChips}
-      allowEmpty={allowEmpty}
-    />
+    <div>
+      <MessageBox
+        look="assistant"
+        label={idle}
+        placeholder={busy ? working : idle}
+        sendLabel={t('assistant.send')}
+        busy={busy}
+        disabled={disabled}
+        onSend={(text, tags, mode) => onSend(text, tags, { mode })}
+        sendMenu={sendMenu}
+        stop={stop}
+        error={error}
+        onEdit={onEdit}
+        skillPicker={{ skills }}
+        tagPicker={{ context: tagContext }}
+        prefill={prefill}
+        onPrefillApplied={onPrefillApplied}
+        clearOnSend
+        extraChips={extraChips}
+        allowEmpty={allowEmpty}
+      />
+      {/* Always there, so a screen reader hears what appears in it. */}
+      <p role="status" className={notice === null ? 'sr-only' : `mt-2 text-xs ${MUTED}`}>
+        {notice}
+      </p>
+    </div>
   )
 }

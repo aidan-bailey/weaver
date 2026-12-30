@@ -22,7 +22,7 @@ interface ModalProps {
    * Handles Escape instead of onClose. Use for modals that must not close
    * outright — a form that asks to confirm discarding what was typed.
    */
-  onEscape?: () => void
+  onEscape?: (e: KeyboardEvent) => void
   className?: string
   containerClassName?: string
   children: ReactNode
@@ -63,7 +63,7 @@ export function Modal({ open, onClose, title, label, position = 'center', size =
     if (!open) return
     const handler = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
-      if (onEscape) onEscape()
+      if (onEscape) onEscape(e)
       else if (dismissable) onClose()
     }
     document.addEventListener('keydown', handler)

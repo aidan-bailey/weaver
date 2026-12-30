@@ -720,7 +720,7 @@
   "errors.assistant_steer_unavailable": "El asistente no puede recibir un mensaje aquí mientras responde. Envíalo cuando termine la respuesta.",
   "errors.assistant_message_not_held": "Ese mensaje ya no se puede cancelar: el asistente ya lo tiene.",
   "errors.assistant_message_not_waiting": "Ese mensaje ya no está en espera.",
-  "errors.assistant_waiting_full": "Ya hay 20 mensajes en espera en este chat. Cancela uno o espera a que el asistente lea alguno.",
+  "errors.assistant_waiting_full": "Ya hay {{max}} mensajes en espera en este chat. Cancela uno o espera a que el asistente lea alguno.",
   "errors.label_name_required": "Una etiqueta necesita un nombre.",
   "errors.label_name_too_long": "El nombre de una etiqueta puede tener como máximo {{max}} caracteres.",
   "errors.label_name_has_comma": "El nombre de una etiqueta no puede contener comas.",

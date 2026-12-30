@@ -201,7 +201,7 @@
   "errors.assistant_steer_unavailable": "The assistant can't take a message while it replies here. Send it when the reply has ended.",
   "errors.assistant_message_not_held": "That message can no longer be cancelled: the assistant already has it.",
   "errors.assistant_message_not_waiting": "That message is no longer waiting.",
-  "errors.assistant_waiting_full": "20 messages already wait in this chat. Cancel one, or wait until the assistant has read one.",
+  "errors.assistant_waiting_full": "{{max}} messages already wait in this chat. Cancel one, or wait until the assistant has read one.",
   "errors.label_name_required": "A label needs a name.",
   "errors.label_name_too_long": "A label name can be at most {{max}} characters.",
   "errors.label_name_has_comma": "A label name can't contain a comma.",

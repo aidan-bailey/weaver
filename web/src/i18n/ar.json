@@ -720,7 +720,7 @@
   "errors.assistant_steer_unavailable": "لا يستطيع المساعد استلام رسالة هنا أثناء رده. أرسلها بعد انتهاء الرد.",
   "errors.assistant_message_not_held": "لم يعد من الممكن إلغاء هذه الرسالة: لقد استلمها المساعد بالفعل.",
   "errors.assistant_message_not_waiting": "لم تعد هذه الرسالة في الانتظار.",
-  "errors.assistant_waiting_full": "توجد بالفعل 20 رسالة في الانتظار في هذه المحادثة. ألغِ إحداها أو انتظر حتى يقرأ المساعد واحدة.",
+  "errors.assistant_waiting_full": "توجد بالفعل {{max}} رسالة في الانتظار في هذه المحادثة. ألغِ إحداها أو انتظر حتى يقرأ المساعد واحدة.",
   "errors.label_name_required": "يحتاج التصنيف إلى اسم.",
   "errors.label_name_too_long": "يمكن أن يصل اسم التصنيف إلى {{max}} حرفًا كحد أقصى.",
   "errors.label_name_has_comma": "لا يمكن أن يحتوي اسم التصنيف على فاصلة.",

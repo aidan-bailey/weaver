@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
-import type { ReactElement } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useNavigate } from 'react-router-dom'
 import ReactMarkdown from 'react-markdown'
@@ -9,6 +9,7 @@ import type { AssistantRunningTool } from '@/api/assistantTypes'
 import type { TranscriptItem } from '@/utils/assistantTranscript'
 import { inAppPath } from '@/utils/assistantLinks'
 import { tagSegments } from '@/utils/assistantTags'
+import type { WaitingRow } from '@/utils/waitingRow'
 import { ApprovalCard } from './ApprovalCard'
 import { PickChips } from './PickChips'
 import { ToolCard } from './ToolCard'
@@ -38,6 +39,10 @@ interface AssistantMessageListProps {
   agentName?: string
   /** Opens the screen a `show_screen` line names, by its title; unset, the line is plain text. */
   onOpenScreen?: (title: string) => void
+  /** The messages that wait to be read, drawn at the end. */
+  waiting?: ReactNode
+  /** The rows `waiting` draws: a reader at the end stays there when they change. */
+  waitingRows: WaitingRow[]
 }
 
 /**
@@ -96,7 +101,7 @@ function AssistantBubble({ text, components }: { text: string; components: Compo
 }
 
 /** The transcript, kept scrolled to the newest content unless the user scrolled up. */
-export function AssistantMessageList({ items, partial, turnInFlight, tools, approvalWaits, answering, onAnswer, onRetry, onLoadOlder, olderStatus, sentCount, webUrl, agentName, onOpenScreen }: AssistantMessageListProps): ReactElement {
+export function AssistantMessageList({ items, partial, turnInFlight, tools, approvalWaits, answering, onAnswer, onRetry, onLoadOlder, olderStatus, sentCount, webUrl, agentName, onOpenScreen, waiting, waitingRows }: AssistantMessageListProps): ReactElement {
   const { t } = useTranslation()
   const components = useMarkdownComponents(webUrl)
   const scroller = useRef<HTMLDivElement>(null)
@@ -105,7 +110,7 @@ export function AssistantMessageList({ items, partial, turnInFlight, tools, appr
   useEffect(() => {
     const el = scroller.current
     if (el && stick.current) el.scrollTop = el.scrollHeight
-  }, [items, partial, turnInFlight, tools, approvalWaits])
+  }, [items, partial, turnInFlight, tools, approvalWaits, waitingRows])
 
   // A send brings its message into view, even from far up the transcript.
   useLayoutEffect(() => {
@@ -155,7 +160,7 @@ export function AssistantMessageList({ items, partial, turnInFlight, tools, appr
           {olderStatus === 'failed' && <p className="text-xs text-red-600 dark:text-red-400" role="alert">{t('assistant.loadFailed')}</p>}
         </div>
       )}
-      {items.length === 0 && !partial && !turnInFlight && (
+      {items.length === 0 && !partial && !turnInFlight && waitingRows.length === 0 && (
         <p className="pt-8 text-center text-sm text-gray-500 dark:text-gray-400">{agentName === undefined ? t('assistant.empty') : t('assistant.agentEmpty', { agent: agentName })}</p>
       )}
       {items.map((item, i) => {
@@ -236,6 +241,7 @@ export function AssistantMessageList({ items, partial, turnInFlight, tools, appr
       })}
       {partial && <AssistantBubble text={partial} components={components} />}
       {turnInFlight && <WorkingLines tools={tools} approvalWaits={approvalWaits} replying={partial !== ''} agentName={agentName} />}
+      {waiting}
     </div>
   )
 }

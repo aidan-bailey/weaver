@@ -11,10 +11,13 @@ import {
   type AssistantStoredTag,
   type AssistantTab,
 } from '@/api/assistantTypes'
+import { WaitingRows } from '@/components/chat/WaitingRows'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { useScreens } from '@/contexts/ScreensContext'
+import { useAssistantBox } from '@/hooks/useAssistantBox'
 import { useSkillsInEffect } from '@/hooks/useAssistantSkills'
+import { useAssistantWaiting } from '@/hooks/useAssistantWaiting'
 import { useDockActions, useDockFrame, useDockLists } from '@/hooks/useDock'
 import { useWorkflow } from '@/hooks/useWorkflows'
 import {
@@ -34,7 +37,9 @@ import { skillContextFor } from '@/utils/assistantSkills'
 import { openAt, openNewest, screenForTitle } from '@/utils/screenPanel'
 import { picksForSend, storedPicks, type HeldPick } from '@/utils/screenPicks'
 import { drawSend, lastUserTurn, newSendKey, waitsForApproval } from '@/utils/assistantTranscript'
+import { sendErrorText } from '@/utils/assistantWaiting'
 import { getErrorKey, getLocalizedError } from '@/utils/apiError'
+import type { ChatSendMode } from '@/utils/sendMode'
 import { AssistantInput } from './AssistantInput'
 import { AssistantMessageList } from './AssistantMessageList'
 import { ContextChip } from './ContextChip'
@@ -90,7 +95,7 @@ export function AssistantChatPane({ active, onLiveBusy, pin, screens }: Assistan
   const agentName = agentKey === ASSISTANT_AGENT_KEY ? undefined : agentLabel(agentRef, t('assistant.title'))
   // Only an item tab carries an item, so General and the temp chat pin nothing.
   const pinnedItem = shownRef ? `${shownRef.project_key}-${shownRef.number}` : shownTab?.item?.display_id
-  const { state: loadedState, error: loadError, reload, loadOlder, olderStatus, beginSend, acceptSend, dropSend } =
+  const { state: loadedState, sends, error: loadError, reload, loadOlder, olderStatus, beginSend, acceptSend, dropSend } =
     useAssistantConversation(active, conversationId)
   // The draft's first message is on screen from the send until its real tab
   // takes over (where it is a send of that chat), and only on the draft of the
@@ -107,6 +112,8 @@ export function AssistantChatPane({ active, onLiveBusy, pin, screens }: Assistan
     () => (loadedState && pending !== null ? drawSend(loadedState, pending) : loadedState),
     [loadedState, pending],
   )
+  const waits = useAssistantWaiting(conversationId, state, sends, reload)
+  const box = useAssistantBox(state, waits)
   const send = useSendAssistantMessage()
   const createItemChat = useCreateItemConversation()
   const answer = useAnswerAssistantApproval()
@@ -178,15 +185,19 @@ export function AssistantChatPane({ active, onLiveBusy, pin, screens }: Assistan
 
   const lastUser = useMemo(() => lastUserTurn(state?.items ?? []), [state])
 
-  // Shown under the box, where the failed message's text is back. A turn already running (another tab) says
-  // nothing: the reload shows it.
-  const reportSendError = (err: unknown) => {
-    if (getErrorKey(err) !== 'assistant_turn_in_flight') setSendError(getLocalizedError(err, t, 'assistant.sendFailed'))
-  }
-
-  /** Resolves true when the message was accepted; on false the box puts the text back. */
-  const doSend = async (text: string, tagged: AssistantStoredTag[] = [], withPicks = true): Promise<boolean> => {
+  /**
+   * Resolves true when the message was accepted; on false the box puts the text back. The options are an object, or
+   * the box's mode could land in `withPicks` with nothing to say so.
+   */
+  const doSend = async (
+    text: string,
+    tagged: AssistantStoredTag[] = [],
+    { mode = null, withPicks = true }: { mode?: ChatSendMode | null; withPicks?: boolean } = {},
+  ): Promise<boolean> => {
+    // Shown under the box, where the failed message's text is back.
+    const reportSendError = (err: unknown) => setSendError(sendErrorText(err, mode, t))
     setSentCount((n) => n + 1)
+    waits.clearNotice()
     const tags = tagged.map((tag) => tag.ref)
     setActionError(null)
     setSendError(null)
@@ -205,10 +216,10 @@ export function AssistantChatPane({ active, onLiveBusy, pin, screens }: Assistan
         reportSendError(err)
         return false
       }
-      const key = beginSend(tab.id, text, tagged)
+      const key = beginSend(tab.id, text, tagged, [], mode)
       let sent = true
       try {
-        const answered = await send.mutateAsync({ conversationId: tab.id, text, context: null, tags })
+        const answered = await send.mutateAsync({ conversationId: tab.id, text, context: null, tags, mode })
         acceptSend(key, answered)
       } catch (err) {
         sent = false
@@ -227,10 +238,10 @@ export function AssistantChatPane({ active, onLiveBusy, pin, screens }: Assistan
     // Retry sends the last message again, not what was clicked since. The picks go with a message once the
     // send was accepted; a failed send keeps them held.
     const sentPicks = withPicks ? held : NO_PICKS
-    const key = beginSend(conversationId, text, tagged, storedPicks(sentPicks))
+    const key = beginSend(conversationId, text, tagged, storedPicks(sentPicks), mode)
     sendingFor(conversationId, sentPicks)
     try {
-      const answered = await send.mutateAsync({ conversationId, text, context, tags, picks: picksForSend(sentPicks) })
+      const answered = await send.mutateAsync({ conversationId, text, context, tags, picks: picksForSend(sentPicks), mode })
       acceptSend(key, answered)
       dropSentFor(conversationId, sentPicks)
       return true
@@ -270,6 +281,7 @@ export function AssistantChatPane({ active, onLiveBusy, pin, screens }: Assistan
     setConfirmNew(false)
     if (conversationId === null) return
     setActionError(null)
+    waits.clearNotice()
     try {
       await newChat.mutateAsync(conversationId)
       forgetChat(conversationId)
@@ -320,13 +332,23 @@ export function AssistantChatPane({ active, onLiveBusy, pin, screens }: Assistan
             approvalWaits={pendingApproval}
             answering={answer.isPending}
             onAnswer={(approvalId, allow, forChat) => void doAnswer(approvalId, allow, forChat)}
-            onRetry={lastUser?.text && !turnInFlight ? () => void doSend(lastUser.text, lastUser.tags, false) : null}
+            onRetry={lastUser?.text && !turnInFlight ? () => void doSend(lastUser.text, lastUser.tags, { withPicks: false }) : null}
             onLoadOlder={state.olderCursor ? () => void loadOlder() : null}
             olderStatus={olderStatus}
             sentCount={sentCount}
             webUrl={status.data?.web_url}
             agentName={agentName}
             onOpenScreen={onOpenScreen}
+            waiting={
+              <WaitingRows
+                rows={waits.rows}
+                actions={waits.actions}
+                working={turnInFlight && state.canSteer}
+                acting={waits.acting}
+                errorFallback="assistant.sendFailed"
+              />
+            }
+            waitingRows={waits.rows}
           />
         ) : loadError ? (
           <p className="flex-1 px-4 py-6 text-sm text-red-600 dark:text-red-400">{getLocalizedError(loadError, t, 'assistant.loadFailed')}</p>
@@ -367,9 +389,10 @@ export function AssistantChatPane({ active, onLiveBusy, pin, screens }: Assistan
             </button>
           </div>
           <AssistantInput
-            busy={turnInFlight}
+            {...box}
             disabled={!state || waitingForTabs || signedOut || unreachable}
             onSend={doSend}
+            notice={waits.notice}
             error={sendError}
             onEdit={() => setSendError(null)}
             skills={skills}

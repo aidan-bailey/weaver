@@ -720,7 +720,7 @@
   "errors.assistant_steer_unavailable": "助手在此处回复时无法接收消息。请在回复结束后再发送。",
   "errors.assistant_message_not_held": "该消息已无法取消：助手已经收到它。",
   "errors.assistant_message_not_waiting": "该消息已不在等待中。",
-  "errors.assistant_waiting_full": "此聊天已有 20 条消息在等待。请取消一条，或等待助手读取一条。",
+  "errors.assistant_waiting_full": "此聊天已有 {{max}} 条消息在等待。请取消一条，或等待助手读取一条。",
   "errors.label_name_required": "标签需要一个名称。",
   "errors.label_name_too_long": "标签名称最多 {{max}} 个字符。",
   "errors.label_name_has_comma": "标签名称不能包含逗号。",

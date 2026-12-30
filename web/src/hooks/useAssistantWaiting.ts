@@ -1,17 +1,21 @@
-// Stop, and what a person can do with a waiting message, in an assistant chat. The rows are the server's list, so
-// nothing here changes them: the chat's stream says what came of an action, or a new read of the chat does.
-import { useEffect, useRef, useState } from 'react'
+// The waiting messages of an assistant chat, what a person can do with one, and Stop. The rows are the server's list,
+// so nothing here changes them: the chat's stream says what came of an action, or a new read of the chat does.
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import { cancelWaitingMessage, interruptAssistant, retryWaitingMessage, sendWaitingNow } from '@/api/assistant'
 import type { WaitingRowActions } from '@/components/chat/WaitingRows'
 import { ASSISTANT_TABS_KEY } from '@/hooks/useAssistant'
-import { waitingActionError } from '@/utils/assistantWaiting'
+import { stopEnded, stopMark, type StopMark } from '@/utils/assistantBox'
+import { waitsForApproval, type PendingSend, type TranscriptState } from '@/utils/assistantTranscript'
+import { assistantWaitingRows, waitingActionError } from '@/utils/assistantWaiting'
 import type { WaitingRow } from '@/utils/waitingRow'
 
 export interface AssistantWaiting {
+  /** The messages not read yet, for `WaitingRows`; the same array while the chat is unchanged. */
+  rows: WaitingRow[]
   stop: () => void
-  /** A stop is still out. */
+  /** A stop is still out: its call, or the end of the turn it stopped. */
   stopping: boolean
   /** Why the last stop or action failed, shown under the box. */
   notice: string | null
@@ -22,15 +26,35 @@ export interface AssistantWaiting {
   actions: WaitingRowActions
 }
 
+/** A stop of a chat's turn. Its call is `answered` when the turn was stopped, and its end may still have to be read. */
+interface Stop {
+  mark: StopMark
+  answered: boolean
+}
+
+/** `stops` without `chat`'s, if that is still `stop`. */
+function without(stops: Record<string, Stop>, chat: string, stop: Stop): Record<string, Stop> {
+  if (stops[chat] !== stop) return stops
+  return Object.fromEntries(Object.entries(stops).filter(([id]) => id !== chat))
+}
+
 /** The key `out` holds a chat's stop under, beside the ids of its waiting messages. */
 const STOP = 'stop'
 
-/** `reload` reads the chat again, for when what it shows proved to be out of date. */
-export function useAssistantWaiting(conversationId: string | null, reload: () => void): AssistantWaiting {
+/**
+ * `state` and `sends` are what `useAssistantConversation` has of the chat; `reload` reads it again, for when what it
+ * shows proved to be out of date.
+ */
+export function useAssistantWaiting(
+  conversationId: string | null,
+  state: TranscriptState | null,
+  sends: PendingSend[],
+  reload: () => void,
+): AssistantWaiting {
   const { t } = useTranslation()
   const qc = useQueryClient()
   // Each is tagged with its chat: the pane stays mounted while the user goes from one to another.
-  const [stopping, setStopping] = useState<string | null>(null)
+  const [stops, setStops] = useState<Record<string, Stop>>({})
   const [acting, setActing] = useState<{ chat: string; key: string } | null>(null)
   const [notice, setNotice] = useState<{ chat: string; text: string } | null>(null)
   // The calls that are out, by chat and message, so a double click makes one.
@@ -39,6 +63,19 @@ export function useAssistantWaiting(conversationId: string | null, reload: () =>
   useEffect(() => {
     current.current = conversationId
   }, [conversationId])
+
+  const rows = useMemo(
+    () => (state ? assistantWaitingRows(state.waiting, sends, waitsForApproval(state), t('assistant.waiting.ended')) : []),
+    [state, sends, t],
+  )
+
+  const lastStop = conversationId === null ? undefined : stops[conversationId]
+  const stopOver = lastStop !== undefined && lastStop.answered && state !== null && stopEnded(lastStop.mark, state)
+  const stopping = lastStop !== undefined && !stopOver
+  // Forgotten once over, or it would hold a later turn's Stop back when the chat is read afresh.
+  useEffect(() => {
+    if (stopOver && conversationId !== null) setStops((l) => without(l, conversationId, lastStop))
+  }, [stopOver, conversationId, lastStop])
 
   /** Reads `chat` again, unless the user has gone to another since: `reload` is of the chat on screen. */
   function reloadIfShown(chat: string): void {
@@ -69,10 +106,15 @@ export function useAssistantWaiting(conversationId: string | null, reload: () =>
   }
 
   function stop(): void {
-    const mark = (chat: string, on: boolean) => setStopping((now) => (on ? chat : now === chat ? null : now))
+    if (state === null || stopping) return
+    const out: Stop = { mark: stopMark(state), answered: false }
+    let stopped = false
+    const mark = (chat: string, on: boolean) =>
+      setStops((l) => (on ? { ...l, [chat]: out } : stopped ? { ...l, [chat]: { ...out, answered: true } } : without(l, chat, out)))
     void call(STOP, mark, async (chat) => {
+      stopped = await interruptAssistant(chat)
       // Nothing ran: the chat shows a turn that is over.
-      if (!(await interruptAssistant(chat))) reloadIfShown(chat)
+      if (!stopped) reloadIfShown(chat)
     })
   }
 
@@ -85,8 +127,9 @@ export function useAssistantWaiting(conversationId: string | null, reload: () =>
   const cancel = (row: WaitingRow) => act(row, (chat) => cancelWaitingMessage(chat, row.id))
 
   return {
+    rows,
     stop,
-    stopping: stopping !== null && stopping === conversationId,
+    stopping,
     notice: notice !== null && notice.chat === conversationId ? notice.text : null,
     clearNotice: () => setNotice(null),
     acting: acting !== null && acting.chat === conversationId ? acting.key : null,

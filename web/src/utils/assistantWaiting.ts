@@ -5,6 +5,7 @@ import type { TFunction } from 'i18next'
 import type { AssistantWaitingMessage } from '@/api/assistantTypes'
 import { getErrorKey, getLocalizedError } from './apiError'
 import type { PendingSend, TranscriptState } from './assistantTranscript'
+import type { ChatSendMode } from './sendMode'
 import type { WaitingRow } from './waitingRow'
 
 /** Whether a message the server has is the send's by its text, which the server trims. */
@@ -110,6 +111,16 @@ export function assistantWaitingRows(
       pending: true,
     }))
   return [...listed, ...sending]
+}
+
+/**
+ * What to say under the box when a send failed. Null when a turn was already running (another tab's) and the send named
+ * no mode: such a box locks while a turn runs, which says it. One with modes is open, so the message would come back
+ * into it with no word.
+ */
+export function sendErrorText(err: unknown, mode: ChatSendMode | null, t: TFunction): string | null {
+  if (mode === null && getErrorKey(err) === 'assistant_turn_in_flight') return null
+  return getLocalizedError(err, t, 'assistant.sendFailed')
 }
 
 /** What to say when a stop or a row's action failed; null when the message was simply read first. */

@@ -56,6 +56,8 @@ export interface TranscriptState {
   canSteer: boolean
   /** The cursor for the messages before the first item, when there are more. */
   olderCursor?: string
+  /** The last end of a turn that was streamed here (`turnEnd`), so a stop can tell its own turn's end. */
+  lastEnd?: string
 }
 
 /** A chat with nothing said in it, or nothing read of it yet. */
@@ -238,6 +240,7 @@ export function applyAssistantEvent(s: TranscriptState, e: AssistantEvent): Tran
     case 'process_exited':
       // The turn is over either way; with `busy` the process goes on to another.
       next.turnInFlight = e.busy === true
+      next.lastEnd = turnEnd(e)
       next.partial = ''
       next.tools = []
       next.items = s.items.map((i) => (i.role === 'approval' && i.pending ? { ...i, pending: false } : i))
@@ -251,6 +254,11 @@ export function waitsForApproval(s: TranscriptState): boolean {
   return s.items.some((i) => i.role === 'approval' && i.pending)
 }
 
+/** What tells one end of a turn from another: with the time, since a restarted runner counts its events from the start. */
+function turnEnd(e: AssistantEvent): string {
+  return `${e.seq} ${e.at}`
+}
+
 /**
  * Whether to read `chat`'s view again after `e`: the process became free, and the chat could not be
  * steered when it was read, which may have been because of what just ended (a run). `done` names the
@@ -260,13 +268,12 @@ export function waitsForApproval(s: TranscriptState): boolean {
  */
 export function rereadAfter(s: TranscriptState, chat: string, e: AssistantEvent, done: string[]): string[] | null {
   if ((e.type !== 'turn_done' && e.type !== 'idle') || e.busy || s.canSteer) return null
-  // The time tells it from an event with the same number of a restarted runner, which counts from the start.
-  const end = `${chat} ${e.seq} ${e.at}`
+  const end = `${chat} ${turnEnd(e)}`
   return done.includes(end) ? null : [...done, end]
 }
 
 /** Whether an item's key is a stored message's id, not one made here for a streamed event or a send. */
-function isStored(item: TranscriptItem): boolean {
+export function isStored(item: TranscriptItem): boolean {
   return !/^(ev|send)-/.test(item.key)
 }
 
@@ -511,7 +518,7 @@ export function loadTranscript(
   const left = new Map(mine.filter((x) => !held.has(x.key)).map((x) => [x.key, x]))
   const next = sends.flatMap((x) => (x.chat === chat ? (left.get(x.key) ?? []) : x))
   return {
-    state: withUnconfirmed(keepOlder(prev, listed.state), mine).state,
+    state: { ...withUnconfirmed(keepOlder(prev, listed.state), mine).state, lastEnd: prev?.lastEnd },
     sends: next.length === sends.length && next.every((x, n) => x === sends[n]) ? sends : next,
   }
 }
@@ -543,10 +550,10 @@ export function answerSend(
 /**
  * The send `key` was answered. With a stored message it is as `answerSend` says, and an entry it was taken for stays:
  * it is another's. Only a `now` message can be stored after it waited (its stop ended the process), so one taken for an
- * entry stays that row until its announcement, a moment later, says whether it was. With a waiting message the send is settled: the list has the message from here on, added now when it was not
- * listed yet. A send that is not shown was read already, and one whose entry left the list was taken back: they add
- * nothing. Nothing changes when an event or a load
- * settled it first.
+ * entry stays that row until its announcement, a moment later, says whether it was. With a waiting message the send is
+ * settled: the list has the message from here on, added now when it was not listed yet. A send that is not shown was
+ * read already, and one whose entry left the list was taken back: they add nothing. Nothing changes when an event or a
+ * load settled it first.
  */
 export function acceptAnswer(
   s: TranscriptState | null,

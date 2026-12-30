@@ -720,7 +720,7 @@
   "errors.assistant_steer_unavailable": "Der Assistent kann hier keine Nachricht annehmen, während er antwortet. Senden Sie sie, wenn die Antwort beendet ist.",
   "errors.assistant_message_not_held": "Diese Nachricht kann nicht mehr abgebrochen werden: Der Assistent hat sie bereits.",
   "errors.assistant_message_not_waiting": "Diese Nachricht wartet nicht mehr.",
-  "errors.assistant_waiting_full": "In diesem Chat warten bereits 20 Nachrichten. Brechen Sie eine ab oder warten Sie, bis der Assistent eine gelesen hat.",
+  "errors.assistant_waiting_full": "In diesem Chat warten bereits {{max}} Nachrichten. Brechen Sie eine ab oder warten Sie, bis der Assistent eine gelesen hat.",
   "errors.label_name_required": "Ein Label braucht einen Namen.",
   "errors.label_name_too_long": "Ein Label-Name darf höchstens {{max}} Zeichen lang sein.",
   "errors.label_name_has_comma": "Ein Label-Name darf kein Komma enthalten.",

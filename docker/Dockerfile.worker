@@ -14,11 +14,31 @@ COPY . .
 
 RUN CGO_ENABLED=0 go build -o /bin/weaver-worker ./cmd/worker
 
+# The code graph's extractor (task repository.code_graph): graphify, from api/graphify/uv.lock alone.
+FROM python:3.12.16-slim-bookworm AS graphify
+ARG UV_VERSION=0.13.0
+RUN pip install --no-cache-dir uv==${UV_VERSION}
+ENV UV_PROJECT_ENVIRONMENT=/usr/local UV_LINK_MODE=copy UV_NO_CACHE=1
+WORKDIR /srv
+COPY graphify/pyproject.toml graphify/uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project --no-build
+# What the extractor sees and nothing else: Python with graphify, the C libraries, a writable
+# /dev/shm and /work. No shell, no su, no set-uid bit.
+RUN pip uninstall -y -q uv pip \
+ && mkdir -p /rootfs/usr /rootfs/etc /rootfs/dev/shm /rootfs/work \
+ && cp -a /usr/local /usr/lib* /rootfs/usr/ \
+ && cp -a /lib* /rootfs/ \
+ && cp -a /etc/ld.so.cache /rootfs/etc/ \
+ && chmod 1777 /rootfs/dev/shm \
+ && find /rootfs -perm /6000 -exec chmod a-s {} +
+
 FROM alpine:3.20
 
 # git: the repository.mirror task keeps Weaver's copies of repositories (internal/vcs/gitmirror).
 RUN apk add --no-cache ca-certificates tzdata git
 
 COPY --from=builder /bin/weaver-worker /bin/weaver-worker
+COPY --from=graphify /rootfs /opt/graphify
+ENV GRAPHIFY_ROOT=/opt/graphify GRAPHIFY_BIN=/usr/local/bin/graphify
 
 ENTRYPOINT ["/bin/weaver-worker"]

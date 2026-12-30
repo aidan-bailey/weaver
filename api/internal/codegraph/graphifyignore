@@ -1,0 +1,6 @@
+go.mod
+package.json
+pnpm-workspace.yaml
+tsconfig*.json
+jsconfig.json
+Cargo.toml

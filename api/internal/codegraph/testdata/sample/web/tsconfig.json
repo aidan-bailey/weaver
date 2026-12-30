@@ -1,0 +1,4 @@
+{
+  // The app imports its own files through "@/".
+  "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["./src/*"] } }
+}

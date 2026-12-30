@@ -118,7 +118,9 @@ services:
     deploy:
       resources:
         limits:
-          memory: 512M
+          # The code graph's extractor runs here and needs about 270 MB for a repository of
+          # 1,500 files.
+          memory: 1G
 
   minio:
     # Silo (https://github.com/pgsty/silo): community-maintained MinIO fork.

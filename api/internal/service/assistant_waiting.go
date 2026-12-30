@@ -297,6 +297,8 @@ func (st *assistantState) keptFor(rows []model.AssistantWaitingMessage) bool {
 type waitingStep struct {
 	// taken is the transcript row of the message whose line the event started.
 	taken *model.AssistantMessage
+	// takenID is the id that message had on the list.
+	takenID uuid.UUID
 	// changed says the list has changed, and is to be published.
 	changed bool
 	// keeps says a message goes to the process the event frees, or may.
@@ -323,7 +325,7 @@ func (s *AssistantService) stepWaiting(ctx context.Context, conv uuid.UUID, ev a
 		}
 		switch ev.State {
 		case assistant.LineStarted:
-			step.taken, err = s.repo.TakeWaiting(ctx, conv, line)
+			step.taken, step.takenID, err = s.repo.TakeWaiting(ctx, conv, line)
 			step.changed = step.taken != nil
 		case assistant.LineCancelled:
 			step.changed, err = s.failLine(ctx, conv, line)
@@ -427,11 +429,11 @@ func (s *AssistantService) settleWaiting(ctx context.Context, conv uuid.UUID, lc
 				continue
 			}
 			var taken *model.AssistantMessage
-			if taken, err = s.repo.TakeWaiting(ctx, conv, *m.LineID); taken != nil {
+			if taken, _, err = s.repo.TakeWaiting(ctx, conv, *m.LineID); taken != nil {
 				s.mu.Lock()
 				st.readMessage(taken)
 				s.mu.Unlock()
-				s.publishUserMessage(conv, taken)
+				s.publishUserMessage(conv, taken, m.ID)
 				changed = true
 			}
 		}

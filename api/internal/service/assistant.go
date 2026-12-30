@@ -100,7 +100,7 @@ type AssistantRepo interface {
 	SetWaitingState(ctx context.Context, id uuid.UUID, state string, line *uuid.UUID) error
 	// TakeWaiting moves the message written as line into the transcript and
 	// returns its row there, or nil when no waiting message has that line.
-	TakeWaiting(ctx context.Context, conv, line uuid.UUID) (*model.AssistantMessage, error)
+	TakeWaiting(ctx context.Context, conv, line uuid.UUID) (*model.AssistantMessage, uuid.UUID, error)
 	// FailWaiting fails every held or handed message of the chat but except
 	// (uuid.Nil: all of them), and reports whether any did.
 	FailWaiting(ctx context.Context, conv, except uuid.UUID) (bool, error)
@@ -1245,7 +1245,7 @@ func (s *AssistantService) sendLocked(ctx context.Context, info *model.AuthInfo,
 		s.hub.reset(id) // sequence numbers restart with the epoch
 	}
 	if announce {
-		s.publishUserMessage(id, opening.message)
+		s.publishUserMessage(id, opening.message, uuid.Nil)
 	}
 	view.Unlock()
 	if newEpoch {
@@ -2325,7 +2325,7 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 	}
 	s.mu.Unlock()
 	if opened != nil {
-		s.publishUserMessage(conv, opened)
+		s.publishUserMessage(conv, opened, uuid.Nil)
 	}
 
 	switch {
@@ -2403,7 +2403,7 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 		s.afterFunc(PushWaitDelay, func() { s.approvalWaited(conv, approval) })
 	}
 	if step.taken != nil {
-		s.publishUserMessage(conv, step.taken)
+		s.publishUserMessage(conv, step.taken, step.takenID)
 	}
 	if step.changed {
 		s.publishWaiting(ctx, conv)

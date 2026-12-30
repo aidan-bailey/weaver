@@ -472,20 +472,20 @@ func (r *asvRepo) SetWaitingState(_ context.Context, id uuid.UUID, state string,
 	return nil
 }
 
-func (r *asvRepo) TakeWaiting(ctx context.Context, conv, line uuid.UUID) (*model.AssistantMessage, error) {
+func (r *asvRepo) TakeWaiting(ctx context.Context, conv, line uuid.UUID) (*model.AssistantMessage, uuid.UUID, error) {
 	r.mu.Lock()
 	i := slices.IndexFunc(r.waiting, func(m model.AssistantWaitingMessage) bool {
 		return m.ConversationID == conv && m.LineID != nil && *m.LineID == line
 	})
 	if i < 0 {
 		r.mu.Unlock()
-		return nil, nil
+		return nil, uuid.Nil, nil
 	}
 	w := r.waiting[i]
 	r.waiting = slices.Delete(r.waiting, i, i+1)
 	r.mu.Unlock()
 	m := &model.AssistantMessage{ConversationID: conv, UserID: w.UserID, Role: model.AssistantRoleUser, Content: w.Content}
-	return m, r.AppendMessage(ctx, m)
+	return m, w.ID, r.AppendMessage(ctx, m)
 }
 
 func (r *asvRepo) FailWaiting(_ context.Context, conv, except uuid.UUID) (bool, error) {

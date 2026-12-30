@@ -44,7 +44,7 @@ func TestWaitingByIDQueries_ScopedToChat(t *testing.T) {
 	} {
 		wantQuery(t, name, q, "conversation_id = $1", "id = $2")
 	}
-	wantQuery(t, "takeWaitingQuery", takeWaitingQuery, "conversation_id = $1", "line_id = $2", "RETURNING user_id, content")
+	wantQuery(t, "takeWaitingQuery", takeWaitingQuery, "conversation_id = $1", "line_id = $2", "RETURNING id, user_id, content")
 }
 
 // TestPromoteWaitingQuery_Shape pins that a send-now moves only a row that

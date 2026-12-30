@@ -45,10 +45,10 @@ const cancelWaitingQuery = `DELETE FROM assistant_waiting_messages
 
 const deleteWaitingQuery = `DELETE FROM assistant_waiting_messages WHERE conversation_id = $1 AND id = $2`
 
-// takeWaitingQuery removes the message written as a line and returns what its
-// transcript row holds.
+// takeWaitingQuery removes the message written as a line and returns its id and
+// what its transcript row holds.
 const takeWaitingQuery = `DELETE FROM assistant_waiting_messages WHERE conversation_id = $1 AND line_id = $2
-	RETURNING user_id, content`
+	RETURNING id, user_id, content`
 
 // failWaitingQuery fails a chat's held and handed messages but one. A failed
 // row has no line id: it is never "maybe written".
@@ -136,38 +136,40 @@ func (r *AssistantRepository) DeleteWaiting(ctx context.Context, conv, id uuid.U
 
 // TakeWaiting moves the message written as line into the transcript: in one
 // transaction it deletes the waiting row and inserts its user message, which
-// sorts as one sent now. It returns nil, nil when the chat has no row with
-// that line, so a second report of a line adds nothing. It locks the chat's
-// row first, as ResetConversation does, so neither finds the other half done.
-func (r *AssistantRepository) TakeWaiting(ctx context.Context, conv, line uuid.UUID) (*model.AssistantMessage, error) {
+// sorts as one sent now. It returns that message and the id the waiting one had,
+// or a nil message when the chat has no row with that line, so a second report
+// of a line adds nothing. It locks the chat's row first, as ResetConversation
+// does, so neither finds the other half done.
+func (r *AssistantRepository) TakeWaiting(ctx context.Context, conv, line uuid.UUID) (*model.AssistantMessage, uuid.UUID, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, fmt.Errorf("starting the take of a waiting assistant message: %w", err)
+		return nil, uuid.Nil, fmt.Errorf("starting the take of a waiting assistant message: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	var locked uuid.UUID
 	if err := tx.QueryRowContext(ctx, lockScreenChatQuery, conv).Scan(&locked); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
+			return nil, uuid.Nil, nil
 		}
-		return nil, fmt.Errorf("locking the assistant conversation: %w", err)
+		return nil, uuid.Nil, fmt.Errorf("locking the assistant conversation: %w", err)
 	}
 	m := &model.AssistantMessage{ConversationID: conv, Role: model.AssistantRoleUser}
+	var id uuid.UUID
 	var content []byte
-	if err := tx.QueryRowContext(ctx, takeWaitingQuery, conv, line).Scan(&m.UserID, &content); err != nil {
+	if err := tx.QueryRowContext(ctx, takeWaitingQuery, conv, line).Scan(&id, &m.UserID, &content); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
+			return nil, uuid.Nil, nil
 		}
-		return nil, fmt.Errorf("deleting the taken waiting assistant message: %w", err)
+		return nil, uuid.Nil, fmt.Errorf("deleting the taken waiting assistant message: %w", err)
 	}
 	m.Content = content
 	if err := insertAssistantMessage(ctx, tx, m); err != nil {
-		return nil, err
+		return nil, uuid.Nil, err
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("committing the take of a waiting assistant message: %w", err)
+		return nil, uuid.Nil, fmt.Errorf("committing the take of a waiting assistant message: %w", err)
 	}
-	return m, nil
+	return m, id, nil
 }
 
 // FailWaiting fails every held or handed message of the chat but except

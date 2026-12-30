@@ -133,11 +133,16 @@ func (s *AssistantService) freeProcess(conv uuid.UUID, st *assistantState) (*ass
 	return ended, judge
 }
 
-// publishUserMessage tells every tab of conv about a stored user message. Call
-// it holding conv's view lock, so no event of the message's turn is published
-// first.
-func (s *AssistantService) publishUserMessage(conv uuid.UUID, m *model.AssistantMessage) {
-	s.hub.publish(conv, assistant.Event{Type: assistant.EventUserMessage, At: m.CreatedAt, Message: mustJSON(m)})
+// publishUserMessage tells every tab of conv about a stored user message.
+// waiting is the id it had as a waiting message, by which a tab takes it off its
+// list; uuid.Nil for a plain send. Call it holding conv's view lock, so no event
+// of the message's turn is published first.
+func (s *AssistantService) publishUserMessage(conv uuid.UUID, m *model.AssistantMessage, waiting uuid.UUID) {
+	ev := assistant.Event{Type: assistant.EventUserMessage, At: m.CreatedAt, Message: mustJSON(m)}
+	if waiting != uuid.Nil {
+		ev.WaitingID = waiting.String()
+	}
+	s.hub.publish(conv, ev)
 }
 
 // unsend undoes the claim of a send that failed: the turn gen of conv, run's

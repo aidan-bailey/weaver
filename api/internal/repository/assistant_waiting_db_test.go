@@ -247,20 +247,20 @@ func TestDB_AssistantWaiting(t *testing.T) {
 			"another chat":    {other, line},
 			"a missing chat":  {uuid.New(), line},
 		} {
-			if m, err := r.TakeWaiting(ctx, take[0], take[1]); err != nil || m != nil {
-				t.Errorf("TakeWaiting(%s) = %+v, %v, want nil, nil", name, m, err)
+			if m, id, err := r.TakeWaiting(ctx, take[0], take[1]); err != nil || m != nil || id != uuid.Nil {
+				t.Errorf("TakeWaiting(%s) = %+v, %s, %v, want none", name, m, id, err)
 			}
 		}
-		m, err := r.TakeWaiting(ctx, conv, line)
-		if err != nil || m == nil {
-			t.Fatalf("TakeWaiting = %+v, %v", m, err)
+		m, id, err := r.TakeWaiting(ctx, conv, line)
+		if err != nil || m == nil || id != a.ID {
+			t.Fatalf("TakeWaiting = %+v, %s, %v, want the message that was %s", m, id, err, a.ID)
 		}
 		if m.ID == a.ID || m.ID.Version() != 7 || m.ConversationID != conv || m.UserID != w.User || m.Role != model.AssistantRoleUser ||
 			string(m.Content) != `{"text": "a"}` || m.CreatedAt.IsZero() || m.CreatedAt.Location() != time.UTC {
 			t.Errorf("message = %+v", m)
 		}
-		if again, err := r.TakeWaiting(ctx, conv, line); err != nil || again != nil {
-			t.Errorf("a second TakeWaiting = %+v, %v, want nil, nil", again, err)
+		if again, id, err := r.TakeWaiting(ctx, conv, line); err != nil || again != nil || id != uuid.Nil {
+			t.Errorf("a second TakeWaiting = %+v, %s, %v, want none", again, id, err)
 		}
 		order(conv, b)
 		transcript, err := r.ListMessages(ctx, conv, nil, 100)
@@ -404,7 +404,7 @@ func TestDB_AssistantWaiting_TakeWaitsForAReset(t *testing.T) {
 	}
 	done := make(chan taken, 1)
 	go func() {
-		m, err := r.TakeWaiting(ctx, conv, line)
+		m, _, err := r.TakeWaiting(ctx, conv, line)
 		done <- taken{m, err}
 	}()
 	select {

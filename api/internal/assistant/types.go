@@ -77,9 +77,12 @@ type Event struct {
 	State      string    `json:"state,omitempty"`
 	Stopped    bool      `json:"stopped,omitempty"` // on turn_done and text_done
 	Busy       bool      `json:"busy,omitempty"`    // on turn_done, idle and waiting: the process is not free, or a waiting message goes next
-	// Message and Waiting are the API's: the runner never sets them.
+	// Message, WaitingID and Waiting are the API's: the runner never sets them.
 	Message json.RawMessage `json:"message,omitempty"`
-	Waiting json.RawMessage `json:"waiting,omitempty"`
+	// WaitingID is on user_message: the waiting message the stored one was;
+	// absent for a plain send, which was never on the list.
+	WaitingID string          `json:"waiting_id,omitempty"`
+	Waiting   json.RawMessage `json:"waiting,omitempty"`
 	// Input is the tool call's input, on approval_requested only; omitted over approvalInputMaxBytes.
 	Input json.RawMessage `json:"input,omitempty"`
 	// Auto, Reason and ReasonParams are set by the API on a run's

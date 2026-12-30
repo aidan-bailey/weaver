@@ -450,20 +450,20 @@ func (r *ahtRepo) SetWaitingState(_ context.Context, id uuid.UUID, state string,
 	return nil
 }
 
-func (r *ahtRepo) TakeWaiting(ctx context.Context, conv, line uuid.UUID) (*model.AssistantMessage, error) {
+func (r *ahtRepo) TakeWaiting(ctx context.Context, conv, line uuid.UUID) (*model.AssistantMessage, uuid.UUID, error) {
 	r.mu.Lock()
 	i := slices.IndexFunc(r.waiting, func(m model.AssistantWaitingMessage) bool {
 		return m.ConversationID == conv && m.LineID != nil && *m.LineID == line
 	})
 	if i < 0 {
 		r.mu.Unlock()
-		return nil, nil
+		return nil, uuid.Nil, nil
 	}
 	w := r.waiting[i]
 	r.waiting = slices.Delete(r.waiting, i, i+1)
 	r.mu.Unlock()
 	m := &model.AssistantMessage{ConversationID: conv, UserID: w.UserID, Role: model.AssistantRoleUser, Content: w.Content}
-	return m, r.AppendMessage(ctx, m)
+	return m, w.ID, r.AppendMessage(ctx, m)
 }
 
 func (r *ahtRepo) FailWaiting(_ context.Context, conv, except uuid.UUID) (bool, error) {
@@ -2711,6 +2711,9 @@ func TestAssistantHandler_NextStepMidTurn(t *testing.T) {
 	evs := eventsUntil(t, tab, 4)
 	if names := eventNames(evs); names != "user_message line waiting waiting text_done user_message waiting line" {
 		t.Fatalf("the other tab got %q", names)
+	}
+	if evs[0].WaitingID != "" || evs[5].WaitingID != resp.Data["id"] {
+		t.Fatalf("waiting ids %q of the plain send, %q of the waiting message %v", evs[0].WaitingID, evs[5].WaitingID, resp.Data["id"])
 	}
 	if ws := waitingEvents(t, evs); !slices.Equal(ws, []string{"also this held", "also this handed", ""}) {
 		t.Fatalf("lists %q", ws)

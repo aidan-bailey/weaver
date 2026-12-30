@@ -726,9 +726,9 @@ func (r *waitingFailRepo) SetWaitingState(ctx context.Context, id uuid.UUID, sta
 	return r.asvRepo.SetWaitingState(ctx, id, state, line)
 }
 
-func (r *waitingFailRepo) TakeWaiting(ctx context.Context, conv, line uuid.UUID) (*model.AssistantMessage, error) {
+func (r *waitingFailRepo) TakeWaiting(ctx context.Context, conv, line uuid.UUID) (*model.AssistantMessage, uuid.UUID, error) {
 	if err := r.err("take"); err != nil {
-		return nil, err
+		return nil, uuid.Nil, err
 	}
 	return r.asvRepo.TakeWaiting(ctx, conv, line)
 }
@@ -940,6 +940,9 @@ func TestAssistant_TakeWaitingFailsOnTheStart(t *testing.T) {
 		t.Run(fmt.Sprintf("ended %v", ended), func(t *testing.T) {
 			e, repo, timers, conv := handedEnv(t)
 			line := e.lineOf(conv, 0)
+			e.repo.mu.Lock()
+			waiting := e.repo.waitingOf(conv)[0].ID.String()
+			e.repo.mu.Unlock()
 			lock := e.svc.convLock(conv)
 			lock.Lock()
 			repo.set("take", 1)
@@ -967,6 +970,9 @@ func TestAssistant_TakeWaitingFailsOnTheStart(t *testing.T) {
 			for _, ev := range e.published(conv) {
 				if ev.Type == assistant.EventUserMessage && strings.Contains(string(ev.Message), "then this") {
 					announced++
+					if ev.WaitingID != waiting {
+						t.Fatalf("announced as the waiting message %q, want %q", ev.WaitingID, waiting)
+					}
 				}
 			}
 			if announced != 1 || len(e.runner.turnsCopy()) != 2 || timers.count() != 0 {

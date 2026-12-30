@@ -675,3 +675,44 @@ func TestIndex_LinksAndGroups(t *testing.T) {
 		t.Errorf("LinksAmong(nil) = %v", got)
 	}
 }
+
+func TestNewIndex_WordLimit(t *testing.T) {
+	// Words are taken as the nodes give them: alpha, p and ts, then beta and gamma. That is the
+	// limit of five, so delta and q are past it.
+	x := newIndex(&Graph{Nodes: []Node{
+		def("a", "alpha()", "p.ts"),
+		commented(def("b", "beta()", "p.ts"), "Gamma delta."),
+		commented(def("c", "delta()", "q.ts"), "Alphas, Delta and BETA."),
+	}, Groups: []Group{{ID: "a", Name: "alpha()"}}}, "shop", 5)
+
+	if got := x.Search("delta q", 30, true); got.Matched != 0 || !slices.Equal(got.Unknown, []string{"delta", "q"}) {
+		t.Errorf("past the limit: %d matched, unknown %q; want the words unknown", got.Matched, got.Unknown)
+	}
+	// A word that was taken counts wherever it stands later, however it is typed there.
+	for word, want := range map[string]int{"alpha": 2, "beta": 2, "gamma": 1} {
+		if got := x.Search(word, 30, true); got.Matched != want || got.Unknown != nil {
+			t.Errorf("Search(%q): %d matched, unknown %q; want %d", word, got.Matched, got.Unknown, want)
+		}
+	}
+	if got := idsFound(t, x, "delta"); got != "c" {
+		t.Errorf("Find(delta) = %s, want c: a name is found though its word is not indexed", got)
+	}
+}
+
+func TestNewIndex_LimitsItsWords(t *testing.T) {
+	var words []byte
+	for i := range maxIndexedWords + 1 {
+		for n := i; ; n /= 26 {
+			words = append(words, byte('a'+n%26))
+			if n < 26 {
+				break
+			}
+		}
+		words = append(words, "qz "...) // no ending, and no doubled letter
+	}
+	x := made(t, []Node{commented(def("a", "a()", "a.ts"), string(words))})
+
+	if got := len(x.weight); got != maxIndexedWords {
+		t.Errorf("%d words are indexed, want %d", got, maxIndexedWords)
+	}
+}

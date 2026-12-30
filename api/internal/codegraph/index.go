@@ -16,6 +16,12 @@ const (
 	inPath
 )
 
+// An index takes at most this many distinct words, the first that the nodes give. Each costs tens
+// of bytes in an API that has 512 MB, and a graph made for it holds millions; a real repository
+// has a few thousand. A question's word past the limit reads as unknown, and names are still found
+// by name.
+const maxIndexedWords = 250_000
+
 // placeWeight is what a word counts in each of those places.
 var placeWeight = [...]float64{inName: 1, inFirstSentence: 0.8, inComment: 0.4, inPath: 0.3}
 
@@ -51,18 +57,21 @@ type Index struct {
 	weight     []float64
 	postings   []posting
 	postFrom   []int
-	nameWeight []float64 // of all the words of a node's name
+	nameWeight []float64 // of all the indexed words of a node's name
 
 	names nameTables
 }
 
 // NewIndex makes the index of a graph, which must not change afterwards. repository is the
 // repository's short name, which questions leave out.
-func NewIndex(g *Graph, repository string) *Index {
+func NewIndex(g *Graph, repository string) *Index { return newIndex(g, repository, maxIndexedWords) }
+
+// newIndex is NewIndex with the limit of distinct words.
+func newIndex(g *Graph, repository string, maxWords int) *Index {
 	x := &Index{g: g, ownName: wordsOf(repository)}
 	x.indexLinks()
 	x.indexGroups()
-	x.indexWords()
+	x.indexWords(maxWords)
 	x.indexNames()
 	return x
 }
@@ -167,9 +176,9 @@ func (x *Index) indexGroups() {
 	}
 }
 
-// indexWords makes a posting list of each word of the names, comments and paths, and weighs the
-// words.
-func (x *Index) indexWords() {
+// indexWords makes a posting list of each word of the names, comments and paths, up to maxWords
+// words, and weighs the words.
+func (x *Index) indexWords(maxWords int) {
 	x.wordIDs = make(map[string]int)
 	typed := make(map[string]int) // a word as typed -> its ID, -1 for none: most come back often
 	var lists [][]posting
@@ -179,13 +188,19 @@ func (x *Index) indexWords() {
 		if !known {
 			id = -1
 			if form := wordForm(word); form != "" {
-				if id, known = x.wordIDs[form]; !known {
+				if at, ok := x.wordIDs[form]; ok {
+					id = at
+				} else if len(lists) < maxWords {
 					id = len(lists)
 					x.wordIDs[form] = id
 					lists = append(lists, nil)
 				}
 			}
-			typed[word] = id
+			// No more are remembered than words are taken: the map is full by the time a word is
+			// past the limit, and so does not grow with the words of a graph made to have many.
+			if len(typed) < maxWords {
+				typed[word] = id
+			}
 		}
 		// A node's places are read best first, so its first posting of a word is the one to keep.
 		if id >= 0 && (len(lists[id]) == 0 || lists[id][len(lists[id])-1].node() != node) {

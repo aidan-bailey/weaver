@@ -13,8 +13,9 @@ import (
 // ErrTooLarge says that a graph is too large to store: its text would be, or is, past the limit.
 var ErrTooLarge = errors.New("code graph too large")
 
-// What a stored graph may unpack to. The API runs in 512 MB and keeps four graphs decoded.
-const maxStoredBytes = 64 << 20
+// What a stored graph may unpack to. The API runs in 512 MB and keeps four graphs decoded, each
+// with its index: Weaver's 3.6 MB of text takes about 12 MB there, so 64 MB would take over 200 MB.
+const maxStoredBytes = 32 << 20
 
 // A graph is stored as gzip over one JSON object with these members, in this order:
 //

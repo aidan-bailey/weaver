@@ -278,8 +278,8 @@ The temporary directory is removed whatever happens, and the task removes any a 
 when it was built, the extractor and format versions, how many files were given and how many the
 graph has, the last failure (a key, its commit, the number of attempts, the next attempt), and the
 lease. The graph is a gzip of Weaver's own compact form, never graphify's file. It may unpack to at most
-64 MB (weaver's is 3.6 MB), since the API that reads it has 512 MB; a larger one fails the build with
-`code_graph_too_large`.
+32 MB (weaver's is 3.6 MB), since the API that reads it has 512 MB, and weaver's text takes about
+12 MB there once decoded and indexed; a larger one fails the build with `code_graph_too_large`.
 
 The API decodes a graph the first time it is asked for and keeps the last four in memory. Each
 request reads the row's commit first, so a new graph is used at once.

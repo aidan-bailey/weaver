@@ -76,22 +76,27 @@ func newIndex(g *Graph, repository string, maxWords int) *Index {
 	return x
 }
 
-// Graph is the graph the index was made of. Callers must not change it.
+// Graph is the graph the index was made of. It is shared, not copied: callers only read it.
 func (x *Index) Graph() *Graph { return x.g }
 
 // Degree is how many links a node has, either way.
 func (x *Index) Degree(node int) int { return x.nearFrom[node+1] - x.nearFrom[node] }
 
 // Neighbours lists the nodes linked with a node: sure links before guesses, then the most linked,
-// then by ID. Callers must not change the slice.
-func (x *Index) Neighbours(node int) []Neighbour {
-	from, to := x.nearFrom[node], x.nearFrom[node+1]
-	return x.near[from:to:to]
+// then by ID.
+func (x *Index) Neighbours(node int) []Neighbour { return slices.Clone(x.neighboursOf(node)) }
+
+// neighboursOf is Neighbours without the copy, for the package to read and not to change.
+func (x *Index) neighboursOf(node int) []Neighbour {
+	return x.near[x.nearFrom[node]:x.nearFrom[node+1]]
 }
 
 // Members lists a group's nodes: the most links inside the group first, then the most in all,
-// then by ID. Callers must not change the slice.
-func (x *Index) Members(group int) []int { return slices.Clip(x.members[group]) }
+// then by ID.
+func (x *Index) Members(group int) []int { return slices.Clone(x.membersOf(group)) }
+
+// membersOf is Members without the copy, for the package to read and not to change.
+func (x *Index) membersOf(group int) []int { return x.members[group] }
 
 // LinksAmong gives the links between the nodes, as indexes into Graph.Links, in its order.
 func (x *Index) LinksAmong(nodes []int) []int {

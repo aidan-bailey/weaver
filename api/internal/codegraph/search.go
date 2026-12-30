@@ -167,8 +167,9 @@ func (x *Index) grow(question string, found []hit, limit int) []int {
 	}
 
 	var next frontier
+	best := make(map[int]float64) // the highest priority a node is in the frontier with
 	reach := func(from int, passes float64) {
-		for _, nb := range x.Neighbours(from) {
+		for _, nb := range x.neighboursOf(from) {
 			if taken[nb.Node] {
 				continue
 			}
@@ -180,15 +181,20 @@ func (x *Index) grow(question string, found []hit, limit int) []int {
 			if link.Guess {
 				pull *= guessPull
 			}
-			heap.Push(&next, hit{nb.Node, ownPull*score[nb.Node] +
-				reachPull*passes*pull/(1+math.Log2(float64(1+x.Degree(nb.Node)))/linkDamping)})
+			priority := ownPull*score[nb.Node] +
+				reachPull*passes*pull/(1+math.Log2(float64(1+x.Degree(nb.Node)))/linkDamping)
+			// A node comes out by its best priority, so no other is worth keeping.
+			if had, in := best[nb.Node]; !in || priority > had {
+				best[nb.Node] = priority
+				heap.Push(&next, hit{nb.Node, priority})
+			}
 		}
 	}
 	for _, n := range answer {
 		reach(n, score[n])
 	}
 	for next.Len() > 0 && len(answer) < limit {
-		// A node is in the frontier once for each link that reached it, and comes out by the best.
+		// A node is in the frontier once for each rise of its priority, and comes out by the best.
 		h := heap.Pop(&next).(hit)
 		if taken[h.node] {
 			continue

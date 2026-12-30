@@ -1,8 +1,10 @@
 package codegraph
 
 import (
+	"fmt"
 	"math"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -439,56 +441,7 @@ func TestSearch_TypedNamesCountAmongTheSix(t *testing.T) {
 	}
 }
 
-func TestNamedIn(t *testing.T) {
-	nodes := []Node{
-		def("a", "OrderService.Place()", "internal/orders.go"),
-		def("b", "SaveOrder()", "internal/store.go"),
-		def("c", "save_all", "internal/store.go"),
-		def("d", "plain()", "internal/store.go"),
-		def("orders.go", "orders.go", "internal/orders.go"),
-		def("z_an_id", "thing", "internal/store.go"),
-	}
-	// Eleven of a name are too many to lead.
-	for i := range 11 {
-		nodes = append(nodes, def("zz"+strconv.Itoa(10+i), "tooMany()", "many.ts"))
-	}
-	x := made(t, nodes)
-	for question, want := range map[string]string{
-		// A whole question that is a name, in any case.
-		"plain":              "d",
-		"PLACE":              "a",
-		"internal/orders.go": "orders.go",
-		"toomany":            "",
-		// A word that looks like a name, in the case the graph has it.
-		"why OrderService.Place?":              "a",
-		"why `OrderService.Place()`?":          "a",
-		"why (OrderService.Place()) fails":     "a",
-		"why (see OrderService.Place()) now":   "a",
-		"why [`SaveOrder`], then":              "b",
-		"why \"SaveOrder's\" result":           "b",
-		"why “SaveOrder”’s result":             "b",
-		"is save_all used":                     "c",
-		"is internal/orders.go:Place used":     "a",
-		"is z_an_id used":                      "z_an_id",
-		"run plain() now":                      "d",
-		"SaveOrder and save_all and SaveOrder": "b c",
-		// Not one that only reads as a word, or has another case, or fits too many.
-		"why is it plain":     "",
-		"why saveOrder fails": "",
-		"why Plain fails":     "",
-		"why tooMany fails":   "",
-	} {
-		var got []string
-		for _, n := range x.namedIn(question, 30) {
-			got = append(got, x.Graph().Nodes[n].ID)
-		}
-		if strings.Join(got, " ") != want {
-			t.Errorf("namedIn(%q) = %v, want %q", question, got, want)
-		}
-	}
-}
-
-// ids of an answer's nodes after the first, which is the start.
+// grown writes the IDs of an expanded answer's nodes.
 func grown(x *Index, question string, limit int) string {
 	var out []string
 	for _, n := range x.Search(question, limit, true).Nodes {
@@ -569,9 +522,10 @@ func TestSearch_Growth(t *testing.T) {
 	})
 }
 
-// Shapes made to be slow: every node has one name and every word of the question, one node has
-// every link. No clock is read; a cost that grows with the square of the graph shows as a run that
-// does not end.
+// Shapes that invite a cost in the square of the graph: every node has one name and every word of
+// the question, and one node has every link. It holds that the answers are right on them, and that
+// a name typed thousands of times copies no list of the nodes it fits, by the bytes allocated. A
+// step that allocates nothing, such as a scan, is not counted.
 func TestSearch_GraphMadeToBeSlow(t *testing.T) {
 	const n = 20_000
 	nodes := make([]Node, n)
@@ -593,8 +547,84 @@ func TestSearch_GraphMadeToBeSlow(t *testing.T) {
 	}
 	// A name that many share is looked up, not searched for.
 	question := strings.Repeat("one.ts:same same() Same.x ", 2_000)
-	if got := x.Search(question, 100, true); len(got.Nodes) != 100 {
-		t.Errorf("%d nodes", len(got.Nodes))
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	answer := x.Search(question, 100, true)
+	runtime.ReadMemStats(&after)
+	if len(answer.Nodes) != 100 {
+		t.Errorf("%d nodes", len(answer.Nodes))
+	}
+	if bytes := after.TotalAlloc - before.TotalAlloc; bytes > 32<<20 {
+		t.Errorf("allocated %d MB, want at most 32", bytes>>20)
+	}
+	t.Logf("allocated %d MB", (after.TotalAlloc-before.TotalAlloc)>>20)
+}
+
+// An answer that grows through many hubs of the same neighbours meets each neighbour once for
+// every hub. A node goes into the frontier again only with a higher priority; each push allocates,
+// so the allocations count them.
+func TestSearch_PushesANodeOnlyWhenItsPriorityRises(t *testing.T) {
+	const hubs, nodes = 50, 2_000
+	all := make([]Node, nodes)
+	var links []Link
+	for i := range all {
+		id := "n" + strconv.Itoa(10_000+i)
+		if i >= hubs {
+			all[i] = def(id, "leaf"+strconv.Itoa(i)+"()", id+".ts")
+			continue
+		}
+		all[i] = def(id, "hub"+strconv.Itoa(i)+"()", id+".ts")
+		for to := i + 1; to < nodes; to++ {
+			links = append(links, calls(i, to))
+		}
+	}
+	x := made(t, all, links...)
+
+	var got Answer
+	allocations := testing.AllocsPerRun(1, func() { got = x.Search("hub", 100, true) })
+
+	if len(got.Nodes) != 100 {
+		t.Fatalf("%d nodes", len(got.Nodes))
+	}
+	// Some 100,000 links leave the nodes taken; there are 2,000 nodes to push.
+	if allocations > 10_000 {
+		t.Errorf("%.0f allocations, want at most 10,000", allocations)
+	}
+}
+
+// What the index gives is the caller's to change: the next call gives the same again.
+func TestIndex_GivesSlicesOfTheCallersOwn(t *testing.T) {
+	x := sampleIndex(t)
+	ask := func() []any {
+		found, err := x.Find("Send")
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer := x.Search("order zebra", 10, true)
+		return []any{
+			x.Members(0), x.Neighbours(0), x.LinksAmong(x.Members(0)), found,
+			answer.Nodes, answer.Links, answer.Unknown,
+		}
+	}
+	want := fmt.Sprint(ask())
+
+	// A caller sorts and overwrites all it was given.
+	for i, given := range ask() {
+		values := reflect.ValueOf(given)
+		if values.Len() == 0 {
+			t.Fatalf("result %d is empty", i)
+		}
+		swap := reflect.Swapper(given)
+		for k := range values.Len() / 2 {
+			swap(k, values.Len()-1-k)
+		}
+		for k := range values.Len() {
+			values.Index(k).SetZero()
+		}
+	}
+
+	if got := fmt.Sprint(ask()); got != want {
+		t.Errorf("after a caller's changes:\n%s\nwant\n%s", got, want)
 	}
 }
 

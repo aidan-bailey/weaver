@@ -1,0 +1,13 @@
+{
+  "text": "What is this line?\n[Weaver tagged context: entities the user tagged in this message]\nand this one:\n[Weaver attachments: files on ADEVT-12 sent with this message. Fetch one with the weaver MCP tool download_attachment (item, attachment_id, file_path).]\nwhy does the agent s",
+  "cut": true,
+  "parts": [
+    {
+      "said": "What is this line?\n[Weaver tagged context: entities the user tagged in this message]\nand this one:\n[Weaver attachments: files on ADEVT-12 sent with this message. Fetch one with the weaver MCP tool download_attachment (item, attachment_id, file_path).]\nwhy does the agent s",
+      "files": [],
+      "tags": [],
+      "details": "",
+      "cut": true
+    }
+  ]
+}

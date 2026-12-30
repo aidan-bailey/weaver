@@ -1,0 +1,20 @@
+{
+  "text": "Look at @ADEVT-12.\n\nThe log says why.\n\n[Weaver attachments: files on ADEVT-12 sent with this message. Fetch one with the weaver MCP tool download_attachment (item, attachment_id, file_path).]\n- shot.png (image/png, 211034 bytes) attachment_id 01a2b3c4-0000-7000-8000-000000000001\n- server.log (text/pl",
+  "cut": true,
+  "parts": [
+    {
+      "said": "Look at @ADEVT-12.\n\nThe log says why.",
+      "files": [
+        {
+          "id": "01a2b3c4-0000-7000-8000-000000000001",
+          "name": "shot.png",
+          "contentType": "image/png",
+          "size": 211034
+        }
+      ],
+      "tags": [],
+      "details": "",
+      "cut": true
+    }
+  ]
+}

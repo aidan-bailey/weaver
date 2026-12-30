@@ -1,0 +1,26 @@
+{
+  "text": "[Weaver attachments: files on ADEVT-12 sent with this message. Fetch one with the weaver MCP tool download_attachment (item, attachment_id, file_path).]\n- shot.png (image/png, 211034 bytes) attachment_id 01a2b3c4-0000-7000-8000-000000000001\n- server.log (text/plain; charset=utf-8, 48211 bytes) attachment_id 01a2b3c5-0000-7000-8000-000000000002\n[End attachments]",
+  "cut": false,
+  "parts": [
+    {
+      "said": "",
+      "files": [
+        {
+          "id": "01a2b3c4-0000-7000-8000-000000000001",
+          "name": "shot.png",
+          "contentType": "image/png",
+          "size": 211034
+        },
+        {
+          "id": "01a2b3c5-0000-7000-8000-000000000002",
+          "name": "server.log",
+          "contentType": "text/plain; charset=utf-8",
+          "size": 48211
+        }
+      ],
+      "tags": [],
+      "details": "",
+      "cut": false
+    }
+  ]
+}

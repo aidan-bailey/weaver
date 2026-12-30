@@ -266,6 +266,8 @@ test.describe('Graph cards', () => {
     await openGraph(page, testProject.key);
     await selectNode(page, a.display_id);
     await expect(page.getByTestId('dock')).toBeVisible();
+    await pin(page, a.display_id);
+    await uncover(page, b.display_id, a.display_id);
 
     await shiftClickNode(page, b.display_id);
     await expect(graphCard(page, b.display_id)).toHaveAttribute('data-pinned', 'true');

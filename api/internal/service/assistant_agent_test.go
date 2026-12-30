@@ -442,10 +442,17 @@ func TestAssistant_NoAgentResolver(t *testing.T) {
 type aagChats struct {
 	mu            sync.Mutex
 	stops, closes []uuid.UUID
-	err           error // returned by both methods when set
+	err           error         // returned by both methods when set
+	hold          chan struct{} // StopAgentChats waits for it to close, unless nil
 }
 
-func (c *aagChats) StopAgentChats(_ context.Context, id uuid.UUID) error {
+func (c *aagChats) StopAgentChats(ctx context.Context, id uuid.UUID) error {
+	if c.hold != nil {
+		<-c.hold
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.stops = append(c.stops, id)
@@ -806,16 +813,35 @@ func TestAssistantAgentUpdate_CustomToolSetStopsItsChats(t *testing.T) {
 	if a.Set.Name != assistant.ToolSetAssistant {
 		t.Fatalf("set %q", a.Set.Name)
 	}
-	if stops, _ := chats.calls(); !slices.Equal(stops, []uuid.UUID{custom.ID}) {
-		t.Fatalf("stops %v, want [%s]", stops, custom.ID)
+	stopped := func(n int) {
+		t.Helper()
+		eventually(t, "the chats stopped", func() bool {
+			stops, _ := chats.calls()
+			return slices.Equal(stops, slices.Repeat([]uuid.UUID{custom.ID}, n))
+		})
 	}
+	stopped(1)
+
+	// The stop can wait for a send that is under way: the admin doesn't, and it goes on
+	// when their request is over.
+	chats.hold = make(chan struct{})
+	reqCtx, cancel := context.WithCancel(ctx)
+	if _, err := s.Update(reqCtx, aagAdmin, "critic", AssistantAgentPatch{ToolSet: ptr(assistant.ToolSetReader)}); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	close(chats.hold)
+	stopped(2)
 
 	// A failed stop is logged; the saved update stands.
+	chats.mu.Lock()
 	chats.err = errors.New("runner down")
-	a, err = s.Update(ctx, aagAdmin, "critic", AssistantAgentPatch{ToolSet: ptr(assistant.ToolSetReader)})
-	if err != nil || a.Set.Name != assistant.ToolSetReader {
+	chats.mu.Unlock()
+	a, err = s.Update(ctx, aagAdmin, "critic", AssistantAgentPatch{ToolSet: ptr(assistant.ToolSetAssistant)})
+	if err != nil || a.Set.Name != assistant.ToolSetAssistant {
 		t.Fatalf("update with a failing stop: %+v, %v", a, err)
 	}
+	stopped(3)
 }
 
 func TestAssistantAgentDelete(t *testing.T) {

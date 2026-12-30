@@ -34,6 +34,7 @@ type runStoreMock struct {
 	refusals map[uuid.UUID][]model.AssistantRunRefusal
 	refErr   error
 	getErr   error // GetByID's error
+	listErr  error // ListRunning's error
 	getCalls int   // GetByID calls
 }
 
@@ -81,7 +82,7 @@ func (m *runStoreMock) ListQueued(_ context.Context, limit int) ([]model.Assista
 func (m *runStoreMock) ListRunning(context.Context) ([]model.AssistantRun, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return append([]model.AssistantRun(nil), m.running...), nil
+	return append([]model.AssistantRun(nil), m.running...), m.listErr
 }
 
 func (m *runStoreMock) MarkRunning(_ context.Context, id, conv uuid.UUID, rule string, _ time.Time) (bool, error) {
@@ -153,6 +154,8 @@ type runChatsMock struct {
 	liveErr         error                   // RunInFlight's error
 	reattached      map[uuid.UUID]uuid.UUID // chat -> run ReattachRun was called with
 	reattachedRules map[uuid.UUID]string    // chat -> the rule ReattachRun was called with
+	held            bool                    // HoldForRuns, until RunsSettled
+	openAtReattach  bool                    // a run was marked with the chats open to requests
 }
 
 func (c *runChatsMock) Available(context.Context) bool { return !c.off }
@@ -192,9 +195,22 @@ func (c *runChatsMock) RunInFlight(_ context.Context, conv uuid.UUID) (bool, err
 	return c.live[conv], c.liveErr
 }
 
+func (c *runChatsMock) HoldForRuns() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.held = true
+}
+
+func (c *runChatsMock) RunsSettled() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.held = false
+}
+
 func (c *runChatsMock) ReattachRun(_ context.Context, conv, run uuid.UUID, rule string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.openAtReattach = c.openAtReattach || !c.held
 	if c.reattached == nil {
 		c.reattached = map[uuid.UUID]uuid.UUID{}
 		c.reattachedRules = map[uuid.UUID]string{}
@@ -1294,6 +1310,9 @@ func TestAssistantRunRecover_ReattachesLiveRuns(t *testing.T) {
 	}
 	if e.chats.reattached[*a.ConversationID] != a.ID || len(e.chats.reattached) != 1 {
 		t.Fatalf("reattached = %v", e.chats.reattached)
+	}
+	if e.chats.openAtReattach || e.chats.held {
+		t.Fatalf("the chats were open before the runs were marked %v, or are held yet %v", e.chats.openAtReattach, e.chats.held)
 	}
 	if got := e.chats.reattachedRules[*a.ConversationID]; got != assistant.UnattendedStandard {
 		t.Fatalf("reattached with rule %q, want %q", got, assistant.UnattendedStandard)

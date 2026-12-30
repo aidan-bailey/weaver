@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -384,8 +385,15 @@ func TestAssistantAgentHandler_ToolSetChangeStopsChats(t *testing.T) {
 	e := newAahEnv(t)
 	aahData(t, e.do(e.admin, "POST", aahPath, aahBody(t, nil)), http.StatusCreated)
 	aahData(t, e.do(e.admin, "PATCH", aahPath+"/explainer", `{"tool_set":"assistant","model":"opus","effort":"high"}`), http.StatusOK)
-	if stopped, _ := e.chats.counts(); stopped != 1 {
-		t.Errorf("a tool set change stopped the chats of %d agents, want 1", stopped)
+	// They are stopped off the request.
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(time.Millisecond) {
+		stopped, _ := e.chats.counts()
+		if stopped == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a tool set change stopped the chats of %d agents, want 1", stopped)
+		}
 	}
 }
 

@@ -807,6 +807,21 @@ func (r *waitingFailRepo) ListWaiting(ctx context.Context, conv uuid.UUID) ([]mo
 	return r.asvRepo.ListWaiting(ctx, conv)
 }
 
+// GetConversation fails as "conversation". It is no step to stop at (called): a read
+// leaves nothing that the call after it doesn't find.
+func (r *waitingFailRepo) GetConversation(ctx context.Context, id uuid.UUID) (*model.AssistantConversation, error) {
+	r.mu.Lock()
+	fails := r.fail["conversation"] > 0
+	if fails {
+		r.fail["conversation"]--
+	}
+	r.mu.Unlock()
+	if fails {
+		return nil, errors.New("database down")
+	}
+	return r.asvRepo.GetConversation(ctx, id)
+}
+
 func (r *waitingFailRepo) SetWaitingState(ctx context.Context, id uuid.UUID, state string, line *uuid.UUID) error {
 	late, err := r.err(ctx, "set")
 	if err == nil || late {

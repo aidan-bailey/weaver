@@ -323,6 +323,9 @@ type AssistantService struct {
 	// consumers counts the consumers started, whose number tells one from another, a
 	// chat's from the one before New chat too; guarded by mu.
 	consumers int
+	// runsUnsettled says a turn in flight may be a run's that is not marked yet
+	// (HoldForRuns); guarded by mu.
+	runsUnsettled bool
 	// sentCleared says clearSent is done; guarded by mu.
 	sentCleared bool
 }
@@ -1569,13 +1572,18 @@ func (s *AssistantService) makeRoom(ctx context.Context, user, conv uuid.UUID) e
 // unless the conversation is busy: a turn in flight, an approval pending, or
 // its conv lock held (a Send, New chat or Close under way). It only tries the
 // conv lock, since its caller holds a cap lock, which a conv lock never waits
-// behind.
+// behind. A chat that is not taken up yet is taken up first: its last reply may
+// still be to be read.
 func (s *AssistantService) stopIdle(ctx context.Context, conv uuid.UUID) bool {
 	lock := s.convLock(conv)
 	if !lock.TryLock() {
 		return false
 	}
 	defer lock.Unlock()
+	if err := s.catchUp(ctx, conv); err != nil {
+		log.Ctx(ctx).Warn().Err(err).Str("conversation_id", conv.String()).Msg("taking up an assistant chat before stopping it for the cap")
+		return false
+	}
 	s.mu.Lock()
 	st := s.states[conv]
 	busy := st != nil && (st.turnInFlight || len(st.pending) > 0)
@@ -1588,7 +1596,7 @@ func (s *AssistantService) stopIdle(ctx context.Context, conv uuid.UUID) bool {
 		return false
 	}
 	s.dropState(conv)
-	s.revokeStored(ctx, conv)
+	_ = s.revokeStored(ctx, conv)
 	return true
 }
 
@@ -1643,13 +1651,19 @@ func (s *AssistantService) revoke(ctx context.Context, conv uuid.UUID, keyID *uu
 	}
 }
 
-// revokeStored revokes whatever key the conversation row holds.
-func (s *AssistantService) revokeStored(ctx context.Context, conv uuid.UUID) {
+// revokeStored revokes whatever key the conversation row holds. When the row can't
+// be read the key stays valid, which it logs and returns.
+func (s *AssistantService) revokeStored(ctx context.Context, conv uuid.UUID) error {
 	c, err := s.repo.GetConversation(ctx, conv)
+	if errors.Is(err, model.ErrNotFound) {
+		return nil
+	}
 	if err != nil {
-		return
+		log.Ctx(ctx).Error().Err(err).Str("conversation_id", conv.String()).Msg("reading the assistant key to revoke; it stays valid")
+		return fmt.Errorf("reading the key of assistant conversation %s to revoke it: %w", conv, err)
 	}
 	s.revoke(ctx, conv, c.APIKeyID)
+	return nil
 }
 
 // Answer forwards an approval answer in conv to the runner.
@@ -1701,7 +1715,7 @@ func (s *AssistantService) NewChat(ctx context.Context, info *model.AuthInfo, co
 		s.deliverLater(c.id)
 		return runnerError("stopping assistant", err)
 	}
-	s.revokeStored(ctx, c.id)
+	_ = s.revokeStored(ctx, c.id)
 	if err := s.endWaiting(ctx, c.id, s.repo.ResetConversation); err != nil {
 		return fmt.Errorf("resetting assistant conversation: %w", err)
 	}
@@ -2111,7 +2125,7 @@ func (s *AssistantService) closeConv(ctx context.Context, c *assistantConv, tole
 		}
 	}
 	if c.temp {
-		s.revokeStored(ctx, c.id)
+		_ = s.revokeStored(ctx, c.id)
 		if err := s.repo.DeleteTemp(ctx, c.id); err != nil {
 			return fmt.Errorf("deleting temp assistant conversation: %w", err)
 		}
@@ -2125,7 +2139,7 @@ func (s *AssistantService) closeConv(ctx context.Context, c *assistantConv, tole
 			log.Ctx(ctx).Error().Err(err).Msg("cancelling assistant approval")
 		}
 	}
-	s.revokeStored(ctx, c.id)
+	_ = s.revokeStored(ctx, c.id)
 	s.clearAttention(ctx, c.id)
 	if err := s.endWaiting(ctx, c.id, s.repo.ClearWaiting); err != nil {
 		return fmt.Errorf("clearing the waiting assistant messages: %w", err)
@@ -2178,8 +2192,7 @@ func (s *AssistantService) stopKeyed(ctx context.Context, conv uuid.UUID) error 
 		}
 	}
 	err = errors.Join(err, s.dropFailing(ctx, conv))
-	s.revokeStored(ctx, conv)
-	return err
+	return errors.Join(err, s.revokeStored(ctx, conv))
 }
 
 // dropFailing is dropState, with the waiting messages failed in the same step for
@@ -2526,6 +2539,10 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 
 	free := false // ev leaves the process with nothing to do
 	s.mu.Lock()
+	// older says ev came before the runner's answer that the turn in flight goes by
+	// (unreadTo), and that turn is not over with it: an end is an older turn's, and
+	// the opening line is still to be read.
+	older, opening := st.unreadTo != 0 && ev.Seq <= st.unreadTo && !(awaited && st.unreadOver), st.opening
 	st.lastSeq = ev.Seq
 	st.recheck = st.recheck || step.recheck
 	switch ev.Type {
@@ -2566,11 +2583,14 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 		st.clearTurn()
 		free = true
 	}
-	switch {
-	case awaited:
+	if older {
+		st.opening = opening
+		if free {
+			free, ev.Busy = false, true
+		}
+	}
+	if awaited {
 		st.unreadTo, free = 0, free || ends
-	case st.unreadTo != 0 && free: // more is to come
-		free, ev.Busy = false, true
 	}
 	switch {
 	case free && step.keeps:
@@ -2680,7 +2700,7 @@ func (s *AssistantService) processGone(ctx context.Context, conv uuid.UUID, cras
 	if live, err := s.runner.Live(ctx); err == nil && isLive(live, conv) {
 		return
 	}
-	s.revokeStored(ctx, conv)
+	_ = s.revokeStored(ctx, conv)
 }
 
 // pendingChanged ends the stretch of pending approvals when the list has emptied, so

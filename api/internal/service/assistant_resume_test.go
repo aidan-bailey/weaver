@@ -467,6 +467,89 @@ func TestAssistant_BeforeTheResume(t *testing.T) {
 	})
 }
 
+// The cap needs room before the resume, and takes no chat whose reply was missed.
+func TestAssistant_CapSparesAChatWithAMissedReply(t *testing.T) {
+	e, ls := newLimitEnv(t)
+	ls.set(model.SettingAssistantMaxChats, "1")
+	conv, other := e.itemConv(t, e.admin.UserID, 1), e.itemConv(t, e.admin.UserID, 2)
+	line := e.send(t, conv, "first").ID.String()
+	e.restart(t)
+	e.svc.settings = ls
+	e.at(conv, line, assistant.LineEnded, 3, true)
+	if _, err := e.svc.Send(context.Background(), e.admin, other, "hello", nil); errKey(err) != "assistant_too_many_chats" {
+		t.Errorf("got %v", err)
+	}
+	if got := e.runner.stoppedCopy(); len(got) != 0 {
+		t.Fatalf("stopped %v", got)
+	}
+	for _, ev := range turnOf(1, line, "one") {
+		e.streamOf(conv) <- ev
+	}
+	e.waitFree(t, conv)
+	if got := e.log(t); !strings.Contains(got, "< one\n") {
+		t.Fatalf("transcript %q", got)
+	}
+	e.send(t, other, "hello") // now it is idle
+	if got := e.runner.stoppedCopy(); !slices.Equal(got, []uuid.UUID{conv}) {
+		t.Fatalf("stopped %v", got)
+	}
+}
+
+// A message that was held when the API stopped goes before one that is sent now.
+func TestAssistant_SendGoesBehindAnOlderMessage(t *testing.T) {
+	e := newAsvEnv(t)
+	conv := e.admin.UserID
+	e.playTurn(t, conv, "first", assistant.Event{Seq: 1, Type: assistant.EventTurnDone})
+	e.at(conv, e.repo.messages()[0].ID.String(), assistant.LineEnded, 1, true)
+	eventually(t, "the turn recorded", func() bool { return e.repo.conv(conv).LastSeq == 1 })
+	_ = e.repo.AddWaiting(context.Background(), &model.AssistantWaitingMessage{ConversationID: conv, UserID: conv, Mode: awtAfter, State: awtHeld,
+		Content: []byte(`{"text":"older"}`), Line: "older", Request: []byte(`{"text":"older"}`)}, false)
+	e.restart(t)
+	res, err := e.svc.SendMessage(context.Background(), e.admin, conv, AssistantSendInput{Text: "newer", Mode: awtStep})
+	if err != nil || res.Waiting == nil {
+		t.Fatalf("got %+v, %v", res, err)
+	}
+	if got := e.waitTurns(t, 2)[1]; got.Text != "older" {
+		t.Fatalf("turn %+v goes first", got)
+	}
+	e.waitRows(t, conv, "older handed", "newer held")
+}
+
+// The API died when a turn had ended and the next one's line was written, which its
+// process has yet to read. The end that is read now is not that one's.
+func TestAssistant_MissedTurnEndBeforeAQueuedLine(t *testing.T) {
+	e := newAsvEnv(t)
+	conv := e.admin.UserID
+	e.midTurn(t, conv)
+	m := &model.AssistantMessage{ConversationID: conv, UserID: conv, Role: model.AssistantRoleUser, Content: []byte(`{"text":"second"}`)}
+	_ = e.repo.AppendMessage(context.Background(), m)
+	e.restart(t)
+	e.at(conv, e.repo.messages()[0].ID.String(), assistant.LineEnded, 3, true)
+	e.runner.mu.Lock()
+	e.runner.give(conv, m.ID.String(), assistant.LineQueued)
+	e.runner.mu.Unlock()
+	e.resume(t)
+	e.emit(assistant.Event{Seq: 1, Type: assistant.EventLine, LineID: e.repo.messages()[0].ID.String(), State: assistant.LineStarted},
+		assistant.Event{Seq: 2, Type: assistant.EventTextDone, Text: "one"}, assistant.Event{Seq: 3, Type: assistant.EventTurnDone})
+	e.waitPublished(t, conv, 3)
+	if got := e.turnState(t, conv); !got.inFlight || got.procFree || !got.opening {
+		t.Fatalf("after the older turn's end %+v", got)
+	}
+	if evs := e.published(conv); !evs[len(evs)-1].Busy {
+		t.Fatalf("the tabs were told %+v", evs[len(evs)-1])
+	}
+	e.wait(t, conv, awtStep, "then this")
+	e.svc.delivering.Wait()
+	if got := e.rows(conv); !slices.Equal(got, []string{"then this held"}) {
+		t.Fatalf("rows %q behind an unread line", got)
+	}
+	e.emit(started(4, m.ID.String()))
+	e.waitRows(t, conv, "then this handed")
+	e.emit(assistant.Event{Seq: 5, Type: assistant.EventTextDone, Text: "two"}, assistant.Event{Seq: 6, Type: assistant.EventTurnDone, Busy: true})
+	e.emit(turnOf(7, e.lineOf(conv, 0), "three")...)
+	e.waitFree(t, conv)
+}
+
 // What fails while a chat is taken up is tried again.
 func TestAssistant_ResumeFails(t *testing.T) {
 	for _, method := range []string{"sent", "unsent", "list", "elsewhere"} {
@@ -646,6 +729,22 @@ func TestAssistant_SettingChangeWithTheDatabaseDown(t *testing.T) {
 	}
 	timers.fireLast(t)
 	e.waitRows(t, conv, "then this failed")
+}
+
+// The chat's row can't be read, so its key is still good: that is said.
+func TestAssistant_SettingChangeLeavesAKey(t *testing.T) {
+	e := newAsvEnv(t)
+	conv := e.admin.UserID
+	e.send(t, conv, "first")
+	repo := e.failingRepo()
+	repo.set("conversation", 1)
+	if err := e.svc.StopAll(context.Background()); err == nil {
+		t.Fatal("no error, and the key is valid")
+	}
+	repo.used(t)
+	if err := e.svc.StopAll(context.Background()); err != nil || e.repo.conv(conv).APIKeyID != nil {
+		t.Fatalf("the next one: %v", err)
+	}
 }
 
 // A setting changes while a send is out: the send ends first, and the chat it leaves
@@ -828,4 +927,112 @@ func TestAssistant_NewChatFails(t *testing.T) {
 	e.emit(turnOf(4, line, "two")...)
 	e.waitLog(t, "> first\n< one\n> then this\n< two\n")
 	e.waitFree(t, conv)
+}
+
+// --- requests before the runs are settled ---
+
+// unsettledRun is an API that has just started, with a run's turn still in flight in
+// e.conv and one failed message there, and the run service that has yet to recover.
+func unsettledRun(t *testing.T, line *uuid.UUID) (*runEnv, *runStoreMock, *AssistantRunService, *apTimers) {
+	t.Helper()
+	e := newRunEnv(t)
+	timers := &apTimers{}
+	e.svc.afterFunc = timers.after
+	ctx := context.Background()
+	k := uuid.New()
+	_ = e.repo.SetAPIKey(ctx, e.conv, &k)
+	_ = e.repo.SetProgress(ctx, e.conv, "e1", 7)
+	e.runner.mu.Lock()
+	e.runner.live[e.conv], e.runner.inFlight[e.conv], e.runner.lastSeq[e.conv] = true, true, 7
+	e.runner.mu.Unlock()
+	m := &model.AssistantWaitingMessage{ConversationID: e.conv, UserID: e.admin.UserID, Mode: awtStep, State: awtFailed, LineID: line,
+		Content: []byte(`{"text":"again"}`), Line: "again", Request: []byte(`{"text":"again"}`)}
+	if err := e.repo.AddWaiting(ctx, m, false); err != nil {
+		t.Fatal(err)
+	}
+	conv := e.conv
+	store := &runStoreMock{running: []model.AssistantRun{{ID: e.turn.RunID, ConversationID: &conv, State: model.AssistantRunRunning,
+		UnattendedRule: assistant.UnattendedReadOnly}}}
+	return e, store, NewAssistantRunService(AssistantRunDeps{Runs: store, Chats: e.svc}), timers
+}
+
+// A person's request comes before the API has found out that the turn is a run's.
+// It steers nothing, and the run goes on under its rule.
+func TestAssistant_RunIsLeftAloneUntilSettled(t *testing.T) {
+	line := uuid.New()
+	send := func(mode string) func(e *runEnv) error {
+		return func(e *runEnv) error {
+			_, err := e.svc.SendMessage(context.Background(), e.admin, e.conv, AssistantSendInput{Text: "meanwhile", Mode: mode})
+			return err
+		}
+	}
+	retry := func(e *runEnv) error {
+		_, err := e.svc.RetryWaiting(context.Background(), e.admin, e.conv, e.waitID(e.conv, 0))
+		return err
+	}
+	for name, tc := range map[string]struct {
+		line *uuid.UUID
+		do   func(e *runEnv) error
+		want string
+	}{
+		"a send as a next step":         {nil, send(awtStep), "assistant_turn_in_flight"},
+		"a send now":                    {nil, send(awtNow), "assistant_turn_in_flight"},
+		"a plain send":                  {nil, send(""), "assistant_turn_in_flight"},
+		"a Retry":                       {nil, retry, "assistant_turn_in_flight"},
+		"a Retry of one written before": {&line, retry, "assistant_turn_in_flight"},
+		"a delivery":                    {nil, func(e *runEnv) error { e.svc.deliver(context.Background(), e.conv); return nil }, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, _, runs, timers := unsettledRun(t, tc.line)
+			if err := tc.do(e); errKey(err) != tc.want {
+				t.Errorf("answered %v", err)
+			}
+			if e.attached(e.conv) {
+				t.Error("the run's turn is followed as a person's")
+			}
+			if err := runs.Recover(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			e.feed(assistant.Event{Seq: 8, Type: assistant.EventApprovalRequested, ApprovalID: "ap-1", Tool: "update_items",
+				Summary: "s", Input: []byte(`{"updates":[{"items":["A-1"],"priority":"high"}]}`)})
+			if tc.want == "" {
+				timers.fireLast(t) // the delivery that was put off takes the chat up as well
+			}
+			e.resume(t)
+			eventually(t, "the approval answered by the rule", func() bool { return len(e.runner.answersCopy()) == 1 })
+			if a := e.runner.answersCopy()[0].answer; a.Allow {
+				t.Errorf("answered %+v, not by the read-only rule", a)
+			}
+			if err := send(awtStep)(e); errKey(err) != "assistant_steer_unavailable" {
+				t.Errorf("a send during the settled run answers %v", err)
+			}
+			if turns := e.runner.turnsCopy(); len(turns) != 0 || !slices.Equal(e.rows(e.conv), []string{"again failed"}) {
+				t.Errorf("written %+v, rows %q", turns, e.rows(e.conv))
+			}
+		})
+	}
+}
+
+// Runs that can't be read keep no chat closed.
+func TestAssistant_FailedRecoverOpensTheChats(t *testing.T) {
+	e, store, runs, _ := unsettledRun(t, nil)
+	store.listErr = errors.New("database down")
+	if err := runs.Recover(context.Background()); err == nil {
+		t.Fatal("no error")
+	}
+	res, err := e.svc.SendMessage(context.Background(), e.admin, e.conv, AssistantSendInput{Text: "meanwhile", Mode: awtStep})
+	if err != nil || res.Waiting == nil {
+		t.Fatalf("got %+v, %v", res, err)
+	}
+}
+
+// A chat whose process has nothing to do is no run's, and is not held back.
+func TestAssistant_FreeChatIsOpenBeforeTheRunsAreSettled(t *testing.T) {
+	e, _, _, _ := unsettledRun(t, nil)
+	e.runner.mu.Lock()
+	e.runner.inFlight[e.conv] = false
+	e.runner.mu.Unlock()
+	if res, err := e.svc.SendMessage(context.Background(), e.admin, e.conv, AssistantSendInput{Text: "hello", Mode: awtStep}); err != nil || res.Message == nil {
+		t.Fatalf("got %+v, %v", res, err)
+	}
 }

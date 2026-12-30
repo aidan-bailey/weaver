@@ -173,13 +173,14 @@ func (s *AssistantService) retireLeft(ctx context.Context, conv uuid.UUID, live 
 	if live {
 		_ = s.runner.Stop(ctx, conv)
 	}
-	s.revokeStored(ctx, conv)
+	_ = s.revokeStored(ctx, conv) // it logs, and the worker's sweep tries again
 }
 
 // catchUp takes conv up if this process has not yet: it follows the process the
 // runner has of it, or, with none, fails the messages that wait for one. On an
-// error nothing is known of the chat, and nothing may be decided about it. Call it
-// holding the conv lock.
+// error nothing is known of the chat, and nothing may be decided about it. Until the
+// runs are settled (HoldForRuns), a turn in flight is errAssistantTurnInFlight, as it
+// is to a send that the runner refuses. Call it holding the conv lock.
 func (s *AssistantService) catchUp(ctx context.Context, conv uuid.UUID) error {
 	s.mu.Lock()
 	st := s.states[conv]
@@ -205,7 +206,14 @@ func (s *AssistantService) catchUp(ctx context.Context, conv uuid.UUID) error {
 		if err != nil {
 			return runnerError("listing live conversations", err)
 		}
-		if lc := liveConversation(live, conv); lc != nil && live.Epoch == *c.RunnerEpoch {
+		lc := liveConversation(live, conv)
+		s.mu.Lock()
+		unsettled := s.runsUnsettled
+		s.mu.Unlock()
+		if unsettled && lc != nil && lc.TurnInFlight {
+			return errAssistantTurnInFlight
+		}
+		if lc != nil && live.Epoch == *c.RunnerEpoch {
 			return s.attach(ctx, c, live.Epoch, lc)
 		}
 	}
@@ -252,6 +260,7 @@ func (s *AssistantService) adoptProcess(ctx context.Context, c *model.AssistantC
 			if err := s.repo.SetWaitingState(ctx, rows[i].ID, model.AssistantWaitingHanded, &line); err != nil {
 				return fmt.Errorf("handing over a waiting assistant message: %w", err)
 			}
+			rows[i].State = model.AssistantWaitingHanded
 		}
 	}
 	s.mu.Lock()
@@ -260,7 +269,8 @@ func (s *AssistantService) adoptProcess(ctx context.Context, c *model.AssistantC
 	st.opening, st.recheck = opening, true
 	// The process runs, so an exit among the events so far was an earlier one's.
 	st.olderExits = lc.LastSeq
-	st.turnInFlight, st.procFree = lc.TurnInFlight, !lc.TurnInFlight
+	// A free process is kept for the messages that wait: none sent now passes them.
+	st.turnInFlight, st.procFree = lc.TurnInFlight || keepsTurn(rows), !lc.TurnInFlight
 	if lc.LastSeq > c.LastSeq {
 		// The end of a turn among the missed events must not end one sent meanwhile.
 		st.turnInFlight, st.procFree = true, false

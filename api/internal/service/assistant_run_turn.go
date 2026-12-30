@@ -262,6 +262,21 @@ func (s *AssistantService) RunInFlight(ctx context.Context, conv uuid.UUID) (boo
 	return false, nil
 }
 
+// HoldForRuns has catchUp refuse a chat whose process has a turn in flight, until
+// RunsSettled: only the run service knows whether that turn is a run's, which no
+// person's message may steer and whose approvals the unattended rule answers.
+func (s *AssistantService) HoldForRuns() { s.setRunsUnsettled(true) }
+
+// RunsSettled says that every run whose turn outlived a restart is marked
+// (ReattachRun).
+func (s *AssistantService) RunsSettled() { s.setRunsUnsettled(false) }
+
+func (s *AssistantService) setRunsUnsettled(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.runsUnsettled = on
+}
+
 // ReattachRun marks conv's current turn as runID's, for a run whose turn
 // outlived an API restart. Call it before ResumeConsumers, which keeps the
 // state's turn generation. rule is the unattended rule the run's approvals are

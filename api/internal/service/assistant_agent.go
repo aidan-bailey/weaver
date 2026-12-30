@@ -631,11 +631,17 @@ func (s *AssistantAgentService) Update(ctx context.Context, info *model.AuthInfo
 		return nil, err
 	}
 	if setChanged && s.chats != nil {
-		// A missed stop is covered by the runner retiring a process whose
+		// Off the request, since a chat whose send is under way is stopped after
+		// it. A missed stop is covered by the runner retiring a process whose
 		// tool set a turn no longer names.
-		if err := s.chats.StopAgentChats(ctx, row.ID); err != nil {
-			log.Ctx(ctx).Error().Err(err).Str("agent_key", row.Key).Msg("stopping the chats of an assistant agent whose tool set changed")
-		}
+		id, key := row.ID, row.Key
+		go func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), assistantStopTimeout)
+			defer cancel()
+			if err := s.chats.StopAgentChats(ctx, id); err != nil {
+				log.Ctx(ctx).Error().Err(err).Str("agent_key", key).Msg("stopping the chats of an assistant agent whose tool set changed")
+			}
+		}()
 	}
 	return resolveAgent(row)
 }

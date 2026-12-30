@@ -31,7 +31,7 @@ var errNoAnswer = errors.New("no answer")
 // the real Manager: it remembers a chat's lines across its processes and knows
 // none after a restart, numbers its events and keeps those of the last two turns.
 // What Claude Code does with a line id it has seen is in session, which outlives
-// both.
+// both, but for what it dropped: only the process that dropped a line knows of it.
 type simRunner struct {
 	*asvRunner // Status and Answer
 	mu         sync.Mutex
@@ -56,9 +56,7 @@ type simRunner struct {
 	unread     map[string]bool         // messages sent as a turn whose process ended first, or perhaps not sent when the API died
 	procs      int                     // processes started
 	missed     int                     // the last of them that had ended when an API that started took the chat up
-	unrecorded map[int]bool            // the ones that ran when the API died before it had recorded their epoch
-	deaths     int                     // how often the API died
-	dropped    map[string]int          // by line: how often it had when the line was dropped
+	unfollowed map[int]bool            // the ones the service stopped, with nobody left to read their last events, or that ran when the API died before it had recorded their epoch
 	onCall     func()                  // runs before every request
 	trace      []string
 }
@@ -87,7 +85,8 @@ type simRead struct {
 
 const (
 	// What Claude Code's session knows of a line. It reads a line it doesn't know,
-	// and one whose turn was cut again, and ignores any other.
+	// and one whose turn was cut again, and ignores any other. A process that resumes
+	// the session knows nothing of a line that an earlier one dropped.
 	simCut      = "cut"
 	simFinished = "finished"
 	simDropped  = "dropped"
@@ -201,9 +200,6 @@ func (r *simRunner) ignore() bool {
 		}
 		found = true
 		r.note("%s ignored", l.text)
-		if r.session[l.ID] == simDropped && r.deaths > r.dropped[l.ID] {
-			r.unread[l.text] = true // the API and the runner that knew of the drop are both gone
-		}
 		l.State = assistant.LineEnded
 		r.emit(assistant.Event{Type: assistant.EventLine, LineID: l.ID, State: assistant.LineStarted})
 		if !r.proc.busy() {
@@ -250,8 +246,10 @@ func (r *simRunner) work() {
 	}
 }
 
-// cut marks the turns that run as cut off, and those that had not begun as unread.
+// cut marks the turns that run as cut off, and those that had not begun as unread,
+// and has the session forget what its process dropped.
 func (r *simRunner) cut() {
+	maps.DeleteFunc(r.session, func(_, s string) bool { return s == simDropped })
 	for _, l := range r.proc.lines {
 		if l.State == assistant.LineQueued && !l.steer {
 			r.unread[l.text] = true
@@ -425,7 +423,7 @@ func (r *simRunner) Interrupt(_ context.Context, _ uuid.UUID, cancelQueued bool)
 	}
 	res := assistant.InterruptResult{Interrupted: true}
 	for l := r.proc.find(assistant.LineQueued); l != nil && cancelQueued; l = r.proc.find(assistant.LineQueued) {
-		l.State, r.session[l.ID], r.dropped[l.ID] = assistant.LineCancelled, simDropped, r.deaths
+		l.State, r.session[l.ID] = assistant.LineCancelled, simDropped
 		res.Cancelled = append(res.Cancelled, l.ID)
 		r.note("%s dropped", l.text)
 		r.emit(assistant.Event{Type: assistant.EventLine, LineID: l.ID, State: assistant.LineCancelled})
@@ -438,6 +436,9 @@ func (r *simRunner) Stop(context.Context, uuid.UUID) error {
 	r.onCall()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	for n := range r.procs {
+		r.unfollowed[n+1] = true // also one that has just ended by itself
+	}
 	if r.proc == nil {
 		return assistant.ErrNoConversation
 	}
@@ -547,12 +548,11 @@ func (l *simLife) leave() *simLeft {
 		events: slices.Clone(r.events), turnStarts: slices.Clone(r.turnStarts), changed: make(chan struct{}), past: slices.Clone(r.past),
 		session: maps.Clone(r.session), reads: slices.Clone(r.reads), late: slices.Clone(r.late),
 		noAnswer: maps.Clone(r.noAnswer), cameLate: maps.Clone(r.cameLate), unread: maps.Clone(r.unread),
-		procs: r.procs, missed: r.missed, unrecorded: maps.Clone(r.unrecorded), deaths: r.deaths + 1, dropped: maps.Clone(r.dropped),
-		trace: slices.Clone(r.trace)}
+		procs: r.procs, missed: r.missed, unfollowed: maps.Clone(r.unfollowed), trace: slices.Clone(r.trace)}
 	if r.proc != nil {
 		n.proc = &simProc{n: r.proc.n, first: r.proc.first, lines: slices.Clone(r.proc.lines)}
 		if c := repo.convs[simConv]; c == nil || c.RunnerEpoch == nil || *c.RunnerEpoch != n.epochName() {
-			n.unrecorded[n.proc.n] = true
+			n.unfollowed[n.proc.n] = true
 		}
 	}
 	n.note("the API dies")
@@ -566,19 +566,22 @@ type simRun struct {
 	life    *simLife
 	resumed bool // the API has taken up what the one before it left
 	// maybe are the messages whose send the API died in: they may be there.
-	maybe   []string
-	gone    []string // the messages of chats that New chat ended
-	t       *testing.T
-	e       *asvEnv
-	r       *simRunner
-	repo    *waitingFailRepo
-	timers  *apTimers
-	rng     *rand.Rand
-	fired   int             // timers run so far
-	texts   int             // messages sent so far
-	kept    []string        // the messages that were accepted
-	waited  []string        // the ones of them that were on the waiting list
-	retried map[string]bool // the ones Retry was pressed for
+	maybe []string
+	// together are the messages of a chat that the API died in New chat of: all of
+	// them are there, or none is.
+	together [][]string
+	gone     []string // the messages of chats that New chat ended
+	t        *testing.T
+	e        *asvEnv
+	r        *simRunner
+	repo     *waitingFailRepo
+	timers   *apTimers
+	rng      *rand.Rand
+	fired    int             // timers run so far
+	texts    int             // messages sent so far
+	kept     []string        // the messages that were accepted
+	waited   []string        // the ones of them that were on the waiting list
+	retried  map[string]bool // the ones Retry was pressed for
 }
 
 func newSimRun(t *testing.T, seed uint64) *simRun {
@@ -587,7 +590,7 @@ func newSimRun(t *testing.T, seed uint64) *simRun {
 	x := &simRun{t: t, e: e, rng: rand.New(rand.NewPCG(seed, 1)), retried: map[string]bool{}, resumed: true}
 	x.begin(&simLeft{repo: e.failingRepo(), r: &simRunner{asvRunner: e.runner, rng: rand.New(rand.NewPCG(seed, 2)), epoch: 1,
 		changed: make(chan struct{}), session: map[string]string{},
-		noAnswer: map[string]bool{}, cameLate: map[string]bool{}, unread: map[string]bool{}, unrecorded: map[int]bool{}, dropped: map[string]int{}}})
+		noAnswer: map[string]bool{}, cameLate: map[string]bool{}, unread: map[string]bool{}, unfollowed: map[int]bool{}}})
 	return x
 }
 
@@ -620,6 +623,10 @@ func (x *simRun) revive() {
 	}
 	x.begin(left)
 	x.resumed = false
+	if x.rng.IntN(2) == 0 {
+		x.e.svc.HoldForRuns()
+		x.note("the runs are to be settled")
+	}
 	for _, m := range x.listed(awtHeld, awtHanded, awtFailed) {
 		if x.e.repo.isSent(m) {
 			x.r.unread[rowText(m)] = true // stored as a turn; whether it was sent too, only the runner knows
@@ -629,6 +636,7 @@ func (x *simRun) revive() {
 
 // resume has a started API take the chat up, which it tries again until it can.
 func (x *simRun) resume() {
+	x.e.svc.RunsSettled()
 	err := x.e.svc.ResumeConsumers(context.Background())
 	x.note("resume: %v", err)
 	if err != nil {
@@ -694,10 +702,30 @@ func (x *simRun) newChat() {
 	x.note("new chat: %v", err)
 	switch {
 	case x.life.dead() != nil:
-		x.maybe, x.kept = append(x.maybe, x.kept...), nil
+		if len(x.kept) > 0 {
+			x.together, x.kept = append(x.together, x.kept), nil
+		}
 	case err == nil:
 		x.gone = append(append(x.gone, x.kept...), x.maybe...)
-		x.kept, x.maybe, x.waited = nil, nil, nil
+		x.gone = append(x.gone, slices.Concat(x.together...)...)
+		x.kept, x.maybe, x.together, x.waited = nil, nil, nil, nil
+	}
+}
+
+// stopAll is a setting that changes.
+func (x *simRun) stopAll() {
+	err := x.e.svc.StopAll(context.Background())
+	x.note("a setting changes: %v", err)
+}
+
+// makeRoom is a send in another chat that needs this one's place, which it asks for
+// only of a process that the runner says is free.
+func (x *simRun) makeRoom() {
+	busy := false
+	x.runner(func(r *simRunner) { busy = r.proc.busy() })
+	if !busy {
+		stopped := x.e.svc.stopIdle(context.Background(), simConv)
+		x.note("stopped for the cap: %v", stopped)
 	}
 }
 
@@ -769,7 +797,11 @@ func (x *simRun) step() {
 	if !x.resumed && x.rng.IntN(2) == 0 {
 		x.resume()
 	}
-	switch n := x.rng.IntN(108); {
+	switch n := x.rng.IntN(114); {
+	case n >= 111:
+		x.makeRoom()
+	case n >= 108:
+		x.stopAll()
 	case n >= 102:
 		x.life.die(x.rng.IntN(16))
 	case n >= 100:
@@ -916,6 +948,14 @@ func (x *simRun) wrong(besides func(reads map[string][]simRead, transcript []str
 			return fmt.Sprintf("%s is there %d times", text, n)
 		}
 	}
+	for _, texts := range x.together {
+		all := count(texts[0])
+		for _, text := range texts {
+			if n := count(text); n != all || n > 1 {
+				return fmt.Sprintf("of the chat %q, %s is there %d times and %s %d times", texts, texts[0], all, text, n)
+			}
+		}
+	}
 	for _, text := range x.gone {
 		if n := count(text); n > 0 {
 			return fmt.Sprintf("%s of an earlier chat is there %d times", text, n)
@@ -931,7 +971,9 @@ func (x *simRun) wrong(besides func(reads map[string][]simRead, transcript []str
 //   - one read by a process that such a request started, or a plain send that got no
 //     answer;
 //   - one read by a process that ended before a restarted API took the chat up, or
-//     whose epoch the API that died had not recorded, which the next can't follow.
+//     whose epoch the API that died had not recorded, which the next can't follow;
+//   - one read by a process that a changed setting or the cap stopped, or found just
+//     ended.
 func (x *simRun) readAndFailed(reads map[string][]simRead, _ []string) string {
 	x.repo.mu.Lock()
 	failures := x.repo.failed
@@ -949,7 +991,7 @@ func (x *simRun) readAndFailed(reads map[string][]simRead, _ []string) string {
 		}
 		last := reads[text][len(reads[text])-1]
 		stray := x.r.cameLate[last.first] || x.r.noAnswer[last.first] && !slices.Contains(x.waited, last.first)
-		if last.epoch == x.r.epoch && !stray && last.proc > x.r.missed && !x.r.unrecorded[last.proc] {
+		if last.epoch == x.r.epoch && !stray && last.proc > x.r.missed && !x.r.unfollowed[last.proc] {
 			return text + " was read and shows failed"
 		}
 	}

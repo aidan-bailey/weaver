@@ -61,6 +61,10 @@ type AssistantRunChats interface {
 	StopIdleChat(ctx context.Context, conv uuid.UUID) bool
 	RunInFlight(ctx context.Context, conv uuid.UUID) (bool, error)
 	ReattachRun(ctx context.Context, conv, runID uuid.UUID, rule string)
+	// HoldForRuns has the chats leave a turn alone that was in flight when the API
+	// started, since it may be a run's, until RunsSettled.
+	HoldForRuns()
+	RunsSettled()
 }
 
 // AssistantRunAgents resolves a run's agent by its row id
@@ -132,7 +136,8 @@ type AssistantRunService struct {
 	wake chan struct{} // 1-buffered: a wake-up while one is pending is dropped
 }
 
-// NewAssistantRunService builds the service from d.
+// NewAssistantRunService builds the service from d. Its chats leave alone what may
+// be a run's turn until Recover is done, so build it before the API serves requests.
 func NewAssistantRunService(d AssistantRunDeps) *AssistantRunService {
 	s := &AssistantRunService{
 		runs: d.Runs, chats: d.Chats, agents: d.Agents, skills: d.Skills, itemRefs: d.ItemRefs,
@@ -148,6 +153,9 @@ func NewAssistantRunService(d AssistantRunDeps) *AssistantRunService {
 	}
 	if s.now == nil {
 		s.now = time.Now
+	}
+	if s.chats != nil {
+		s.chats.HoldForRuns()
 	}
 	return s
 }
@@ -665,8 +673,10 @@ func (s *AssistantRunService) RunCallRefused(ctx context.Context, runID uuid.UUI
 // Recover settles the runs a restart found running: a run whose turn the
 // runner still has in flight is reattached to it, and any other ends as
 // interrupted. Call it once at startup, before the dispatcher runs and before
-// the chats' consumers resume.
+// the chats' consumers resume. The chats are open to requests once it returns,
+// also after an error: a database fault must not close them all.
 func (s *AssistantRunService) Recover(ctx context.Context) error {
+	defer s.chats.RunsSettled()
 	running, err := s.runs.ListRunning(ctx)
 	if err != nil {
 		return fmt.Errorf("listing the running assistant runs: %w", err)

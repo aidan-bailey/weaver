@@ -23,9 +23,10 @@ import (
 // not started; when that line starts, its message becomes a transcript row.
 //
 // Every change to a chat's list is made under its view lock and ends in
-// publishWaiting. Only deliverLocked writes a line, holding the conv lock, and it lets
-// go of the view lock for each call to the runner. The locks are taken in the
-// order conv lock, view lock, AssistantService.mu.
+// publishWaiting. Only two write a line, both holding the conv lock: deliverLocked,
+// to a chat's process, and sendLocked, for a message that is sent again as a turn of
+// its own (storeTurn). Each lets go of the view lock for a call to the runner. The
+// locks are taken in the order conv lock, view lock, AssistantService.mu.
 
 const (
 	// assistantMaxWaiting is how many waiting messages a chat holds, failed ones
@@ -448,8 +449,9 @@ func (s *AssistantService) dropLine(ctx context.Context, conv, line uuid.UUID) (
 
 // settleDropped moves m, whose line Claude Code dropped unread: it is held again,
 // in its place, when a now's interrupt dropped the line, and else fails. Its line
-// id goes either way, since Claude Code ignores one it has seen. Nothing else takes
-// a line id from a message. Call it holding the view lock.
+// id goes either way, since the process that dropped a line ignores its id from then
+// on (one that resumes the session runs it). Nothing else takes a line id from a
+// message. Call it holding the view lock.
 func (s *AssistantService) settleDropped(ctx context.Context, m model.AssistantWaitingMessage) error {
 	state := model.AssistantWaitingFailed
 	s.mu.Lock()

@@ -507,7 +507,7 @@ func TestAssistant_OlderExitEndsNoConsumer(t *testing.T) {
 // exit is that one's own.
 func TestAssistant_KeyForARunningProcess(t *testing.T) {
 	e, _, _, conv, _ := failedEnv(t)
-	e.svc.revokeStored(context.Background(), conv)
+	_ = e.svc.revokeStored(context.Background(), conv)
 	e.runner.mu.Lock()
 	e.runner.after = 6
 	e.runner.mu.Unlock()

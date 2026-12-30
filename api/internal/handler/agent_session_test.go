@@ -755,6 +755,7 @@ func (e *ashEnv) router(info *model.AuthInfo) http.Handler {
 		r.Post("/push", e.h.Push)
 		r.Get("/launch-options", e.h.LaunchOptions)
 		r.Post("/send", e.h.Send)
+		r.Get("/tags", e.h.Tags)
 		r.Post("/interrupt", e.h.Interrupt)
 		r.Post("/messages/{msg}/cancel", e.h.CancelMessage)
 		r.Post("/messages/{msg}/now", e.h.MessageNow)
@@ -5295,5 +5296,220 @@ func TestAgentSessionHandler_FailedAgentLookupLeavesAgentNull(t *testing.T) {
 	}
 	if refs.calls < 2 {
 		t.Fatalf("Refs calls = %d, want the failing lookups made", refs.calls)
+	}
+}
+
+// ashTags stands in for the tag service: it renders any refs to one fixed block
+// and records who asked.
+type ashTags struct {
+	results []model.AssistantTagResult
+	err     error
+	info    *model.AuthInfo
+	context model.AssistantTagContext
+	refs    []model.AssistantTagRef
+	q       string
+	renders int
+}
+
+func (f *ashTags) Search(_ context.Context, info *model.AuthInfo, q string, c model.AssistantTagContext) ([]model.AssistantTagResult, error) {
+	f.info, f.q, f.context = info, q, c
+	return f.results, f.err
+}
+
+func (f *ashTags) Render(_ context.Context, info *model.AuthInfo, refs []model.AssistantTagRef, c model.AssistantTagContext) (string, []model.AssistantStoredTag, error) {
+	f.info, f.refs, f.context = info, refs, c
+	f.renders++
+	if f.err != nil {
+		return "", nil, f.err
+	}
+	return "[Weaver tagged context: entities the user tagged in this message]\nWork item PROJ-7: Fix it\n[End tagged context]",
+		[]model.AssistantStoredTag{{Kind: model.AssistantTagWorkItem, Label: "@PROJ-7", Path: "/acme/projects/PROJ/items/7", Ref: ashTagRef}}, nil
+}
+
+var ashTagRef = model.AssistantTagRef{Kind: model.AssistantTagWorkItem, Namespace: "acme", ProjectKey: "PROJ", Number: 7}
+
+const (
+	ashTagJSON = `{"kind":"work_item","namespace":"acme","project_key":"PROJ","number":7}`
+	// ashTagged is the tag block as loom gets it, behind the person's words.
+	ashTagged = "[Weaver tagged context: entities the user tagged in this message]\n" +
+		`Tags: [{"kind":"work_item","label":"@PROJ-7","path":"/acme/projects/PROJ/items/7","ref":` + ashTagJSON + "}]\n" +
+		"Work item PROJ-7: Fix it\n[End tagged context]"
+)
+
+// taggedSendEnv is sendEnv with a tag service.
+func taggedSendEnv(t *testing.T) (*ashEnv, *model.AuthInfo, *ashTags) {
+	t.Helper()
+	e, member := sendEnv(t)
+	tags := &ashTags{}
+	e.h.svc.SetTags(tags)
+	return e, member, tags
+}
+
+// taggedBody is a send's body with one tag.
+func taggedBody(t *testing.T, text, mode string) string {
+	t.Helper()
+	quoted, err := json.Marshal(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf(`{"text":%s,"mode":%q,"tags":[%s]}`, quoted, mode, ashTagJSON)
+}
+
+// wantNoSend fails unless a send was refused with status and key, and loom was
+// not called.
+func (e *ashEnv) wantNoSend(t *testing.T, body string, info *model.AuthInfo, status int, key string) {
+	t.Helper()
+	w := e.serve(http.MethodPost, ashBase+"/send", body, info)
+	if w.Code != status || ashErrorKey(t, w) != key {
+		t.Fatalf("send %.80s: %d %s, want %d %s", body, w.Code, w.Body.String(), status, key)
+	}
+	if len(e.loom.calls) != 0 {
+		t.Errorf("loom was called: %v", e.loom.calls)
+	}
+}
+
+func TestAgentSessionHandler_Send_TagsReachLoom(t *testing.T) {
+	e, member, tags := taggedSendEnv(t)
+	data := e.send(t, taggedBody(t, "  look at @PROJ-7 ", "next_step"), member)
+	want := "  look at @PROJ-7 \n\n" + ashTagged
+	if !slices.Equal(e.loom.sentText, []string{want}) || !slices.Equal(e.loom.sentMode, []string{"next_step"}) {
+		t.Errorf("loom got text %q mode %q, want %q next_step", e.loom.sentText, e.loom.sentMode, want)
+	}
+	if data["id"] != "00000000000000ab" || data["command"] != false {
+		t.Errorf("data = %v", data)
+	}
+	// The details are read with the sender's own access, in the URL's place.
+	if tags.info != member || tags.context != (model.AssistantTagContext{Namespace: "acme", ProjectKey: "PROJ"}) ||
+		!slices.Equal(tags.refs, []model.AssistantTagRef{ashTagRef}) {
+		t.Errorf("render got info %+v context %+v refs %+v", tags.info, tags.context, tags.refs)
+	}
+}
+
+// The role and mode checks come before any tag is read.
+func TestAgentSessionHandler_Send_TagsAfterTheChecks(t *testing.T) {
+	e, member, tags := taggedSendEnv(t)
+	w := e.serve(http.MethodPost, ashBase+"/send", taggedBody(t, "hi", ""), e.user(model.ProjectRoleViewer))
+	if w.Code != http.StatusForbidden {
+		t.Errorf("viewer: %d %s", w.Code, w.Body.String())
+	}
+	e.wantNoSend(t, taggedBody(t, "hi", "soon"), member, http.StatusBadRequest, "agent_send_mode_invalid")
+	if tags.renders != 0 {
+		t.Errorf("tags rendered %d times", tags.renders)
+	}
+}
+
+func TestAgentSessionHandler_Send_CommandTakesNoExtras(t *testing.T) {
+	e, member, tags := taggedSendEnv(t)
+	for _, text := range []string{"/compact", "  /model opus  "} {
+		e.wantNoSend(t, taggedBody(t, text, "now"), member, http.StatusBadRequest, "agent_command_takes_no_extras")
+	}
+	if tags.renders != 0 {
+		t.Errorf("tags rendered %d times", tags.renders)
+	}
+	// A path is not a command, so it takes a tag as any words do.
+	e.send(t, taggedBody(t, "/etc/hosts", ""), member)
+	if want := "/etc/hosts\n\n" + ashTagged; !slices.Equal(e.loom.sentText, []string{want}) {
+		t.Errorf("loom got %q, want %q", e.loom.sentText, want)
+	}
+}
+
+func TestAgentSessionHandler_Send_TagUnavailable(t *testing.T) {
+	e, member, tags := taggedSendEnv(t)
+	tags.err = model.NewKeyedError(model.ErrValidation, "assistant_tag_unavailable",
+		"@PROJ-7 can't be found, or you can't see it", map[string]string{"tag": "@PROJ-7"})
+	e.wantNoSend(t, taggedBody(t, "hi", "now"), member, http.StatusBadRequest, "assistant_tag_unavailable")
+
+	// Without a tag service no tag can be read.
+	e.h.svc.SetTags(nil)
+	e.wantNoSend(t, taggedBody(t, "hi", ""), member, http.StatusBadRequest, "assistant_tag_unavailable")
+}
+
+func TestAgentSessionHandler_Send_TooLongWithTags(t *testing.T) {
+	e, member, _ := taggedSendEnv(t)
+	fits := strings.Repeat("a", 65536-len("\n\n"+ashTagged))
+	e.send(t, taggedBody(t, fits, ""), member)
+	if want := fits + "\n\n" + ashTagged; len(want) != 65536 || !slices.Equal(e.loom.sentText, []string{want}) {
+		t.Fatalf("loom got %d sends, the composed text has %d bytes", len(e.loom.sentText), len(want))
+	}
+
+	e.loom.calls, e.loom.sentText = nil, nil
+	e.wantNoSend(t, taggedBody(t, fits+"a", ""), member, http.StatusBadRequest, "agent_message_too_long")
+
+	// Plain text keeps loom's own answer, however long.
+	plain := strings.Repeat("a", 65537)
+	e.send(t, `{"text":"`+plain+`"}`, member)
+	if !slices.Equal(e.loom.sentText, []string{plain}) {
+		t.Errorf("loom got %d sends of plain text", len(e.loom.sentText))
+	}
+}
+
+func TestAgentSessionHandler_Send_PlainBodyUnchanged(t *testing.T) {
+	e, member, tags := taggedSendEnv(t)
+	e.send(t, `{"text":"  hi there \n\n"}`, member)
+	e.send(t, `{"text":" hi ","tags":[]}`, member)
+	if want := []string{"  hi there \n\n", " hi "}; !slices.Equal(e.loom.sentText, want) {
+		t.Errorf("loom got %q, want %q", e.loom.sentText, want)
+	}
+	if tags.renders != 0 {
+		t.Errorf("tags rendered %d times", tags.renders)
+	}
+}
+
+// The tags' details are not a message of their own: with no words the text goes
+// as it came, and loom refuses it as it does today.
+func TestAgentSessionHandler_Send_TagsWithNoWords(t *testing.T) {
+	e, member, _ := taggedSendEnv(t)
+	e.loom.sendErr = &loom.RejectedError{Status: 400, Message: "the message is empty"}
+	w := e.serve(http.MethodPost, ashBase+"/send", taggedBody(t, " \n ", ""), member)
+	if w.Code != http.StatusBadRequest || ashErrorKey(t, w) != "loom_rejected" {
+		t.Fatalf("send: %d %s", w.Code, w.Body.String())
+	}
+	if !slices.Equal(e.loom.sentText, []string{" \n "}) {
+		t.Errorf("loom got %q", e.loom.sentText)
+	}
+}
+
+func TestAgentSessionHandler_Tags(t *testing.T) {
+	// The env has no assistant and no live session: the search needs neither.
+	e := newASHEnv(t, true)
+	tags := &ashTags{results: []model.AssistantTagResult{{Kind: model.AssistantTagWorkItem, Label: "@PROJ-7", Title: "Fix it", Ref: ashTagRef}}}
+	e.h.svc.SetTags(tags)
+	member := e.user(model.ProjectRoleMember)
+
+	w := e.serve(http.MethodGet, ashBase+"/tags?q=fix+it", "", member)
+	var got []model.AssistantTagResult
+	srData(t, w, &got)
+	if w.Code != http.StatusOK || !reflect.DeepEqual(got, tags.results) {
+		t.Fatalf("search: %d %s", w.Code, w.Body.String())
+	}
+	if tags.info != member || tags.q != "fix it" || tags.context != (model.AssistantTagContext{Namespace: "acme", ProjectKey: "PROJ"}) {
+		t.Errorf("search got info %+v q %q context %+v", tags.info, tags.q, tags.context)
+	}
+
+	for _, role := range []string{model.ProjectRoleOwner, model.ProjectRoleAdmin} {
+		if w := e.serve(http.MethodGet, ashBase+"/tags", "", e.user(role)); w.Code != http.StatusOK {
+			t.Errorf("%s: %d %s", role, w.Code, w.Body.String())
+		}
+	}
+	if w := e.serve(http.MethodGet, ashBase+"/tags", "", e.user(model.ProjectRoleViewer)); w.Code != http.StatusForbidden {
+		t.Errorf("viewer: %d %s", w.Code, w.Body.String())
+	}
+	if w := e.serve(http.MethodGet, ashBase+"/tags", "", e.user("")); w.Code != http.StatusNotFound {
+		t.Errorf("stranger: %d %s", w.Code, w.Body.String())
+	}
+
+	// An empty result is a list, with and without a tag service.
+	tags.results = nil
+	for _, name := range []string{"no match", "no tag service"} {
+		w = e.serve(http.MethodGet, ashBase+"/tags?q=zzz", "", member)
+		if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"data":[]}` {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body.String())
+		}
+		e.h.svc.SetTags(nil)
+	}
+
+	e.h.svc.SetTags(&ashTags{err: errors.New("the database is away")})
+	if w := e.serve(http.MethodGet, ashBase+"/tags", "", member); w.Code != http.StatusInternalServerError {
+		t.Errorf("failed search: %d %s", w.Code, w.Body.String())
 	}
 }

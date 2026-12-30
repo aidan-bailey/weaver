@@ -3,10 +3,12 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"unicode"
 
+	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/loom"
@@ -36,9 +38,31 @@ type AgentSendResult struct {
 	Refused     *AgentRefusal `json:"refused,omitempty"`
 }
 
-// Send sends text to the active session in mode. A slash command takes no
-// mode, since loom refuses one for it. Requires owner/admin/member.
-func (s *AgentSessionService) Send(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, text, mode string) (AgentSendResult, error) {
+// AgentTags finds and renders the entities a message tags (*AssistantTagService).
+type AgentTags interface {
+	Search(ctx context.Context, info *model.AuthInfo, q string, c model.AssistantTagContext) ([]model.AssistantTagResult, error)
+	Render(ctx context.Context, info *model.AuthInfo, refs []model.AssistantTagRef, c model.AssistantTagContext) (string, []model.AssistantStoredTag, error)
+}
+
+// SetTags sets what reads the entities a message tags. It is a setter because
+// only the server sets it; left nil, a send with tags fails
+// assistant_tag_unavailable and a tag search finds nothing.
+func (s *AgentSessionService) SetTags(t AgentTags) { s.tags = t }
+
+// AgentSend is one message a person sends to the session.
+type AgentSend struct {
+	Text        string
+	Mode        string
+	Tags        []model.AssistantTagRef
+	Attachments []uuid.UUID // attachments of the item
+	Namespace   string      // the URL's slug, for the tags' context
+}
+
+// Send sends a message to the active session: its text in its mode, with the
+// details of its tags behind the words. A slash command takes no mode, since
+// loom refuses one for it, and no tags or attachments. Requires
+// owner/admin/member.
+func (s *AgentSessionService) Send(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, send AgentSend) (AgentSendResult, error) {
 	row, err := s.active(ctx, info, projectKey, itemNumber, agentWriteRoles)
 	if err != nil {
 		return AgentSendResult{}, err
@@ -46,13 +70,28 @@ func (s *AgentSessionService) Send(ctx context.Context, info *model.AuthInfo, pr
 	if row.Closing() {
 		return AgentSendResult{}, errAgentSessionClosing()
 	}
+	mode := send.Mode
 	switch mode {
 	case "", agentSendWhenFinished, agentSendNextStep, agentSendNow:
 	default:
 		return AgentSendResult{}, errAgentSendModeInvalid()
 	}
 
-	result := AgentSendResult{Command: isLoomCommand(text)}
+	result := AgentSendResult{Command: isLoomCommand(send.Text)}
+	if result.Command && len(send.Tags) > 0 {
+		return AgentSendResult{}, errAgentCommandTakesNoExtras()
+	}
+	text, counts := send.Text, map[string]any{}
+	// A message with no words stays as it came, for loom to refuse: the tags'
+	// details are not a message of their own.
+	if len(send.Tags) > 0 && strings.TrimSpace(send.Text) != "" {
+		composed, tags, err := s.composeSend(ctx, info, projectKey, itemNumber, send)
+		if err != nil {
+			return AgentSendResult{}, err
+		}
+		text, counts["tags"] = composed, tags
+		log.Ctx(ctx).Info().Fields(counts).Msg("sending an agent message with tags")
+	}
 	sendMode := mode
 	switch {
 	case result.Command:
@@ -66,7 +105,10 @@ func (s *AgentSessionService) Send(ctx context.Context, info *model.AuthInfo, pr
 	}
 	e := actorFromInfo(sessionEntry("session.prompt", model.ServerLogTriggerRequest, row, nil), info)
 	if mode != "" {
-		e.Metadata = map[string]any{"mode": mode} // the mode, never the text
+		counts["mode"] = mode
+	}
+	if len(counts) > 0 {
+		e.Metadata = counts // the mode and how many tags, never the text
 	}
 	s.record(ctx, withOutcome(e, err))
 	if err != nil {
@@ -81,6 +123,49 @@ func (s *AgentSessionService) Send(ctx context.Context, info *model.AuthInfo, pr
 		}
 	}
 	return result, nil
+}
+
+// composeSend is the text loom gets for a message with tags, and how many it
+// holds. The details are read with the sender's own access, in the namespace
+// and project of the send's URL.
+func (s *AgentSessionService) composeSend(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, send AgentSend) (string, int, error) {
+	if s.tags == nil {
+		return "", 0, errTagUnavailable(tagFallbackLabel(send.Tags[0]))
+	}
+	block, tags, err := s.tags.Render(ctx, info, send.Tags, model.AssistantTagContext{Namespace: send.Namespace, ProjectKey: projectKey})
+	if err != nil {
+		// As it is: the tag service's message is what the sender reads.
+		return "", 0, err
+	}
+	text, err := composeAgentMessage(send.Text, fmt.Sprintf("%s-%d", projectKey, itemNumber), nil, block, tags)
+	if err != nil {
+		return "", 0, err
+	}
+	return text, len(tags), nil
+}
+
+// SearchTags lists what the @ popup of the item's agent chat offers for q,
+// ranked for the URL's namespace and project. It needs no session. Requires
+// owner/admin/member.
+func (s *AgentSessionService) SearchTags(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, namespace, q string) ([]model.AssistantTagResult, error) {
+	if !s.Enabled() {
+		return nil, errLoomNotConfigured()
+	}
+	if _, _, err := s.itemFor(ctx, info, projectKey, itemNumber, agentWriteRoles); err != nil {
+		return nil, err
+	}
+	var found []model.AssistantTagResult
+	if s.tags != nil {
+		var err error
+		found, err = s.tags.Search(ctx, info, q, model.AssistantTagContext{Namespace: namespace, ProjectKey: projectKey})
+		if err != nil {
+			return nil, fmt.Errorf("searching tags: %w", err)
+		}
+	}
+	if found == nil {
+		found = []model.AssistantTagResult{}
+	}
+	return found, nil
 }
 
 // Interrupt stops the active session's running turn and reports whether one

@@ -479,6 +479,7 @@ var agentClosedRoutes = map[string]bool{
 	"POST /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/agent-session/messages/{msg}/cancel":              true,
 	"POST /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/agent-session/messages/{msg}/now":                 true,
 	"POST /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/agent-session/send":                               true,
+	"GET /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/agent-session/tags":                                true,
 	"GET /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/agent-session/stream":                              true,
 	"GET /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/agent-session/turns":                               true,
 	"POST /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/findings/{findingId}/dismiss":                     true,

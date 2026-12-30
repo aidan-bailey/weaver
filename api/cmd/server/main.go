@@ -751,7 +751,9 @@ func main() {
 	})
 	labels := handler.NewLabelHandler(labelService)
 	assistantDeps.Skills = assistantSkillService
-	assistantDeps.Tags = service.NewAssistantTagService(service.AssistantTagDeps{
+	// The loom agent's chat reads its tags through the same service, with or
+	// without the assistant.
+	assistantTags := service.NewAssistantTagService(service.AssistantTagDeps{
 		Store:        repository.NewAssistantTagRepository(db),
 		Scope:        projectService,
 		Namespaces:   namespaceService,
@@ -762,6 +764,8 @@ func main() {
 		Milestones:   milestoneRepo,
 		BaseURL:      assistantDeps.BaseURL,
 	})
+	assistantDeps.Tags = assistantTags
+	agentSessionService.SetTags(assistantTags)
 	assistantService := service.NewAssistantService(assistantDeps)
 	defer assistantService.Close()
 	assistantAgents.SetChats(assistantService)

@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -77,12 +78,16 @@ func composeAgentMessage(said, item string, files []agentMessageFile, tagBlock s
 		pieces = append(pieces, strings.Join(append(lines, agentFilesEnd), "\n"))
 	}
 	if tagBlock != "" {
+		rest, ok := strings.CutPrefix(tagBlock, tagBlockStart+"\n")
+		if !ok {
+			return "", errors.New("composing the message: the tag block doesn't open with its marker")
+		}
 		list, err := json.Marshal(tags)
 		if err != nil {
 			return "", fmt.Errorf("encoding the message's tags: %w", err)
 		}
 		// Right after the opening line, so that loom's cut takes the details first.
-		pieces = append(pieces, strings.Replace(tagBlock, tagBlockStart+"\n", tagBlockStart+"\n"+agentTagsPrefix+string(list)+"\n", 1))
+		pieces = append(pieces, tagBlockStart+"\n"+agentTagsPrefix+string(list)+"\n"+rest)
 	}
 	text := strings.Join(pieces, "\n\n")
 	if len(strings.TrimSpace(text)) > agentMessageMax {

@@ -394,6 +394,7 @@ type AgentSessionService struct {
 	now               func() time.Time
 	trackMerges       bool
 	mirrors           AgentMirrorSyncs
+	tags              AgentTags
 }
 
 // NewAgentSessionService creates an AgentSessionService.
@@ -589,6 +590,11 @@ func errAgentAskClosed(msg string) error {
 
 func errAgentSendModeInvalid() error {
 	return model.NewKeyedError(model.ErrValidation, "agent_send_mode_invalid", "that send mode isn't known", nil)
+}
+
+func errAgentCommandTakesNoExtras() error {
+	return model.NewKeyedError(model.ErrValidation, "agent_command_takes_no_extras",
+		"a slash command goes without tags and files; remove them or send them in a message of their own", nil)
 }
 
 func errAgentInterruptRefused(msg string) error {

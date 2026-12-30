@@ -875,7 +875,8 @@ func (h *AgentSessionHandler) Send(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	result, err := h.svc.Send(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber, req.Text, req.Mode)
+	result, err := h.svc.Send(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber,
+		service.AgentSend{Text: req.Text, Mode: req.Mode, Tags: req.Tags, Namespace: chi.URLParam(r, "namespace")})
 	if err != nil {
 		handleAgentSessionError(w, r, err, "failed to send to agent session")
 		return
@@ -884,8 +885,9 @@ func (h *AgentSessionHandler) Send(w http.ResponseWriter, r *http.Request) {
 }
 
 type agentSendRequest struct {
-	Text string `json:"text"`
-	Mode string `json:"mode"`
+	Text string                  `json:"text"`
+	Mode string                  `json:"mode"`
+	Tags []model.AssistantTagRef `json:"tags"`
 }
 
 // sendRequestBody decodes a send's body. On false it has answered 400: the
@@ -902,6 +904,22 @@ func sendRequestBody(w http.ResponseWriter, r *http.Request) (agentSendRequest, 
 		return req, false
 	}
 	return req, true
+}
+
+// Tags handles GET …/agent-session/tags?q=: what the @ popup of the agent's
+// chat offers.
+func (h *AgentSessionHandler) Tags(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	found, err := h.svc.SearchTags(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber,
+		chi.URLParam(r, "namespace"), r.URL.Query().Get("q"))
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to search tags")
+		return
+	}
+	writeData(w, http.StatusOK, found)
 }
 
 type agentInterruptResponse struct {

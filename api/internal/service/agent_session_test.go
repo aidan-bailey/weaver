@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/loom"
@@ -2124,10 +2125,10 @@ func TestAgentSendAndAnswer(t *testing.T) {
 	row := e.start(t)
 	member := e.user(model.ProjectRoleMember)
 
-	if _, err := e.svc.Send(ctx, e.user(model.ProjectRoleViewer), "PROJ", 23, "hi", ""); !errors.Is(err, model.ErrForbidden) {
+	if _, err := e.svc.Send(ctx, e.user(model.ProjectRoleViewer), "PROJ", 23, AgentSend{Text: "hi"}); !errors.Is(err, model.ErrForbidden) {
 		t.Fatalf("viewer send: %v", err)
 	}
-	if _, err := e.svc.Send(ctx, member, "PROJ", 23, "hi", ""); err != nil || e.loom.sent[0] != `{"text":"hi"}` {
+	if _, err := e.svc.Send(ctx, member, "PROJ", 23, AgentSend{Text: "hi"}); err != nil || e.loom.sent[0] != `{"text":"hi"}` {
 		t.Fatalf("send: %v %v", err, e.loom.sent)
 	}
 	if err := e.svc.Answer(ctx, member, "PROJ", 23, "ask-1", json.RawMessage(`{"allow":true}`)); err != nil || e.loom.answered[0] != "ask-1" {
@@ -2142,25 +2143,25 @@ func TestAgentSendAndAnswer(t *testing.T) {
 	}
 
 	e.loom.sendErr = &loom.RejectedError{Status: 400, Message: "too long"}
-	if _, err := e.svc.Send(ctx, member, "PROJ", 23, "x", ""); asKey(err) != "loom_rejected" || !errors.Is(err, model.ErrValidation) {
+	if _, err := e.svc.Send(ctx, member, "PROJ", 23, AgentSend{Text: "x"}); asKey(err) != "loom_rejected" || !errors.Is(err, model.ErrValidation) {
 		t.Fatalf("send 400: %v", err)
 	}
 
 	e.loom.sendErr = loom.ErrNotFound
-	if _, err := e.svc.Send(ctx, member, "PROJ", 23, "x", ""); asKey(err) != "agent_session_gone" {
+	if _, err := e.svc.Send(ctx, member, "PROJ", 23, AgentSend{Text: "x"}); asKey(err) != "agent_session_gone" {
 		t.Fatalf("send to a gone session: %v", err)
 	}
 	if e.sessions.rows[row.ID].EndedAt == nil || len(e.keys.revoked) != 1 {
 		t.Fatal("a gone session must be ended and its key revoked")
 	}
-	if _, err := e.svc.Send(ctx, member, "PROJ", 23, "x", ""); asKey(err) != "agent_session_gone" {
+	if _, err := e.svc.Send(ctx, member, "PROJ", 23, AgentSend{Text: "x"}); asKey(err) != "agent_session_gone" {
 		t.Fatalf("send to an ended session: %v", err)
 	}
 }
 
 func TestAgentRelay_NoSession(t *testing.T) {
 	e := newASEnv(t)
-	_, err := e.svc.Send(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23, "", "")
+	_, err := e.svc.Send(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23, AgentSend{})
 	if asKey(err) != "agent_session_not_found" {
 		t.Fatalf("got %v", err)
 	}
@@ -3648,7 +3649,7 @@ func TestAgentSession_RecordsSendWithoutItsText(t *testing.T) {
 	act := e.logged()
 	row := e.start(t)
 	member := e.starter(model.ProjectRoleMember)
-	if _, err := e.svc.Send(context.Background(), member, "PROJ", 23, "SECRET prompt", ""); err != nil {
+	if _, err := e.svc.Send(context.Background(), member, "PROJ", 23, AgentSend{Text: "SECRET prompt"}); err != nil {
 		t.Fatal(err)
 	}
 	en := act.only(t, "session.prompt")
@@ -3659,7 +3660,7 @@ func TestAgentSession_RecordsSendWithoutItsText(t *testing.T) {
 	assertEntryHasNoText(t, en, "SECRET prompt")
 
 	e.loom.sendErr = rejected(400)
-	if _, err := e.svc.Send(context.Background(), member, "PROJ", 23, "SECRET prompt", "next_step"); err == nil {
+	if _, err := e.svc.Send(context.Background(), member, "PROJ", 23, AgentSend{Text: "SECRET prompt", Mode: "next_step"}); err == nil {
 		t.Fatal("Send succeeded")
 	}
 	got := act.named("session.prompt")
@@ -3671,6 +3672,45 @@ func TestAgentSession_RecordsSendWithoutItsText(t *testing.T) {
 	// The entry names the mode asked for, and nothing when none was.
 	if got[0].Metadata != nil || got[1].Metadata["mode"] != "next_step" || len(got[1].Metadata) != 1 {
 		t.Fatalf("metadata = %+v and %+v", got[0].Metadata, got[1].Metadata)
+	}
+}
+
+// asTags renders any refs to one block holding words no log may repeat.
+type asTags struct{}
+
+func (asTags) Search(context.Context, *model.AuthInfo, string, model.AssistantTagContext) ([]model.AssistantTagResult, error) {
+	return nil, nil
+}
+
+func (asTags) Render(_ context.Context, _ *model.AuthInfo, refs []model.AssistantTagRef, _ model.AssistantTagContext) (string, []model.AssistantStoredTag, error) {
+	tags := make([]model.AssistantStoredTag, len(refs))
+	for i, ref := range refs {
+		tags[i] = model.AssistantStoredTag{Kind: ref.Kind, Label: "@SECRET-label", Ref: ref}
+	}
+	return tagBlockStart + "\nSECRET details\n" + tagBlockEnd, tags, nil
+}
+
+func TestAgentSession_RecordsSendWithTagsByCount(t *testing.T) {
+	e := newASEnv(t)
+	act := e.logged()
+	e.start(t)
+	e.svc.SetTags(asTags{})
+	var logged bytes.Buffer
+	ctx := zerolog.New(&logged).WithContext(context.Background())
+	send := AgentSend{Text: "SECRET prompt", Mode: "next_step", Tags: []model.AssistantTagRef{
+		{Kind: model.AssistantTagNamespace, Namespace: "acme"}, {Kind: model.AssistantTagProject, Namespace: "acme", ProjectKey: "PROJ"}}}
+	if _, err := e.svc.Send(ctx, e.starter(model.ProjectRoleMember), "PROJ", 23, send); err != nil {
+		t.Fatal(err)
+	}
+	en := act.only(t, "session.prompt")
+	for _, secret := range []string{"SECRET prompt", "SECRET details", "SECRET-label"} {
+		assertEntryHasNoText(t, en, secret)
+	}
+	if want := map[string]any{"mode": "next_step", "tags": 2}; !reflect.DeepEqual(en.Metadata, want) {
+		t.Errorf("metadata = %+v, want %+v", en.Metadata, want)
+	}
+	if line := logged.String(); !strings.Contains(line, `"tags":2`) || strings.Contains(line, "SECRET") {
+		t.Errorf("log = %s, want the number of tags and no text", line)
 	}
 }
 
@@ -3845,7 +3885,7 @@ func TestAgentSession_RecordsGoneOnce(t *testing.T) {
 			e.loom.sendErr = loom.ErrNotFound
 			return row
 		}, run: func(t *testing.T, e *asEnv) {
-			_, err := e.svc.Send(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, "x", "")
+			_, err := e.svc.Send(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, AgentSend{Text: "x"})
 			if asKey(err) != "agent_session_gone" {
 				t.Fatalf("err = %v", err)
 			}

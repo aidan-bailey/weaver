@@ -247,3 +247,16 @@ func TestComposeAgentMessage_Limit(t *testing.T) {
 		t.Errorf("error key %q", key)
 	}
 }
+
+// The Tags line goes behind the block's opening line, so a block that does not
+// open with it would leave the tags out with nothing to show it.
+func TestComposeAgentMessage_UnknownTagBlock(t *testing.T) {
+	tags := []model.AssistantStoredTag{{Kind: model.AssistantTagNamespace, Label: "@acme"}}
+	text, err := composeAgentMessage("hi", "ADEVT-12", nil, "### Namespace acme", tags)
+	if err == nil || text != "" {
+		t.Fatalf("composed %q, %v, want an error", text, err)
+	}
+	if key, _ := model.ErrorKey(err); key != "" {
+		t.Errorf("error key %q, want none: the sender can do nothing about it", key)
+	}
+}

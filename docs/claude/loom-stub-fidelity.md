@@ -16,6 +16,7 @@
 ## Traps
 
 - **A stub refusal keyed on new state changes older specs' answers.** Key it on state only the new specs set (as the land's dirty-worktree refusal keys on the diff's `uncommitted` list, which only uncommitted-view specs give), or run every spec that drives the route.
+- **A refusal is more than its sentence.** Loom begins a send's refusal with `send to <title>: ` and the command list's with `list the commands of <title>: `, runs `compact`, `clear` and `model` even when its list lacks them, and keeps a command waiting while a turn runs or asks something. Look in loom's handler for such words and moments too. A new stub session starts with an ask open, so a command sent to it waits.
 - **The stub's own hooks (`/__stub/...`) are not loom.** A spec that sets `refuse` tests how the UI shows a refusal, never which states loom refuses.
 
 ## What the gates won't tell you

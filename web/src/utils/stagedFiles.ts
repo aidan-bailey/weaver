@@ -86,14 +86,26 @@ export function filesOfSend(files: MessageFile[]): StagedFile[] {
   }))
 }
 
+/** The name browsers give every picture that is on the clipboard itself, and not a file copied there. */
+const CLIPBOARD_PICTURE = 'image.png'
+
 /**
- * Gives each pasted image its own name: browsers call every one of them `image.png`. `pasted` is how many were named
+ * Whether a paste is its files, or else its text: never both. Copied cells come with a picture of themselves, and the
+ * text is what was meant; beside a file that was copied, the text is its name or path.
+ */
+export function pastesFiles(text: string, { files, folders }: { files: File[]; folders: string[] }): boolean {
+  if (files.length + folders.length === 0) return false
+  return text === '' || folders.length > 0 || files.some((file) => file.name !== CLIPBOARD_PICTURE)
+}
+
+/**
+ * Gives each pasted picture its own name, as browsers give them all the same one. `pasted` is how many were named
  * before.
  */
 export function namePasted(files: File[], pasted: number): { files: File[]; pasted: number } {
   let count = pasted
   const named = files.map((file) =>
-    file.name === 'image.png' ? new File([file], `pasted-${++count}.png`, { type: file.type, lastModified: file.lastModified }) : file,
+    file.name === CLIPBOARD_PICTURE ? new File([file], `pasted-${++count}.png`, { type: file.type, lastModified: file.lastModified }) : file,
   )
   return { files: named, pasted: count }
 }

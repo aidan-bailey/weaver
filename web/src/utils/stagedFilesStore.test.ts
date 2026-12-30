@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
+import type { AssistantTagResult } from '@/api/assistantTypes'
 import type { MessageFile } from './agentMessage'
+import { EMPTY_DRAFT } from './boxDraft'
 import { stage } from './stagedFiles'
-import { clearStaged, getStaged, subscribeStaged, takeStaged, updateStaged, uploadStaged } from './stagedFilesStore'
+import { clearStaged, getStaged, subscribeStaged, takeStaged, takeUnsent, updateStaged, uploadStaged } from './stagedFilesStore'
 
 const file = (name: string) => new File(['abc'], name, { type: 'text/plain' })
 const onItem = (f: File): MessageFile => ({ id: `id-${f.name}`, name: f.name, contentType: f.type, size: f.size })
@@ -89,6 +91,95 @@ describe('the staged files of a send', () => {
       seqs.push(getStaged('same').sent?.seq)
     }
     expect(seqs[0]).not.toBe(seqs[1])
+  })
+})
+
+describe('the words of a message whose upload failed', () => {
+  const pick = (label: string): AssistantTagResult => ({
+    kind: 'project',
+    label,
+    title: '',
+    ref: { kind: 'project', project_key: label.slice(1) },
+  })
+  const words = { text: 'See @WEB', picks: [pick('@WEB')] }
+  const failing = async () => {
+    throw new Error('no')
+  }
+  /** A send from a box that is gone by the end of its upload, unless it `stays`. */
+  const fail = async (sessionKey: string, { stays = false, draft = words } = {}) => {
+    put(sessionKey, 'a')
+    expect(await uploadStaged(sessionKey, 'd', failing, () => (stays ? null : draft))).toBe(false)
+  }
+
+  it('are kept for the next box, once, when theirs is gone', async () => {
+    await fail('gone')
+    expect(takeUnsent('gone', EMPTY_DRAFT)).toEqual(words)
+    expect(takeUnsent('gone', EMPTY_DRAFT)).toBeNull()
+    expect(getStaged('gone').files).toMatchObject([{ state: 'failed' }])
+  })
+
+  it('keep the picks the next box has left over', async () => {
+    await fail('picks')
+    expect(takeUnsent('picks', { text: '', picks: [pick('@API')] })?.picks.map((p) => p.label).sort()).toEqual(['@API', '@WEB'])
+  })
+
+  it('are not kept while the box that sent is there, which has them', async () => {
+    await fail('there', { stays: true })
+    expect(takeUnsent('there', EMPTY_DRAFT)).toBeNull()
+  })
+
+  it('are not kept when there were none', async () => {
+    await fail('none', { draft: EMPTY_DRAFT })
+    expect(getStaged('none').unsent).toBeNull()
+  })
+
+  it('are asked for at the end of the upload, not when it begins', async () => {
+    put('late', 'a')
+    const { waiting, upload } = held()
+    let mounted = true
+    const sending = uploadStaged('late', 'd', upload, () => (mounted ? null : words))
+    mounted = false
+    waiting[0].fail()
+    await sending
+    expect(takeUnsent('late', EMPTY_DRAFT)).toEqual(words)
+  })
+
+  it('never go over words typed since, and wait for a box without any', async () => {
+    await fail('typed')
+    expect(takeUnsent('typed', { text: 'Typed since', picks: [] })).toBeNull()
+    expect(takeUnsent('typed', EMPTY_DRAFT)).toEqual(words)
+  })
+
+  it('are let go by a box that has the same: its own draft kept them', async () => {
+    await fail('same words')
+    expect(takeUnsent('same words', words)).toBeNull()
+    expect(takeUnsent('same words', EMPTY_DRAFT)).toBeNull()
+  })
+
+  it('are gone after the next send, with files or without', async () => {
+    await fail('next')
+    expect(await uploadStaged('next', 'd', async (f) => onItem(f))).toBe(true)
+    takeStaged('next', 'Other')
+    expect(takeUnsent('next', EMPTY_DRAFT)).toBeNull()
+
+    await fail('plain next')
+    takeStaged('plain next', 'Other')
+    expect(takeUnsent('plain next', EMPTY_DRAFT)).toBeNull()
+    expect(getStaged('plain next').files).toHaveLength(1)
+  })
+
+  it('are gone at sign-out, also when that comes while the files upload', async () => {
+    await fail('signed out')
+    clearStaged()
+    expect(takeUnsent('signed out', EMPTY_DRAFT)).toBeNull()
+
+    put('signed out', 'a')
+    const { waiting, upload } = held()
+    const sending = uploadStaged('signed out', 'd', upload, () => words)
+    clearStaged()
+    waiting[0].fail()
+    expect(await sending).toBe(false)
+    expect(takeUnsent('signed out', EMPTY_DRAFT)).toBeNull()
   })
 })
 

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Paperclip } from 'lucide-react'
 import { ERROR_TEXT, MUTED } from '@/components/ui/styles'
 import { getLocalizedError } from '@/utils/apiError'
+import type { BoxDraft } from '@/utils/boxDraft'
 import { formatFileSize } from '@/utils/fileSize'
 import { MAX_FILES, type Refusal, type StagedFile } from '@/utils/stagedFiles'
 import { FileChip } from './FileChip'
@@ -19,8 +20,8 @@ export interface BoxAttach {
   /** `pasted`: the browser named them. `folders`: the names of folders that came with them, to be refused. */
   onAdd: (files: File[], from?: { pasted?: boolean; folders?: string[] }) => void
   onRemove: (key: string) => void
-  /** Runs before the box clears; false keeps the box as it is. */
-  beforeSend: () => Promise<boolean>
+  /** Runs before the box clears; false keeps the box as it is. `left` gives what the box held once it is gone, null while it is there. */
+  beforeSend: (left: () => BoxDraft | null) => Promise<boolean>
   /** The last message that took the files: a box that still holds its words, being newer than the one that sent it, drops them. */
   sent: { text: string; seq: number } | null
   /** What the person should know before they send files. */

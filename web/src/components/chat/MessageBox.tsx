@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ClipboardEvent, DragEvent, FocusEvent, KeyboardEvent, ReactElement, ReactNode, Ref } from 'react'
+import type { FocusEvent, KeyboardEvent, ReactElement, ReactNode, Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { SendHorizontal, Square } from 'lucide-react'
@@ -10,6 +10,7 @@ import { TagPicker } from '@/components/assistant/TagPicker'
 import { Button } from '@/components/ui/Button'
 import type { AssistantPrefill } from '@/contexts/dockContext'
 import { useTagSearch, type TagSource } from '@/hooks/useAssistantTags'
+import { useFileIntake } from '@/hooks/useFileIntake'
 import { FINE_HOVER_MEDIA_QUERY } from '@/hooks/useMediaQuery'
 import type { BoxRestore } from '@/hooks/useReplyDraft'
 import { getLocalizedError } from '@/utils/apiError'
@@ -19,7 +20,6 @@ import { EMPTY_DRAFT, type BoxDraft, type MessageDraft } from '@/utils/boxDraft'
 import { utf8Length } from '@/utils/loomAsks'
 import { commandHeld, firstRow, holdsBack, putBack, stepRow, takesFocusBack } from '@/utils/messageBox'
 import { sendModeForKey, type ChatSendMode } from '@/utils/sendMode'
-import { filesIn } from '@/utils/stagedFiles'
 import { AttachButton, BoxFiles, type BoxAttach } from './BoxFiles'
 import { CommandPicker, type CommandEntry } from './CommandPicker'
 import { BeforeLock, MessageField, type MessageFieldHandle } from './MessageField'
@@ -241,9 +241,9 @@ export function MessageBox({
   const asksCommands = text.startsWith('/') ? commandPicker?.onOpen : undefined
   useEffect(() => asksCommands?.(), [asksCommands])
   const command = plainCommand?.(text) ?? false
-  // Files were pasted or dropped beside a command, which takes none: the box says so until the command is gone.
-  const [refusedByCommand, setRefusedByCommand] = useState(false)
-  if (refusedByCommand && !command) setRefusedByCommand(false)
+  /** The box takes nothing now, or a disabled fieldset is around it (a close under way). */
+  const fieldOff = () => field.current?.element()?.matches(':disabled') ?? true
+  const intake = useFileIntake({ attach, text, command, isOff: fieldOff })
   // The tag query is null whenever the command query is not, so at most one popup is open.
   const tq = query === null && tagPicker && !command ? tagQuery(text, caret) : null
   const tagOpen = !blocked && !dismissed && tq !== null
@@ -285,15 +285,17 @@ export function MessageBox({
     pendingCaret.current = null
   }, [text])
 
-  /** Puts a draft in the box in place of what it holds, with the caret at the end, and asks for the focus. */
+  /** Puts a draft in the box in place of what it holds, with the caret at the end, and asks for the focus unless `quiet`. */
   const fill = useCallback(
-    (next: BoxDraft) => {
+    (next: BoxDraft, quiet = false) => {
       write(next.text, next.picks)
       setCaret(next.text.length)
       setActive(null)
-      focusPending.current = true
-      focusFrom.current = document.activeElement
-      setFocusRequest((n) => n + 1)
+      if (!quiet) {
+        focusPending.current = true
+        focusFrom.current = document.activeElement
+        setFocusRequest((n) => n + 1)
+      }
       onEdit?.()
     },
     [write, onEdit],
@@ -313,7 +315,7 @@ export function MessageBox({
   useEffect(() => {
     if (!restore || restoredSeq.current === restore.seq) return
     restoredSeq.current = restore.seq
-    fill(restore.draft)
+    fill(restore.draft, restore.quiet)
     // The message may end in a tag, which is no search.
     setDismissed(true)
     onRestored?.(restore.seq)
@@ -373,6 +375,13 @@ export function MessageBox({
   const empty = !text.trim() && !allowEmpty && !withFiles
   const sendOff = blocked || sending || over || heldCommand || empty
 
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   // An upload may take minutes: the message then goes by what the host knows at its end, not at the press.
   const latestSend = useRef(onSend)
   useLayoutEffect(() => {
@@ -391,7 +400,7 @@ export function MessageBox({
     let sent = false
     let cleared = false
     try {
-      if (withFiles && !(await attach.beforeSend())) return
+      if (withFiles && !(await attach.beforeSend(() => (mounted.current ? null : { text: raw, picks: sentPicks })))) return
       if (clearOnSend) {
         write('', [])
         setCaret(0)
@@ -417,9 +426,6 @@ export function MessageBox({
       setSending(false)
     }
   }
-
-  /** The box takes nothing now, or a disabled fieldset is around it (a close under way). */
-  const fieldOff = () => field.current?.element()?.matches(':disabled') ?? true
 
   /** A disabled fieldset around the box (a close under way) reaches the field, not a floating picker: it closes unpicked. */
   const shutUnderPicker = (): boolean => {
@@ -534,46 +540,9 @@ export function MessageBox({
     takeFocus()
   }
 
-  /** One rule for the paperclip, a paste and a drop: none adds a file beside a command, or while the box takes nothing. */
-  const addFiles = (files: File[], from: { pasted?: boolean; folders?: string[] }) => {
-    if (!attach || files.length + (from.folders?.length ?? 0) === 0) return
-    if (fieldOff()) return
-    if (command) setRefusedByCommand(true)
-    else attach.onAdd(files, from)
-  }
-
-  const onPaste = (e: ClipboardEvent<HTMLElement>) => {
-    const { files, folders } = filesIn(e.clipboardData)
-    if (files.length + folders.length === 0) return
-    // Text beside the files is pasted as ever.
-    if (!e.clipboardData.types.includes('text/plain')) e.preventDefault()
-    addFiles(files, { pasted: true, folders })
-  }
-
-  // Taken from the browser, which would open the file, also where the box can't have it now.
-  const [dragging, setDragging] = useState(false)
-  const onDragOver = (e: DragEvent<HTMLElement>) => {
-    if (!e.dataTransfer.types.includes('Files')) return
-    e.preventDefault()
-    const off = fieldOff()
-    e.dataTransfer.dropEffect = off ? 'none' : 'copy'
-    setDragging(!off)
-  }
-  const onDrop = (e: DragEvent<HTMLElement>) => {
-    setDragging(false)
-    if (!e.dataTransfer.types.includes('Files')) return
-    e.preventDefault()
-    const { files, folders } = filesIn(e.dataTransfer)
-    addFiles(files, { folders })
-  }
-  const takesFiles = attach && {
-    onPaste,
-    onDragOver,
-    onDragLeave: (e: DragEvent<HTMLElement>) => {
-      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false)
-    },
-    onDrop,
-    className: dragging ? 'rounded-md ring-2 ring-indigo-400 ring-offset-4 dark:ring-indigo-500 dark:ring-offset-gray-900' : undefined,
+  const onFileRemoved = () => {
+    intake.forgetRefusal()
+    takeFocus()
   }
 
   const picker = anyOpen && (
@@ -624,11 +593,11 @@ export function MessageBox({
     )
 
   return (
-    <div {...takesFiles}>
+    <div {...intake.root}>
       <div className={styles.box}>
         <TagChips tags={tagged} />
         {extraChips}
-        {attach && <BoxFiles attach={attach} onRemoved={takeFocus} />}
+        {attach && <BoxFiles attach={attach} onRemoved={onFileRemoved} />}
         <div ref={fieldRow} onBlur={onFieldBlur} className="relative flex items-end gap-2">
           {picker && (open || styles.tagsFloat) ? createPortal(picker, document.body) : picker}
           <BeforeLock locked={blocked} onLock={noteFocus} />
@@ -655,7 +624,7 @@ export function MessageBox({
             <AttachButton
               disabled={blocked || command}
               onPick={(files) => {
-                addFiles(files, {})
+                intake.pick(files)
                 takeFocus()
               }}
             />
@@ -696,7 +665,7 @@ export function MessageBox({
             {limit.message}
           </p>
         )}
-        {(heldCommand || refusedByCommand) && (
+        {(heldCommand || intake.refusedByCommand) && (
           <p role="alert" className={`text-xs ${ERROR_TEXT}`}>
             {t('chat.command.noExtras')}
           </p>

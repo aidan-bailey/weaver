@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { MessageFile } from './agentMessage'
-import { filesIn, filesOfSend, MAX_FILES, namePasted, stage, uploadAll, type StagedFile } from './stagedFiles'
+import { filesIn, filesOfSend, MAX_FILES, namePasted, pastesFiles, stage, uploadAll, type StagedFile } from './stagedFiles'
 
 const file = (name: string, size = 3, type = 'text/plain') => new File([new Uint8Array(size)], name, { type })
 const names = (held: StagedFile[]) => held.map((f) => f.name)
@@ -132,6 +132,36 @@ describe('namePasted', () => {
     expect(first.files.map((f) => f.name)).toEqual(['pasted-1.png', 'notes.txt', 'pasted-2.png'])
     expect(first.files[0]).toMatchObject({ type: 'image/png', size: 3 })
     expect(namePasted([png()], first.pasted).files[0].name).toBe('pasted-3.png')
+  })
+})
+
+describe('pastesFiles', () => {
+  const picture = file('image.png', 3, 'image/png')
+  const found = (files: File[], folders: string[] = []) => ({ files, folders })
+
+  it('is the text alone where there are no files', () => {
+    expect(pastesFiles('words', found([]))).toBe(false)
+    expect(pastesFiles('', found([]))).toBe(false)
+  })
+
+  it('is the text alone where the only files are pictures of it, as of copied cells', () => {
+    expect(pastesFiles('1\t2', found([picture]))).toBe(false)
+    expect(pastesFiles('1\t2', found([picture, picture]))).toBe(false)
+  })
+
+  it('is the files where there is no text: a screenshot', () => {
+    expect(pastesFiles('', found([picture]))).toBe(true)
+    expect(pastesFiles('', found([file('a.txt')]))).toBe(true)
+  })
+
+  it('is the files where one has a name of its own: the text is that name', () => {
+    expect(pastesFiles('a.txt', found([file('a.txt')]))).toBe(true)
+    expect(pastesFiles('a.txt', found([picture, file('a.txt')]))).toBe(true)
+  })
+
+  it('is the files where a folder is among them, so that it is refused by name', () => {
+    expect(pastesFiles('src', found([], ['src']))).toBe(true)
+    expect(pastesFiles('src', found([picture], ['src']))).toBe(true)
   })
 })
 

@@ -1,6 +1,8 @@
 // The files staged in the agent's box, per agent session id. As `agentSendStore.ts`, it lives outside React: a switch of
 // item and back keeps the files, and an upload under way outlives the box that began it. A reload and sign-out clear it.
 import type { MessageFile } from './agentMessage'
+import { addTagPick } from './assistantTags'
+import { draftHolds, type BoxDraft } from './boxDraft'
 import { messageFile, uploadAll, type Refusal, type StagedFile } from './stagedFiles'
 
 export interface StagedState {
@@ -11,11 +13,13 @@ export interface StagedState {
   out: { namespace: string } | null
   /** The last message that took the files. A box that still holds its words came after the one that sent it. */
   sent: { text: string; seq: number } | null
+  /** The words of a message that was not sent, its upload having failed when its box was gone; null for none. */
+  unsent: BoxDraft | null
   /** How many pasted images were given a name. */
   pasted: number
 }
 
-const NONE_STAGED: StagedState = { files: [], refused: [], out: null, sent: null, pasted: 0 }
+const NONE_STAGED: StagedState = { files: [], refused: [], out: null, sent: null, unsent: null, pasted: 0 }
 
 const states = new Map<string, StagedState>()
 const listeners = new Map<string, Set<() => void>>()
@@ -54,12 +58,14 @@ export function subscribeStaged(sessionKey: string, listener: () => void): () =>
 /**
  * Uploads the session's files for a message about to go. True once all are on the item: the caller sends the message at
  * once, taking them with `takeStaged`. False when one failed, when a send is out already, and when someone signed out
- * meanwhile: then nothing may be sent. `namespace` is the one of the click.
+ * meanwhile: then nothing may be sent. `namespace` is the one of the click. `left` is asked when an upload failed: the
+ * words nothing holds any more, which are kept for the session's next box, or null.
  */
 export async function uploadStaged(
   sessionKey: string,
   namespace: string,
   upload: (file: File, onProgress: (bytes: number) => void) => Promise<MessageFile>,
+  left: () => BoxDraft | null = () => null,
 ): Promise<boolean> {
   if (getStaged(sessionKey).out !== null) return false
   const out = { namespace }
@@ -75,20 +81,35 @@ export async function uploadStaged(
     upload,
   )
   if (!mine()) return false
-  if (uploaded === null) updateStaged(sessionKey, (s) => ({ ...s, out: null }))
-  return uploaded !== null
+  if (uploaded !== null) return true
+  const words = left()
+  updateStaged(sessionKey, (s) => ({ ...s, out: null, unsent: words && draftHolds(words) ? words : s.unsent }))
+  return false
+}
+
+/**
+ * Takes the words of a message that was not sent, for a box that holds `held`; null where there are none for it. They
+ * never go over words of its own: they wait for a box without any, unless it has the same ones.
+ */
+export function takeUnsent(sessionKey: string, held: BoxDraft): BoxDraft | null {
+  const { unsent } = getStaged(sessionKey)
+  if (unsent === null) return null
+  const holds = draftHolds(held)
+  if (holds && held.text !== unsent.text) return null
+  updateStaged(sessionKey, (s) => ({ ...s, unsent: null }))
+  return holds ? null : { text: unsent.text, picks: unsent.picks.reduce(addTagPick, held.picks) }
 }
 
 /**
  * Takes the files of the send that is out, for the message `text`, and leaves the box without any. A message that goes
- * without files has none to take, and leaves those staged since.
+ * without files has none to take, and leaves those staged since. Words still unsent go with either.
  */
 export function takeStaged(sessionKey: string, text: string): { files: MessageFile[]; namespace: string | undefined } {
   const { files, out } = getStaged(sessionKey)
   if (out === null) {
-    updateStaged(sessionKey, (s) => (s.refused.length === 0 ? s : { ...s, refused: [] }))
+    updateStaged(sessionKey, (s) => (s.refused.length === 0 && s.unsent === null ? s : { ...s, refused: [], unsent: null }))
     return { files: [], namespace: undefined }
   }
-  updateStaged(sessionKey, (s) => ({ ...s, files: [], out: null, sent: { text, seq: ++taken } }))
+  updateStaged(sessionKey, (s) => ({ ...s, files: [], out: null, unsent: null, sent: { text, seq: ++taken } }))
   return { files: files.map(messageFile), namespace: out.namespace }
 }

@@ -95,7 +95,12 @@ export function ReplyBox({ boxRef, sessionKey, session, sends, home }: ReplyBoxP
         searchKey: (q) => namespacedKey(['agent-tags', projectKey, itemNumber, q], namespace),
       }}
       plainCommand={isLoomCommand}
-      attach={{ ...staged.attach, warning: seenInPortal ? t('chat.files.portalWarning') : null }}
+      attach={{
+        ...staged.attach,
+        // A draft that is kept has the words itself: a second copy could go out from another box of the session.
+        beforeSend: (left) => staged.attach.beforeSend(sends.box.kept ? () => null : left),
+        warning: seenInPortal ? t('chat.files.portalWarning') : null,
+      }}
       draft={sends.box.draft}
       restore={sends.box.restore}
       onRestored={sends.box.onRestored}

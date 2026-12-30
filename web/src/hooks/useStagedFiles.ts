@@ -57,13 +57,14 @@ export function useStagedFiles(sessionKey: string, { projectKey, itemNumber, nam
       .finally(() => changed(slug))
   }
 
-  function beforeSend(): Promise<boolean> {
+  const beforeSend: BoxAttach['beforeSend'] = (left) => {
     const slug = clickedIn()
-    return uploadStaged(sessionKey, slug, async (file, onProgress) => {
+    const upload = async (file: File, onProgress: (bytes: number) => void) => {
       const { id, filename, content_type, size_bytes } = await uploadAttachment(projectKey, itemNumber, file, undefined, slug, onProgress)
       changed(slug)
       return { id, name: filename, contentType: content_type, size: size_bytes }
-    })
+    }
+    return uploadStaged(sessionKey, slug, upload, left)
   }
 
   return {

@@ -1740,6 +1740,7 @@ test.describe('AI assistant (admin)', () => {
       await pin.getByRole('button', { name: 'Send', exact: true }).click();
       await expect.poll(async () => (await stubSession())?.sends.length, { timeout: 15000 }).toBe(2);
       expectTagged((await stubSession())!.sends[1].text, `${target.label} from both`, target);
+      await expect(replyBox(pin)).toHaveValue('');
       await expect(tagChipsOf(pin)).toHaveCount(0);
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);

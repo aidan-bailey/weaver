@@ -29,8 +29,10 @@
 //     is refused (409) as loom refuses it: with a mode other than none or `when_finished`, for a name the list lacks
 //     (compact, clear and model run all the same), for a built-in loom doesn't run, for arguments the command takes none
 //     of, and for a `/model` without any. `undelivered` never lists it. Its turn has `command: true`, and comes at once
-//     or, while a turn runs (Running, or `hold`), when that turn ends: by an interrupt, by the state hook, or by a send
-//     that leaves the session Ready. A `/clear` starts no new conversation here;
+//     or, while a turn runs (Running, or `hold`) or asks something (an open ask, or Prompting), when that turn is over:
+//     by an interrupt, by the ask's answer (after its turn), by the state hook, or by a send that leaves the session
+//     Ready with no ask open. A new session has its ask open, so a command waits there. A `/clear` starts no new
+//     conversation here;
 //   - the agent answers a message with its words, "Noted: <words>", without the blocks Weaver puts behind them;
 //   - stop and cancel (ADEVT-617): POST /sessions/{id}/interrupt answers {interrupted: false, notices} unless the session
 //     is Running; else it cuts the turn (`interrupted_at`, which the session then reports), every undelivered message
@@ -937,6 +939,7 @@ function answer(res, s, ask, body) {
   s.group = 'your_turn'
   s.verdict = 'waiting'
   s.lastMessage = `Got it: ${picked}`
+  if (!commandsWait(s)) runWaitingCommands(s)
   send(res, 200, { notices: null })
 }
 
@@ -988,9 +991,10 @@ function commandsPage(res, s) {
   send(res, 200, { commands, at: s.commandsAt })
 }
 
-const turnRuns = (s) => s.hold || s.status === 'Running'
+// commandsWait is whether Claude is not idle, so a command stays in its queue: an open ask is part of a turn too.
+const commandsWait = (s) => s.hold || s.asks.length > 0 || ['Running', 'Prompting'].includes(s.status)
 
-// runWaitingCommands makes a turn of each command that waited for the running one to end.
+// runWaitingCommands makes a turn of each command that waited for Claude to be idle.
 function runWaitingCommands(s, at) {
   for (const text of s.waitingCommands.splice(0)) addTurn(s, text, noted(text), at, true)
 }
@@ -1018,7 +1022,7 @@ function sendMessage(res, s, body) {
   if (command) {
     // As the transcript has it: the name and its arguments.
     const text = `/${command.name} ${command.args}`.trim()
-    if (!turnRuns(s)) return reply(res, s, text, { id }, true)
+    if (!commandsWait(s)) return reply(res, s, text, { id }, true)
     s.waitingCommands.push(text)
     return send(res, 200, { id, notices: null })
   }
@@ -1071,6 +1075,7 @@ function reply(res, s, text, answered, command = false) {
     s.verdict = 'done'
     s.since = now()
     s.lastMessage = 'Finished: PR is up'
+    if (!commandsWait(s)) runWaitingCommands(s)
     return send(res, 200, { ...answered, notices: null })
   }
   addTurn(s, text, noted(text), now(), command)
@@ -1084,7 +1089,7 @@ function reply(res, s, text, answered, command = false) {
   s.status = 'Ready'
   s.group = 'your_turn'
   s.since = now()
-  if (!turnRuns(s)) runWaitingCommands(s)
+  if (!commandsWait(s)) runWaitingCommands(s)
   send(res, 200, { ...answered, notices: null })
 }
 
@@ -1171,7 +1176,7 @@ async function stubState(req, res, id) {
     if (typeof body?.[k] === 'boolean') s[k] = body[k]
   }
   if (typeof body?.interrupt_refuse === 'string') s.interruptRefuse = body.interrupt_refuse
-  if (!turnRuns(s)) runWaitingCommands(s)
+  if (!commandsWait(s)) runWaitingCommands(s)
   send(res, 200, {})
 }
 

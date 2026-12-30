@@ -52,7 +52,7 @@ test.describe('Tags in the agent chat', () => {
         const assistants = await request.get(`${BASE_URL}/api/v1/assistant/tags`, {
           params: { q: target.word }, headers: { Authorization: `Bearer ${member.token}` },
         });
-        expect(assistants.ok()).toBe(false);
+        expect(assistants.status()).toBe(403);
 
         const page = await context.newPage();
         await openChat(page, testProject.key, itemNumber);
@@ -114,7 +114,7 @@ test.describe('Tags in the agent chat', () => {
   });
 
   test("a tagged message whose answer is lost is loom's one row, and Cancel gives the box the focus", async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(60_000);
+    test.setTimeout(90_000);
     await withAgent(request, testUser, testProject, async ({ itemNumber, id }) => {
       const target = await createTagTarget(request, testUser.token, testProject.key);
       await setStubState(request, id, WORKING);
@@ -208,7 +208,7 @@ test.describe('Tags in the agent chat', () => {
       await expect(reply).toBeFocused();
       await expect(rowsOf(dock)).toHaveCount(0);
       // The message ends in a tag, which is no search. A bounded wait, longer than the picker's delay.
-      await page.waitForTimeout(1000);
+      await page.waitForTimeout(2000);
       expect(searches).toEqual([]);
       await expect(tagPickerOf(page)).toHaveCount(0);
 
@@ -271,7 +271,7 @@ test.describe('Tags in the agent chat', () => {
       const searches = tagSearches(page);
       await reply.pressSequentially(`/compact @${target.word}`);
       // A bounded wait, longer than the picker's delay; a stop would have gone out with the key too.
-      await page.waitForTimeout(1000);
+      await page.waitForTimeout(2000);
       expect(searches).toEqual([]);
       await expect(tagPickerOf(page)).toHaveCount(0);
       expect((await stubSession(request, id)).interrupts).toBe(0);

@@ -5,8 +5,10 @@ package graphbuild
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aidan-bailey/weaver/internal/codegraph"
 	"github.com/google/uuid"
 )
 
@@ -88,28 +91,84 @@ func TestBuild_StopsEverythingAtTheDeadline(t *testing.T) {
 
 // Comments and groups are made after the last byte is read, and take a while in a large graph.
 func TestBuild_NoGraphAfterTheDeadline(t *testing.T) {
-	where := filepath.Join(t.TempDir(), "code")
-	const file = "internal/api/orders.go"
-	b := newBuilder(t, sample(t), script(t, writeSample(t)+`rm "$2/`+file+`" && mkfifo "$2/`+file+`" && echo "$2" >'`+where+"'\n"))
-	ctx, done := newEndable(), make(chan error, 1)
-	go func() {
-		_, err := b.Build(ctx, uuid.New(), "commit")
-		done <- err
-	}()
-	waitFor(t, "the pipe", func() bool { data, _ := os.ReadFile(where); return strings.HasSuffix(string(data), "\n") })
-	code, err := os.ReadFile(where)
+	ctx := &endsAfterReading{Context: context.Background()}
+	got, err := newBuilder(t, sample(t), script(t, writeSample(t))).Build(ctx, uuid.New(), "commit")
+	if got != nil || !ctx.reading || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Build() = %v, %v, and it read the answer: %v; want context.DeadlineExceeded", got, err, ctx.reading)
+	}
+}
+
+// endsAfterReading is a context whose deadline passes once the answer has been read.
+type endsAfterReading struct {
+	context.Context
+	reading bool
+}
+
+func (e *endsAfterReading) Err() error {
+	pc, _, _, _ := runtime.Caller(1)
+	switch {
+	case strings.HasSuffix(runtime.FuncForPC(pc).Name(), "(*contextReader).Read"):
+		e.reading = true
+		return nil
+	case e.reading:
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// Without a root the extractor is the worker's own user, and can put anything in place of the
+// code that the comments are read from.
+func TestBuild_CodeReplaced(t *testing.T) {
+	outside := absolute(t, sampleDir+"/internal/api/orders.go")
+	for name, tt := range map[string]struct {
+		put  string // in place of $file
+		want error
+	}{
+		"a pipe that nobody fills": {`mkfifo "$file"`, ErrExtract},
+		"a directory":              {`mkdir "$file"`, ErrExtract},
+		"a link to a file outside": {`ln -s '` + outside + `' "$file"`, ErrExtract},
+		"1 MB and a byte":          {`dd if=/dev/null of="$file" bs=1 seek=1048577`, codegraph.ErrTooLarge},
+		"1 MB":                     {`dd if=/dev/null of="$file" bs=1 seek=1048576`, nil},
+		"nothing":                  {"", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBuilder(t, sample(t), script(t, writeSample(t)+`file="$2/internal/api/orders.go"; rm "$file"; `+tt.put+"\n"))
+			done := make(chan error, 1)
+			go func() {
+				_, err := b.Build(context.Background(), uuid.New(), "commit")
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if !errors.Is(err, tt.want) {
+					t.Errorf("Build() error = %v, want %v", err, tt.want)
+				}
+			case <-time.After(20 * time.Second):
+				t.Fatal("Build() still reads it")
+			}
+		})
+	}
+}
+
+// What still writes to a file makes it no longer than it was allowed to be.
+func TestOpenMade_ReadsNoMoreThanItMay(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "file")) // one byte
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// This opens when Build does, to look for comments.
-	pipe, err := os.OpenFile(filepath.Join(strings.TrimSpace(string(code)), file), os.O_WRONLY, 0)
+	defer root.Close()
+	file, err := openMade(root, "file", 3)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx.end()
-	pipe.Close()
-	if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("Build() error = %v, want context.DeadlineExceeded", err)
+	defer file.Close()
+	if err := os.WriteFile(filepath.Join(dir, "file"), []byte("longer"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := io.ReadAll(file); string(data) != "lon" || err != nil {
+		t.Errorf("read %q, %v; want the first 3 bytes", data, err)
 	}
 }
 

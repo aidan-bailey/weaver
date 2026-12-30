@@ -1,6 +1,7 @@
 package codegraph
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"regexp"
@@ -41,8 +42,11 @@ func addComments(g *Graph, code fs.FS, limit int) error {
 	}
 	for file, nodes := range inFile {
 		data, err := fs.ReadFile(code, file)
-		if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
 			continue // the graph stands without this file's comments
+		}
+		if err != nil {
+			return fmt.Errorf("reading the code for its comments: %w", err)
 		}
 		lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 		above := make(map[int]string) // by line, as many nodes can share one

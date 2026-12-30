@@ -96,7 +96,7 @@ func New(mirror Exporter, opts Options) *Builder {
 //
 // graphify parses code that nobody reviewed, so once it has started, it and what it wrote are
 // hostile. Its walls are in command and walls_linux.go, what it leaves is removed by remove.go,
-// and its answer is opened by openGraph.
+// and what it may have made is opened by openMade.
 func (b *Builder) Build(ctx context.Context, repoID uuid.UUID, commit string) (result *Result, err error) {
 	if !canExtract {
 		return nil, ErrExtractorMissing
@@ -152,8 +152,8 @@ func (b *Builder) Build(ctx context.Context, repoID uuid.UUID, commit string) (r
 		return nil, err
 	}
 	defer answer.Close()
-	reader := &contextReader{ctx: ctx, r: io.LimitReader(answer, maxGraphJSON)}
-	result.Graph, err = codegraph.FromGraphify(reader, w.code.FS(), files)
+	reader := &contextReader{ctx: ctx, r: answer}
+	result.Graph, err = codegraph.FromGraphify(reader, codeFS{w.code}, files)
 	if err == nil {
 		err = ctx.Err()
 	}

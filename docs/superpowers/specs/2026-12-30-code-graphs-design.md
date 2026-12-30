@@ -242,11 +242,11 @@ wanted.
      other users share the temporary directory.
    - It has no network, with a root or without. The worker reaches NATS and FalkorDB, which take no
      password in `docker-compose.yml`: code that broke into graphify could publish events there, read
-     the agents' memories and send a private repository out. A seccomp filter refuses it every socket. The
-     worker sets it on the thread that starts graphify, so it holds for graphify and all it starts, and
+     the agents' memories and send a private repository out. A seccomp filter refuses it every socket but
+     pairs of stream sockets, which Python uses and which reach nothing but each other. The worker sets it on the thread that starts graphify, so it holds for graphify and all it starts, and
      for no other thread of the worker. It needs no rights. graphify's graph is the same byte for byte.
-   - The same filter refuses it System V shared memory, semaphores and message queues, and POSIX message
-     queues. Those belong to no process and no directory, so the next extractor could read them after
+   - The same filter refuses it System V shared memory, semaphores and message queues, POSIX message
+     queues and the kernel's keys. Those belong to no process and no directory, so the next extractor could read them after
      everything else of this one is gone. It also refuses the calls of another architecture, which
      have other numbers. When the filter can't be set, the build fails with
      `code_graph_extractor_blocked`. It is for Linux on amd64 and arm64: on another Unix graphify runs
@@ -280,12 +280,14 @@ wanted.
    the interface and the type.
    - Reading stops with `code_graph_too_large` past 400,000 nodes; 2,300,000 links, those it adds
      included; 40 MB of IDs, paths, names and docstrings, the type's name in each method's included; or
-     8 MB for one value in the file. Each is at least 25 times what weaver needs. The worst file found
+     1 MB for one value in the file. Each is at least 25 times what weaver needs. The worst file found
      that keeps within them takes under 500 MB of the worker's 1 GB. A graph whose nodes, links and
      comments already pass what may be stored (section 4) is refused before its groups are made.
    - A node whose ID is over 500 bytes and a link whose relation is over 50 are left out, since every
      answer repeats them. The longest in the three repositories have 120 and 14 bytes.
-   - Reading stops at the build's time limit too.
+   - Reading stops at the build's time limit too. Without a root the extractor could put anything in place
+     of its answer or of the code, so Weaver reads both only as regular files of a bounded size, and
+     never waits for one to be filled.
 4. **Mend and name the groups.** graphify groups the nodes before the trim, so a group that held
    together through `uuid.UUID` is left in pieces. The largest piece keeps the group, any other piece
    of ten or more nodes becomes a group, and a smaller one joins the group it has the most links with.

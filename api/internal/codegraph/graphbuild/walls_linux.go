@@ -74,13 +74,13 @@ func startWalled(cmd *exec.Cmd) (err error) {
 
 // refused are the system calls that the extractor may not make, nor anything it starts.
 var refused = []uint32{
-	// The container's network holds the database and the API. A pair of sockets that are linked
-	// to each other alone is another call, which Python's processes use.
+	// The container's network holds the database and the API. See also refuseCalls for pairs.
 	unix.SYS_SOCKET,
 	// It can open a socket without that call.
 	unix.SYS_IO_URING_SETUP,
 	// What they make has no process or file, and stays for the next extractor to read.
 	unix.SYS_SHMGET, unix.SYS_SEMGET, unix.SYS_MSGGET, unix.SYS_MQ_OPEN,
+	unix.SYS_ADD_KEY, unix.SYS_REQUEST_KEY, unix.SYS_KEYCTL,
 }
 
 // refuseCalls puts a filter on the calls of this thread, and of the processes it starts, for good.
@@ -94,7 +94,8 @@ func refuseCalls() error {
 	default:
 		return errors.New("no filter is known for " + runtime.GOARCH)
 	}
-	// The filter's data is the call's number, 4 bytes, and then the architecture it is of.
+	// The filter's data is the call's number, 4 bytes, the architecture it is of, 4 bytes, where it
+	// was made, 8 bytes, and its arguments.
 	load := func(offset uint32) unix.SockFilter {
 		return unix.SockFilter{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, K: offset}
 	}
@@ -114,7 +115,15 @@ func refuseCalls() error {
 	for _, call := range refused {
 		filter = append(filter, when(unix.BPF_JEQ, call, 0, 1), no)
 	}
-	filter = append(filter, answer(unix.SECCOMP_RET_ALLOW))
+	// Python's processes use pairs of sockets. Those of a stream reach each other alone, but one of
+	// datagrams can also send to any socket of the network that has an abstract name.
+	const family, kind, kindBits = 16, 24, 0xf // the first two arguments, 8 bytes each; the rest of kind is flags
+	filter = append(filter,
+		when(unix.BPF_JEQ, unix.SYS_SOCKETPAIR, 0, 7),
+		load(family), when(unix.BPF_JEQ, unix.AF_UNIX, 1, 0), no,
+		load(kind), unix.SockFilter{Code: unix.BPF_ALU | unix.BPF_AND | unix.BPF_K, K: kindBits},
+		when(unix.BPF_JEQ, unix.SOCK_STREAM, 1, 0), no,
+		answer(unix.SECCOMP_RET_ALLOW))
 
 	// Without this only root may set a filter. No program can give more rights from here on.
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {

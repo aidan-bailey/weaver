@@ -12,14 +12,14 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-
-	"github.com/aidan-bailey/weaver/internal/codegraph"
 )
 
 const canExtract = true
 
+const withoutWaiting = syscall.O_NONBLOCK
+
 // extract runs graphify on the code in w, ends whatever it leaves running and opens its answer.
-func (b *Builder) extract(ctx context.Context, w *work) (*os.File, error) {
+func (b *Builder) extract(ctx context.Context, w *work) (*madeFile, error) {
 	cmd, err := b.command(ctx, w.name)
 	if err != nil {
 		return nil, err
@@ -48,7 +48,11 @@ func (b *Builder) extract(ctx context.Context, w *work) (*os.File, error) {
 	case failed != nil:
 		return nil, fmt.Errorf("%w: %v: %s", ErrExtract, failed, printed)
 	}
-	return openGraph(w.out)
+	answer, err := openMade(w.out, "graphify-out/graph.json", maxGraphJSON)
+	if err != nil {
+		return nil, fmt.Errorf("opening graphify's answer: %w", err)
+	}
+	return answer, nil
 }
 
 // command is graphify's, for the work directory of that name. With a root it runs in it as
@@ -93,27 +97,4 @@ func startError(err error, rooted bool) error {
 		kind = ErrExtractorBlocked
 	}
 	return fmt.Errorf("%w: %v", kind, err)
-}
-
-// openGraph opens graphify's answer. The extractor may have written anything to its output
-// directory: a link that leads out of it, a pipe that nobody fills, a file without an end.
-func openGraph(out *os.Root) (*os.File, error) {
-	file, err := out.OpenFile("graphify-out/graph.json", os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, fmt.Errorf("%w: opening its answer: %v", ErrExtract, err)
-	}
-	info, err := file.Stat()
-	switch {
-	case err != nil:
-		err = fmt.Errorf("%w: its answer: %v", ErrExtract, err)
-	case !info.Mode().IsRegular():
-		err = fmt.Errorf("%w: its answer is not a regular file but %v", ErrExtract, info.Mode())
-	case info.Size() > maxGraphJSON:
-		err = fmt.Errorf("%w: graphify's answer has %d bytes", codegraph.ErrTooLarge, info.Size())
-	}
-	if err != nil {
-		file.Close()
-		return nil, err
-	}
-	return file, nil
 }

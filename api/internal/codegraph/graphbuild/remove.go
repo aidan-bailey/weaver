@@ -51,8 +51,7 @@ func removeOld(ctx context.Context, dir, prefix string, olderThan time.Duration)
 	})
 }
 
-// within calls f with dir, if there is one. Of an error it gives only the cause: the rest is
-// names, which are the extractor's and may be of any length.
+// within calls f with dir, if there is one. Of an error it gives only the cause.
 func within(dir string, f func(*os.Root) error) error {
 	root, err := os.OpenRoot(dir)
 	if err == nil {
@@ -61,10 +60,10 @@ func within(dir string, f func(*os.Root) error) error {
 	} else if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	for cause := errors.Unwrap(err); cause != nil; cause = errors.Unwrap(err) {
-		err = cause
+	if err == nil {
+		return nil
 	}
-	return err
+	return causeOf(err)
 }
 
 func removeAll(ctx context.Context, root *os.Root, name string) error {

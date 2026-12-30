@@ -86,32 +86,53 @@ func TestTryTheWalls(t *testing.T) {
 		t.Skip("run by TestBuild_WallsOfTheThread")
 	}
 	type try struct {
-		name       string
-		call       uintptr
-		a1, a2, a3 uintptr
+		name           string
+		call           uintptr
+		a1, a2, a3, a4 uintptr
+		remove         func(made uintptr) // what the call makes, and nothing else would
 	}
-	name := []byte("/weaver-queue\x00")
+	remove := func(call uintptr, args ...uintptr) func(uintptr) {
+		return func(made uintptr) {
+			args := append([]uintptr{made}, append(args, 0, 0)...)
+			if _, _, errno := syscall.Syscall(call, args[0], args[1], args[2]); errno != 0 {
+				t.Errorf("removing what call %d made: %v", call, errno)
+			}
+		}
+	}
+	name, pair := []byte("/weaver-queue\x00"), [2]int32{}
+	into := uintptr(unsafe.Pointer(&pair))
 	tries := []try{
-		{"inet", unix.SYS_SOCKET, unix.AF_INET, unix.SOCK_STREAM, 0},
-		{"inet6", unix.SYS_SOCKET, unix.AF_INET6, unix.SOCK_STREAM, 0},
-		{"netlink", unix.SYS_SOCKET, unix.AF_NETLINK, unix.SOCK_RAW, 0},
-		{"packet", unix.SYS_SOCKET, unix.AF_PACKET, unix.SOCK_RAW, 0},
-		{"unix", unix.SYS_SOCKET, unix.AF_UNIX, unix.SOCK_STREAM, 0},
-		{"io_uring", unix.SYS_IO_URING_SETUP, 1, 0, 0},
-		{"shmget", unix.SYS_SHMGET, 0, 4096, 0},
-		{"semget", unix.SYS_SEMGET, 0, 1, 0},
-		{"msgget", unix.SYS_MSGGET, 0, 0, 0},
-		{"mq_open", unix.SYS_MQ_OPEN, uintptr(unsafe.Pointer(&name[1])), 0, 0},
+		{name: "inet", call: unix.SYS_SOCKET, a1: unix.AF_INET, a2: unix.SOCK_STREAM},
+		{name: "inet6", call: unix.SYS_SOCKET, a1: unix.AF_INET6, a2: unix.SOCK_STREAM},
+		{name: "netlink", call: unix.SYS_SOCKET, a1: unix.AF_NETLINK, a2: unix.SOCK_RAW},
+		{name: "packet", call: unix.SYS_SOCKET, a1: unix.AF_PACKET, a2: unix.SOCK_RAW},
+		{name: "unix", call: unix.SYS_SOCKET, a1: unix.AF_UNIX, a2: unix.SOCK_STREAM},
+		{name: "datagram pair", call: unix.SYS_SOCKETPAIR, a1: unix.AF_UNIX, a2: unix.SOCK_DGRAM | unix.SOCK_CLOEXEC, a4: into},
+		{name: "inet pair", call: unix.SYS_SOCKETPAIR, a1: unix.AF_INET, a2: unix.SOCK_STREAM, a4: into},
+		{name: "io_uring", call: unix.SYS_IO_URING_SETUP, a1: 1},
+		{name: "shmget", call: unix.SYS_SHMGET, a2: 4096, remove: remove(unix.SYS_SHMCTL, unix.IPC_RMID)},
+		{name: "semget", call: unix.SYS_SEMGET, a2: 1, remove: remove(unix.SYS_SEMCTL, 0, unix.IPC_RMID)},
+		{name: "msgget", call: unix.SYS_MSGGET, remove: remove(unix.SYS_MSGCTL, unix.IPC_RMID)},
+		{name: "mq_open", call: unix.SYS_MQ_OPEN, a1: uintptr(unsafe.Pointer(&name[1]))},
+		{name: "add_key", call: unix.SYS_ADD_KEY},
+		{name: "request_key", call: unix.SYS_REQUEST_KEY},
+		{name: "keyctl", call: unix.SYS_KEYCTL, a1: 1 << 20}, // no such operation
 	}
 	if runtime.GOARCH == "amd64" {
-		tries = append(tries, try{"getpid of x32", 0x40000000 | unix.SYS_GETPID, 0, 0, 0})
+		tries = append(tries, try{name: "getpid of x32", call: 0x40000000 | unix.SYS_GETPID})
 	}
 	for _, c := range tries {
-		_, _, errno := syscall.Syscall(c.call, c.a1, c.a2, c.a3)
+		made, _, errno := syscall.Syscall6(c.call, c.a1, c.a2, c.a3, c.a4, 0, 0)
+		if errno == 0 && c.remove != nil {
+			c.remove(made)
+		}
 		fmt.Printf("TRIED %s: %v\n", c.name, errno)
 	}
-	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
-	fmt.Printf("TRIED a pair: %v %v\n", err == nil, len(pair))
+	fmt.Printf("TRIED all %d\n", len(tries))
+	for _, kind := range []int{unix.SOCK_STREAM, unix.SOCK_STREAM | unix.SOCK_CLOEXEC | unix.SOCK_NONBLOCK} {
+		_, err := unix.Socketpair(unix.AF_UNIX, kind, 0)
+		fmt.Printf("ALLOWED %v\n", err == nil)
+	}
 }
 
 // The walls that need no rights stand without a root as well: here, and in every CI run.
@@ -121,36 +142,33 @@ func TestBuild_WallsOfTheThread(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Without the walls, the calls fail for other reasons or not at all.
-	bare, err := exec.Command(self, "-test.run=^TestTryTheWalls$", "try-the-walls").Output()
-	if err != nil || !strings.Contains(string(bare), "TRIED inet: errno 0") || !strings.Contains(string(bare), "TRIED shmget: errno 0") {
+	bare, err := exec.Command(self, "-test.run=^TestTryTheWalls$", "try-the-walls").CombinedOutput()
+	if err != nil || strings.Contains(string(bare), "permission denied") {
 		t.Fatalf("without the walls: %v\n%s", err, bare)
+	}
+	for _, call := range []string{"inet", "datagram pair", "shmget", "semget", "msgget"} {
+		if !strings.Contains(string(bare), "TRIED "+call+": errno 0") {
+			t.Errorf("%s fails without the walls, so this shows nothing:\n%s", call, bare)
+		}
 	}
 	b := newBuilder(t, sample(t), script(t, "'"+self+"' '-test.run=^TestTryTheWalls$' try-the-walls\nexit 3\n"))
 	_, err = b.Build(context.Background(), uuid.New(), "commit")
 	if !errors.Is(err, ErrExtract) {
 		t.Fatalf("Build() error = %v, want ErrExtract", err)
 	}
-	refused, tried := 0, 0
+	refused := 0
 	for _, line := range strings.Split(err.Error(), "\n") {
-		_, line, ok := strings.Cut(line, "TRIED ")
-		if !ok {
-			continue
-		}
-		if line == "a pair: true 2" { // Python's own processes use one
-			continue
-		}
-		if tried++; strings.HasSuffix(line, ": permission denied") {
+		if _, line, ok := strings.Cut(line, "TRIED "); ok && strings.HasSuffix(line, ": permission denied") {
 			refused++
-		} else {
+		} else if ok && !strings.HasPrefix(line, "all ") {
 			t.Errorf("not refused: %s", line)
 		}
 	}
-	want := 10
-	if runtime.GOARCH == "amd64" {
-		want = 11
+	if refused < 15 || !strings.Contains(err.Error(), fmt.Sprintf("TRIED all %d\n", refused)) {
+		t.Errorf("%d calls refused, want all:\n%v", refused, err)
 	}
-	if tried != want || refused != want || !strings.Contains(err.Error(), "a pair: true 2") {
-		t.Errorf("%d calls tried and %d refused, want %d and %d, and a pair of sockets:\n%v", tried, refused, want, want, err)
+	if strings.Count(err.Error(), "ALLOWED true") != 2 { // Python's own processes use such pairs
+		t.Errorf("it can't make a pair of stream sockets:\n%v", err)
 	}
 	// The worker keeps its network, on whatever thread this runs.
 	for range 200 {
@@ -169,16 +187,16 @@ func TestBuild_WallsOfTheThread(t *testing.T) {
 }
 
 // inTheImage returns the extractor's root in the worker's image, where scripts/ask-code-graphs.sh
-// runs this test as the worker runs: as root, and as PID 1. There it never skips, or the script
-// would pass without a wall looked at.
+// runs this test as the worker runs: as root, and as PID 1. There it never skips, whatever else is
+// wrong, or the script would pass without a wall looked at.
 func inTheImage(t *testing.T) string {
 	t.Helper()
-	if os.Getpid() != 1 {
+	root := os.Getenv("GRAPHIFY_ROOT")
+	if root == "" && os.Getpid() != 1 {
 		t.Skip("needs the worker's image: run make test-code-graph-walls")
 	}
-	root := os.Getenv("GRAPHIFY_ROOT")
-	if os.Geteuid() != 0 || root == "" {
-		t.Fatalf("user %d, GRAPHIFY_ROOT %q; want root and the extractor's root", os.Geteuid(), root)
+	if root == "" || os.Geteuid() != 0 || os.Getpid() != 1 {
+		t.Fatalf("GRAPHIFY_ROOT %q, user %d, PID %d; want the extractor's root, 0 and 1", root, os.Geteuid(), os.Getpid())
 	}
 	return root
 }
@@ -237,7 +255,7 @@ def call(*args):
     if libc.syscall(*args) < 0:
         raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()))
 x86 = platform.machine() == "x86_64"
-shmget, semget, msgget, mq_open = (29, 64, 68, 240) if x86 else (194, 190, 186, 180)
+shmget, semget, msgget, mq_open, add_key = (29, 64, 68, 240, 248) if x86 else (194, 190, 186, 180, 217)
 def getpid_of_i386():
     page = mmap.mmap(-1, 4096, prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC)
     page.write(b"\x53\xb8\x14\x00\x00\x00\xcd\x80\x5b\xc3")  # push rbx; eax = 20; int 0x80; pop rbx; ret
@@ -261,13 +279,18 @@ print("SEEN " + json.dumps({
         "AF_INET6": refused(socket.socket, socket.AF_INET6, socket.SOCK_STREAM),
         "AF_NETLINK": refused(socket.socket, socket.AF_NETLINK, socket.SOCK_RAW),
         "AF_PACKET": refused(socket.socket, socket.AF_PACKET, socket.SOCK_RAW),
+        "a datagram pair": refused(socket.socketpair, socket.AF_UNIX, socket.SOCK_DGRAM),
         "io_uring": refused(call, 425, 1, None),
         "shmget": refused(call, shmget, 0, 4096, 0o1600),
         "semget": refused(call, semget, 0, 1, 0o1600),
         "msgget": refused(call, msgget, 0, 0o1600),
         "mq_open": refused(call, mq_open, b"q", os.O_CREAT | os.O_RDWR, 0o600, None),
+        "add_key": refused(call, add_key, b"user", b"weaver", b"code", 4, -4),
+        "request_key": refused(call, add_key + 1, b"user", b"weaver", None, 0),
+        "keyctl": refused(call, add_key + 2, 0, -4, 1),
         "a call of 32-bit x86": refused(getpid_of_i386) if x86 else "Permission denied",
     },
+    "pair": len(socket.socketpair()),
     "read": len(open(code + "/.graphifyignore").read()) > 0 and len(open(code + "/web/src/orders.ts").read()) > 0,
 }))
 sys.exit(3)
@@ -287,6 +310,7 @@ sys.exit(3)
 		Directory, Code                  string
 		Root, Works, Writable            []string
 		Proc, Read                       bool
+		Pair                             int
 		Refused                          map[string]string
 	}
 	if err := json.Unmarshal([]byte(text), &seen); err != nil {
@@ -313,12 +337,16 @@ sys.exit(3)
 		t.Errorf("it may have %v processes, want 2048", seen.Processes)
 	}
 	for act, answer := range seen.Refused {
-		if answer != "Permission denied" && answer != "Operation not permitted" {
-			t.Errorf("%s: %s", act, answer)
+		want := "Permission denied" // Docker's own filter, which an install may not have, says otherwise
+		if act == "to be root" || act == "a root of its own" {
+			want = "Operation not permitted"
+		}
+		if answer != want {
+			t.Errorf("%s: %s, want %s", act, answer, want)
 		}
 	}
-	if !seen.Read || len(seen.Refused) != 16 {
-		t.Errorf("it read the code: %v; %d acts tried, want 16", seen.Read, len(seen.Refused))
+	if !seen.Read || seen.Pair != 2 || len(seen.Refused) != 20 {
+		t.Errorf("it read the code: %v; a pair of %d sockets; %d acts tried, want 20", seen.Read, seen.Pair, len(seen.Refused))
 	}
 	nothingIsLeft(t, root)
 }

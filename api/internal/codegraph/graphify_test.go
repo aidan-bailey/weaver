@@ -470,6 +470,20 @@ func (o *opened) Open(name string) (fs.File, error) {
 	return o.FS.Open(name)
 }
 
+// A file of the code that is gone leaves the graph without its comments. One that can't be read is
+// no longer the file that was exported.
+func TestFromGraphify_CodeThatCannotBeRead(t *testing.T) {
+	nodes := []map[string]any{node("a", "a()", "a.ts", "L2")}
+	g, err := FromGraphify(bytes.NewReader(graphJSON(t, nodes, nil)), unreadable{}, []string{"a.ts"})
+	if g != nil || !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("FromGraphify() = %v, %v; want fs.ErrPermission", g, err)
+	}
+}
+
+type unreadable struct{}
+
+func (unreadable) Open(string) (fs.File, error) { return nil, fs.ErrPermission }
+
 func TestFromGraphify_Reads(t *testing.T) {
 	code := &opened{FS: fstest.MapFS{
 		"a.ts":      {Data: []byte("// One.\nfunction a() {}\n// Two.\nfunction b() {}\n")},
@@ -677,6 +691,16 @@ func TestFromGraphify_TooLarge(t *testing.T) {
 		})
 	}
 
+	// A slice of its words takes 8 times the bytes of a docstring made for it.
+	t.Run("one docstring", func(t *testing.T) {
+		for length, want := range map[int]error{900_000: nil, 2_200_000: ErrTooLarge} {
+			nodes := []map[string]any{{"id": "r", "file_type": "rationale", "label": strings.Repeat("a ", length/2)}}
+			if _, err := FromGraphify(bytes.NewReader(graphJSON(t, nodes, nil)), fstest.MapFS{}, nil); !errors.Is(err, want) {
+				t.Errorf("of %d bytes: %v, want %v", length, err, want)
+			}
+		}
+	})
+
 	// What no stored graph could hold is refused before its comments and groups are made.
 	t.Run("what can't be stored", func(t *testing.T) {
 		sample, files := sampleJSON(t), sampleFiles(t)
@@ -714,8 +738,9 @@ func TestFromGraphify_TooLarge(t *testing.T) {
 
 	// Weaver's own graph.json at commit 34fe02eb: 15,949 nodes; 89,896 links, 1,510 of them
 	// dispatches; 17,472 words that take 716 KB, 253 KB of labels and 132 KB of joined names; and
-	// no value over 5 KB.
-	if l := graphifyLimits; l.nodes < 25*15_949 || l.links < 25*(89_896+1_510) || l.text < 25*(715_985+17_472*wordCost+253_098+131_533) || l.value < 25*5_000 {
+	// no value over 5 KB, and none over 15 KB in Loom's. A docstring is cut into words, at 16 bytes for each, before it is
+	// counted: so one value may not be large either.
+	if l := graphifyLimits; l.nodes < 25*15_949 || l.links < 25*(89_896+1_510) || l.text < 25*(715_985+17_472*wordCost+253_098+131_533) || l.value < 25*15_000 || l.value > 1<<20 {
 		t.Errorf("the limits are %+v, want room for 25 times Weaver's own", l)
 	}
 }

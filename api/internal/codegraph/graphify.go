@@ -256,7 +256,7 @@ type extractionLimits struct {
 	nodes  int // in the file, kept or not
 	links  int // in the file, kept or not, and those that addLinks makes of dispatches
 	text   int // bytes of words, at wordCost more for each, of labels, docstrings and joined names
-	value  int // bytes of the file that one value may take, since the decoder holds it whole
+	value  int // bytes of the file that one value may take, since the decoder holds it whole, and more of a docstring's words
 	stored int // bytes of the graph's text as Encode writes it, looked at before groups are made
 }
 
@@ -264,7 +264,7 @@ type extractionLimits struct {
 const wordCost = 32
 
 // graphifyLimits are for a worker of 1 GB. They have room for 25 times Weaver's own graph.
-var graphifyLimits = extractionLimits{nodes: 400_000, links: 2_300_000, text: 40 << 20, value: 8 << 20, stored: maxStoredBytes}
+var graphifyLimits = extractionLimits{nodes: 400_000, links: 2_300_000, text: 40 << 20, value: 1 << 20, stored: maxStoredBytes}
 
 // Longer IDs and relations are left out with their node or link: every answer repeats them. In
 // bytes; the longest in real graphs have 120 and 14.

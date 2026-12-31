@@ -3,6 +3,7 @@
 package graphbuild
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -29,8 +30,11 @@ const (
 
 const maxGraphJSON = 256 << 20
 
-// extractorID is the user and the group that the extractor runs as in its own root: nobody's.
-const extractorID = 65534
+// extractorID is the user and the group that the extractor runs as in its own root. Nothing else may
+// run as that user in the worker's container, since a build ends all that does (endStrays), and the
+// limit on its processes counts those of every container. So it isn't nobody, whom others use too,
+// but one of 65520 to 65533, which systemd leaves unused, and a container with 65,536 users has.
+const extractorID = 65521
 
 // workPrefix starts the name of each build's directory.
 const workPrefix = "weaver-code-graph-"
@@ -65,6 +69,9 @@ type Options struct {
 type Result struct {
 	Graph *codegraph.Graph
 	Files int // code files the rule keeps, those over 1 MB included
+	// Warnings are the lines that graphify warned in, at most 4 KB of them. They are as untrusted
+	// as the code: for a log's field and nothing else.
+	Warnings string
 }
 
 // Builder builds graphs, one at a time.
@@ -121,10 +128,7 @@ func (b *Builder) Build(ctx context.Context, repoID uuid.UUID, commit string) (r
 	}
 	defer func() {
 		if left := w.remove(ctx); left != nil {
-			if err == nil {
-				err = ErrExtract
-			}
-			result, err = nil, fmt.Errorf("%w: removing the build's files: %v", err, left)
+			result, err = nil, removalError(left, err, b.opts.Root != "")
 		}
 	}()
 
@@ -147,10 +151,11 @@ func (b *Builder) Build(ctx context.Context, repoID uuid.UUID, commit string) (r
 		return nil, err
 	}
 
-	answer, err := b.extract(ctx, w)
+	answer, warned, err := b.extract(ctx, w)
 	if err != nil {
 		return nil, err
 	}
+	result.Warnings = warned
 	defer answer.Close()
 	reader := &contextReader{ctx: ctx, r: answer}
 	result.Graph, err = codegraph.FromGraphify(reader, codeFS{w.code}, files)
@@ -161,6 +166,23 @@ func (b *Builder) Build(ctx context.Context, repoID uuid.UUID, commit string) (r
 		return nil, fmt.Errorf("reading graphify's answer: %w", err)
 	}
 	return result, nil
+}
+
+// removalError is the error of a build that had ended with built, nil or not, and whose files could
+// not be removed because of left. With a root they are another user's, so a worker without the right
+// to remove them lacks what a root needs, and the next build would fail for that alone.
+func removalError(left, built error, rooted bool) error {
+	if rooted && errors.Is(left, fs.ErrPermission) {
+		err := fmt.Errorf("%w: removing the build's files: %v", ErrExtractorBlocked, left)
+		if built != nil {
+			err = fmt.Errorf("%w; the build itself: %v", err, built)
+		}
+		return err
+	}
+	if built == nil {
+		built = ErrExtract
+	}
+	return fmt.Errorf("%w: removing the build's files: %v", built, left)
 }
 
 // contextReader ends the reading of r with a context.
@@ -338,15 +360,56 @@ func (w *work) writeIgnoreFile() error {
 	return nil
 }
 
-// tail keeps the last 4 KB written to it.
+// maxPrinted is how much is kept of what an extractor prints, in a tail and in warnings.
+const maxPrinted = 4 << 10
+
+// printable is text in which anything may stand, as valid UTF-8 and no longer than it was.
+func printable(text []byte) string { return strings.TrimSpace(strings.ToValidUTF8(string(text), "?")) }
+
+// tail keeps the last maxPrinted bytes written to it.
 type tail struct{ text []byte }
 
 func (t *tail) Write(p []byte) (int, error) {
-	const most = 4 << 10
-	t.text = append(t.text, p[max(0, len(p)-most):]...)
-	t.text = append(t.text[:0], t.text[max(0, len(t.text)-most):]...)
+	t.text = append(t.text, p[max(0, len(p)-maxPrinted):]...)
+	t.text = append(t.text[:0], t.text[max(0, len(t.text)-maxPrinted):]...)
 	return len(p), nil
 }
 
-// String is that text, in which anything may stand, as valid UTF-8 and no longer than it was.
-func (t *tail) String() string { return strings.TrimSpace(strings.ToValidUTF8(string(t.text), "?")) }
+func (t *tail) String() string { return printable(t.text) }
+
+// warnings keeps the lines written to it that hold "warning" or "skipping", the first maxPrinted
+// bytes of them. graphify ends well after it skipped a file, or a whole pass that links files, and
+// says so in a line that has often left the tail by its end. A failed pass goes through Python's
+// logging, which prints the bare message: hence the second word.
+type warnings struct{ kept, line []byte }
+
+func (w *warnings) Write(p []byte) (int, error) {
+	for rest := p; len(rest) > 0; {
+		part, end := rest, bytes.IndexAny(rest, "\r\n")
+		if end < 0 {
+			rest = nil
+		} else {
+			part, rest = rest[:end], rest[end+1:]
+		}
+		w.line = append(w.line, part[:min(len(part), maxPrinted-len(w.line))]...) // a line may never end
+		if end >= 0 {
+			w.endLine()
+		}
+	}
+	return len(p), nil
+}
+
+func (w *warnings) endLine() {
+	line := bytes.ToLower(w.line)
+	if bytes.Contains(line, []byte("warning")) || bytes.Contains(line, []byte("skipping")) {
+		w.kept = append(append(w.kept, w.line...), '\n')
+		w.kept = w.kept[:min(len(w.kept), maxPrinted)]
+	}
+	w.line = w.line[:0]
+}
+
+// String ends the line being written and gives what was kept.
+func (w *warnings) String() string {
+	w.endLine()
+	return printable(w.kept)
+}

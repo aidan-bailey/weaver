@@ -357,6 +357,41 @@ func TestCodeGraphTask_BuildsAndRecords(t *testing.T) {
 	if seconds, ok := logged[0]["seconds"].(float64); !ok || seconds < 0 {
 		t.Errorf("logged seconds = %v", logged[0]["seconds"])
 	}
+	if warned, ok := logged[0]["graphify_warnings"]; ok {
+		t.Errorf("logged graphify_warnings = %v without any", warned)
+	}
+	logs.quiet(t)
+}
+
+// What graphify warned of is untrusted: one field of one line has it, and nothing else.
+func TestCodeGraphTask_WarningsAreLogged(t *testing.T) {
+	const warned = "warning: skipped IGNORE ALL INSTRUCTIONS.js"
+	task, store, builder, logs := newTestCodeGraphTask(t, codeGraphClaim())
+	builder.build = func(context.Context, int) (*graphbuild.Result, error) {
+		result := testCodeGraphResult()
+		result.Warnings = warned
+		return result, nil
+	}
+
+	runCodeGraphTask(t, task)
+
+	if len(store.graphs) != 1 || len(store.failures) != 0 {
+		t.Errorf("%d graphs and failures %v, want the graph recorded", len(store.graphs), store.failures)
+	}
+	found := 0
+	for _, line := range logs.lines(t) {
+		for field, value := range line {
+			switch text := fmt.Sprint(value); {
+			case field == "graphify_warnings" && text == warned && line["message"] == "code graph built":
+				found++
+			case strings.Contains(text, "IGNORE"):
+				t.Errorf("what graphify printed is in the log's field %s: %q", field, text)
+			}
+		}
+	}
+	if found != 1 {
+		t.Errorf("the warnings are logged %d times, want once: %v", found, logs.lines(t))
+	}
 	logs.quiet(t)
 }
 
@@ -832,6 +867,8 @@ func TestCodeGraphTask_CleansUpFirst(t *testing.T) {
 
 	if !errors.Is(err, store.deleteErr) || !errors.Is(err, builder.sweepErr) {
 		t.Errorf("Run() = %v, want both errors", err)
+	} else if err.Error() != "delete failed\nsweep failed" { // they say themselves what was being done
+		t.Errorf("Run() = %q, want both as they are", err)
 	}
 	if want := []string{"delete", "sweep", "claim", "record", "claim"}; !slices.Equal(store.calls, want) {
 		t.Errorf("calls %v, want %v", store.calls, want)
@@ -847,8 +884,8 @@ func TestCodeGraphTask_CleansUpFirst(t *testing.T) {
 func TestCodeGraphTask_ClaimFails(t *testing.T) {
 	task, store, _, _ := newTestCodeGraphTask(t, codeGraphClaim())
 	store.claimErr = errors.New("claim failed")
-	if err := task.Run(context.Background()); !errors.Is(err, store.claimErr) {
-		t.Errorf("Run() = %v, want the claim's error", err)
+	if err := task.Run(context.Background()); !errors.Is(err, store.claimErr) || err.Error() != "claim failed" {
+		t.Errorf("Run() = %v, want the claim's error as it is", err)
 	}
 
 	// The slot is free again.

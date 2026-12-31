@@ -29,7 +29,7 @@ func TestCheckRoot(t *testing.T) {
 	}{
 		{0, 1, nil},
 		{0, 7, ErrExtractorBlocked},     // what leaves the extractor's group is another process's child
-		{65534, 1, ErrExtractorBlocked}, // the worker's own processes are the extractor's user's
+		{65521, 1, ErrExtractorBlocked}, // the worker's own processes are the extractor's user's
 		{1000, 1, ErrExtractorBlocked},
 	} {
 		if err := checkRoot(tt.uid, tt.pid); !errors.Is(err, tt.want) {
@@ -188,7 +188,8 @@ func TestBuild_WallsOfTheThread(t *testing.T) {
 
 // inTheImage returns the extractor's root in the worker's image, where scripts/ask-code-graphs.sh
 // runs this test as the worker runs: as root, and as PID 1. There it never skips, whatever else is
-// wrong, or the script would pass without a wall looked at.
+// wrong, or the script would pass without a wall looked at. The code for a root runs only there, so
+// that a plain go test covers less than 80% of this package.
 func inTheImage(t *testing.T) string {
 	t.Helper()
 	root := os.Getenv("GRAPHIFY_ROOT")
@@ -316,9 +317,9 @@ sys.exit(3)
 	if err := json.Unmarshal([]byte(text), &seen); err != nil {
 		t.Fatal(err)
 	}
-	nobody := []int{65534, 65534, 65534}
-	if !slices.Equal(seen.Users, nobody) || !slices.Equal(seen.Groups, nobody) || len(seen.Others) != 0 {
-		t.Errorf("it runs as users %v, groups %v and %v beside them; want 65534 alone", seen.Users, seen.Groups, seen.Others)
+	own := []int{65521, 65521, 65521}
+	if !slices.Equal(seen.Users, own) || !slices.Equal(seen.Groups, own) || len(seen.Others) != 0 {
+		t.Errorf("it runs as users %v, groups %v and %v beside them; want 65521 alone", seen.Users, seen.Groups, seen.Others)
 	}
 	work := seen.Directory
 	if !strings.HasPrefix(work, "/work/"+workPrefix) || seen.Code != work+"/repo" || len(seen.Works) != 1 {

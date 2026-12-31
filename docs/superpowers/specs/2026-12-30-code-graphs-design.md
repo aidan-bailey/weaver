@@ -141,7 +141,7 @@ MCP server.
   Alpine, about 120 MB, with a memory limit of 512 MB.
 - Every user in a container that mounts the mirrors can read them (`mirrorDirMode` in
   `api/internal/vcs/gitmirror/gitmirror.go`), because Serena reads them as another user. So running
-  the extractor as `nobody` is not enough on its own: it could read every other repository.
+  the extractor as another user is not enough on its own: it could read every other repository.
 - The code viewer opens a branch or a tag, not a commit.
 - `api/CLAUDE.md` and `web/CLAUDE.md` are within 260 bytes of their size limits.
 - The full MCP tool set takes 29,140 of the 29,200 bytes `maxDefinitionBytes` allows.
@@ -183,7 +183,7 @@ Docker's default rights)
 
 | | Approach | Trade-off |
 |---|---|---|
-| **Picked** (my call) | A root directory of its own inside the worker's image, entered with `chroot` as `nobody` | It sees Python, graphify and the exported files, and nothing else: no mirror, key file, `/proc` or shell. The rest of the image, git included, stays as it is. All three graphs came out as before, byte for byte. It adds 269 MB on disk. |
+| **Picked** (my call) | A root directory of its own inside the worker's image, entered with `chroot` as a user of its own (65521) | It sees Python, graphify and the exported files, and nothing else: no mirror, key file, `/proc` or shell. The rest of the image, git included, stays as it is. All three graphs came out as before, byte for byte. It adds 269 MB on disk. |
 | Rejected | `nobody` in the worker's own file system | Simpler, but every mirror is readable from there. |
 | Rejected | The worker's image moves from Alpine to Debian | One directory fewer, but the worker's git goes from 2.45 back to 2.39, and the mirrors stay readable. |
 
@@ -238,10 +238,11 @@ wanted.
 2. **Extract.** The worker runs `graphify` on that directory, in its own process group.
    - Its environment is built from scratch: a path, a temporary home and a locale. No secret of the
      worker's is in it.
-   - With `GRAPHIFY_ROOT` set, as in the worker's image, it runs as `nobody` inside that directory
-     (`SysProcAttr` with `Chroot`, `Credential` and `Setpgid`), and the export is written there. Its
-     work directory has mode 0755 there, since `nobody` has to enter it, and 0700 without a root, where
-     other users share the temporary directory.
+   - With `GRAPHIFY_ROOT` set, as in the worker's image, it runs as a user of its own (65521) inside that
+     directory (`SysProcAttr` with `Chroot`, `Credential` and `Setpgid`), and the export is written there.
+     Its work directory has mode 0755 there, since that user has to enter it, and 0700 without a root,
+     where other users share the temporary directory. It is not `nobody`: others run as that one, and a
+     build ends whatever runs as its user in the worker's container.
    - It has no network, with a root or without. The worker reaches NATS and FalkorDB, which take no
      password in `docker-compose.yml`: code that broke into graphify could publish events there, read
      the agents' memories and send a private repository out. A seccomp filter refuses it every socket but
@@ -257,16 +258,16 @@ wanted.
      running outside the directory. Docker's default rights allow it. A container that drops
      `SYS_CHROOT`, `SETUID`, `SETGID` or `CHOWN` doesn't, and one that drops `KILL` could not end a build
      that runs too long. The worker must also be root and PID 1 in its container, which it looks at before
-     anything else: only then is every process of `nobody` it sees an extractor's.
+     anything else: only then is every process of the extractor's user it sees an extractor's.
    - Without `GRAPHIFY_ROOT` (an install without Docker) it runs as the worker's own user, with the
      clean environment.
    - It is the first process the kernel kills when memory runs out, as git is today. It has no
      `/proc`, so the worker writes its `oom_score_adj` from outside, right after the start.
    - It has `CODE_GRAPH_TIMEOUT` (5 minutes), after which the whole group is killed.
    - Nothing of it outlives the build, or it could read the next repository's code. The group is killed
-     after a normal end too. With a root so is what left the group: a thread of the worker takes
-     `nobody`'s rights and sends one signal to all that `nobody` runs, which no fork escapes, and the
-     worker, PID 1, reaps them. `nobody` may have 2,048 processes, so that they can't fill the container
+     after a normal end too. With a root so is what left the group: a thread of the worker takes that
+     user's rights and sends one signal to all that it runs, which no fork escapes, and the worker,
+     PID 1, reaps them. The user may have 2,048 processes, so that they can't fill the container
      before that. The root's `/dev/shm` is emptied with the work directory. Before it writes any code,
      each build with a root does all of this again, for what a crash left.
    - What it leaves is removed a level at a time, with a few megabytes of memory: a deep enough tree
@@ -594,8 +595,8 @@ the fixture again, and ask the questions again.
    otherwise have a tab that leads to "off".
 4. **Only a system administrator can switch it**, as with code intelligence, because it runs a
    parser over the repository's code on the server.
-5. **The extractor runs in a root directory of its own, as `nobody`, with a clean environment.** As
-   `nobody` alone it could read the copies of every other repository.
+5. **The extractor runs in a root directory of its own, as a user of its own (65521), with a clean
+   environment.** As another user alone it could read the copies of every other repository.
 6. **The worker's image grows to roughly 470 MB**: 269 MB more on disk, most of it Python and the
    parsers for some thirty languages.
 7. **Small groups are not drawn in a big graph**, only counted and still found by search.
@@ -665,7 +666,11 @@ What gave the results above. They are a start, not a contract.
 - **Project files, written only to resolve imports:** `go.mod package.json pnpm-workspace.yaml
   tsconfig*.json jsconfig.json Cargo.toml`
 - **Directories left out, at any depth and in any case:** `vendor node_modules third_party
-  bower_components test tests __tests__ testdata __mocks__ e2e fixtures dist build target`
+  bower_components test tests __tests__ testdata __mocks__ e2e fixtures dist build target`, and those
+  that graphify itself never reads: `venv .venv site-packages lib64 __pycache__ .pytest_cache
+  .mypy_cache .ruff_cache .tox .nox .eggs graphify-out .graphify lcov-report visual-tests visual-test
+  __snapshots__ storybook-static dist-protected .next .nuxt .turbo .angular .idea .cache .parcel-cache
+  .svelte-kit .terraform .serverless .obsidian .smart-env .worktrees`
 - **Files left out:** `*_test.go`, `*_test.py`, `test_*.py`, `conftest.py`, `*.min.js`, `*.d.ts`, and
   `.test.`, `.spec.` or `.stories.` before a JavaScript or TypeScript extension.
 - **Splitting into words:** `[A-Z]{2,}(?=s(?![A-Za-z]))|[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+`,

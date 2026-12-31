@@ -35,17 +35,19 @@ func openMade(root *os.Root, name string, most int64) (*madeFile, error) {
 		file.Close()
 		return nil, err
 	}
-	return &madeFile{Reader: io.LimitReader(file, most), file: file}, nil
+	return &madeFile{Reader: io.LimitReader(file, most), file: file, info: info}, nil
 }
 
 // madeFile is an open file that ends where openMade says. It doesn't offer the file's other ways
-// to be read, which know no end.
+// to be read, which know no end, and says of the file what openMade checked: one that has grown
+// since would have its reader take memory for its new size.
 type madeFile struct {
 	io.Reader
 	file *os.File
+	info fs.FileInfo
 }
 
-func (m *madeFile) Stat() (fs.FileInfo, error) { return m.file.Stat() }
+func (m *madeFile) Stat() (fs.FileInfo, error) { return m.info, nil }
 
 func (m *madeFile) Close() error { return m.file.Close() }
 

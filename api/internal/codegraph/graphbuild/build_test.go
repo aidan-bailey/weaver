@@ -5,6 +5,8 @@ package graphbuild
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -456,6 +458,86 @@ func TestSweep(t *testing.T) {
 				t.Errorf("Sweep() left %v, want %v", left, want)
 			}
 		})
+	}
+}
+
+func TestRemovalError(t *testing.T) {
+	for _, refused := range []error{syscall.EPERM, syscall.EACCES} {
+		for _, built := range []error{nil, fmt.Errorf("%w: exit status 3", ErrExtract), fmt.Errorf("running graphify: %w", context.DeadlineExceeded)} {
+			for _, rooted := range []bool{true, false} {
+				err := removalError(refused, built, rooted)
+				want := ErrExtract
+				switch {
+				case rooted:
+					want = ErrExtractorBlocked
+				case built != nil:
+					want = errors.Unwrap(built)
+				}
+				for _, kind := range []error{ErrExtractorBlocked, ErrExtract, context.DeadlineExceeded} {
+					if got := errors.Is(err, kind); got != (kind == want) {
+						t.Errorf("%v after %v, rooted %v: is %q = %v, want only %q", refused, built, rooted, kind, got, want)
+					}
+				}
+				if !strings.Contains(err.Error(), refused.Error()) || (built != nil && !strings.Contains(err.Error(), built.Error())) {
+					t.Errorf("%q does not hold both reasons, %q and %q", err, refused, built)
+				}
+			}
+		}
+	}
+	// What is no matter of rights stays the build's own error.
+	if err := removalError(syscall.EIO, nil, true); !errors.Is(err, ErrExtract) || errors.Is(err, ErrExtractorBlocked) {
+		t.Errorf("a disk that fails: %v, want ErrExtract alone", err)
+	}
+}
+
+// graphify ends well although it skipped files, or a whole pass that links them.
+func TestBuild_Warnings(t *testing.T) {
+	const notes = `i=0; while [ $i -lt 200 ]; do echo "  note: node order_$i was extracted twice"; i=$((i+1)); done` + "\n"
+	for name, tt := range map[string]struct{ script, want string }{
+		"a skipped file, long before the end": {
+			"echo '  warning: skipped web/a.js (recursion limit exceeded)' >&2\n" + notes, "warning: skipped web/a.js (recursion limit exceeded)"},
+		"a pass that failed": {
+			"echo 'Go type-reference resolution failed, skipping: boom' >&2\n" + notes, "Go type-reference resolution failed, skipping: boom"},
+		"two, on both outputs":       {"echo Warning: one\n" + notes + "echo SKIPPING two >&2\n", "Warning: one\nSKIPPING two"},
+		"what is no text":            {"printf 'warning: a\\377b\\n'\n", "warning: a?b"},
+		"progress and notes alone":   {"printf ' 50%%\\r100%%\\n'\n" + notes, ""},
+		"progress before it":         {"printf ' 50%%\\r100%%\\rwarning: one\\n'\n", "warning: one"},
+		"one without an end of line": {"printf 'warning: one'\n", "warning: one"},
+		"several MB without an end": {
+			"printf 'warning: '; head -c 5000000 /dev/zero | tr '\\0' x\n", "warning: " + strings.Repeat("x", 4<<10-len("warning: "))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := build(t, newBuilder(t, sample(t), script(t, tt.script+writeSample(t))))
+			if got.Warnings != tt.want {
+				t.Errorf("Warnings = %d bytes, %.200q; want %.200q", len(got.Warnings), got.Warnings, tt.want)
+			}
+		})
+	}
+}
+
+func TestWarnings_KeepsTheFirstAndHoldsLittle(t *testing.T) {
+	var w warnings
+	write := func(text string) {
+		if n, err := io.WriteString(&w, text); n != len(text) || err != nil {
+			t.Fatalf("Write() = %d, %v; want all %d bytes", n, err, len(text))
+		}
+	}
+	for _, part := range []string{"note\nwar", "nin", "g: the first\nno", "te\n"} { // as a pipe may cut them
+		write(part)
+	}
+	for range 200 {
+		write("warning: another " + strings.Repeat("y", 50) + "\n")
+	}
+	for range 200 {
+		write(strings.Repeat("x", 32<<10))
+	}
+	if held := cap(w.kept) + cap(w.line); held > 32<<10 {
+		t.Errorf("it holds %d bytes", held)
+	}
+	write("warning: the last\n")
+	text := w.String()
+	if !strings.HasPrefix(text, "warning: the first\nwarning: another ") || len(text) > 4<<10 || len(text) < 3<<10 || strings.Contains(text, "the last") {
+		t.Errorf("kept %d bytes: %.80q", len(text), text)
 	}
 }
 

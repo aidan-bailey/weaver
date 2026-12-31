@@ -11,4 +11,6 @@ const withoutWaiting = 0
 
 func enterRoot() error { return ErrExtractorMissing }
 
-func (b *Builder) extract(context.Context, *work) (*madeFile, error) { return nil, ErrExtractorMissing }
+func (b *Builder) extract(context.Context, *work) (*madeFile, string, error) {
+	return nil, "", ErrExtractorMissing
+}

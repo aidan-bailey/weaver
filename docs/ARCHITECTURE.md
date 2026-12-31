@@ -988,8 +988,8 @@ stored form; no database and no HTTP, and its `CLAUDE.md` holds the rules),
   Python, graphify and the C libraries, with no shell, under `/opt/graphify`, and sets
   `GRAPHIFY_ROOT` to it. It parses code that nobody reviewed, so:
   - Its environment is built from scratch: `PATH`, `HOME` and `LANG`, and no secret of the worker's.
-  - With a root it runs inside it (`chroot`) as 65534:65534. There is no mirror, key file, `/proc`
-    or shell in there, only its own work directory with the exported code.
+  - With a root it runs inside it (`chroot`) as a user of its own (65521). There is no mirror, key
+    file, `/proc` or shell in there, only its own work directory with the exported code.
   - On Linux a seccomp filter (`api/internal/codegraph/graphbuild/walls_linux.go`) refuses it every
     socket but connected pairs of stream sockets, which reach nothing but each other, so it has no
     network. It also refuses it System V and POSIX message objects, the kernel's keys and the calls

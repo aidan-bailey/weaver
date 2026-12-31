@@ -88,7 +88,7 @@ func (t *CodeGraphTask) Run(ctx context.Context) error {
 	}
 	var errs []error
 	if _, err := t.store.DeleteUnwanted(ctx); err != nil {
-		errs = append(errs, fmt.Errorf("deleting unwanted code graphs: %w", err))
+		errs = append(errs, err) // the store's errors say what it was doing
 	}
 	sweepCtx, cancel := context.WithTimeout(ctx, codeGraphSweepBudget)
 	defer cancel()
@@ -100,7 +100,7 @@ func (t *CodeGraphTask) Run(ctx context.Context) error {
 	}
 	claim, err := t.claim()
 	if err != nil {
-		errs = append(errs, fmt.Errorf("claiming due code graph: %w", err))
+		errs = append(errs, err)
 	}
 	if claim == nil {
 		t.give()
@@ -186,10 +186,11 @@ func (t *CodeGraphTask) claimNext() *model.CodeGraphClaim {
 	return claim
 }
 
-// builtCodeGraph is a graph as it is stored, with the sizes the log tells.
+// builtCodeGraph is a graph as it is stored, with what the log tells beside it.
 type builtCodeGraph struct {
 	model.CodeGraphBuild
 	nodes, links int
+	warnings     string // graphify's own words, which are untrusted
 }
 
 func (t *CodeGraphTask) buildAndRecord(claim *model.CodeGraphClaim, log zerolog.Logger) {
@@ -220,8 +221,12 @@ func (t *CodeGraphTask) buildAndRecord(claim *model.CodeGraphClaim, log zerolog.
 		// The claim has counted a failure, which stands, and the lease ends by itself.
 		log.Error().Err(recordErr).Msg("recording code graph result failed")
 	case err == nil:
-		log.Info().Int("nodes", built.nodes).Int("links", built.links).Int("files", built.Files).
-			Int("files_read", built.FilesRead).Float64("seconds", seconds).Msg("code graph built")
+		done := log.Info().Int("nodes", built.nodes).Int("links", built.links).Int("files", built.Files).
+			Int("files_read", built.FilesRead).Float64("seconds", seconds)
+		if built.warnings != "" { // this field and nowhere else, as with an error
+			done.Str("graphify_warnings", built.warnings)
+		}
+		done.Msg("code graph built")
 	}
 }
 
@@ -249,7 +254,7 @@ func (t *CodeGraphTask) build(claim *model.CodeGraphClaim) (built builtCodeGraph
 			Commit: claim.Commit, ExtractorVersion: codegraph.ExtractorVersion, FormatVersion: codegraph.FormatVersion,
 			Files: result.Files, FilesRead: result.Graph.FilesRead(), Data: data,
 		},
-		nodes: len(result.Graph.Nodes), links: len(result.Graph.Links),
+		nodes: len(result.Graph.Nodes), links: len(result.Graph.Links), warnings: result.Warnings,
 	}, nil
 }
 

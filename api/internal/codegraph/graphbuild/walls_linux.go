@@ -167,9 +167,10 @@ func killExtractors() (err error) {
 		return err
 	}
 	onOwnThread(func() {
-		// Only the effective user, by which a sender is judged, is the extractor's. The real and the
-		// saved one, by which a receiver is, are nobody's at all: were they the extractor's too, what
-		// is about to be killed could signal this thread, and through it end the worker.
+		// The effective user is the extractor's. The real and the saved one, by which a receiver is
+		// judged, belong to nothing at all: were they the extractor's too, what is about to be killed
+		// could signal this thread, and through it end the worker. A sender is judged by its real user
+		// as well, so the signal also reaches what runs as noOne: there is nothing.
 		// Not syscall.Setresuid, which changes every thread.
 		const noOne = extractorID - 1
 		if _, _, errno := unix.RawSyscall(unix.SYS_SETRESUID, noOne, extractorID, noOne); errno != 0 {

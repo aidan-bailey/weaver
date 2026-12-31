@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -18,19 +19,21 @@ const canExtract = true
 
 const withoutWaiting = syscall.O_NONBLOCK
 
-// extract runs graphify on the code in w, ends whatever it leaves running and opens its answer.
-func (b *Builder) extract(ctx context.Context, w *work) (*madeFile, error) {
+// extract runs graphify on the code in w, ends whatever it leaves running, opens its answer
+// and gives the lines it warned in.
+func (b *Builder) extract(ctx context.Context, w *work) (*madeFile, string, error) {
 	cmd, err := b.command(ctx, w.name)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	printed := &tail{}
-	cmd.Stdout, cmd.Stderr = printed, printed
+	printed, warns := &tail{}, &warnings{}
+	both := io.MultiWriter(printed, warns)
+	cmd.Stdout, cmd.Stderr = both, both // one writer, so that nothing writes to them at once
 	if err := startWalled(cmd); err != nil {
 		if ctx.Err() != nil {
-			return nil, fmt.Errorf("starting graphify: %w", ctx.Err())
+			return nil, "", fmt.Errorf("starting graphify: %w", ctx.Err())
 		}
-		return nil, startError(err, b.opts.Root != "")
+		return nil, "", startError(err, b.opts.Root != "")
 	}
 	// The first to go when memory runs out. It has no /proc of its own to do this itself.
 	_ = os.WriteFile(fmt.Sprintf("/proc/%d/oom_score_adj", cmd.Process.Pid), []byte("1000"), 0)
@@ -44,19 +47,19 @@ func (b *Builder) extract(ctx context.Context, w *work) (*madeFile, error) {
 	}
 	switch {
 	case ctx.Err() != nil:
-		return nil, fmt.Errorf("running graphify: %w: %v: %s", ctx.Err(), failed, printed)
+		return nil, "", fmt.Errorf("running graphify: %w: %v: %s", ctx.Err(), failed, printed)
 	case failed != nil:
-		return nil, fmt.Errorf("%w: %v: %s", ErrExtract, failed, printed)
+		return nil, "", fmt.Errorf("%w: %v: %s", ErrExtract, failed, printed)
 	}
 	answer, err := openMade(w.out, "graphify-out/graph.json", maxGraphJSON)
 	if err != nil {
-		return nil, fmt.Errorf("opening graphify's answer: %w", err)
+		return nil, "", fmt.Errorf("opening graphify's answer: %w", err)
 	}
-	return answer, nil
+	return answer, warns.String(), nil
 }
 
 // command is graphify's, for the work directory of that name. With a root it runs in it as
-// nobody, and is never looked for outside. Its variables are these three and no secret.
+// extractorID, and is never looked for outside. Its variables are these three and no secret.
 func (b *Builder) command(ctx context.Context, name string) (*exec.Cmd, error) {
 	bin, dir, search := b.opts.Bin, "/work/"+name, "/usr/local/bin:/usr/bin:/bin"
 	attr := &syscall.SysProcAttr{Setpgid: true}

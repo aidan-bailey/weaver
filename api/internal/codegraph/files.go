@@ -19,9 +19,16 @@ var codeExtensions = wordSet(`.go .ts .tsx .mts .cts .js .jsx .mjs .cjs .py .sql
 	.pas .pp .lpr .dpr .dpk .sol .vb .v .sv .svh .vh .cls .trigger .lisp .cl .lsp .asd .cob .cbl .cobol
 	.cpy .ino .cu .cuh .metal .ets`)
 
-// leftOutDirs hold tests, vendored code and build output.
+// leftOutDirs hold tests, vendored code and build output. The second part is graphify's own list
+// (_SKIP_DIRS in its detect.py), less what the first has: it never reads these directories, and
+// fails on a repository with code in them alone, which has none to map.
 var leftOutDirs = wordSet(`vendor node_modules third_party bower_components test tests __tests__ testdata
-	__mocks__ e2e fixtures dist build target`)
+	__mocks__ e2e fixtures dist build target
+
+	venv .venv site-packages lib64 __pycache__ .pytest_cache .mypy_cache .ruff_cache .tox .nox .eggs
+	graphify-out .graphify lcov-report visual-tests visual-test __snapshots__ storybook-static
+	dist-protected .next .nuxt .turbo .angular .idea .cache .parcel-cache .svelte-kit .terraform
+	.serverless .obsidian .smart-env .worktrees`)
 
 var (
 	leftOutNames = []string{"*_test.go", "*_test.py", "test_*.py", "conftest.py", "*.min.js", "*.d.ts"}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -172,6 +173,38 @@ func TestOpenMade_ReadsNoMoreThanItMay(t *testing.T) {
 	}
 }
 
+// A file that grows once it was looked at is not one that grew before: no memory is taken for it.
+func TestCodeFS_AFileThatGrows(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "file")) // one byte
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	file, err := codeFS{root}.Open("file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := os.Truncate(filepath.Join(dir, "file"), 15<<40); err != nil {
+		t.Skipf("no file system for a file of 15 TB: %v", err)
+	}
+	info, err := file.Stat()
+	if err != nil || info.Size() != 1 {
+		t.Fatalf("Stat() gives %d bytes, %v; want the 1 that was checked", info.Size(), err)
+	}
+	data, err := fs.ReadFile(opened{file}, "file")
+	if err != nil || len(data) != maxFile || cap(data) > 2*maxFile {
+		t.Errorf("read %d bytes into %d, %v; want no more than %d", len(data), cap(data), err, maxFile)
+	}
+}
+
+// opened is a file system whose only file is open already.
+type opened struct{ file fs.File }
+
+func (o opened) Open(string) (fs.File, error) { return o.file, nil }
+
 func TestBuild_StopsWhatIsLeftAfterANormalEnd(t *testing.T) {
 	sleep, stopped := startSleep(t, ">/dev/null 2>&1")
 	got := build(t, newBuilder(t, sample(t), script(t, sleep+writeSample(t))))
@@ -312,8 +345,8 @@ func TestCommand_RunsInItsOwnRoot(t *testing.T) {
 			t.Errorf("Chroot = %q, Setpgid = %v; want /srv/root and true", attr.Chroot, attr.Setpgid)
 		}
 		// Without NoSetGroups, Groups being empty drops the worker's own.
-		if c := attr.Credential; c.Uid != 65534 || c.Gid != 65534 || len(c.Groups) != 0 || c.NoSetGroups {
-			t.Errorf("Credential = %+v, want 65534:65534 and no other group", c)
+		if c := attr.Credential; c.Uid != 65521 || c.Gid != 65521 || len(c.Groups) != 0 || c.NoSetGroups {
+			t.Errorf("Credential = %+v, want 65521:65521 and no other group", c)
 		}
 	}
 }

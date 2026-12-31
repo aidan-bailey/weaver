@@ -26,6 +26,27 @@ func TestIsCode(t *testing.T) {
 	}
 }
 
+// graphify never reads these, so a repository with code in them alone has none to map.
+func TestIsCode_LeavesOutWhatGraphifySkips(t *testing.T) {
+	for _, dir := range strings.Fields(`venv .venv site-packages lib64 __pycache__ .pytest_cache .mypy_cache .ruff_cache
+		.tox .nox .eggs graphify-out .graphify lcov-report visual-tests visual-test __snapshots__ storybook-static
+		dist-protected .next .nuxt .turbo .angular .idea .cache .parcel-cache .svelte-kit .terraform .serverless
+		.obsidian .smart-env .worktrees`) {
+		if IsCode(dir+"/a.py") || IsCode("web/"+dir+"/deep/a.ts") || IsProject(dir+"/package.json") {
+			t.Errorf("a file in %s is kept", dir)
+		}
+		if !IsCode("web/" + dir + ".py") {
+			t.Errorf("a file called %s.py is left out", dir)
+		}
+	}
+	// It reads these unless they look generated, which a list of names can't tell.
+	for _, dir := range []string{"env", "coverage", "out", "obj", "bin", "snapshots"} {
+		if !IsCode(dir + "/a.py") {
+			t.Errorf("a file in %s is left out", dir)
+		}
+	}
+}
+
 func TestIsProject(t *testing.T) {
 	projects := []string{
 		"go.mod", "web/tsconfig.app.json", "web/package.json", "Cargo.toml", "pnpm-workspace.yaml", "web/jsconfig.json",

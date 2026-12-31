@@ -273,6 +273,7 @@ services:
     build:
       context: ./api
       dockerfile: ../docker/Dockerfile.worker
+    init: false
     depends_on:
       postgres:
         condition: service_healthy

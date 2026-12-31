@@ -255,10 +255,12 @@ wanted.
      `code_graph_extractor_blocked`. It is for Linux on amd64 and arm64: on another Unix graphify runs
      without it, and a root is refused.
    - If the root is refused, the build fails with `code_graph_extractor_blocked`. It never falls back to
-     running outside the directory. Docker's default rights allow it. A container that drops
-     `SYS_CHROOT`, `SETUID`, `SETGID` or `CHOWN` doesn't, and one that drops `KILL` could not end a build
-     that runs too long. The worker must also be root and PID 1 in its container, which it looks at before
-     anything else: only then is every process of the extractor's user it sees an extractor's.
+     running outside the directory. A build needs exactly seven of Docker's default rights: `CHOWN`,
+     `DAC_OVERRIDE`, `FOWNER`, `KILL`, `SETGID`, `SETUID` and `SYS_CHROOT` (measured in the worker's
+     image). Without `KILL` a build that runs too long can't be ended; without one of the others it
+     fails with `code_graph_extractor_blocked`. The worker must also be root and PID 1 in its container,
+     which it looks at before anything else: only then is every process of the extractor's user it sees
+     an extractor's.
    - Without `GRAPHIFY_ROOT` (an install without Docker) it runs as the worker's own user, with the
      clean environment.
    - It is the first process the kernel kills when memory runs out, as git is today. It has no

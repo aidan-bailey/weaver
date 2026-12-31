@@ -89,6 +89,10 @@ services:
       dockerfile: ../docker/Dockerfile.worker
       args:
         - GOPROXY
+    # Code graphs need this container to run as root, with the worker as PID 1 and Docker's
+    # default capabilities (MANUAL_INSTALL.md, section 15). The hardening of `serena` below
+    # (an init, cap_drop) would end every graph.
+    init: false
     depends_on:
       postgres:
         condition: service_healthy

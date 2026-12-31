@@ -988,7 +988,8 @@ stored form; no database and no HTTP, and its `CLAUDE.md` holds the rules),
   Python, graphify and the C libraries, with no shell, under `/opt/graphify`, and sets
   `GRAPHIFY_ROOT` to it. It parses code that nobody reviewed, so:
   - Its environment is built from scratch: `PATH`, `HOME` and `LANG`, and no secret of the worker's.
-  - With a root it runs inside it (`chroot`) as a user of its own (65521). There is no mirror, key
+  - With a root it runs inside it (`chroot`) as a user of its own (65521, `extractorID`), which
+    nothing else may use: every process of that user is ended with the build. There is no mirror, key
     file, `/proc` or shell in there, only its own work directory with the exported code.
   - On Linux a seccomp filter (`api/internal/codegraph/graphbuild/walls_linux.go`) refuses it every
     socket but connected pairs of stream sockets, which reach nothing but each other, so it has no
@@ -1002,6 +1003,9 @@ stored form; no database and no HTTP, and its `CLAUDE.md` holds the rules),
   - It is the first process the kernel ends when memory runs out, and after `CODE_GRAPH_TIMEOUT`
     its process group is killed. Its answer must name the pinned version, and Weaver opens it only
     as a regular file of a bounded size.
+  - A build that succeeds may still have lost files. The lines in which graphify warns or says that
+    it skips something, the first 4 KB of them, go into the worker's log as `graphify_warnings`, and
+    nowhere else, since the code can make graphify print anything.
   - With a root, the worker must be root and PID 1 of its container (`checkRoot`), with Docker's
     default capabilities. When the root, the user or the filter is refused, the build fails with
     `code_graph_extractor_blocked`: it never falls back to running outside.
@@ -3631,7 +3635,9 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
 
 - **The code graph tools** (`search_graph`, `find_graph_paths`, `get_graph`; kind `read`, in every
   set) call the routes under "Code graphs", one request per question, pair, group or repository,
-  one after another, since the API loads one graph and works out few answers at a time.
+  one after another, since the API loads one graph and works out few answers at a time. A call that
+  no graph answered, because no name was found or one fits too much, sends one more, for `/graph`,
+  so that it too opens with the commit (`graphFailedOpening`, `mcp/code_graph.go`).
   `search_graph` takes plain questions about one repository and `find_graph_paths` pairs of names
   in one; `get_graph` outlines repositories, or with `groups` lists the members of one repository's
   groups, and `offset` pages either list. A result opens with the graph's commit, says when the

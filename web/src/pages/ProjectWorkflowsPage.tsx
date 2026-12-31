@@ -37,6 +37,7 @@ import { WorkflowAgentSettings, WorkflowAgentSettingsView } from '@/components/w
 import { agentSettingsInput, keptMergedStatus } from '@/utils/workflowSettings'
 import { firstBlankDisplayName, type StatusDraft, type TransitionDraft } from '@/utils/workflowStatusDraft'
 import { getLocalizedError } from '@/utils/apiError'
+import { hiddenSides } from '@/utils/sidewaysScroll'
 import { statusLabel, statusText } from '@/utils/workflowStatus'
 
 const CATEGORY_COLORS: Record<string, 'blue' | 'indigo' | 'green' | 'gray'> = {
@@ -837,8 +838,9 @@ function ScrollableRecipientList({
   const checkScroll = useCallback(() => {
     const el = scrollRef.current
     if (!el) return
-    setCanScrollLeft(el.scrollLeft > 0)
-    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 1)
+    const { left, right } = hiddenSides(el)
+    setCanScrollLeft(left)
+    setCanScrollRight(right)
   }, [])
 
   useEffect(() => {
@@ -857,7 +859,7 @@ function ScrollableRecipientList({
   return (
     <div className="flex items-center gap-1 min-w-0 flex-1">
       {canScrollLeft && (
-        <button type="button" aria-label={t('common.scrollLeft')} onClick={() => scroll('left')} className="shrink-0 p-0.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300">
+        <button type="button" aria-label={t('common.scrollLeft')} onClick={() => scroll('left')} className="rtl:order-last shrink-0 p-0.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300">
           <ChevronLeft className="h-3.5 w-3.5" />
         </button>
       )}
@@ -886,7 +888,7 @@ function ScrollableRecipientList({
         ))}
       </div>
       {canScrollRight && (
-        <button type="button" aria-label={t('common.scrollRight')} onClick={() => scroll('right')} className="shrink-0 p-0.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300">
+        <button type="button" aria-label={t('common.scrollRight')} onClick={() => scroll('right')} className="rtl:order-first shrink-0 p-0.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300">
           <ChevronRight className="h-3.5 w-3.5" />
         </button>
       )}

@@ -218,7 +218,7 @@ func (s *MemoryService) List(ctx context.Context, info *model.AuthInfo, repoID u
 	if err != nil {
 		return nil, fmt.Errorf("checking whether memories were ever written: %w", err)
 	}
-	index, truncated := buildMemoryIndex(files)
+	index, truncated := buildMemoryIndex(files, nil)
 	set := &MemorySet{
 		Files: files, Index: index, IndexTruncated: truncated, CanWrite: canWrite, EverWritten: ever,
 		InvalidFacts: map[string]int{}, IndexSource: MemoryIndexFrontmatter,

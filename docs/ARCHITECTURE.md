@@ -1590,12 +1590,18 @@ calls the service, and MEMORY.md and `curation` versions are never fed back in.
   latest tombstone, so the facts it had invalidated read as valid again, as after a rebuild) and
   accepting a curation edit. A file is flagged when one of its current facts is invalid.
 - **The Graph view** (`GET .../memories/graph`, `MemoryService.Graph` in `api/internal/service/memory_graph_view.go`) returns every fact in the copy, with entities named by their newest fact, and status from the same `computeFactView` as the facts panel (`valid`, and `current_in`, where empty means older). The web filters it client-side and draws it with Sigma.js on a Graphology graph, lazy-loaded: the canvas chunk holds Sigma and Graphology, and a Web Worker (`web/src/workers/memoryGraphLayout.worker.ts`, its own chunk) lays the graph out off the main thread (`web/src/utils/memoryGraphLayout.ts`): Louvain (`graphology-communities-louvain`, seeded so one graph gives one answer) detects clusters, ForceAtlas2 runs on each main component with links inside a cluster pulling harder than links between, the small components are set aside in a block to the right, and noverlap (`graphology-layout-noverlap`) removes overlaps. The worker returns positions and clusters; the canvas gives the largest clusters stable palette slots (`web/src/utils/memoryGraphClusters.ts`) and draws each node with a ring from `@sigma/node-border`. A filter or a theme change restyles nodes in place and never lays the graph out again.
-- **The ranked index** (`api/internal/service/memory_rank.go`). `GET .../memories` orders
-  MEMORY.md by type (feedback, user, project, reference, other), then unflagged before
-  flagged, then recency, then path, and leaves out a file whose current facts are all invalid.
-  It is computed per request from the copy, never cached. It is used once the repository's
-  `caught_up_at` is set; before that (and with Graphiti off) the path-sorted frontmatter index
-  is returned, and the response's `index_source` says which (`ranked` or `frontmatter`).
+- **The MEMORY.md index** (order in `api/internal/service/memory_rank.go`, lines and limits in
+  `api/internal/service/memory_rules.go`; design:
+  `docs/superpowers/specs/2026-12-30-balanced-memory-index-design.md`). Files are dealt in rounds,
+  two feedback and then one each of user, project, reference and other, so that every type is
+  listed however large another is. Within a type: unflagged before flagged, then the most recently
+  written (`memoryWrittenAt`: an unedited file's own `modified` date before the time Weaver received
+  it, and an import without one last), then path. When the lines don't fit in 200 lines and 25,000
+  bytes, those over 250 bytes are shortened; when they still don't, the index is cut and its last
+  line counts the files of each type it leaves out. It is computed per request, never cached. Once
+  the repository's `caught_up_at` is set, facts take part: they flag files, and leave out one whose
+  current facts are all invalid. The response's `index_source` says whether they did (`ranked`) or
+  not (`frontmatter`, also with Graphiti off).
 - **Proposals and `curation` versions** (`api/internal/service/memory_proposals.go`).
   After an ingest that touches a fact current in a live file, `memory.curate` finds invalid and
   duplicate facts in SQL, groups them by the files they touch, and asks the service to draft the

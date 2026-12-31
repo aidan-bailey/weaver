@@ -90,8 +90,8 @@ async function waitForGraph(request: APIRequestContext, token: string, repoId: s
 const route = (path: string, query: Record<string, string>) => `${path}?${new URLSearchParams(query)}`;
 
 test.describe('Code graph', () => {
-  // The longest wait of a test, at most: 30 s for the mirror, 60 s for a build, and in the last test 30 s for
-  // the deletion and 60 s for the build after it, 180 s in all.
+  // The longest wait of a test, at most: 30 s for the mirror, 60 s for a build, and in the last test 60 s for the
+  // build after it, 150 s in all.
   test.describe.configure({ timeout: 200_000 });
 
   test('the graph is off until an administrator turns it on', async ({ request, testUser, testProject }) => {
@@ -197,22 +197,9 @@ test.describe('Code graph', () => {
       await setGraph(false);
       expect(await answerOf(request, testUser.token, id)).toBe('409 code_graph_off');
 
-      // The worker deletes the graph at its next look (every 2 s here), and no answer says that it has while the
-      // switch is off. So the switch goes on to see, and off again while the old graph is still answered.
-      await expect
-        .poll(
-          async () => {
-            await setGraph(true);
-            const res = await api.codeGet(request, testUser.token, id, 'graph');
-            if (res.status() === 200 && (await res.json()).data.built_at === first.built_at) {
-              await setGraph(false);
-              return 'still there';
-            }
-            return 'deleted';
-          },
-          { timeout: 30_000, intervals: [3000] },
-        )
-        .toBe('deleted');
+      // While the switch is off no answer says whether the graph is there, so it goes on again to see.
+      await setGraph(true);
+      expect(await answerOf(request, testUser.token, id)).toBe('409 code_graph_not_ready');
 
       const second = await waitForGraph(request, testUser.token, id);
       expect(Date.parse(second.built_at)).toBeGreaterThan(Date.parse(first.built_at));

@@ -28,6 +28,7 @@ const (
 	cgSampleDir = "../codegraph/testdata/sample"
 	cgCommit    = "c000000000000000000000000000000000000001"
 	cgHead      = "c000000000000000000000000000000000000002"
+	cgNext      = "c000000000000000000000000000000000000003"
 )
 
 var cgBuiltAt = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
@@ -103,6 +104,7 @@ type cgStore struct {
 	mu     sync.Mutex
 	states map[uuid.UUID]model.CodeGraphState
 	graphs map[uuid.UUID]model.CodeGraphStored
+	reads  int               // calls of State
 	loads  map[uuid.UUID]int // calls of Stored
 	// Stored waits for a repository's channel to close, or for its request to end.
 	hold     map[uuid.UUID]chan struct{}
@@ -114,6 +116,7 @@ type cgStore struct {
 func (s *cgStore) State(_ context.Context, id uuid.UUID) (*model.CodeGraphState, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.reads++
 	state := s.states[id]
 	return &state, s.stateErr
 }
@@ -165,6 +168,22 @@ func (s *cgStore) change(id uuid.UUID, change func(*model.CodeGraphState)) {
 	state := s.states[id]
 	change(&state)
 	s.states[id] = state
+}
+
+// build stores the graph of a commit, which is the head's from now on.
+func (s *cgStore) build(id uuid.UUID, commit string, builtAt time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.states[id] = model.CodeGraphState{HeadCommit: commit, Commit: commit, BuiltAt: builtAt, FormatVersion: codegraph.FormatVersion}
+	stored := s.graphs[id]
+	stored.Commit, stored.BuiltAt = commit, builtAt
+	s.graphs[id] = stored
+}
+
+func (s *cgStore) stateReads() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reads
 }
 
 func (s *cgStore) loadsOf(id uuid.UUID) int {
@@ -551,6 +570,25 @@ func TestCodeGraphService_Cache(t *testing.T) {
 		}
 	})
 
+	t.Run("a graph whose time went back is read", func(t *testing.T) {
+		f := newCGFixture(t)
+		f.mustAsk(t, f.repoID)
+		f.store.build(f.repoID, cgHead, cgBuiltAt.Add(-time.Hour)) // a clock that stepped back, a restored database
+		if at := f.mustAsk(t, f.repoID); at.Commit != cgHead || !at.BuiltAt.Equal(cgBuiltAt.Add(-time.Hour)) {
+			t.Errorf("answered from the graph of %s, built %v", at.Commit, at.BuiltAt)
+		}
+	})
+
+	t.Run("a cached graph costs one read of the state", func(t *testing.T) {
+		f := newCGFixture(t)
+		f.mustAsk(t, f.repoID)
+		before := f.store.stateReads()
+		f.mustAsk(t, f.repoID)
+		if n := f.store.stateReads() - before; n != 1 {
+			t.Errorf("read the state %d times, want once", n)
+		}
+	})
+
 	// cached asks each repository and says which of them it read the graph of.
 	cached := func(t *testing.T, f *cgFixture, ids ...uuid.UUID) (read []int) {
 		t.Helper()
@@ -748,6 +786,53 @@ func TestCodeGraphService_Cache_NewerGraphServesTheWaiting(t *testing.T) {
 		if n := f.store.loadsOf(f.repoID); n != 1 {
 			t.Errorf("read %d times, want once", n)
 		}
+	})
+}
+
+// A build that lands while requests wait: what an answer says of the head and of the last failure
+// is never older than its graph.
+func TestCodeGraphService_StateIsReadAgainAfterAWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newCGFixture(t)
+		f.store.change(f.repoID, func(s *model.CodeGraphState) {
+			s.HeadCommit, s.ErrorCommit, s.ErrorKey = cgHead, cgHead, "code_graph_too_large"
+		})
+		release := f.store.held(f.repoID)
+		loads := f.asking(context.Background(), f.repoID)
+		synctest.Wait()
+		waits := f.asking(context.Background(), f.repoID)
+		synctest.Wait()
+		f.store.build(f.repoID, cgNext, cgBuiltAt.Add(time.Minute))
+		release()
+
+		for who, request := range map[string]<-chan cgAnswered{"the one that loads": loads, "the one that waits": waits} {
+			got := <-request
+			if got.err != nil {
+				t.Fatalf("%s: %v", who, got.err)
+			}
+			if at := got.at; at.Commit != cgNext || at.HeadCommit != cgNext || at.Behind() || at.LastError != "" {
+				t.Errorf("%s: commit %s, head %s, last error %q; want the new graph's for all", who, at.Commit, at.HeadCommit, at.LastError)
+			}
+		}
+	})
+}
+
+// The switch was turned off during the wait: the cache still has the graph.
+func TestCodeGraphService_AGraphThatWentDuringAWaitIsNotReady(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newCGFixture(t)
+		release := f.store.held(f.repoID)
+		loads := f.asking(context.Background(), f.repoID)
+		synctest.Wait()
+		waits := f.asking(context.Background(), f.repoID)
+		synctest.Wait()
+		f.store.change(f.repoID, func(s *model.CodeGraphState) { *s = model.CodeGraphState{HeadCommit: cgCommit} })
+		release()
+
+		if got := <-loads; got.err != nil { // it had read the state and was reading the graph
+			t.Errorf("the one that loads: %v", got.err)
+		}
+		wantCGError(t, "the one that waits", (<-waits).err, model.ErrConflict, "code_graph_not_ready", map[string]string{"state": "waiting"})
 	})
 }
 

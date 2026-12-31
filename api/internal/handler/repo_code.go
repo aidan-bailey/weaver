@@ -252,7 +252,11 @@ func handleRepoCodeError(w http.ResponseWriter, r *http.Request, err error, logM
 		log.Ctx(r.Context()).Warn().Err(err).Msg(logMsg)
 		writeErrorFromService(w, http.StatusServiceUnavailable, CodeUnavailable, err)
 	default:
-		log.Ctx(r.Context()).Error().Err(err).Msg(logMsg)
+		ev := log.Ctx(r.Context()).Error()
+		if errors.Is(err, context.Canceled) {
+			ev = log.Ctx(r.Context()).Debug() // the client went away: nothing failed
+		}
+		ev.Err(err).Msg(logMsg)
 		writeError(w, http.StatusInternalServerError, CodeInternalError, "internal server error")
 	}
 }

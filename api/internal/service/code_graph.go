@@ -399,9 +399,9 @@ func (s *CodeGraphService) check(ctx context.Context, info *model.AuthInfo, repo
 	if _, err := s.code.mirrorReady(ctx, repoID); err != nil {
 		return nil, err
 	}
-	state, err := s.store.State(ctx, repoID)
+	state, err := s.state(ctx, repoID)
 	if err != nil {
-		return nil, fmt.Errorf("reading the code graph's state of repository %s: %w", repoID, err)
+		return nil, err
 	}
 	switch {
 	case state.HeadCommit == "": // an empty repository, answered as the Code tab answers one
@@ -409,7 +409,7 @@ func (s *CodeGraphService) check(ctx context.Context, info *model.AuthInfo, repo
 	case !repo.CodeGraph:
 		return nil, model.NewKeyedError(model.ErrConflict, codeGraphOff,
 			"The code graph is off for this repository. A system administrator can turn it on.", nil)
-	case state.Commit != "" && state.FormatVersion == codegraph.FormatVersion:
+	case codeGraphReadable(state):
 		return &codeGraphTarget{repoID: repoID, name: codeGraphRepoName(repo), state: state}, nil
 	case state.Building:
 		return nil, errCodeGraphNotReady(codeGraphBuilding)
@@ -419,6 +419,31 @@ func (s *CodeGraphService) check(ctx context.Context, info *model.AuthInfo, repo
 	default:
 		return nil, errCodeGraphNotReady(codeGraphWaiting)
 	}
+}
+
+func (s *CodeGraphService) state(ctx context.Context, repoID uuid.UUID) (*model.CodeGraphState, error) {
+	state, err := s.store.State(ctx, repoID)
+	if err != nil {
+		return nil, fmt.Errorf("reading the code graph's state of repository %s: %w", repoID, err)
+	}
+	return state, nil
+}
+
+// codeGraphReadable says that there is a graph, in the form this version reads.
+func codeGraphReadable(state *model.CodeGraphState) bool {
+	return state.Commit != "" && state.FormatVersion == codegraph.FormatVersion
+}
+
+// stateNow reads the state again after a wait, in which the graph may have gone.
+func (s *CodeGraphService) stateNow(ctx context.Context, repoID uuid.UUID) (*model.CodeGraphState, error) {
+	state, err := s.state(ctx, repoID)
+	if err != nil {
+		return nil, err
+	}
+	if !codeGraphReadable(state) {
+		return nil, errCodeGraphNotReady(codeGraphWaiting)
+	}
+	return state, nil
 }
 
 // codeGraphRepoName is what follows the last "/" of the repository's full name, or its name where
@@ -435,7 +460,7 @@ func codeGraphRepoName(repo *model.SourceRepo) string {
 // answer runs work over the target's graph as one of the answers worked out at a time, and says
 // what it was read from. Everything that walks a graph is work.
 func (s *CodeGraphService) answer(ctx context.Context, target *codeGraphTarget, work func(*codegraph.Index) error) (*CodeGraphAt, error) {
-	graph, err := s.enter(ctx, target)
+	graph, state, err := s.enter(ctx, target)
 	if err != nil {
 		return nil, err
 	}
@@ -445,43 +470,54 @@ func (s *CodeGraphService) answer(ctx context.Context, target *codeGraphTarget, 
 	}
 	at := &CodeGraphAt{
 		Index: graph.index, Commit: graph.commit, BuiltAt: graph.builtAt, Files: graph.files, FilesRead: graph.filesRead,
-		HeadCommit: target.state.HeadCommit,
+		HeadCommit: state.HeadCommit,
 	}
-	if at.Behind() && target.state.ErrorKey != "" && target.state.ErrorCommit == target.state.HeadCommit {
-		at.LastError = codeGraphFailureKey(target.state.ErrorKey)
+	if at.Behind() && state.ErrorKey != "" && state.ErrorCommit == state.HeadCommit {
+		at.LastError = codeGraphFailureKey(state.ErrorKey)
 	}
 	return at, nil
 }
 
 // enter gives the target's graph together with a place among the answers, which the caller gives
-// back. No place is held while a graph is waited for or loaded, so a load blocks no cached graph.
-func (s *CodeGraphService) enter(ctx context.Context, target *codeGraphTarget) (*codeGraph, error) {
+// back, and the state as last read, which is never older than the graph. No place is held while a
+// graph is waited for or loaded, so a load blocks no cached graph. A graph is taken from the cache
+// only if it was built when the state says, not if it is newer: built_at goes back with the
+// database's clock and with a restored database.
+func (s *CodeGraphService) enter(ctx context.Context, target *codeGraphTarget) (*codeGraph, *model.CodeGraphState, error) {
 	if err := takeCodeGraphPlace(ctx, s.answering); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if graph := s.cache.get(target.repoID, target.state.BuiltAt.Equal); graph != nil {
-		return graph, nil
+	if graph := s.cache.get(target.repoID, target.state.BuiltAt); graph != nil {
+		return graph, target.state, nil
 	}
 	<-s.answering
 
 	if err := takeCodeGraphPlace(ctx, s.loading); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// The turn to load is kept until the place is taken, so that of the graphs that have left the
 	// cache at most one is held by a request that waits.
 	defer func() { <-s.loading }()
-	// Who had the turn before may have loaded it, or one built since this request read the state.
-	graph := s.cache.get(target.repoID, func(builtAt time.Time) bool { return !builtAt.Before(target.state.BuiltAt) })
+	state, err := s.stateNow(ctx, target.repoID)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Who had the turn before may have loaded it.
+	graph := s.cache.get(target.repoID, state.BuiltAt)
 	if graph == nil {
-		var err error
 		if graph, err = s.load(ctx, target); err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		if !graph.builtAt.Equal(state.BuiltAt) { // a build landed between the two reads
+			if state, err = s.stateNow(ctx, target.repoID); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 	if err := takeCodeGraphPlace(ctx, s.answering); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return graph, nil
+	return graph, state, nil
 }
 
 // takeCodeGraphPlace waits for a place in the channel, or for the request's end.
@@ -541,12 +577,12 @@ type codeGraphCache struct {
 	maxText int
 }
 
-// get gives the repository's graph if it was built at a time that is taken, or nil.
-func (c *codeGraphCache) get(repoID uuid.UUID, taken func(builtAt time.Time) bool) *codeGraph {
+// get gives the repository's graph if it was built at builtAt, or nil.
+func (c *codeGraphCache) get(repoID uuid.UUID, builtAt time.Time) *codeGraph {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for i, graph := range c.graphs {
-		if graph.repoID == repoID && taken(graph.builtAt) {
+		if graph.repoID == repoID && graph.builtAt.Equal(builtAt) {
 			copy(c.graphs[1:i+1], c.graphs[:i])
 			c.graphs[0] = graph
 			return graph

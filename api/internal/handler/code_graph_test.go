@@ -20,6 +20,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/codegraph"
 	"github.com/aidan-bailey/weaver/internal/model"
@@ -64,7 +65,10 @@ type cgMirror struct{ service.RepoCodeReader }
 
 func (cgMirror) Exists(uuid.UUID) bool { return true }
 
-func (b *cgBackend) State(context.Context, uuid.UUID) (*model.CodeGraphState, error) {
+func (b *cgBackend) State(ctx context.Context, _ uuid.UUID) (*model.CodeGraphState, error) {
+	if err := ctx.Err(); err != nil { // as the database answers a request that ended
+		return nil, err
+	}
 	state := b.state
 	return &state, nil
 }
@@ -626,6 +630,19 @@ func TestCodeGraphHandler_Node(t *testing.T) {
 	}
 	if outs == 0 || outs == len(got.Links) {
 		t.Errorf("%d of %d links leave the node: both ways are wanted", outs, len(got.Links))
+	}
+}
+
+// A request its client gave up is no failure of Weaver's.
+func TestCodeGraphHandler_AnAbandonedRequestIsNoError(t *testing.T) {
+	s := newCGServer(t, cgSampleGraph(t))
+	var logged bytes.Buffer
+	ctx, cancel := context.WithCancel(zerolog.New(&logged).WithContext(context.Background()))
+	cancel()
+	s.router.ServeHTTP(httptest.NewRecorder(),
+		httptest.NewRequest(http.MethodGet, repoCodeURL(s.id, "graph"), nil).WithContext(ctx))
+	if got := logged.String(); !strings.Contains(got, `"level":"debug"`) || strings.Contains(got, `"level":"error"`) {
+		t.Errorf("logged %q, want one line at debug", got)
 	}
 }
 

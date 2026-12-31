@@ -5,6 +5,7 @@ import { RepoHeader } from '@/components/repositories/code/RepoHeader'
 import { CodeGraphView } from '@/components/repositories/graph/CodeGraphView'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { useProjectRepos } from '@/hooks/useRepositories'
+import { trackStickyHeaderHeight } from '@/utils/stickyHeader'
 
 /** One repository's code graph, under the repository header's Code graph tab. */
 export function RepositoryCodeGraphPage() {
@@ -29,10 +30,12 @@ export function RepositoryCodeGraphPage() {
 
   return (
     <div className="space-y-4">
-      <div className="sticky-page-header">
+      <div ref={trackStickyHeaderHeight} className="sticky-page-header">
         <RepoHeader repo={repo} active="graph" base={base} />
       </div>
-      {readable ? <CodeGraphView key={repoId} repoId={repoId} base={base} /> : <RepoCodeState mirror={repo.mirror} />}
+      <div className="below-sticky-header">
+        {readable ? <CodeGraphView key={repoId} repoId={repoId} base={base} /> : <RepoCodeState mirror={repo.mirror} />}
+      </div>
     </div>
   )
 }

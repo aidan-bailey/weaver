@@ -21,7 +21,14 @@ export function PanelHeading({ children }: { children: ReactNode }) {
   const followed = useNavigationType() === 'PUSH' && (state as Partial<typeof FROM_PANEL> | null)?.fromPanel === true
   const takesFocus = useRef(followed)
   useEffect(() => {
-    if (takesFocus.current && document.activeElement === document.body) heading.current?.focus()
+    const el = heading.current
+    if (!el || !takesFocus.current || document.activeElement !== document.body) return
+    // Browsers differ in whether focus() brings out a heading that the title row covers, so the page scrolls itself,
+    // and only when the heading can't be seen.
+    el.focus({ preventScroll: true })
+    const box = el.getBoundingClientRect()
+    const seen = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+    if (!el.contains(seen)) el.scrollIntoView({ block: 'start' })
   }, [])
 
   return (

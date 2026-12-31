@@ -707,6 +707,60 @@ test.describe('Code graph page', () => {
     });
   });
 
+  test('on a phone the title row does not cover the heading that takes the focus', async ({ page, request, testUser, testProject }) => {
+    await page.setViewportSize({ width: 390, height: 660 });
+    await withCodeGraph(request, testUser.token, testProject.key, async ({ id }) => {
+      const outline = outlineOf([30, 2]);
+      const group = outline.groups[0];
+      const names = Array.from({ length: 30 }, (_, i) => `f${i}`);
+      await answer(page, id, '', data(outline));
+      await answer(page, id, '/group', data({
+        ...META, group, nodes: names.map((n) => nodeOf(n)), links: [], linked_groups: [], truncated: false,
+      }));
+      await answer(page, id, '/node', async (route) => {
+        const asked = new URL(route.request().url()).searchParams.get('id')!;
+        const others = names.filter((n) => n !== asked).slice(0, 20);
+        await data({
+          ...META, node: { ...nodeOf(asked), group }, total: others.length,
+          links: others.map((n) => ({ node: { ...nodeOf(n), group }, relation: 'calls', guess: false, out: true })),
+        })(route);
+      });
+      const heading = (name: string) => details(page).getByRole('heading', { name, exact: true });
+      const row = (name: string) => details(page).getByRole('link', { name: new RegExp(`^${name}\\(\\)`) });
+      const top = (name: string) => heading(name).evaluate((el) => el.getBoundingClientRect().top);
+      const titleRowEnd = () => page.locator('.sticky-page-header').first().evaluate((el) => el.getBoundingClientRect().bottom);
+      /** Follows a link of `from`'s panel from the keyboard, with the heading of that panel at `y` in the window. */
+      const follow = async (from: string, to: string, y: number) => {
+        await row(to).focus();
+        await heading(`${from}()`).evaluate((el, at) => window.scrollBy(0, el.getBoundingClientRect().top - at), y);
+        expect(await top(`${from}()`)).toBeCloseTo(y, 0);
+        const scrolled = await page.evaluate(() => window.scrollY);
+        await page.keyboard.press('Enter');
+        await expect(heading(`${to}()`)).toBeFocused();
+        return (await page.evaluate(() => window.scrollY)) - scrolled;
+      };
+
+      // Both nodes are answered once, so that from here on one panel takes the other's place at once and nothing but
+      // the focus can move the page.
+      await page.goto(`${graphPage(testProject.key, id)}?group=group_0&node=f1`);
+      await expect(heading('f1()')).toBeVisible({ timeout: 15_000 });
+      await row('f3').press('Enter');
+      await expect(heading('f3()')).toBeFocused();
+      await row('f1').press('Enter');
+      await expect(heading('f1()')).toBeFocused();
+
+      // Where the title row, pinned, lies over it.
+      await follow('f1', 'f3', 120);
+      const end = await titleRowEnd();
+      expect(end, 'the title row reaches below where the heading was').toBeGreaterThan(150);
+      expect(await top('f3()'), 'the heading lies below the title row').toBeGreaterThanOrEqual(end - 1);
+
+      // In full view, which moves nothing.
+      expect(await follow('f3', 'f1', end + 40), 'the page moved by').toBe(0);
+      expect(await top('f1()')).toBeCloseTo(end + 40, 0);
+    });
+  });
+
   test('what the page says when there is no graph', async ({ page, request, testUser, testProject }) => {
     await withCodeGraph(request, testUser.token, testProject.key, async ({ id }) => {
       await page.goto(graphPage(testProject.key, id));

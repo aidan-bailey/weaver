@@ -46,7 +46,8 @@ with `.env` sourced), or `/bin/weaver -migrate-only` on the built API image.
   registered `Task` to `weaver.<Task.Name()>`: manual ack, 30 s ack wait, at most 3
   deliveries. A task that returns an error is nak'd and redelivered.
 - The `Scheduler` runs `PeriodicTask`s on intervals (`stats.summarize`, `sla.monitor`,
-  `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror`, `repository.sends` and
+  `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror`,
+  `repository.code_graph`, `repository.sends` and
   `pull_requests.heads` when `MIRROR_DIR` is set, `repository.pulls` when `MIRROR_DIR` is set and
   `PULL_SYNC_INTERVAL` is not 0, `loom.merges` when loom and `MIRROR_DIR` are both
   set, `loom.workspaces` when loom is configured, `repository.issues` and `repository.ci` (always scheduled; each asks its sync setting before
@@ -925,6 +926,174 @@ queries it for symbols (the routes below; design:
   packages do not type-check fully, and Python source distributions are refused anyway.
 - The check against the real service is a procedure:
   [`docs/claude/checking-the-serena-service.md`](claude/checking-the-serena-service.md).
+
+#### Code graphs
+
+The worker builds a code graph of each switched-on repository (its files, functions and other
+definitions, how they link, and which of them belong together) with
+[graphify](https://github.com/Graphify-Labs/graphify), which uses no language model, and the API
+serves it to the MCP tools and to a page (design:
+`docs/superpowers/specs/2026-12-30-code-graphs-design.md`). The pieces are
+`api/internal/codegraph` (reading graphify's output, groups, questions, routes, outlines and the
+stored form; no database and no HTTP, and its `CLAUDE.md` holds the rules),
+`api/internal/codegraph/graphbuild` (one build), `workers.CodeGraphTask`
+(`api/internal/workers/code_graph.go`), `repository.CodeGraphRepository` and
+`service.CodeGraphService`.
+
+- **The switch.** `source_repositories.code_graph` (default false, migration `000131`) is a boolean
+  `code_graph` on the same `PATCH` as code intelligence's, and every repository response carries it.
+  Only a system administrator may change it: anyone else gets 403 `code_graph_admin_only` and
+  nothing else in that request changes (`SourceRepoService.UpdateNamespaceRepo`). Writing it off
+  deletes the repository's graph in the same statement (`updateSourceRepoQuery`,
+  `api/internal/repository/source_repo.go`), so a build still under way finds no row to write to.
+  `GET /api/v1/settings/public` carries `code_graph_available`, which says whether this install can
+  build graphs: true when the API has `MIRROR_DIR` set, since a graph is built from Weaver's copy.
+  It says nothing about graphify being installed where the worker runs. `RepositoryFormModal`
+  offers the switch to an administrator when it is true, and `RepositorySummary` shows a badge on
+  every repository whose switch is on.
+- **When a build is due.** The periodic task `repository.code_graph` (with `MIRROR_DIR` set, every
+  `CODE_GRAPH_POLL_INTERVAL`) looks for a repository whose switch is on, whose mirror is wanted and
+  has a head commit, that no worker holds a lease on, and that has no graph or one of another
+  commit, extractor version or format version (`claimDueCodeGraphQuery`,
+  `api/internal/repository/code_graph.go`). So nothing has to announce a sync. One build runs at a
+  time per worker, in the background, under a lease that outlives `CODE_GRAPH_TIMEOUT`.
+  - An attempt counts as failed from its claim until its result is recorded, so a build that ends
+    the worker waits like any other failure, and shows as one once its lease is over: 5 minutes,
+    doubling to 6 hours, for one commit. A new head commit is tried at once. A failed build keeps
+    the graph that was there.
+  - A worker that stops cancels its build and releases the lease, which counts against no
+    repository. Each run also deletes the graphs of repositories that are no longer wanted and
+    removes what a crashed build left on disk.
+  - Workers that share a database must be of one Weaver version: where their extractor or format
+    versions differ, each rebuilds the other's graphs for as long as both run. A deployment, where
+    both run for a moment, does no harm.
+- **The export.** `gitmirror.Reader.Export` writes the commit's regular files that the build wants
+  into a new directory: no symbolic links and no submodules. The directory is always called
+  `repo`, because its name goes into node IDs and through them into the groups.
+  - `api/internal/codegraph/files.go` holds the lists. Source files are kept by extension.
+    Directories of tests, vendored code and build output are left out, and so are test, minified
+    and type declaration files by name. Configuration and data formats (JSON, YAML, TOML) are not
+    source extensions.
+  - Project files, such as a Go module file or a `tsconfig*.json`
+    (`api/internal/codegraph/graphifyignore` lists them), are written only so that imports resolve.
+    A `.graphifyignore` beside them names them, so they give no nodes.
+  - A file over `maxFile` is skipped, as is a path that can't be written, and every answer counts
+    the code files among them as missing. Over `maxFiles` or `maxBytes` the build fails with
+    `code_graph_too_large` (`api/internal/codegraph/graphbuild/build.go`).
+  - A commit with no code gives a graph with nothing in it, without running graphify.
+- **The extractor.** The worker runs `graphify extract <dir> --code-only --out <out>
+  --max-workers 2`, at the version `api/graphify/uv.lock` pins. `docker/Dockerfile.worker` puts
+  Python, graphify and the C libraries, with no shell, under `/opt/graphify`, and sets
+  `GRAPHIFY_ROOT` to it. It parses code that nobody reviewed, so:
+  - Its environment is built from scratch: `PATH`, `HOME` and `LANG`, and no secret of the worker's.
+  - With a root it runs inside it (`chroot`) as 65534:65534. There is no mirror, key file, `/proc`
+    or shell in there, only its own work directory with the exported code.
+  - On Linux a seccomp filter (`api/internal/codegraph/graphbuild/walls_linux.go`) refuses it every
+    socket but connected pairs of stream sockets, which reach nothing but each other, so it has no
+    network. It also refuses it System V and POSIX message objects, the kernel's keys and the calls
+    of another architecture.
+  - With a root its user may have at most 2,048 processes. After a build, however it ended, all of
+    them are ended and reaped, `/dev/shm` is emptied and the work directory removed, with a few
+    megabytes of memory however deep the tree is
+    (`api/internal/codegraph/graphbuild/remove.go`). Each build does this again before it writes
+    any code.
+  - It is the first process the kernel ends when memory runs out, and after `CODE_GRAPH_TIMEOUT`
+    its process group is killed. Its answer must name the pinned version, and Weaver opens it only
+    as a regular file of a bounded size.
+  - With a root, the worker must be root and PID 1 of its container (`checkRoot`), with Docker's
+    default capabilities. When the root, the user or the filter is refused, the build fails with
+    `code_graph_extractor_blocked`: it never falls back to running outside.
+  - Without `GRAPHIFY_ROOT` (an install without Docker) graphify runs as the worker's user in the
+    worker's file system. On Linux it is still behind the filter (on amd64 or arm64; on another
+    processor the build is refused) and its process group is still killed, but it has no root or
+    user of its own, no limit on its processes, and nothing ends what left its group. On another
+    Unix it has no filter.
+
+  `TestBuild_GivesTheExtractorNoSecret`, `TestBuild_WallsOfTheThread`,
+  `TestCommand_RunsInItsOwnRoot` and `TestBuild_BlockedWithoutRights` hold this outside a
+  container. The `TestInTheImage_*` tests
+  (`api/internal/codegraph/graphbuild/walls_linux_test.go`) hold it in the worker's image:
+  `make test-code-graph-walls` runs them, in CI too, and `make test` skips them.
+- **What Weaver corrects.** `codegraph.FromGraphify` reads `graph.json` as a stream and changes what
+  would mislead:
+  - Only nodes of an exported code file are kept, so outside names (`context.Context`) are no
+    nodes that routes run through.
+  - A method is named with its type.
+  - The `imports_from` links of Go files are dropped: graphify links a file to every file of each
+    package it imports.
+  - The dispatch links of an interface with one method that many types fit are dropped
+    (`maxOneMethodTypes`). From those that stay, an `implemented_by` guess joins the interface and
+    the type, where nothing else links them.
+  - Two nodes have one link between them, and containment gives way to any other relation.
+  - Each node keeps the start of the comment above its definition (in Python, the docstring).
+- **Groups.** graphify groups before these corrections, so Weaver splits each group into the pieces
+  its remaining links hold together (`api/internal/codegraph/groups.go`). The largest piece keeps
+  the group, another of `minGroupNodes` or more is a group of its own, and a smaller one joins what
+  it links to most, unless it has no links or has gathered more than `maxGatheredLinks`. A group is
+  named after its member with the most links inside it, preferring functions and definitions to
+  files (`fileNameLead`), and placed in the folder most of its members are in, or in that member's
+  file when two groups share a name and a folder. Its ID is that member's.
+- **The stored form.** `repository_code_graphs` (migration `000132`) holds one row per repository:
+  the graph as a gzip of Weaver's own compact JSON (`api/internal/codegraph/encode.go`), never
+  graphify's file, with its commit, build time and file counts, the last failure and the lease. It
+  also holds two versions, `ExtractorVersion` and `FormatVersion`
+  (`api/internal/codegraph/version.go`); the worker builds again when either differs. The API reads
+  only its own `FormatVersion`, so after an upgrade that raises it a repository answers as being
+  built until the worker has built the new form.
+- **What bounds a graph**, since a repository, or code that broke into the extractor, can make one
+  large:
+  - The export: `maxFile`, `maxFiles` and `maxBytes`
+    (`api/internal/codegraph/graphbuild/build.go`).
+  - `graph.json`: `maxGraphJSON`, and in `api/internal/codegraph/graphify.go` `graphifyLimits`,
+    `maxIDLen`, `maxRelationLen` and `maxNameLen`.
+  - The stored text, unpacked: `maxStoredBytes`. Past a limit of the whole graph the build fails
+    with `code_graph_too_large`; a node or link whose ID or relation is too long is left out.
+  - What the API indexes: `maxIndexedWords` distinct words.
+  - One answer: the `codeGraphMax…` constants (`api/internal/service/code_graph.go`). The outline
+    and a group say `truncated` when a list was cut, a node gives its links' `total`, a question's
+    nodes end at `codeGraphMaxNodes`, and routes are at most `maxRoutes` of `maxSteps` steps. A
+    question or a name is at most `codeGraphMaxQuery` characters.
+- **The API** decodes a graph the first time it is asked for, one at a time, keeps the last
+  `codeGraphCachedGraphs` (of at most `codeGraphCachedText` of stored text) and works out
+  `codeGraphAnswersAtATime` answers at once. Each request reads the row's state first, without the
+  graph, so a new graph is used at once. `codegraph.Index` answers: a question is matched against
+  the words of names, comments and paths, and a name is a printed name, a method's name without its
+  type, a path, `path:line`, `path:name` or a node's ID.
+- **The routes**, under `/api/v1/repositories/{repoId}`:
+
+  | Route | Answers |
+  |---|---|
+  | `GET /graph` | counts, the groups with their most linked members, the links between pairs of groups and the most linked functions and definitions |
+  | `GET /graph/group?name=` | one group, by ID or name: its members, the links among them and the groups it links to |
+  | `GET /graph/search?q=&limit=&expand=` | the nodes and links that answer a question; `expand=false` gives the matches alone |
+  | `GET /graph/paths?from=&to=` | routes between what two names fit |
+  | `GET /graph/node?id=` | one node and its links, both ways |
+
+  Every answer carries `commit`, `built_at`, `head_commit`, `behind`, `files`, `files_read` and
+  `last_error` (why a newer build failed, else null). The checks run in this order: may the caller
+  read the repository (a bare 404 if not), is it mirrored (the code routes' keys, `ref_not_found`
+  for a repository without a commit), then `code_graph_off` and, without a graph,
+  `code_graph_not_ready` (`params.state` `waiting` or `building`, with `Retry-After`) or the failed
+  build's own key: `code_graph_extractor_missing`, `code_graph_extractor_blocked`,
+  `code_graph_extractor_version`, `code_graph_timeout`, `code_graph_too_large` or
+  `code_graph_extract_failed`. A request then fails on its own input with
+  `code_graph_query_invalid` (400), `code_graph_name_not_found` (404, `params.name`) or
+  `code_graph_name_ambiguous` (409, `params.candidates`). An agent user's key may use all of them
+  but `/graph/node`, which only the page asks (`api/cmd/server/agent_routes.go`).
+- **The page**, `/projects/{key}/repositories/{repoId}/graph` (`RepositoryCodeGraphPage`, with a
+  namespace prefix as other pages), is reached from the **Code graph** tab of a repository's pages
+  and from the project's Repositories page, as memories are, only while the switch is on.
+  - What it shows follows from its address (`?group=`, `?node=`, `?draw=1`) and the API's answers,
+    so a link can be shared. It draws with the memory graph's canvas (`MemoryGraphCanvas`).
+  - It starts with the groups as dots, sized by their members. Each shows its strongest few links,
+    and in a large graph only the larger groups are drawn (`drawnGroups`, `drawnLinks`,
+    `web/src/utils/codeGraph.ts`); the summary says what is left out.
+  - A group's panel lists its members and linked groups, and draws the members on request. A node's
+    panel has its comment, a link to its line on the default branch and what it links to and from,
+    with guesses marked. **Find** asks `/graph/search` for matches alone.
+  - It says when the graph is off, being built, failed, behind or empty, and asks again by itself
+    while it is being built, failed or behind (`web/src/hooks/useCodeGraph.ts`). When a newer graph
+    no longer has the group or node in the address, it says so.
 
 #### GitHub issues
 
@@ -3454,10 +3623,22 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
   |---|---|---|
   | `full` (default) | Claude Code sessions, the Desktop bundle | all |
   | `assistant` | the assistant runner (`MCPConfigJSON`, `api/internal/assistant/runner/args.go`) | no `login`, `logout`, `upload_attachment`, `download_attachment`; `find_items` gains `query` |
-  | `reader` | the assistant runner, for a read-only agent | the read tools of `assistant`: `get_items`, `find_items` (with `query`), `get_projects`, `read_code`, `search_code`, `get_symbols`, `find_symbols`, `find_references`, `find_memories`, `get_workflows`, `find_users`, `find_ci_runs` |
+  | `reader` | the assistant runner, for a read-only agent | the read tools of `assistant`: `get_items`, `find_items` (with `query`), `get_projects`, `read_code`, `search_code`, `get_symbols`, `find_symbols`, `find_references`, `search_graph`, `find_graph_paths`, `get_graph`, `find_memories`, `get_workflows`, `find_users`, `find_ci_runs` |
   | `author` | the assistant runner, for agents that write documents (the Designer, the Planner) | the reader's tools, `add_comments`, and the inline attachment tools: `add_attachments` (the content in the call, at most 1 MiB a file) and `read_attachments` (paged text with line numbers) |
   | `agent` | loom agent sessions (`AgentSessionService.Start`, `api/internal/service/agent_session.go`) | no `delete`, `update_project`, `save_transition_actions`, `save_labels`, `save_workflow`, `get_workflows`, `login`, `logout` |
 
+- **The code graph tools** (`search_graph`, `find_graph_paths`, `get_graph`; kind `read`, in every
+  set) call the routes under "Code graphs", one request per question, pair, group or repository,
+  one after another, since the API loads one graph and works out few answers at a time.
+  `search_graph` takes plain questions about one repository and `find_graph_paths` pairs of names
+  in one; `get_graph` outlines repositories, or with `groups` lists the members of one repository's
+  groups, and `offset` pages either list. A result opens with the graph's commit, says when the
+  default branch has moved on and why, and counts the source files the graph is missing
+  (`graphHeader`, `mcp/code_graph.go`). Text from a graph is printed on the line it belongs to
+  (`oneLineWhole`).
+- **The definitions are capped.** `TestToolDefinitions_FitTheSizeTarget` (`mcp/server_test.go`)
+  holds each set's tool definitions within `maxDefinitionBytes`, which was raised to make room for
+  the three code graph tools.
 - **Read tools** start `get_`, `find_`, `read_` or `search_`, and no other tool does. The
   assistant's permission list, the prompts that name tools and the web app's refresh rule
   (`web/src/utils/assistantRefresh.ts`) are tested against the file, since nothing compiles

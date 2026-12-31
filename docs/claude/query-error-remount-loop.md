@@ -23,3 +23,14 @@ Lint, typecheck and Vitest all pass, since Vitest has no DOM and doesn't mount c
 **Rule:** hide on `isError` as well as on `!data` (keeping the component mounted, per the rule above), and stop polling only on a status that will not change, such as a 403 (`isForbidden`, `web/src/utils/apiError.ts`): `refetchInterval: (query) => (isForbidden(query.state.error) ? false : POLL_MS)`. The function forms receive only the `query`, so read `query.state.error`.
 
 Model: `useAgentAccounts` (`web/src/hooks/useGlobal.ts`) and `AgentAccountBar` (`web/src/components/agent/AgentAccountBar.tsx`).
+
+## Placeholder data looks like an answer
+
+**Symptom:** for the moment a new key's answer is on its way, a page says that something is missing or gone, or shows an error about it, though the answer then has it.
+
+**Cause:** while TanStack Query shows `placeholderData`, the query's `status` is `success` and `isPending` is false. The data is another key's.
+
+**Rule:** "its answer isn't there yet" is `isPending || isPlaceholderData`. Ask both before concluding anything from what a query has not answered, or from what another query says beside it.
+
+Model: `nodeOnItsWay` in `web/src/hooks/useCodeGraph.ts`: a newer graph may have the node in another group, so the group's "not found" is held back until the node's own answer is here. `a new graph that has the node in another group shows it there` (`test/e2e/tests/projects/code-graph.spec.ts`) holds it; Vitest, without a DOM, does not.
+

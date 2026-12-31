@@ -343,6 +343,8 @@ out, since they say nothing about where to look.
   uses, guesses pull less, and heavily linked nodes pull less.
 - The answer is those nodes and the links among them. Words that match nothing are named, so an
   agent knows to rephrase.
+- At most 250,000 distinct words of a graph are indexed, and a question's word past that reads as
+  unknown.
 
 **A route.** The cheapest way between two nodes, whichever way the links point. A step costs 1,
 containment 1.6, an import 1.4, a guess 0.4 more, and passing through a node costs

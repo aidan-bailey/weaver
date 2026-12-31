@@ -619,8 +619,8 @@ the fixture again, and ask the questions again.
 
 - Turn the switch on for weaver, loom and warper.
 - Raise the worker's memory limit in fresco's `modules/weaver.nix`, and check that the file neither
-  drops capabilities from the worker nor runs it as another user. Either would end every build with
-  `code_graph_extractor_blocked`.
+  drops capabilities from the worker, runs it as another user, nor gives it an init process. Any of
+  them would end the builds.
 - Replace the `weaver-mcp` binary on the loom host, or agent sessions won't have the new tools.
 
 ## The fifteen questions

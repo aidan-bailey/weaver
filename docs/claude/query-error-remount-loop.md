@@ -33,4 +33,3 @@ Model: `useAgentAccounts` (`web/src/hooks/useGlobal.ts`) and `AgentAccountBar` (
 **Rule:** "its answer isn't there yet" is `isPending || isPlaceholderData`. Ask both before concluding anything from what a query has not answered, or from what another query says beside it.
 
 Model: `nodeOnItsWay` in `web/src/hooks/useCodeGraph.ts`: a newer graph may have the node in another group, so the group's "not found" is held back until the node's own answer is here. `a new graph that has the node in another group shows it there` (`test/e2e/tests/projects/code-graph.spec.ts`) holds it; Vitest, without a DOM, does not.
-

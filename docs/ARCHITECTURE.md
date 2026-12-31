@@ -3637,8 +3637,7 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
   (`graphHeader`, `mcp/code_graph.go`). Text from a graph is printed on the line it belongs to
   (`oneLineWhole`).
 - **The definitions are capped.** `TestToolDefinitions_FitTheSizeTarget` (`mcp/server_test.go`)
-  holds each set's tool definitions within `maxDefinitionBytes`, which was raised to make room for
-  the three code graph tools.
+  holds each set's tool definitions within `maxDefinitionBytes`.
 - **Read tools** start `get_`, `find_`, `read_` or `search_`, and no other tool does. The
   assistant's permission list, the prompts that name tools and the web app's refresh rule
   (`web/src/utils/assistantRefresh.ts`) are tested against the file, since nothing compiles

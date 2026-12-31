@@ -706,7 +706,7 @@ func TestSearchGraph_ARefusalStopsTheRepository(t *testing.T) {
 	}
 	wantText(t, text, graphTop+"\n"+
 		"## one\nmain()  main.go:1  (group main())\n\n"+
-		"acme/shop: The code graph is being built. Try again in a minute.\nNot answered: two, three.\n\n")
+		"acme/shop: The code graph is being built. Try again in a minute. Use search_code until then.\nNot answered: two, three.\n\n")
 	if n := len(graphAsked(api)); n != 2 {
 		t.Errorf("made %d requests, want 2: the rest are not sent", n)
 	}
@@ -718,7 +718,7 @@ func TestSearchGraph_ARefusalStopsTheRepository(t *testing.T) {
 	if !isErr {
 		t.Errorf("nothing answered, so the result is an error: %s", text)
 	}
-	wantText(t, text, "acme/shop: The code graph is off for this repository. A system administrator can turn it on.\n"+
+	wantText(t, text, "acme/shop: The code graph is off for this repository. A system administrator can turn it on. Use search_code instead.\n"+
 		"Not answered: first, one.\n\n")
 }
 
@@ -886,6 +886,52 @@ func TestGraphTools_NoCode(t *testing.T) {
 	wantText(t, text, "# "+graphTop+none+"\n\n")
 }
 
+// With no name found there is no answer to take the graph's commit from, so
+// the graph is asked for once: "nothing is called that" is about that commit.
+func TestGraphTools_NoNameFoundStillNamesTheGraph(t *testing.T) {
+	behind := emptyOutline()
+	behind["files"], behind["files_read"] = 9, 9
+	behind["behind"], behind["head_commit"] = true, graphHead
+	const failed = "FAILED: Nothing in the code graph is called Nope.\n\n"
+	for _, tool := range []struct {
+		name, route, param string
+		run                server.ToolHandlerFunc
+		args               map[string]any
+		prefix, heading    string
+	}{
+		{"find_graph_paths", "paths", "to", handleFindGraphPaths,
+			map[string]any{"repository": "shop", "paths": []any{map[string]any{"from": "a", "to": "Nope"}}}, "", "## a to Nope\n"},
+		{"get_graph", "group", "name", handleGetGraph,
+			map[string]any{"repositories": []string{"shop"}, "groups": []string{"Nope"}}, "# ", "## Nope\n"},
+	} {
+		for _, tc := range []struct {
+			name  string
+			graph any
+			want  string
+		}{
+			{"behind", behind, tool.prefix + "acme/shop, code graph at 34fe02e, built 2026-12-30 10:12 UTC.\n" +
+				"Behind: the default branch is at 283378e and a new graph is on its way.\n" + graphLeftOutText + "\n"},
+			{"no code", emptyOutline(), tool.prefix + graphTop + "There is no code to map in this repository.\n\n"},
+			{"refused", gOff, "acme/shop: The code graph is off for this repository. A system administrator can turn it on.\n\n"},
+		} {
+			t.Run(tool.name+" "+tc.name, func(t *testing.T) {
+				api := newFakeAPI(t)
+				serveGraphRepos(api)
+				serveGraph(t, api, graphRoute(codeRepoWeaverID, tool.route), tool.param, map[string]any{"Nope": gNoName})
+				serveGraph(t, api, graphRoute(codeRepoWeaverID, ""), "", map[string]any{"": tc.graph})
+				text, isErr := runTool(t, tool.run, tool.args)
+				if !isErr {
+					t.Errorf("nothing answered, so the result is an error: %s", text)
+				}
+				wantText(t, text, tc.want+tool.heading+failed)
+				if asked := graphAsked(api); len(asked) != 2 || !strings.HasSuffix(asked[1], "/graph") {
+					t.Errorf("asked %v, want the name and then the graph once", asked)
+				}
+			})
+		}
+	}
+}
+
 func TestSearchGraph_OnlyCommonWords(t *testing.T) {
 	api := newFakeAPI(t)
 	serveGraphRepos(api)
@@ -898,7 +944,7 @@ func TestSearchGraph_OnlyCommonWords(t *testing.T) {
 }
 
 func TestGraphTools_OldServer(t *testing.T) {
-	const old = "This Weaver server has no code graphs."
+	const old = "This Weaver server has no code graphs. Use search_code."
 	api := newFakeAPI(t)
 	serveGraphRepos(api)
 	api.onPrefix("GET", "/api/v1/repositories/", func(w http.ResponseWriter, _ *http.Request) {
@@ -1136,6 +1182,12 @@ func TestSearchGraph_StaysUnderTheLimit(t *testing.T) {
 		if strings.Contains(text, "  ccc") {
 			t.Errorf("comments are printed while nodes are left out")
 		}
+		shown := 0
+		for _, q := range six {
+			shown += nodeLines(text, strings.ToUpper(q))
+		}
+		// Many of them matched no word of the question: a link led to them.
+		wantContains(t, trailerOf(t, text), fmt.Sprintf("%d functions, types and files, ", 600-shown))
 		call := callIn(t, text, "search_graph")
 		if fmt.Sprint(call["questions"]) != "[q0]" {
 			t.Errorf("the call is %v", call)
@@ -1423,6 +1475,7 @@ func TestFindGraphPaths_EveryReasonIsSaidOverTheCalls(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			api := newFakeAPI(t)
 			serveGraphRepos(api)
+			api.data(graphRoute(codeRepoWeaverID, ""), sampleOutline())
 			api.on(graphRoute(codeRepoWeaverID, "paths"), func(w http.ResponseWriter, r *http.Request) {
 				if to := r.URL.Query().Get("to"); to != "routed" {
 					gAmbiguous(ambiguousName(to)).write(w)
@@ -1475,6 +1528,7 @@ func TestGetGraph_EveryGroupsReasonIsSaidOverTheCalls(t *testing.T) {
 		answers[g] = gAmbiguous(ambiguousName(g))
 	}
 	serveGraph(t, api, graphRoute(codeRepoWeaverID, "group"), "name", answers)
+	api.data(graphRoute(codeRepoWeaverID, ""), sampleOutline())
 	results := followRest(t, handleGetGraph, "get_graph", map[string]any{"repositories": []string{"shop"}, "groups": groups})
 	if len(results) < 2 {
 		t.Errorf("the test wants more than one result can hold, got %d", len(results))
@@ -1567,7 +1621,7 @@ func TestGraphTools_AStopIsSaidInAFullResult(t *testing.T) {
 		long[i] = fmt.Sprintf("s%d-%s", i, strings.Repeat("n", 190))
 	}
 	note := func(label func(string) string) string {
-		return "acme/shop: The code graph is being built. Try again in a minute.\nNot answered: " +
+		return "acme/shop: The code graph is being built. Try again in a minute. Use search_code until then.\nNot answered: " +
 			label(long[0]) + ", " + label(long[1]) + ", " + label(long[2]) + " and 1 more.\n\n"
 	}
 	same := func(s string) string { return s }
@@ -1642,7 +1696,7 @@ func TestGraphTools_AStopIsSaidUnderLongNames(t *testing.T) {
 	for i := 0; i < 16; i++ {
 		names = append(names, fmt.Sprintf("t%02d-%s", i, strings.Repeat("n", 3000)))
 	}
-	const note = "acme/shop: The code graph is being built. Try again in a minute.\nNot answered: "
+	const note = "acme/shop: The code graph is being built. Try again in a minute. Use search_code until then.\nNot answered: "
 	names = append(names, "stop")
 	for _, run := range []struct {
 		name, route, param string
@@ -1707,6 +1761,7 @@ func TestGraphTools_AFailureLongerThanAResultIsCut(t *testing.T) {
 		t.Run(run.name, func(t *testing.T) {
 			api := newFakeAPI(t)
 			serveGraphRepos(api)
+			api.data(graphRoute(codeRepoWeaverID, ""), sampleOutline())
 			api.on(graphRoute(codeRepoWeaverID, run.route), func(w http.ResponseWriter, _ *http.Request) {
 				gAmbiguous(message).write(w)
 			})

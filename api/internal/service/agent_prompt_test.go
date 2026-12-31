@@ -514,7 +514,15 @@ func TestRenderAgentPrompt_FindingCode(t *testing.T) {
 		if own != "" {
 			p += " For " + own + " that is the default branch, not your worktree: grep for anything your branch changed."
 		}
-		return p
+		p += " When a tool says that the graph is off, being built or could not be built, "
+		switch linked := strings.Contains(repos, ", "); {
+		case own == "":
+			return p + "use search_code instead."
+		case linked:
+			return p + "grep your worktree instead, or use search_code for the others."
+		default:
+			return p + "grep instead."
+		}
 	}
 	symbols := func(repos, own string) string {
 		worktree, fallback := "", "use search_code"

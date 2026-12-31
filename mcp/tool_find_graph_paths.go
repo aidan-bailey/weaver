@@ -99,6 +99,9 @@ func handleFindGraphPaths(_ context.Context, request mcp.CallToolRequest) (*mcp.
 			break
 		}
 	}
+	if header == nil && stop == nil {
+		out.add(graphFailedOpening(c, repo, ""))
+	}
 	var blocks []*graphPathsBlock
 	var unanswered []string
 	for i, a := range answers {

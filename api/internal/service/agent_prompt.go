@@ -48,7 +48,20 @@ var agentPromptSource string
 
 // agentPromptTemplate is parsed once and only read afterwards.
 var agentPromptTemplate = template.Must(template.New("agent_prompt").
-	Funcs(template.FuncMap{"join": strings.Join, "graphExact": graphExact}).Parse(agentPromptSource))
+	Funcs(template.FuncMap{"join": strings.Join, "graphExact": graphExact, "graphInstead": graphInstead}).Parse(agentPromptSource))
+
+// graphInstead is what the code graph's paragraph says to do where a graph
+// can't answer, for the repositories it names (see graphExact for own).
+func graphInstead(graph []string, own bool) string {
+	switch {
+	case !own:
+		return "use search_code instead"
+	case len(graph) == 1:
+		return "grep instead"
+	default:
+		return "grep your worktree instead, or use search_code for the others"
+	}
+}
 
 // graphExact is what the code graph's paragraph says to use for exact
 // definitions and callers, which differs among the repositories it names: the

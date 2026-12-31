@@ -241,7 +241,7 @@ func searchGraphLeftOut(out *output, args searchGraphArgs, asked int, blocks []*
 	}
 	var parts []string
 	if nodes > 0 {
-		parts = append(parts, graphNoun(nodes, "match", "matches"))
+		parts = append(parts, graphNoun(nodes, "function, type or file", "functions, types and files"))
 	}
 	if comments > 0 {
 		parts = append(parts, graphNoun(comments, "comment", "comments"))

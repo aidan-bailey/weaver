@@ -22,7 +22,7 @@ import (
 
 const (
 	graphNoCode    = "There is no code to map in this repository."
-	graphOldServer = "This Weaver server has no code graphs."
+	graphOldServer = "This Weaver server has no code graphs. Use search_code."
 	// graphLeftOut ends the lines an answer opens with. It names what the
 	// graph's builder leaves out (api/internal/codegraph/files.go).
 	graphLeftOut = `Tests, vendored code, build output and configuration files are left out. "~" marks a guess.`
@@ -95,12 +95,20 @@ func graphErrorText(err error) string {
 	return graphCut(oneLineWhole(message), graphFailureMax)
 }
 
-// graphStopNote says why a repository stopped answering and what it left
-// unanswered.
+// graphStopNote says why a repository stopped answering, what to use instead
+// and what it left unanswered. Where the graph is not the reason (no mirror
+// yet, a lost connection), search_code would fail the same way and is not
+// named.
 func graphStopNote(label string, stop error, unanswered []string) string {
 	head := graphErrorText(stop)
 	if !symbolRoutesMissing(stop) {
 		head = oneLineWhole(label) + ": " + head
+	}
+	switch key := apiErrorKey(stop); {
+	case key == "code_graph_not_ready":
+		head += " Use search_code until then."
+	case strings.HasPrefix(key, "code_graph_"):
+		head += " Use search_code instead."
 	}
 	return head + "\nNot answered: " + capList(unanswered, 600) + ".\n\n"
 }
@@ -128,6 +136,21 @@ func graphHeader(label string, m CodeGraphMeta) string {
 	}
 	sb.WriteString("\n")
 	return sb.String()
+}
+
+// graphFailedOpening is what an answer opens with when no name of the call was
+// found: the graph that was looked in, asked for once, since the API's error
+// does not say it. mark goes before the header.
+func graphFailedOpening(c *Client, repo named, mark string) string {
+	res, err := c.CodeGraph(repo.ID)
+	if err != nil {
+		return oneLineWhole(repo.Label) + ": " + graphErrorText(err) + "\n\n"
+	}
+	opening := mark + graphHeader(repo.Label, res.CodeGraphMeta)
+	if res.FilesRead == 0 {
+		opening += graphNoCode + "\n"
+	}
+	return opening + "\n"
 }
 
 // graphCommitNote goes under a heading whose answer was read from a graph

@@ -301,6 +301,9 @@ func getGraphGroups(c *Client, ref string, groups []string, offset int) (*mcp.Ca
 			break
 		}
 	}
+	if header == nil && stop == nil {
+		out.add(graphFailedOpening(c, repo, "# "))
+	}
 	var blocks []*graphMembersBlock
 	var unanswered []string
 	for i, a := range answers {

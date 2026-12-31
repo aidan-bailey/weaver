@@ -117,6 +117,13 @@ func cgEndWait(t *testing.T, db *sql.DB, id uuid.UUID) {
 		WHERE source_repository_id = $1`, id)
 }
 
+// cgTouched makes ago the time since the row was last written.
+func cgTouched(t *testing.T, db *sql.DB, id uuid.UUID, ago time.Duration) {
+	t.Helper()
+	cgRun(t, db, `UPDATE repository_code_graphs SET updated_at = now() - make_interval(secs => $2)
+		WHERE source_repository_id = $1`, id, ago.Seconds())
+}
+
 func cgRows(t *testing.T, db *sql.DB, id uuid.UUID) int {
 	t.Helper()
 	return ciCount(t, db, "repository_code_graphs", id)
@@ -259,23 +266,50 @@ func TestDB_CodeGraph_Due(t *testing.T) {
 }
 
 func TestDB_CodeGraph_Order(t *testing.T) {
-	db, w, repo := cgSeed(t)
-	cgSwitch(t, db, w.Repo, false)
+	t.Run("by the last touch, one never tried first", func(t *testing.T) {
+		db, w, repo := cgSeed(t)
+		cgSwitch(t, db, w.Repo, false)
 
-	// Seeded in the reverse of the order they are claimed in.
-	newer := w.newGraphRepo(t, db, "newer")
-	cgGraph(t, db, newer, "old", cgExtractor, cgFormat, time.Hour)
-	older := w.newGraphRepo(t, db, "older")
-	cgGraph(t, db, older, "old", cgExtractor, cgFormat, 2*time.Hour)
-	// Without a graph, one whose build never reported comes after one not
-	// tried, so that it can't keep the other from being built.
-	crashed := w.newGraphRepo(t, db, "crashed")
-	cgLost(t, db, crashed, -time.Second, -time.Second)
-	untried := w.newGraphRepo(t, db, "untried")
+		// Seeded in the reverse of the order they are claimed in. Neither having
+		// a graph nor its age counts: the last one's is the oldest.
+		last := w.newGraphRepo(t, db, "last")
+		cgGraph(t, db, last, "old", cgExtractor, cgFormat, 9*time.Hour)
+		cgTouched(t, db, last, time.Hour)
+		crashed := w.newGraphRepo(t, db, "crashed")
+		cgLost(t, db, crashed, -time.Second, -time.Second)
+		cgTouched(t, db, crashed, 2*time.Hour)
+		behind := w.newGraphRepo(t, db, "behind")
+		cgGraph(t, db, behind, "old", cgExtractor, cgFormat, 3*time.Hour)
+		cgTouched(t, db, behind, 3*time.Hour)
+		untried := w.newGraphRepo(t, db, "untried")
 
-	for _, want := range []uuid.UUID{untried, crashed, older, newer} {
-		cgClaimOf(t, repo, want)
-	}
+		for _, want := range []uuid.UUID{untried, behind, crashed, last} {
+			cgClaimOf(t, repo, want)
+		}
+	})
+
+	t.Run("one that always fails holds up no other", func(t *testing.T) {
+		db, w, repo := cgSeed(t)
+		cgSwitch(t, db, w.Repo, false)
+		slow := w.newGraphRepo(t, db, "slow")
+		var behind []uuid.UUID
+		for _, name := range []string{"behind one", "behind two"} {
+			id := w.newGraphRepo(t, db, name)
+			cgGraph(t, db, id, "old", cgExtractor, cgFormat, time.Hour)
+			cgTouched(t, db, id, time.Hour-time.Duration(len(behind))*time.Minute)
+			behind = append(behind, id)
+		}
+
+		claim := cgClaimOf(t, repo, slow)
+		if err := repo.RecordFailure(context.Background(), slow, claim.Token, claim.Commit, model.CodeGraphErrTimeout); err != nil {
+			t.Fatalf("RecordFailure: %v", err)
+		}
+		cgHead(t, db, slow, "newer") // due again at once, still without a graph
+
+		for _, want := range []uuid.UUID{behind[0], behind[1], slow} {
+			cgClaimOf(t, repo, want)
+		}
+	})
 }
 
 func TestDB_CodeGraph_TwoWorkersClaimOnce(t *testing.T) {

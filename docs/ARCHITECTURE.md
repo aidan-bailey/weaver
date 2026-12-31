@@ -956,7 +956,9 @@ stored form; no database and no HTTP, and its `CLAUDE.md` holds the rules),
   has a head commit, that no worker holds a lease on, and that has no graph or one of another
   commit, extractor version or format version (`claimDueCodeGraphQuery`,
   `api/internal/repository/code_graph.go`). So nothing has to announce a sync. One build runs at a
-  time per worker, in the background, under a lease that outlives `CODE_GRAPH_TIMEOUT`.
+  time per worker, in the background, under a lease that outlives `CODE_GRAPH_TIMEOUT`. Of several
+  that are due, the one touched longest ago goes first, so a repository whose builds always fail
+  holds up no other.
   - An attempt counts as failed from its claim until its result is recorded, so a build that ends
     the worker waits like any other failure, and shows as one once its lease is over: 5 minutes,
     doubling to 6 hours, for one commit. A new head commit is tried at once. A failed build keeps

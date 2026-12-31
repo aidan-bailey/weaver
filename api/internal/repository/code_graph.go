@@ -35,15 +35,16 @@ func codeGraphDueSQL(head string) string {
 	  AND (g.error_commit IS DISTINCT FROM ` + head + ` OR g.next_attempt_at IS NULL OR g.next_attempt_at <= now())`
 }
 
-// claimDueCodeGraphQuery leases one due repository, those without a graph
-// first and then the one with the oldest, in one statement as claimDueQuery
-// does. It asks twice whether the repository is due: of the snapshot, to choose
+// claimDueCodeGraphQuery leases one due repository, one never tried first and
+// then the one whose row was touched longest ago, in one statement as
+// claimDueQuery does. It asks twice whether the repository is due: of the snapshot, to choose
 // it, and in ON CONFLICT ... WHERE of the row as it is once the statement holds
 // it, which may be after waiting for another claim or for a late result. So two
 // workers can't both win, and what was just built or just failed isn't claimed
-// again. Among those without a graph the least recently touched goes first, so a
-// build that never reports can't keep another from being tried once its wait is
-// over.
+// again. Every claim and every result touches the row, so each due repository
+// gets its turn. Neither a missing graph nor its age counts: a repository whose
+// builds always fail never has a graph and is due at once with each new commit,
+// and would go before every rebuild.
 //
 // The claim books the build as failed before it runs, and whoever ends it
 // corrects the books: a build that ends the worker itself records nothing, and
@@ -62,7 +63,7 @@ var claimDueCodeGraphQuery = `WITH candidate AS (
 	WHERE ` + codeGraphWantedSQL + `
 	  AND m.head_sha IS NOT NULL
 	  AND ` + codeGraphDueSQL("m.head_sha") + `
-	ORDER BY g.built_at NULLS FIRST, g.updated_at NULLS FIRST
+	ORDER BY g.updated_at NULLS FIRST
 	LIMIT 1
 ), claimed AS (
 	INSERT INTO repository_code_graphs AS g

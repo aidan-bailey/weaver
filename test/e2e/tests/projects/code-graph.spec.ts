@@ -509,6 +509,9 @@ test.describe('Code graph page', () => {
       await page.waitForTimeout(300);
       const box = (await list.boundingBox())!;
       await page.mouse.move(box.x + box.width / 2, box.y + 30);
+      const scrolled = () => page.evaluate(() => Math.round(window.scrollY));
+      const before = await scrolled();
+      const end = await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight);
       for (let turn = 0; turn < 6; turn++) {
         await page.mouse.wheel(0, 100);
         await page.waitForTimeout(150); // the scroll, and the highlight it brings
@@ -517,6 +520,10 @@ test.describe('Code graph page', () => {
       await expect(last).toBeInViewport({ ratio: 0.99 });
       await page.waitForTimeout(500);
       await expect(last, 'while the mouse rests').toBeInViewport({ ratio: 0.99 });
+
+      // The turns went past the end of the list, which keeps them: the page could have scrolled under it, and didn't.
+      expect(end - before, 'how far the page could scroll').toBeGreaterThan(50);
+      expect(await scrolled(), 'where the page is').toBe(before);
 
       await last.click();
       await expect(details(page).getByRole('heading', { name: 'f9()', exact: true })).toBeVisible();

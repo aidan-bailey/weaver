@@ -124,7 +124,7 @@ export function GraphSearchBox({
       {expanded && (
         <div className="absolute z-20 mt-1 w-full rounded-md border border-gray-200 bg-white shadow-lg dark:border-gray-600 dark:bg-gray-800">
           {results.length > 0 ? (
-            <ul ref={listRef} id={listId} role="listbox" aria-label={label} className="max-h-60 overflow-auto py-1">
+            <ul ref={listRef} id={listId} role="listbox" aria-label={label} className="max-h-60 overflow-auto overscroll-contain py-1">
               {results.map((result, i) => (
                 <li key={result.id} role="none">
                   <button

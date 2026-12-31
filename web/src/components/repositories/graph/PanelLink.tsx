@@ -35,7 +35,7 @@ export function PanelHeading({ children }: { children: ReactNode }) {
     <h3
       ref={heading}
       tabIndex={-1}
-      className="rounded text-sm font-semibold text-gray-900 [overflow-wrap:anywhere] focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-gray-100"
+      className="below-sticky-header rounded text-sm font-semibold text-gray-900 [overflow-wrap:anywhere] focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-gray-100"
     >
       {children}
     </h3>

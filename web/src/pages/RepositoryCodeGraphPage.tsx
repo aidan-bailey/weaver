@@ -33,9 +33,7 @@ export function RepositoryCodeGraphPage() {
       <div ref={trackStickyHeaderHeight} className="sticky-page-header">
         <RepoHeader repo={repo} active="graph" base={base} />
       </div>
-      <div className="below-sticky-header">
-        {readable ? <CodeGraphView key={repoId} repoId={repoId} base={base} /> : <RepoCodeState mirror={repo.mirror} />}
-      </div>
+      {readable ? <CodeGraphView key={repoId} repoId={repoId} base={base} /> : <RepoCodeState mirror={repo.mirror} />}
     </div>
   )
 }

@@ -485,6 +485,44 @@ test.describe('Code graph page', () => {
     });
   });
 
+  test('the wheel reaches the last result of Find', async ({ page, request, testUser, testProject }) => {
+    await withCodeGraph(request, testUser.token, testProject.key, async ({ id }) => {
+      const outline = outlineOf([10, 2]);
+      const group = outline.groups[0];
+      const nodes = Array.from({ length: 10 }, (_, i) => nodeOf(`f${i}`));
+      await answer(page, id, '', data(outline));
+      await answer(page, id, '/search', data({ ...META, nodes: nodes.map((n) => ({ ...n, group })) }));
+      await answer(page, id, '/group', data({ ...META, group, nodes, links: [], linked_groups: [], truncated: false }));
+      await answer(page, id, '/node', data({ ...META, node: { ...nodes[9], group }, links: [], total: 0 }));
+      await page.goto(graphPage(testProject.key, id));
+      await find(page).fill('f');
+      await expect(page.getByRole('option')).toHaveCount(10);
+      const list = page.getByRole('listbox', { name: 'Find', exact: true });
+      const last = page.getByRole('option').last();
+      expect(await list.evaluate((el) => el.scrollHeight - el.clientHeight), 'more than the list shows').toBeGreaterThan(100);
+      await expect(last).not.toBeInViewport();
+
+      // The row under the mouse is highlighted, and the list brings a highlighted row into view. Near the top of the
+      // list that must not take back what the wheel did. The list is measured with the mouse on it: a highlight that
+      // moves the window too would leave the mouse further down.
+      await page.getByRole('option').first().hover();
+      await page.waitForTimeout(300);
+      const box = (await list.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + 30);
+      for (let turn = 0; turn < 6; turn++) {
+        await page.mouse.wheel(0, 100);
+        await page.waitForTimeout(150); // the scroll, and the highlight it brings
+      }
+      expect(await list.evaluate((el) => el.scrollTop), 'how far the list has scrolled').toBeGreaterThan(100);
+      await expect(last).toBeInViewport({ ratio: 0.99 });
+      await page.waitForTimeout(500);
+      await expect(last, 'while the mouse rests').toBeInViewport({ ratio: 0.99 });
+
+      await last.click();
+      await expect(details(page).getByRole('heading', { name: 'f9()', exact: true })).toBeVisible();
+    });
+  });
+
   test('a shared address opens the same view', async ({ page, request, testUser, testProject }) => {
     await withCodeGraph(request, testUser.token, testProject.key, async ({ id, setGraph }) => {
       await setGraph(true);

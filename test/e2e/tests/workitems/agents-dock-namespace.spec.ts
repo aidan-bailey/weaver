@@ -1,5 +1,9 @@
 import { test, expect, getAdminToken } from '../../lib/fixtures';
+import {
+  createTagTarget, dockOf, expectTagged, IDLE, pickTag, replyOf, rowsOf, SEND_ROUTE, stubSession as stubSessionOf, turnsOf,
+} from '../../lib/agentChat';
 import * as api from '../../lib/api';
+import { pasteFiles, PICTURE } from '../../lib/files';
 import { loomSessionId, pushStubTurn, setStubState, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
@@ -186,6 +190,78 @@ test.describe('Agents dock across namespaces', () => {
       ]);
       expect(posts).toEqual([`${agentSession}/send`, `${agentSession}/send`, `${agentSession}/send`, `${agentSession}/interrupt`]);
       expect(paths.filter((path) => !path.startsWith(`/api/v1/${slug}/`))).toEqual([]);
+    } finally {
+      await api.deleteProject(request, adminToken, key, slug).catch(() => {});
+      await api.deleteNamespaceRepository(request, adminToken, slug, repo.id).catch(() => {});
+      await api.deleteNamespace(request, adminToken, slug).catch(() => {});
+    }
+  });
+
+  test('a pane of another namespace\'s item lists commands, finds tags and moves files in its namespace', async ({ page, request, testUser }) => {
+    test.setTimeout(150_000);
+    const adminToken = getAdminToken();
+    const slug = `ns-file-${Date.now().toString(36)}`;
+    const key = `XF${Date.now().toString(36).slice(-3).toUpperCase()}`;
+
+    await api.enableNamespaces(request, adminToken);
+    await api.createNamespace(request, adminToken, slug, 'Agents Dock Files NS');
+    await api.addNamespaceMember(request, adminToken, slug, testUser.id, 'member');
+    await api.createProject(request, testUser.token, key, 'Agents Dock Files Project', slug);
+    const { repo, item, displayId } = await setUpAgentItem(request, testUser, { key }, slug);
+    try {
+      await startAgentAndWait(request, testUser, key, item.item_number, slug);
+      const id = await loomSessionId(request, testUser, key, item.item_number, slug);
+      await setStubState(request, id, IDLE);
+      const target = await createTagTarget(request, testUser.token, key, slug);
+
+      const calls: string[] = [];
+      page.on('request', (r) => {
+        const { pathname } = new URL(r.url());
+        if (pathname.includes(`/projects/${key}/`)) calls.push(`${r.method()} ${pathname}`);
+      });
+      await page.goto('/d/projects');
+      await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
+      const dock = dockOf(page);
+      await expect(dock.getByTestId('dock-top-line')).toHaveText(new RegExp(`^${displayId}( |$)`), { timeout: 15000 });
+      await expect(dock.getByText('I read the item and have a question before I start.')).toBeVisible({ timeout: 15000 });
+      const reply = replyOf(dock);
+
+      await reply.pressSequentially('/comp');
+      await expect(page.getByRole('listbox', { name: 'Commands', exact: true })).toContainText('/compact', { timeout: 10000 });
+      await reply.fill('');
+      await reply.pressSequentially('see ');
+      await pickTag(page, reply, target);
+
+      // Refused once, so that a file it uploaded can be taken off again.
+      await page.route(SEND_ROUTE, (route) => route.fulfill({
+        status: 400, contentType: 'application/json',
+        body: JSON.stringify({ error: { code: 'VALIDATION_ERROR', message: 'x', error_key: 'agent_attachment_unavailable' } }),
+      }), { times: 1 });
+      await pasteFiles(reply, [PICTURE, { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('notes') }]);
+      await reply.press('Enter');
+      await rowsOf(dock).getByRole('button', { name: 'Edit', exact: true }).click({ timeout: 15000 });
+      const itemPath = `/api/v1/${slug}/projects/${key}/items/${item.item_number}`;
+      const deleted = page.waitForResponse((r) => r.request().method() === 'DELETE');
+      await dock.getByRole('button', { name: 'Remove notes.txt', exact: true }).click();
+      expect((await deleted).ok()).toBe(true);
+      await reply.press('Enter');
+
+      const words = `see ${target.label}`;
+      const turn = turnsOf(dock).locator('article').filter({ hasText: `Noted: ${words}` });
+      await expect(turn).toBeVisible({ timeout: 15000 });
+      await expect(turn.getByAltText('pasted-1.png', { exact: true })).toHaveJSProperty('naturalWidth', 1, { timeout: 15000 });
+      await expect(turn.getByTestId('agent-message-tag')).toHaveAttribute('href', target.path);
+
+      const { sends } = await stubSessionOf(request, id);
+      expect(sends).toHaveLength(1);
+      const [head] = sends[0].text.split('\n\n[Weaver tagged context');
+      const file = /\n- pasted-1\.png .* attachment_id (\S+)\n\[End attachments\]$/.exec(head)?.[1];
+      expectTagged(sends[0].text, head, target);
+      expect(calls).toEqual(expect.arrayContaining([
+        `GET ${itemPath}/agent-session/commands`, `GET ${itemPath}/agent-session/tags`, `POST ${itemPath}/attachments`,
+        `GET ${itemPath}/attachments/${file}`,
+      ]));
+      expect(calls.filter((call) => !call.includes(` /api/v1/${slug}/`))).toEqual([]);
     } finally {
       await api.deleteProject(request, adminToken, key, slug).catch(() => {});
       await api.deleteNamespaceRepository(request, adminToken, slug, repo.id).catch(() => {});

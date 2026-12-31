@@ -89,6 +89,8 @@ export async function pickAgent(dock: Locator, displayId: string): Promise<void>
   await list.locator(`[data-row-key="default/${displayId}"]`).click();
   await expect(list).toBeHidden();
   await expect(line).toHaveText(new RegExp(`^${displayId}( |$)`));
+  // Its chat is read from loom only now.
+  await expect(replyOf(dock)).toBeVisible({ timeout: 15000 });
 }
 
 /** What loom holds for the session and what it was sent. */
@@ -125,16 +127,21 @@ export interface TagTarget {
   heading: string;
 }
 
-export async function createTagTarget(request: APIRequestContext, token: string, projectKey: string): Promise<TagTarget> {
+export async function createTagTarget(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  namespace = 'default',
+): Promise<TagTarget> {
   const word = 'tagz' + randomUUID().replace(/[^a-f]/g, '').slice(0, 6);
   const title = `${word} beta`;
-  const { item_number: number } = await api.createWorkItem(request, token, projectKey, { title, type: 'task' });
+  const { item_number: number } = await api.createWorkItem(request, token, projectKey, { title, type: 'task' }, namespace);
   return {
     word,
     title,
     label: `@${projectKey}-${number}`,
-    path: `/d/projects/${projectKey}/items/${number}`,
-    heading: `### Work item default/${projectKey}-${number}: ${title}`,
+    path: `/${namespace === 'default' ? 'd' : namespace}/projects/${projectKey}/items/${number}`,
+    heading: `### Work item ${namespace}/${projectKey}-${number}: ${title}`,
   };
 }
 

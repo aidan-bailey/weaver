@@ -1,9 +1,11 @@
 import { randomUUID } from 'crypto';
 import type { APIRequestContext } from '@playwright/test';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
+import { stubSession } from '../../lib/agentChat';
 import * as api from '../../lib/api';
 import { createAssistantAdmin } from '../../lib/assistant';
-import { LOOM_WORKSPACE, answerAgentQuestion, closeWaitingOnQuestion, driveAgent, ensureLoomAgent, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
+import { holdUploads, pasteFiles } from '../../lib/files';
+import { LOOM_WORKSPACE, answerAgentQuestion, closeWaitingOnQuestion, driveAgent, ensureLoomAgent, loomSessionId, setStubState, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -173,6 +175,49 @@ test.describe('Feed Need yous', () => {
       await expect(page.getByTestId('needs-you-entry')).toHaveCount(0, { timeout: 20000 });
       await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 15000 });
       expect(page.url()).toBe(url);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id).catch(() => {});
+    }
+  });
+
+  test('a reply whose upload fails once a question has taken the box is back in it, with its file', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(150_000);
+    const { repo, item, displayId } = await setUpAgentItem(request, testUser, testProject);
+    try {
+      await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+      const id = await loomSessionId(request, testUser, testProject.key, item.item_number);
+      // It waits on its user with no question open, so its entry has the reply box.
+      await setStubState(request, id, { status: 'Ready', group: 'needs_you', ask: false });
+      const held = await holdUploads(page);
+
+      await page.goto('/user/feed');
+      const entry = page.getByTestId('needs-you-entry');
+      await expect(entry).toContainText(displayId, { timeout: 45000 });
+      const reply = entry.getByLabel('Reply', { exact: true });
+      await expect(reply).toBeVisible({ timeout: 15000 });
+      await pasteFiles(reply, [{ name: 'one.txt', mimeType: 'text/plain', buffer: Buffer.from('in one') }]);
+      await reply.pressSequentially('from the inbox');
+      await reply.press('Enter');
+      await expect.poll(() => held.length).toBe(1);
+
+      await setStubState(request, id, { status: 'Prompting', ask: true });
+      await expect(entry.getByRole('button', { name: 'Answer', exact: true })).toBeVisible({ timeout: 15000 });
+      await expect(reply).toHaveCount(0);
+      const failed = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/attachments'));
+      await held[0].fulfill({ status: 500, contentType: 'application/json', body: '{"error":{"code":"INTERNAL_ERROR","message":"x"}}' });
+      await failed;
+
+      await setStubState(request, id, { status: 'Ready', ask: false });
+      await expect(reply).toHaveValue('from the inbox', { timeout: 15000 });
+      await expect(entry.getByTestId('file-chip')).toHaveText([/one\.txt/]);
+      await expect(entry.getByRole('alert').filter({ hasText: "Nothing was sent: one.txt didn't upload." })).toBeVisible();
+      expect((await stubSession(request, id)).sends).toEqual([]);
+
+      await entry.getByRole('button', { name: 'Send', exact: true }).click();
+      await expect.poll(() => held.length).toBe(2);
+      await held[1].continue();
+      await expect.poll(async () => (await stubSession(request, id)).sends.length, { timeout: 15000 }).toBe(1);
+      expect((await stubSession(request, id)).sends[0].text).toMatch(/^from the inbox\n\n\[Weaver attachments: .*\n- one\.txt /);
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id).catch(() => {});
     }

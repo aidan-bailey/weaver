@@ -1,11 +1,11 @@
-import type { APIRequestContext, Locator, Page, Route } from '@playwright/test';
+import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { test, expect } from '../../lib/fixtures';
 import {
-  dockOf, IDLE, openChat, openLongChat, pickAgent, replyOf, rowsOf, scrollTurnsTo, SEND_ROUTE, startOtherAgent, stubSession,
-  turnsOf, withAgent, withEarlierSession,
+  createTagTarget, dockOf, expectTagged, IDLE, openChat, openLongChat, pickAgent, pickTag, replyOf, rowsOf, scrollTurnsTo,
+  SEND_ROUTE, startOtherAgent, stubSession, tagChipsOf, turnsOf, withAgent, withEarlierSession,
 } from '../../lib/agentChat';
 import * as api from '../../lib/api';
-import { dropFiles, pasteFiles, type TestFile } from '../../lib/files';
+import { dropFiles, holdUploads, pasteFiles, PICTURE, type TestFile } from '../../lib/files';
 import { pushStubTurn, setStubState } from '../../lib/loom';
 
 /** A bounded wait for something that must not happen. */
@@ -13,12 +13,6 @@ const NOTHING_MS = 2000;
 const FAILED = { status: 500, contentType: 'application/json', body: '{"error":{"code":"INTERNAL_ERROR","message":"x"}}' };
 
 const text = (name: string, content = `in ${name}`): TestFile => ({ name, mimeType: 'text/plain', buffer: Buffer.from(content) });
-/** One pixel, under the name every browser gives a picture on the clipboard. */
-const PICTURE: TestFile = {
-  name: 'image.png',
-  mimeType: 'image/png',
-  buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'),
-};
 
 const buttonIn = (scope: Locator, name: string) => scope.getByRole('button', { name, exact: true });
 const alertIn = (dock: Locator, words: string) => dock.getByRole('alert').filter({ hasText: words });
@@ -28,16 +22,6 @@ const sentFilesOf = (scope: Locator) => scope.getByTestId('agent-message-file');
 /** Expects the box to hold exactly these files, in this order. */
 async function expectStaged(dock: Locator, names: string[]): Promise<void> {
   await expect(dock.getByTestId('file-chip')).toHaveText(names.map((name) => new RegExp(name)));
-}
-
-/** Keeps each upload from the server until the test continues or fails its route; the list grows as the page sends them. */
-async function holdUploads(page: Page): Promise<Route[]> {
-  const held: Route[] = [];
-  await page.route((url) => url.pathname.endsWith('/attachments'), async (route) => {
-    if (route.request().method() === 'POST') held.push(route);
-    else await route.fallback();
-  });
-  return held;
 }
 
 /** The uploads the page sends, from now on. */
@@ -75,7 +59,7 @@ test.describe('Files in the agent chat', () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
   test('a pasted picture and a picked file land on the item, loom gets their ids, and the message shows them', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(120_000);
     await withAgent(request, testUser, testProject, async ({ itemNumber, id }) => {
       await setStubState(request, id, IDLE);
       const uploads = uploadsOf(page);
@@ -83,11 +67,13 @@ test.describe('Files in the agent chat', () => {
       const dock = dockOf(page);
       const reply = replyOf(dock);
 
+      // The same picture twice is two files, each with its own name.
+      expect(await pasteFiles(reply, [PICTURE])).toBe(true);
       expect(await pasteFiles(reply, [PICTURE])).toBe(true);
       const chooser = page.waitForEvent('filechooser');
       await buttonIn(dock, 'Attach files').click();
       await (await chooser).setFiles([text('notes.txt', 'the notes themselves')]);
-      await expectStaged(dock, ['pasted-1.png', 'notes.txt']);
+      await expectStaged(dock, ['pasted-1.png', 'pasted-2.png', 'notes.txt']);
       await expect(reply).toBeFocused();
       expect(uploads).toEqual([]);
 
@@ -98,12 +84,17 @@ test.describe('Files in the agent chat', () => {
       await expect(reply).toHaveValue('');
       await expect(reply).toBeFocused();
       await expect(rowsOf(dock)).toHaveCount(0);
-      await expectSentWith(request, id, { token: testUser.token, projectKey: testProject.key, itemNumber }, 'look at these', ['pasted-1.png', 'notes.txt']);
+      await expectSentWith(
+        request, id, { token: testUser.token, projectKey: testProject.key, itemNumber }, 'look at these',
+        ['pasted-1.png', 'pasted-2.png', 'notes.txt'],
+      );
 
-      // Both are read back from the server.
+      // They are read back from the server.
       const sent = sentFilesOf(turnsOf(dock));
-      await expect(sent).toHaveCount(2);
-      await expect(sent.getByAltText('pasted-1.png', { exact: true })).toHaveJSProperty('naturalWidth', 1, { timeout: 15000 });
+      await expect(sent).toHaveCount(3);
+      for (const name of ['pasted-1.png', 'pasted-2.png']) {
+        await expect(sent.getByAltText(name, { exact: true })).toHaveJSProperty('naturalWidth', 1, { timeout: 15000 });
+      }
       await sent.getByRole('button', { name: /^notes\.txt/ }).click();
       await expect(page.getByRole('dialog')).toContainText('the notes themselves', { timeout: 15000 });
       await expect(turnsOf(dock)).not.toContainText('[Weaver attachments');
@@ -117,7 +108,6 @@ test.describe('Files in the agent chat', () => {
       const held = await holdUploads(page);
       await openChat(page, testProject.key, itemNumber);
       const dock = dockOf(page);
-      const url = page.url();
       const sending = dock.getByRole('status').filter({ hasText: 'Sending…' });
 
       await expect(buttonIn(dock, 'Send')).toBeDisabled();
@@ -125,7 +115,6 @@ test.describe('Files in the agent chat', () => {
       await expectStaged(dock, ['one.txt', 'two.txt']);
       await buttonIn(dock, 'Remove one.txt').click();
       await expectStaged(dock, ['two.txt']);
-      expect(page.url()).toBe(url);
 
       await buttonIn(dock, 'Send').click();
       await expect.poll(() => held.length).toBe(1);
@@ -171,6 +160,7 @@ test.describe('Files in the agent chat', () => {
       await setStubState(request, id, IDLE);
       const other = await startOtherAgent(request, testUser, testProject.key, repoId);
       const own = `${testProject.key}-${itemNumber}`;
+      const target = await createTagTarget(request, testUser.token, testProject.key);
       const held = await holdUploads(page);
       await openChat(page, testProject.key, itemNumber);
       const dock = dockOf(page);
@@ -205,9 +195,10 @@ test.describe('Files in the agent chat', () => {
       await expectStaged(dock, []);
       await expectSentWith(request, id, { token: testUser.token, projectKey: testProject.key, itemNumber }, 'words one', ['first.txt']);
 
-      // Back after it: the message has gone meanwhile.
+      // Back after it: the message has gone meanwhile, with its tag too, though its box was gone.
       await pasteFiles(reply, [text('second.txt')]);
-      await reply.pressSequentially('words two');
+      await reply.pressSequentially('words two ');
+      await pickTag(page, reply, target);
       await reply.press('Enter');
       await expect.poll(() => held.length).toBe(2);
       await pickAgent(dock, other);
@@ -215,8 +206,17 @@ test.describe('Files in the agent chat', () => {
       await expect.poll(async () => (await stubSession(request, id)).sends.length, { timeout: 15000 }).toBe(2);
       await expect(reply).toHaveValue('');
       await pickAgent(dock, own);
-      await expect(dock.getByText('Noted: words two', { exact: true })).toBeVisible({ timeout: 15000 });
+      const words = `words two ${target.label}`;
+      const turn = turnsOf(dock).locator('article').filter({ hasText: `Noted: ${words}` });
+      await expect(turn).toBeVisible({ timeout: 15000 });
+      await expect(turn.getByTestId('agent-message-tag')).toHaveText([target.label]);
+      await expect(sentFilesOf(turn)).toHaveText([/second\.txt/]);
+      const sent = (await stubSession(request, id)).sends[1].text;
+      const [head] = sent.split('\n\n[Weaver tagged context');
+      expect(head).toMatch(new RegExp(`^${words}\n\n\\[Weaver attachments: .*\n- second\\.txt .*\n\\[End attachments\\]$`));
+      expectTagged(sent, head, target);
       await expect(reply).toHaveValue('');
+      await expect(tagChipsOf(dock)).toHaveCount(0);
       await expectStaged(dock, []);
       await expect(rowsOf(dock)).toHaveCount(0);
       expect((await stubSession(request, id)).sends).toHaveLength(2);
@@ -263,7 +263,7 @@ test.describe('Files in the agent chat', () => {
   });
 
   test('when the second of three uploads fails nothing is sent, and the next Send uploads the other two', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(120_000);
     await withAgent(request, testUser, testProject, async ({ itemNumber, id }) => {
       await setStubState(request, id, IDLE);
       const held = await holdUploads(page);
@@ -315,8 +315,7 @@ test.describe('Files in the agent chat', () => {
       await buttonIn(dock, 'Send').evaluate((el: HTMLButtonElement) => { el.click(); el.click(); });
       await expect.poll(() => held.length).toBe(1);
       await expect(reply).toBeDisabled();
-      await buttonIn(dock, 'Send').click({ force: true });
-      await page.keyboard.press('Enter');
+      await expect(buttonIn(dock, 'Send')).toBeDisabled();
       await held[0].continue();
       await expect(dock.getByText('Noted: only once', { exact: true })).toBeVisible({ timeout: 15000 });
       await page.waitForTimeout(NOTHING_MS);

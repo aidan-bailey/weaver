@@ -1,4 +1,4 @@
-import type { JSHandle, Locator } from '@playwright/test';
+import type { JSHandle, Locator, Page, Route } from '@playwright/test';
 
 /** A file to paste or drop, in the shape Playwright's `setInputFiles` takes. */
 export interface TestFile {
@@ -6,6 +6,13 @@ export interface TestFile {
   mimeType: string;
   buffer: Buffer;
 }
+
+/** One pixel, under the name every browser gives a picture on the clipboard. */
+export const PICTURE: TestFile = {
+  name: 'image.png',
+  mimeType: 'image/png',
+  buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'),
+};
 
 function transferOf(target: Locator, files: TestFile[], text = ''): Promise<JSHandle<DataTransfer>> {
   const sent = files.map(({ name, mimeType, buffer }) => ({ name, mimeType, base64: buffer.toString('base64') }));
@@ -21,8 +28,8 @@ function transferOf(target: Locator, files: TestFile[], text = ''): Promise<JSHa
 }
 
 /**
- * Pastes files into `field`, with `text` beside them on the clipboard. Resolves to whether the app took them: a paste it leaves to the browser is false, and
- * puts nothing in the field, since the event is made here.
+ * Pastes files into `field`, with `text` beside them on the clipboard. Resolves to whether the app took them: a paste it
+ * leaves to the browser is false, and puts nothing in the field, since the event is made here.
  */
 export async function pasteFiles(field: Locator, files: TestFile[], text?: string): Promise<boolean> {
   const transfer = await transferOf(field, files, text);
@@ -45,4 +52,14 @@ export async function dropFiles(target: Locator, files: TestFile[]): Promise<boo
     taken('dragenter');
     return taken('dragover') && taken('drop');
   }, transfer);
+}
+
+/** Keeps each upload from the server until the test continues or fails its route; the list grows as the page sends them. */
+export async function holdUploads(page: Page): Promise<Route[]> {
+  const held: Route[] = [];
+  await page.route((url) => url.pathname.endsWith('/attachments'), async (route) => {
+    if (route.request().method() === 'POST') held.push(route);
+    else await route.fallback();
+  });
+  return held;
 }

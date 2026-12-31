@@ -122,6 +122,32 @@ test.describe('Slash commands in the agent chat', () => {
     });
   });
 
+  test("a built-in loom doesn't run goes as typed, not as the command whose description has its name", async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(60_000);
+    await withAgent(request, testUser, testProject, async ({ itemNumber, id }) => {
+      await setStubState(request, id, IDLE);
+      await setStubCommands(request, id, {
+        commands: [
+          { name: 'compact', description: 'Summarise the conversation to free up context', source: 'builtin' },
+          { name: 'context', description: 'Show what fills the context', source: 'builtin' },
+        ],
+      });
+      const bodies = sentBodies(page);
+      await openChat(page, testProject.key, itemNumber);
+      const dock = dockOf(page);
+      const reply = replyOf(dock);
+
+      await reply.pressSequentially('/context');
+      await expect(commandsOf(page)).toHaveText('No matching commands', { timeout: 10000 });
+      await reply.press('Enter');
+      await reply.press('Enter');
+      await expect(rowsOf(dock)).toContainText("/context is a built-in loom doesn't run from a reply", { timeout: 15000 });
+      await expect(reply).toHaveValue('');
+      expect(bodies).toEqual([{ text: '/context' }]);
+      expect((await stubSession(request, id)).sends).toEqual([]);
+    });
+  });
+
   test('a move of the caret lets go of the row an arrow key chose', async ({ page, request, testUser, testProject }) => {
     test.setTimeout(60_000);
     await withAgent(request, testUser, testProject, async ({ itemNumber, id }) => {
